@@ -17,16 +17,14 @@
     <button id="close" title="关闭到托盘，右键托盘图标可退出" aria-label="关闭到托盘"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3 3 13"/></svg></button>
   </div>
 </header>
-<nav>
- <div role="tablist" aria-orientation="vertical" aria-label="远程控制">
+<nav role="tablist" aria-orientation="vertical" aria-label="主导航">
   <button id="out" role="tab" aria-controls="controller" aria-selected="true">
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m0-8V7m-3 3 3-3 3 3"/></svg>远控
   </button>
   <button id="in" role="tab" aria-controls="host" aria-selected="false" tabindex="-1">
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m0-14v6m-3-3 3 3 3-3"/></svg>被控
   </button>
- </div>
- <button id="settings" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 10 2h4l1 2 2 1 2-.2 2.1 3.6L20 10v4l1.1 1.6-2.1 3.6-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2.1-3.6L4 14v-4L2.9 8.4 5 4.8 7 5Z"/><circle cx="12" cy="12" r="3.5"/></svg>设置</button>
+  <button id="settings" role="tab" aria-controls="preferences" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 10 2h4l1 2 2 1 2-.2 2.1 3.6L20 10v4l1.1 1.6-2.1 3.6-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2.1-3.6L4 14v-4L2.9 8.4 5 4.8 7 5Z"/><circle cx="12" cy="12" r="3.5"/></svg>设置</button>
 </nav>
 <main>
   <section id="controller" role="tabpanel" aria-labelledby="out">
@@ -93,16 +91,26 @@
       </div>
     </div>
   </section>
+  <section id="preferences" role="tabpanel" aria-labelledby="settings" hidden>
+    <div class="row"><h1>设置</h1></div>
+    <div class="box">
+      <label class="preference" for="theme">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></svg>
+        <span>主界面外观</span>
+        <select id="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>
+      </label>
+      <div class="preference">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 10A9 9 0 0 0 5 6L3 9m0-6v6h6M3 14a9 9 0 0 0 16 4l2-3m0 6v-6h-6"/></svg>
+        <span>软件更新<small id="current-version"></small></span>
+        <button id="check-update" aria-haspopup="dialog" title="从 GitHub 检查新版本">检查更新</button>
+      </div>
+    </div>
+  </section>
 </main>
 <footer><span class="state offline" id="sharing">被控未开启</span><span id="stats" hidden></span><span id="info" role="status">选择设备或输入配对码</span>
   <button id="end-share" hidden>停止配对</button>
   <button id="cancel" hidden>停止重连</button><button id="disconnect" hidden>断开</button>
 </footer>
-<dialog class="box" id="preferences" aria-labelledby="settings-title">
-  <div class="row"><h2 id="settings-title">设置</h2><button id="done" aria-label="关闭设置">完成</button></div>
-  <label class="row">主界面外观<select id="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
-  <div class="row">软件更新<button id="check-update" aria-haspopup="dialog" title="从 GitHub 检查新版本">检查更新</button></div>
-</dialog>
 <dialog class="box" id="rename" aria-labelledby="rename-title">
   <h2 id="rename-title">设备备注</h2>
   <form method="dialog"><input id="alias" aria-label="设备备注" maxlength="32" placeholder="留空可恢复设备原名">

@@ -30,10 +30,11 @@ const checkUpdate = $('#check-update'), updateDialog = $('#update');
 const dismissUpdate = $('#dismiss-update'), installUpdate = $('#install-update');
 const updateMessage = $('#update-message'), progress = $('#update progress');
 let checking = false;
-const settings = $('#preferences'), theme = $('#theme');
-window.__TAURI__.app.getVersion().then(v => { $('#version').textContent = 'v' + v; });
-$('#settings').onclick = () => settings.showModal();
-$('#done').onclick = () => settings.close();
+const theme = $('#theme');
+window.__TAURI__.app.getVersion().then(v => {
+  $('#version').textContent = 'v' + v;
+  $('#current-version').textContent = '当前版本 ' + v;
+});
 theme.value = localStorage.getItem('theme') || 'system';
 function applyTheme() {
   document.documentElement.style.colorScheme = theme.value === 'system' ? 'light dark' : theme.value;
@@ -66,7 +67,6 @@ dismissUpdate.onclick = () => updateDialog.close();
 updateDialog.oncancel = e => { if (dismissUpdate.disabled) e.preventDefault(); };
 checkUpdate.onclick = async () => {
   if (checking || connecting || sharing) return;
-  settings.close();
   checking = checkUpdate.disabled = true;
   installUpdate.hidden = true;
   progress.hidden = false;
@@ -127,7 +127,7 @@ async function localInfo() {
   }
 }
 function activate(tab) {
-  if (tab === $('#in') && mode === 'password') password.value = '';
+  if (tab !== $('#out') && mode === 'password') password.value = '';
   for (const t of tabs) {
     t.tabIndex = t === tab ? 0 : -1;
     t.setAttribute('aria-selected', String(t === tab));
@@ -135,18 +135,19 @@ function activate(tab) {
   }
   $('main').scrollTop = 0;
   tab.focus();
-  if (!sharing && !connecting) info.textContent = tab === $('#in') ? '' : '选择设备或输入配对码';
-  if (tab === $('#in')) {
-    clearTimeout(scheduled);
-    localInfo();
-  } else scan();
+  if (!sharing && !connecting) info.textContent = tab === $('#out') ? '选择设备或输入配对码' : '';
+  if (tab === $('#out')) scan();
+  else clearTimeout(scheduled);
+  if (tab === $('#in')) localInfo();
 }
 for (const tab of tabs) {
   tab.onclick = () => activate(tab);
   tab.onkeydown = e => {
     if (!['ArrowUp','ArrowDown','Home','End'].includes(e.key)) return;
     e.preventDefault();
-    activate(e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[1] : tabs.find(t => t !== tab));
+    const step = e.key === 'ArrowUp' ? -1 : 1;
+    const next = (tabs.indexOf(tab) + step + tabs.length) % tabs.length;
+    activate(e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs.at(-1) : tabs[next]);
   };
 }
 $('#local-refresh').onclick = localInfo;
@@ -293,7 +294,6 @@ share.onclick = async () => {
       tick();
       timer = setInterval(tick, 1000);
     } else if (fields[0] === 'APPROVE') {
-      settings.close();
       $('#toast').hidden = true;
       title.textContent = '连接请求';
       value.textContent = '等待确认';

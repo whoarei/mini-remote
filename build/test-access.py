@@ -46,22 +46,37 @@ def controls(container):
 
 
 def set_password():
-    dialog = next(w for w in gtk.Window.list_toplevels() if w.get_title() == '远程访问设置')
-    items = list(controls(dialog))
+    assert app.pages.get_visible_child_name() == 'access'
+    assert not any(isinstance(w, gtk.Dialog) and w.get_visible() for w in gtk.Window.list_toplevels())
+    items = list(controls(app.access_page))
     next(w for w in items if isinstance(w, gtk.CheckButton) and w.get_label() == '允许长期密码连接').set_active(True)
-    next(w for w in items if isinstance(w, gtk.Entry)).set_text('long-password-for-test')
-    dialog.response(gtk.ResponseType.OK)
-    return False
+    field = next(w for w in items if isinstance(w, gtk.Entry))
+    save = next(w for w in items if isinstance(w, gtk.Button) and w.get_label() == '保存')
+    field.set_text('123')
+    save.clicked()
+    assert app.editing and not app.settings.data.get('password')
+    field.set_text('long-password-for-test')
+    save.clicked()
+    assert app.pages.get_visible_child_name() == 'settings' and not app.editing
+    assert not app.access_page
 
 
 client = subprocess.Popen([root/'check'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 try:
     assert not app.child
-    app.preferences.popup()
+    app.settings_tab.clicked()
     access = next(w for w in controls(app.preferences)
-                  if isinstance(w, gtk.Button) and w.get_label() == '远程访问设置')
-    glib.timeout_add(100, set_password)
+                  if isinstance(w, gtk.Button) and w.get_label() == '管理权限')
     access.clicked()
+    set_password()
+    ready()
+    listener = app.child
+    app.host_tab.clicked()
+    app.settings_tab.clicked()
+    assert app.child is listener and not app.stopping
+    access.clicked()
+    wait(lambda: app.access_page is not None)
+    next(w for w in controls(app.access_page) if isinstance(w, gtk.Button) and w.get_label() == '取消').clicked()
     ready()
     listener = app.child
     app.remote_tab.clicked()

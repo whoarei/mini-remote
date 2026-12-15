@@ -54,6 +54,7 @@ class Pairing(Gtk.Application):
         self.fallback = None
         self.settings = access_settings.Settings()
         self.standby = self.locked = self.editing = False
+        self.access_page = None
         self.after_stop = self.method = self.prompt = self.retry = None
 
     def do_command_line(self, command):
@@ -115,7 +116,7 @@ class Pairing(Gtk.Application):
         self.bar = session_bar.SessionBar(self)
         self.make_tray()
         self.sync_autostart()
-        self.autostart.connect('toggled',self.toggle_autostart)
+        self.autostart.connect('notify::active', self.toggle_autostart)
         self.auto_menu.connect('toggled',self.toggle_autostart)
         try:
             proxy = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SYSTEM,0,None,
@@ -152,7 +153,8 @@ class Pairing(Gtk.Application):
         layout.pack_start(self.pages, True, True, 0)
         self.remote_tab = self.make_tab(rail, '远控', 'controller', None)
         self.host_tab = self.make_tab(rail, '被控', 'host', self.remote_tab)
-        self.make_preferences(rail)
+        self.settings_tab = self.make_tab(rail, '设置', 'settings', self.remote_tab)
+        self.make_preferences()
         self.make_discovery()
         self.make_host()
         bottom = Gtk.Box(name='bottom', spacing=10)
@@ -167,42 +169,45 @@ class Pairing(Gtk.Application):
         self.pages.show_all()
         self.host_tab.set_active(True)
 
-    def make_preferences(self, rail):
-        button = Gtk.MenuButton()
-        button.get_accessible().set_name('设置')
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
-        content.add(appearance.symbol('emblem-system', 22))
-        content.add(Gtk.Label(label='设置'))
-        button.add(content)
-        rail.pack_end(button, False, False, 0)
-        self.preferences = Gtk.Popover.new(button)
-        self.preferences.set_position(Gtk.PositionType.RIGHT)
-        button.set_popover(self.preferences)
-        box = Gtk.Box(name='preferences', orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        self.preferences.add(box)
-        box.add(Gtk.Label(label='设置', xalign=0, name='heading'))
-        theme_row = Gtk.Box(spacing=24)
-        theme_row.add(Gtk.Label(label='主界面外观'))
+    def make_preferences(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                       margin_top=22, margin_start=30, margin_end=30, margin_bottom=22)
+        self.pages.add_named(page, 'settings')
+        page.add(Gtk.Label(label='设置', name='title', xalign=0))
+        self.preferences = appearance.card('preferences', 0)
+        page.add(self.preferences)
+
+        def option(icon, label, widget, detail=None):
+            row = Gtk.Box(name='option', spacing=14, height_request=82)
+            row.add(appearance.symbol(icon, 21))
+            title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
+            title.add(Gtk.Label(label=label, name='heading', xalign=0))
+            if detail:
+                title.add(Gtk.Label(label=detail, name='detail', xalign=0, wrap=True))
+            row.pack_start(title, True, True, 0)
+            widget.set_valign(Gtk.Align.CENTER)
+            widget.get_accessible().set_name(label)
+            row.add(widget)
+            self.preferences.add(row)
+
         self.theme = Gtk.ComboBoxText()
         for key, title in [('system', '跟随系统'), ('light', '浅色'), ('dark', '深色')]:
             self.theme.append(key, title)
+        self.theme.set_size_request(108, -1)
         self.theme.set_active_id(self.appearance.mode)
         self.theme.connect('changed', self.change_theme)
-        theme_row.pack_end(self.theme, False, False, 0)
-        box.add(theme_row)
-        self.autostart = Gtk.CheckButton(label='开机自启动（登录后驻留托盘）')
-        box.add(self.autostart)
-        access = Gtk.Button(label='远程访问设置')
-        access.set_tooltip_text('编辑访问权限会结束当前邀请或连接')
-        access.connect('clicked', lambda _: self.preferences.popdown())
-        access.connect('clicked', self.configure)
-        box.add(access)
-        update = Gtk.Button(label='检查更新')
-        update.set_tooltip_text(f'当前版本 {updates.CURRENT}，从 GitHub 检查新版本期间暂停常驻访问')
-        update.connect('clicked', lambda _: self.preferences.popdown())
+        option('display-brightness', '主界面外观', self.theme)
+        self.autostart = Gtk.Switch()
+        option('system-run', '开机自启动', self.autostart, '登录后自动驻留托盘')
+        self.access_button = Gtk.Button(label='管理权限', name='quick', width_request=108)
+        self.access_button.connect('clicked', self.configure)
+        option('changes-prevent', '远程访问设置', self.access_button, '管理可信设备和长期密码。进入后会结束当前邀请或被控连接。')
+        update = Gtk.Button(label='检查更新', name='quick', width_request=108)
+        update.set_tooltip_text('从 GitHub 检查新版本期间暂停常驻访问')
         update.connect('clicked', self.check_update)
-        box.add(update)
-        box.show_all()
+        option('view-refresh', '软件更新', update, '当前版本 ' + updates.CURRENT)
+        self.preferences_notice = Gtk.Label(name='danger', xalign=0, wrap=True)
+        page.add(self.preferences_notice)
 
     def change_theme(self, combo):
         if combo.get_active_id() == self.appearance.mode:
@@ -334,8 +339,10 @@ class Pairing(Gtk.Application):
         button.get_accessible().set_name(label)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
         arrow = 'M12 13V7m-3 3 3-3 3 3' if page == 'controller' else 'M12 7v6m-3-3 3 3 3-3'
-        icon = Gtk.Image()
+        icon = appearance.symbol('emblem-system', 22) if page == 'settings' else Gtk.Image()
         def draw(active):
+            if page == 'settings':
+                return
             color = self.appearance.color('accent' if active else 'subtle')
             svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
                 fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -352,6 +359,8 @@ class Pairing(Gtk.Application):
         def switch(tab):
             draw(tab.get_active())
             if tab.get_active():
+                if self.access_page is not None:
+                    self.finish_access()
                 self.pages.set_visible_child_name(page)
                 if page == 'controller':
                     self.discover()
@@ -363,7 +372,10 @@ class Pairing(Gtk.Application):
         content.pack_start(Gtk.Label(label=label), False, False, 0)
         button.add(content)
         button.connect('toggled', switch)
-        rail.pack_start(button, False, False, 0)
+        if page == 'settings':
+            rail.pack_end(button, False, False, 0)
+        else:
+            rail.pack_start(button, False, False, 0)
         return button
 
     def make_discovery(self):
@@ -740,6 +752,7 @@ class Pairing(Gtk.Application):
         return result[0]
 
     def hide_to_tray(self, *_):
+        self.finish_access()
         # Keep the process, pairing deadline and mDNS publication untouched.
         self.window.hide()
 
@@ -836,6 +849,7 @@ class Pairing(Gtk.Application):
         self.cancel_pairing.set_sensitive(not self.stopping)
 
     def tray_state(self, text):
+        self.access_button.set_sensitive(not self.viewer and not self.stopping)
         if self.viewer:
             self.session_info.set_text('')
             self.status.set_text('●  正在远控')
@@ -886,7 +900,7 @@ class Pairing(Gtk.Application):
         finally:
             self.syncing=False
 
-    def toggle_autostart(self,source):
+    def toggle_autostart(self, source, *_):
         if self.syncing:
             return
         try:
@@ -908,6 +922,7 @@ class Pairing(Gtk.Application):
 
     def session_changed(self, proxy, changes, invalidated):
         if not self.unlocked():
+            self.finish_access(resume=False)
             if self.viewer:
                 self.viewer.close()
             self.retry = None
@@ -918,6 +933,7 @@ class Pairing(Gtk.Application):
     def lock(self, proxy, sender, event, args):
         if event == 'Lock':
             self.locked = True
+            self.finish_access(resume=False)
             if self.viewer:
                 self.viewer.close()
             self.retry = None
@@ -944,6 +960,7 @@ class Pairing(Gtk.Application):
                 self.hint.set_text('可在「设置 → 远程访问设置」中恢复已暂停的可信设备。')
 
     def pause_access(self, *_):
+        self.finish_access(resume=False)
         cfg = self.settings.data
         self.retry = None
         try:
@@ -958,23 +975,39 @@ class Pairing(Gtk.Application):
         self.maintain()
 
     def configure(self, *_):
-        if self.viewer or self.editing or self.stopping:
+        if self.viewer or self.editing or self.stopping or self.exiting:
             return
         if self.child:
             self.after_stop = self.configure
             self.stop()
             return
         self.retry = None
-        self.editing = True
-        self.show_window()
+        self.settings_tab.set_active(True)
+        self.window.show_all()
+        self.window.deiconify()
+        self.window.present()
+        self.preferences_notice.set_text('')
         try:
-            access_settings.edit(self)
+            self.access_page = access_settings.editor(self)
         except (OSError, ValueError, subprocess.SubprocessError):
-            self.hint.set_text('设置未保存，请检查配置文件和程序版本。')
-        finally:
-            self.editing = False
+            self.preferences_notice.set_text('无法读取访问设置，请检查网卡和程序版本。')
+            self.maintain()
+            return
+        self.editing = True
+        self.pages.add_named(self.access_page, 'access')
+        self.access_page.show_all()
+        self.pages.set_visible_child_name('access')
+
+    def finish_access(self, resume=True):
+        if self.access_page is None:
+            return
+        self.pages.set_visible_child_name('settings')
+        self.access_page.destroy()
+        self.access_page = None
+        self.editing = False
         self.sync_access()
-        self.maintain()
+        if resume:
+            self.maintain()
 
     def maintain(self):
         if self.viewer or self.exiting or self.editing or self.stopping:
@@ -1009,7 +1042,6 @@ class Pairing(Gtk.Application):
     def request_access(self, child, fields):
         kind, ip, key, *names, request = fields
         self.until = None
-        self.preferences.popdown()
         self.add_peer.hide()
         if self.peer_ip:
             self.show_info('本机确认', '等待确认', ip)
@@ -1118,7 +1150,7 @@ class Pairing(Gtk.Application):
         return False
 
     def close(self,*_):
-        self.preferences.popdown()
+        self.finish_access()
         self.secret.set_text('')
         # A close cancels the pending invitation. Existing sessions may be
         # managed via the tray while the window is hidden.

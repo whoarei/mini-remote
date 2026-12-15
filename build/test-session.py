@@ -89,6 +89,14 @@ with TemporaryDirectory() as config:
         assert app.pages.get_visible_child_name() == 'host'
         app.theme.set_active_id('light')
         screenshot('idle')
+        app.settings_tab.clicked()
+        assert app.pages.get_visible_child_name() == 'settings'
+        screenshot('settings')
+        app.autostart.set_active(False)
+        assert not app.auto_menu.get_active() and not module['autostart'].enabled()
+        app.auto_menu.set_active(True)
+        assert app.autostart.get_active() and module['autostart'].enabled()
+        app.host_tab.clicked()
         app.copy_ip.clicked()
         clipboard = module['Gtk'].Clipboard.get(module['Gdk'].SELECTION_CLIPBOARD)
         assert clipboard.wait_for_text() == '192.168.1.2'
@@ -114,7 +122,12 @@ with TemporaryDirectory() as config:
         app.theme.set_active_id('dark')
         assert app.appearance.path.read_text() == 'dark'
         screenshot('dark')
+        app.settings_tab.clicked()
+        screenshot('settings-dark')
         app.theme.set_active_id('system')
+        with patch.object(module['access_settings'], 'helper', return_value=devices):
+            app.remote_tab.clicked()
+            wait(lambda: app.refresh.get_sensitive())
         assert app.appearance.path.read_text() == 'system'
         app.secret.set_text('192.168.1.999')
         app.start_remote.clicked()
@@ -133,17 +146,23 @@ with TemporaryDirectory() as config:
         assert app.password_mode and not app.secret.get_visibility()
         assert app.target_ip.get_text() == devices[1]['ip']
         app.secret.set_text('not-saved')
-        app.host_tab.clicked()
+        app.settings_tab.clicked()
         assert not app.secret.get_text()
+        app.configure()
+        assert app.pages.get_visible_child_name() == 'access'
+        screenshot('access')
+        app.host_tab.clicked()
+        assert not app.editing and app.access_page is None
+        assert not app.settings.path.exists()
         app.choose_peer(None, devices[0])
         assert not app.password_mode and app.secret.get_visibility()
         worker = start('PAIR 12345678 1')
         wait(lambda: app.until is not None)
         deadline = app.until
-        app.preferences.popup()
-        wait(lambda: app.preferences.get_visible())
-        screenshot('settings')
-        app.preferences.popdown()
+        app.settings_tab.clicked()
+        assert app.pages.get_visible_child_name() == 'settings' and app.settings_tab.get_active()
+        assert not app.host_tab.get_active() and not app.remote_tab.get_active()
+        app.host_tab.clicked()
         assert app.child is worker and app.until == deadline and not app.stopping
         with patch.object(module['access_settings'], 'helper', return_value=[
                 {'name': 'Test-PC', 'ip': ip, 'index': '63'}]):

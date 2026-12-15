@@ -7,6 +7,7 @@ import string
 import subprocess
 from tempfile import NamedTemporaryFile
 from gi.repository import GLib, Gtk
+import appearance
 
 HOST = Path(__file__).resolve().with_name('mini-host')
 
@@ -67,23 +68,27 @@ def ask(parent, message, detail, accept):
     return dialog
 
 
-def edit(app):
+def editor(app):
     """Edit a copy. Commit changes only after the user presses Save."""
     cfg = dict(app.settings.data)
     devices = dict(cfg.get('devices', {}))
     blocked = set(cfg.get('blocked', []))
-    dialog = Gtk.Dialog(title='远程访问设置', transient_for=app.window, modal=True)
-    dialog.add_buttons('取消', Gtk.ResponseType.CANCEL, '保存', Gtk.ResponseType.OK)
-    box = dialog.get_content_area()
-    box.set_border_width(16)
-    box.set_spacing(9)
+    page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
+                   margin_top=22, margin_start=30, margin_end=30, margin_bottom=22)
+    page.add(Gtk.Label(label='远程访问设置', name='title', xalign=0))
+    viewport = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+    page.pack_start(viewport, True, True, 0)
+    box = appearance.card('access-form', 8)
+    box.set_valign(Gtk.Align.START)
+    viewport.add(box)
     box.add(Gtk.Label(label='仅在本机登录并解锁后，允许同网段电脑连接。', xalign=0))
     interface = Gtk.ComboBoxText()
-    for ip, name in app.interfaces().items():
+    addresses = app.interfaces()
+    for ip, name in addresses.items():
         interface.append(name, f'{name}    {ip}')
     if not interface.set_active_id(cfg.get('interface', '')):
         if not cfg.get('interface'):
-            interface.set_active_id(app.interfaces().get(app.addr.get_active_id(), ''))
+            interface.set_active_id(addresses.get(app.addr.get_active_id(), ''))
     box.add(interface)
     trust = Gtk.CheckButton(label='允许可信设备免码连接')
     trust.set_active(bool(cfg.get('trust')))
@@ -92,6 +97,7 @@ def edit(app):
     confirm = Gtk.CheckButton(label='每次连接均需在本机确认')
     confirm.set_active(bool(cfg.get('confirm')))
     entry = Gtk.Entry(visibility=False, max_length=128)
+    page.connect('destroy', lambda _: entry.set_text(''))
     entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
     entry.set_placeholder_text('留空保留原密码' if cfg.get('password') else '至少 6 个字符')
     row = Gtk.Box(spacing=6)
@@ -112,12 +118,10 @@ def edit(app):
     for widget in (trust, password, row, confirm, Gtk.Separator(),
                    Gtk.Label(label='已信任的电脑', xalign=0)):
         box.add(widget)
-    scroll = Gtk.ScrolledWindow(min_content_height=90, min_content_width=390)
     rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-    scroll.add(rows)
-    box.add(scroll)
-    warning = Gtk.Label(xalign=0, wrap=True, max_width_chars=38)
-    box.add(warning)
+    box.add(rows)
+    warning = Gtk.Label(name='danger', xalign=0, wrap=True)
+    page.add(warning)
 
     def redraw():
         for child in rows.get_children():
@@ -145,41 +149,52 @@ def edit(app):
         redraw()
 
     redraw()
-    reset = Gtk.Button(label='撤销全部访问')
-    reset.connect('clicked', lambda _: dialog.response(1))
-    box.add(reset)
-    dialog.show_all()
-    try:
-        while True:
-            result = dialog.run()
-            if result == 1:
-                confirm_reset = ask(dialog, '撤销全部访问？', '删除所有可信设备和长期密码，停止本机远控。', '全部撤销')
-                ok = confirm_reset.run() == Gtk.ResponseType.OK
-                confirm_reset.destroy()
-                if ok:
-                    app.settings.save({})
-                    return
-                continue
-            if result != Gtk.ResponseType.OK:
-                return
-            if (password.get_active() or trust.get_active()) and not interface.get_active_id():
-                warning.set_text('请选择允许连接的网卡。')
-                continue
+    def save(_):
+        if (password.get_active() or trust.get_active()) and not interface.get_active_id():
+            warning.set_text('请选择允许连接的网卡。')
+            return
+        changes = dict(cfg)
+        try:
             if password.get_active():
                 value = entry.get_text()
                 if value or not cfg.get('password'):
                     if len(value) < 6 or not value.strip():
                         warning.set_text('密码至少需要 6 个字符，不能全为空格。')
-                        continue
-                    cfg['password'] = helper('--password', value)
+                        return
+                    changes['password'] = helper('--password', value)
             else:
-                cfg.pop('password', None)
-            if (trust.get_active() or password.get_active()) and not cfg.get('keys'):
-                cfg['keys'] = helper('--keys')
-            cfg.update(trust=trust.get_active(), confirm=confirm.get_active(),
-                       interface=interface.get_active_id(), devices=devices, blocked=sorted(blocked))
-            app.settings.save(cfg)
+                changes.pop('password', None)
+            if (trust.get_active() or password.get_active()) and not changes.get('keys'):
+                changes['keys'] = helper('--keys')
+            changes.update(trust=trust.get_active(), confirm=confirm.get_active(),
+                           interface=interface.get_active_id(), devices=devices, blocked=sorted(blocked))
+            app.settings.save(changes)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            warning.set_text('设置未保存，请检查配置目录权限和程序版本。')
             return
-    finally:
-        entry.set_text('')
-        dialog.destroy()
+        app.finish_access()
+
+    def revoke(_):
+        confirm_reset = ask(app.window, '撤销全部访问？', '删除所有可信设备和长期密码，停止本机远控。', '全部撤销')
+        ok = confirm_reset.run() == Gtk.ResponseType.OK
+        confirm_reset.destroy()
+        if ok and app.access_page is page:
+            try:
+                app.settings.save({})
+            except OSError:
+                warning.set_text('未能撤销访问，请检查配置目录权限。')
+                return
+            app.finish_access()
+
+    actions = Gtk.Box(spacing=12)
+    reset = Gtk.Button(label='撤销全部访问', name='danger')
+    reset.connect('clicked', revoke)
+    actions.add(reset)
+    apply = Gtk.Button(label='保存', name='action', width_request=96)
+    apply.connect('clicked', save)
+    actions.pack_end(apply, False, False, 0)
+    cancel = Gtk.Button(label='取消')
+    cancel.connect('clicked', lambda _: app.finish_access())
+    actions.pack_end(cancel, False, False, 0)
+    page.add(actions)
+    return page

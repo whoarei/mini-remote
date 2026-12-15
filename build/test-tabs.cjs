@@ -96,17 +96,28 @@ async function run() {
     await get('.quick').first().waitFor();
     assert.equal(await page.evaluate(() => window.checks),0);
     await shot('windows');
-    await click('#settings');
+    assert.equal(await get('#out').evaluate(el => getComputedStyle(el,'::before').content),'none');
+    await get('#out').press('End');
+    assert.equal(await get('#settings').getAttribute('aria-selected'),'true');
+    assert(await get('#preferences').isVisible() && await get('#controller').isHidden());
+    assert.equal(await get('dialog[open]').count(), 0);
+    await get('#settings').press('ArrowDown');
+    assert(await get('#controller').isVisible());
+    await get('#out').press('ArrowUp');
+    assert(await get('#preferences').isVisible());
     await get('#theme').selectOption('dark');
-    await click('#done');
+    await click('#out');
     await shot('windows-dark');
     await click('#settings');
+    await shot('windows-settings-dark');
     await get('#theme').selectOption('light');
-    await click('#done');
+    await shot('windows-settings');
+    await click('#out');
     await click('#offline-toggle');
     assert(await get('.offline.device').isHidden());
     await click('#offline-toggle');
     await get('.device').first().click({button:'right'});
+    await shot('windows-menu');
     await click('#edit-alias');
     await get('#alias').fill('工作电脑');
     await click('#save-rename');
@@ -138,6 +149,7 @@ async function run() {
     assert.match(await get('#update-message').textContent(),/校验失败/);
     assert.deepEqual(await page.evaluate(() => window.installs),['0.6.1']);
     await click('#dismiss-update');
+    await click('#out');
     await click('.device:first-child .quick');
     assert(await get('#check-update').isDisabled());
     assert.equal((await latest()).mode,'trusted');
@@ -228,6 +240,10 @@ async function run() {
     await click('#in');
     await click('#out');
     assert.equal(await get('#password').inputValue(),'');
+    await get('#password').fill('clear-when-opening-settings');
+    await click('#settings');
+    assert.equal(await get('#password').inputValue(),'');
+    await click('#out');
     await get('#password').fill('测试1234');
     await click('#connect');
     assert.equal((await latest()).mode,'password');
@@ -241,7 +257,7 @@ async function run() {
     await click('#remove');
     await get('.device:nth-child(3)').waitFor({state:'detached'});
     await page.setViewportSize({width:430,height:440});
-    for (const tab of ['#out','#in']) {
+    for (const tab of ['#out','#in','#settings']) {
       await click(tab);
       await shot('narrow-' + tab.slice(1));
       assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth &&
