@@ -23,7 +23,8 @@ use std::{
 
 extern "C" {
     fn viewer_init(count: i32, dual: i32, hidden: i32, prefs: *const Preferences) -> i32;
-    fn viewer_size(w: i32, h: i32, fps: i32, view: i32, quality: i32) -> i32;
+    fn viewer_hevc() -> bool;
+    fn viewer_size(w: i32, h: i32, fps: i32, view: i32, quality: i32, hevc: bool) -> i32;
     fn viewer_poll(e: *mut i32) -> i32;
     fn viewer_frame(b: *const u8, n: i32) -> i32;
     fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32);
@@ -88,6 +89,11 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         });
         println!("CONNECTED");
     }
+    let supported =
+        unsafe { viewer_hevc() } && !(smoke && std::env::var_os("MINI_SMOKE_AVC").is_some());
+    log("decoder_caps", json!({"hevc":supported}));
+    peer.send(&Msg::Capabilities { hevc: supported })?;
+    let mut hevc = false;
     let mut current = primary;
     let mut selected = primary;
     let mut quality = prefs.profile();
@@ -95,6 +101,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         id: primary,
         quality,
     })?;
+    let check_rate = smoke && std::env::var_os("MINI_SMOKE_QOS").is_some();
     let check_quality = smoke && std::env::var_os("MINI_SMOKE_QUALITY").is_some();
     let mut buffer = vec![0; MAX_VIDEO];
     let mut epoch = 0;
@@ -158,6 +165,13 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         if pong.elapsed() >= Duration::from_secs(6) {
             return Err(anyhow::anyhow!("设备心跳超时").context(Lost));
         }
+        if hevc && !pending && last.elapsed() > Duration::from_secs(2) {
+            log("decoder_fallback", json!({"stage":"timeout"}));
+            peer.send(&Msg::Release)?;
+            peer.send(&Msg::Fallback { epoch })?;
+            enabled = false;
+            pending = true;
+        }
         if last.elapsed() >= Duration::from_secs(5) {
             return Err(anyhow::anyhow!("设备画面超时").context(Lost));
         }
@@ -176,14 +190,18 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     w,
                     h,
                     quality: actual,
+                    hevc: codec,
                 } => {
+                    if id != current || e <= epoch {
+                        continue;
+                    }
+                    ensure!(!codec || supported, "unsupported codec");
+                    quality = actual;
+                    hevc = codec;
+                    last = Instant::now();
+                    recovering = false;
                     ensure!(
-                        w > 0
-                            && w <= (if id == 0 { 3840 } else { 1920 })
-                            && h > 0
-                            && h <= 1080
-                            && id == current
-                            && actual == quality,
+                        w > 0 && w <= (if id == 0 { 3840 } else { 1920 }) && h > 0 && h <= 1080,
                         "unexpected format"
                     );
                     if check_quality && id == 0 {
@@ -198,15 +216,23 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     pending = false;
                     need_ack = true;
                     visible = 0;
-                    native(unsafe {
+                    let setup = unsafe {
                         viewer_size(
                             w as i32,
                             h as i32,
                             quality.fps() as i32,
                             id as i32,
                             quality as i32,
+                            hevc,
                         )
-                    })?;
+                    };
+                    if setup < 0 && hevc {
+                        log("decoder_fallback", json!({"stage":"setup","hr":setup}));
+                        peer.send(&Msg::Fallback { epoch })?;
+                        pending = true;
+                        continue;
+                    }
+                    native(setup)?;
                     video_bytes = 0;
                     received = 0;
                     presented = 0;
@@ -216,7 +242,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     stat = Instant::now();
                     log(
                         "format",
-                        json!({"epoch":epoch,"id":id,"width":w,"height":h,"quality":quality,"target_fps":quality.fps(),"target_mbps":quality.mbps()}),
+                        json!({"epoch":epoch,"id":id,"width":w,"height":h,"hevc":hevc,"quality":quality,"target_fps":quality.fps(),"target_mbps":quality.mbps()}),
                     );
                 }
                 Msg::Selected { epoch: e, id } if e >= epoch && !pending => {
@@ -247,7 +273,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             }
         }
         for _ in 0..4 {
-            let frame = peer.frame(&mut buffer)?;
+            let frame = peer.frame(&mut buffer, hevc)?;
             let skipped = peer.video_drops();
             if skipped > 0 {
                 if !recovering {
@@ -267,17 +293,21 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 dropped += 1;
                 continue;
             }
-            if need_ack
-                && !buffer[..n]
-                    .windows(4)
-                    .any(|x| x[..3] == [0, 0, 1] && x[3] & 31 == 5)
-                && visible == 0
-            {
+            if need_ack && visible == 0 && !mini_core::keyframe(&buffer[..n], hevc) {
                 dropped += 1;
                 continue;
             }
             visible += 1;
-            let rc = native(unsafe { viewer_frame(buffer.as_ptr(), n as i32) })?;
+            let rc = unsafe { viewer_frame(buffer.as_ptr(), n as i32) };
+            if rc < 0 && hevc {
+                log("decoder_fallback", json!({"stage":"frame","hr":rc}));
+                peer.send(&Msg::Release)?;
+                peer.send(&Msg::Fallback { epoch })?;
+                enabled = false;
+                pending = true;
+                break;
+            }
+            native(rc)?;
             if rc > 0 {
                 last = Instant::now();
                 if recovering {
@@ -310,6 +340,15 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 "render_stats",
                 json!({"epoch":epoch,"fps":fps,"kbps":kbps,"quality":quality,"rtt_ms":rtt,"received":received,"discarded":dropped,"dxgi":mode==2,"cursor_seen":last_cursor.is_some()}),
             );
+            peer.send(&Msg::Feedback {
+                // Exercise the actual capture pacing path without touching the LAN configuration.
+                rtt_ms: if check_rate && t.elapsed() < Duration::from_secs(5) {
+                    600
+                } else {
+                    rtt as u32
+                },
+                drops: dropped,
+            })?;
             stat = Instant::now();
             presented = 0;
             video_bytes = 0;
@@ -355,7 +394,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     Quality::Ultra,
                 ][phase % 4];
                 change = Some(if phase < 4 { primary } else { 0 });
-            } else if phase == 1 && dual {
+            } else if phase == 1 && dual && !check_rate {
                 change = Some(0);
             } else if phase == 2 && dual {
                 change = Some(if primary == 1 { 2 } else { 1 });
@@ -607,10 +646,18 @@ fn share_worker(
 }
 
 #[tauri::command]
-fn approve_share() -> Result<(), String> {
+fn invite_again() -> Result<(), String> {
+    let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
+    let pipe = session.as_mut().ok_or("会话已结束")?;
+    writeln!(pipe, "INVITE").map_err(|_| "无法发出邀请".into())
+}
+
+#[tauri::command]
+fn approve_share(request: u64, allow: bool) -> Result<(), String> {
     let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
     let pipe = session.as_mut().ok_or("请求已结束")?;
-    writeln!(pipe, "YES").map_err(|_| "请求已结束".into())
+    writeln!(pipe, "{} {request}", if allow { "YES" } else { "NO" })
+        .map_err(|_| "请求已结束".into())
 }
 
 #[tauri::command]
@@ -750,6 +797,7 @@ fn main() {
             local_desktop,
             share,
             approve_share,
+            invite_again,
             disconnect,
             connect,
             list_devices,

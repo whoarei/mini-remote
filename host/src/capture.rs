@@ -14,11 +14,25 @@ pub struct Video {
     pub h: u32,
 }
 pub trait VideoBackend {
-    fn start(&self, list: &[Display], id: u32, quality: Quality) -> Result<Video>;
+    fn start(
+        &self,
+        list: &[Display],
+        id: u32,
+        quality: Quality,
+        hevc: bool,
+        fps: u32,
+    ) -> Result<Video>;
 }
 pub struct Rockchip;
 impl VideoBackend for Rockchip {
-    fn start(&self, list: &[Display], id: u32, quality: Quality) -> Result<Video> {
+    fn start(
+        &self,
+        list: &[Display],
+        id: u32,
+        quality: Quality,
+        hevc: bool,
+        fps: u32,
+    ) -> Result<Video> {
         let d = &list[id.saturating_sub(1) as usize];
         let sw = if id == 0 { d.w * 2 } else { d.w };
         let (w, h) = output_size(d.w, d.h, id == 0);
@@ -29,6 +43,7 @@ impl VideoBackend for Rockchip {
         let path = std::env::var("MINI_CAPTURE_SOCKET")
             .unwrap_or_else(|_| "/run/mini-remote/capture.sock".into());
         let mut socket = UnixStream::connect(path)?;
+        socket.set_write_timeout(Some(Duration::from_millis(150)))?;
         socket.set_read_timeout(Some(Duration::from_secs(3)))?;
         for u in [
             d.x as u32,
@@ -37,8 +52,9 @@ impl VideoBackend for Rockchip {
             d.h,
             w,
             h,
-            quality.fps(),
+            fps,
             quality.mbps(),
+            u32::from(hevc),
         ] {
             socket.write_all(&u.to_le_bytes())?;
         }
@@ -63,6 +79,12 @@ impl VideoBackend for Rockchip {
             w,
             h,
         })
+    }
+}
+impl Video {
+    pub fn set_fps(&mut self, fps: u32) -> Result<()> {
+        self.socket.write_all(&[fps as u8])?;
+        Ok(())
     }
 }
 impl Drop for Video {

@@ -27,9 +27,17 @@ timeout 40 xvfb-run -a -s '-screen 0 640x480x24' sh -c '
 lab=$!
 export PAIR_FIFO=$dir/pair
 nsenter -t "$ns" -n dbus-run-session -- xvfb-run -a sh -c 'exec /usr/bin/python3 build/test-linux-view.py <"$PAIR_FIFO"'
-wait "$lab" || true
-grep -q KeyPress "$EVENTS"
-grep -q KeyRelease "$EVENTS"
-grep -q ButtonPress "$EVENTS"
-grep -q ButtonRelease "$EVENTS"
-echo 'Isolated keyboard and pointer press/release passed'
+wait "$lab"
+test "$(grep -c ' 16$' "$dir/encoders")" -le 2
+test "$(grep -c ' 8$' "$dir/encoders")" -eq 1
+if [ -n "${LAB_HEVC:-}" ]; then
+    test "$(grep -c '^1 16$' "$dir/encoders")" -eq 1
+    test "$(grep -c '^0 16$' "$dir/encoders")" -eq 0
+fi
+for code in 38 56; do
+    test "$(grep -c "keycode $code " "$EVENTS")" -ge 2
+done
+for button in 1 3; do
+    test "$(grep -c "button $button," "$EVENTS")" -ge 2
+done
+echo 'Keyboard and pointer press/release from both controllers passed'

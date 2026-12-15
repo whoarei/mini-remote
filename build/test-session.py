@@ -64,7 +64,7 @@ with TemporaryDirectory() as config:
     app.update_ips()
     app.window.show_all()
     ip = '192.168.1.30'
-    paired = f'PAIR 12345678 1\nPAIRED {ip}'
+    paired = f'PAIR 12345678 1\nPAIRED {ip} 1 code'
     try:
         check_idle()
         assert app.pages.get_visible_child_name() == 'host'
@@ -93,7 +93,7 @@ with TemporaryDirectory() as config:
         check_idle()
 
         for control in (app.bar.disconnect_button, app.end_item, app.action, app.session_action):
-            worker = start(paired + '\nCONNECTED')
+            worker = start(paired + '\nCONNECTED 1')
             wait(lambda: app.connected_at is not None)
             assert app.until is None and app.bar.is_visible() and not app.window.is_visible()
             assert ip in app.bar.status.get_text() and ip in app.client_address.get_label()
@@ -125,6 +125,22 @@ with TemporaryDirectory() as config:
             assert not app.bar.disconnect_button.get_sensitive()
             check_idle()
             assert worker.returncode == -signal.SIGTERM
+
+        worker = start(paired + '\nCONNECTED 1\nPAIRED 192.168.1.31 2 code\nCONNECTED 2')
+        wait(lambda: len(app.members) == 2 and app.members['2'][2])
+        assert app.add_peer.get_visible()
+        assert app.action.get_label() == '断开全部' and ip in app.client_address.get_label()
+        assert '192.168.1.31' in app.client_address.get_label()
+        from io import BytesIO
+        app.read(BytesIO(b'LEFT 1\n'), None, worker)
+        assert app.peer_ip == '192.168.1.31' and app.add_peer.get_visible()
+        app.add_peer.clicked()
+        app.read(BytesIO(b'PAIR 01234567 1\n'), None, worker)
+        assert app.until and app.code.get_text() == '01-234567'
+        app.read(BytesIO(b'EXPIRED\n'), None, worker)
+        assert app.peer_ip == '192.168.1.31' and app.add_peer.get_visible()
+        app.disconnect()
+        check_idle()
 
         worker = start(paired, ignore_stop=True)
         wait(lambda: app.peer_ip == ip)

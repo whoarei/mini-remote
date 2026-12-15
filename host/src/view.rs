@@ -20,6 +20,8 @@ struct Request {
     ip: String,
     code: String,
     mode: String,
+    #[serde(default)]
+    hevc: bool,
 }
 
 fn packet(kind: u8, bytes: &[u8]) -> Result<()> {
@@ -69,6 +71,7 @@ fn connect() -> Result<()> {
     };
     let peer =
         Peer::connect(link, false, local, remote).context("未建立连接，请检查本机授权及网络")?;
+    peer.send(&Msg::Capabilities { hevc: r.hevc })?;
     packet(b'I', remote.to_string().as_bytes())?;
     let (tx, rx) = sync_channel(64);
     thread::spawn(move || {
@@ -88,6 +91,7 @@ fn connect() -> Result<()> {
     let mut buffer = vec![0; MAX_VIDEO];
     let mut first = None;
     let mut waiting = true;
+    let mut hevc = false;
     loop {
         peer.pump().context("远端连接已关闭")?;
         ensure!(
@@ -110,13 +114,16 @@ fn connect() -> Result<()> {
                 Msg::Stop => {
                     let _ = peer.send(&Msg::Release);
                     let _ = peer.send(&Msg::Stop);
+                    // Let SCTP flush Stop before closing the PeerConnection.
+                    thread::sleep(Duration::from_millis(100));
                     return Ok(());
                 }
                 Msg::View { .. } => {
                     first = None;
                     waiting = true;
                 }
-                Msg::Mouse { .. }
+                Msg::Fallback { .. }
+                | Msg::Mouse { .. }
                 | Msg::Key { .. }
                 | Msg::Release
                 | Msg::Ack { .. }
@@ -129,7 +136,13 @@ fn connect() -> Result<()> {
             let Some(m) = peer.receive()? else { break };
             match &m {
                 Msg::Stop => return Ok(()),
-                Msg::Pong { .. } => {
+                Msg::Pong { ms } => {
+                    peer.send(&Msg::Feedback {
+                        rtt_ms: (start.elapsed().as_millis() as u64)
+                            .saturating_sub(*ms)
+                            .min(10000) as u32,
+                        drops: peer.video_drops(),
+                    })?;
                     pong = Instant::now();
                     continue;
                 }
@@ -143,6 +156,7 @@ fn connect() -> Result<()> {
                     w,
                     h,
                     first: ts,
+                    hevc: codec,
                     id,
                     ..
                 } => {
@@ -151,6 +165,7 @@ fn connect() -> Result<()> {
                             && (2..=1080).contains(h),
                         "视频尺寸无效"
                     );
+                    hevc = *codec;
                     first = Some(*ts);
                     waiting = true;
                 }
@@ -160,17 +175,13 @@ fn connect() -> Result<()> {
             packet(b'J', &serde_json::to_vec(&m)?)?;
         }
         for _ in 0..4 {
-            let Some((n, ts)) = peer.frame(&mut buffer)? else {
+            let Some((n, ts)) = peer.frame(&mut buffer, hevc)? else {
                 break;
             };
             if first.is_none_or(|f| ts.wrapping_sub(f) > 0x7fff_ffff) {
                 continue;
             }
-            if waiting
-                && !buffer[..n]
-                    .windows(4)
-                    .any(|a| a[..3] == [0, 0, 1] && a[3] & 31 == 5)
-            {
+            if waiting && !mini_core::keyframe(&buffer[..n], hevc) {
                 continue;
             }
             waiting = false;

@@ -79,6 +79,13 @@ extern "C" bool win_available() {
     return ok;
 }
 extern "C" bool win_bar(const wchar_t *text) {
+    static HWND bar = nullptr;
+    if (bar) {
+        if (!SetWindowTextW(bar, text))
+            return false;
+        InvalidateRect(bar, nullptr, FALSE);
+        return !stopped;
+    }
     HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!ready)
         return false;
@@ -95,6 +102,7 @@ extern "C" bool win_bar(const wchar_t *text) {
                                    nullptr, wc.hInstance, nullptr);
         if (!win)
             stopped = true;
+        bar = win;
         SetEvent(ready);
         MSG msg{};
         while (win && GetMessageW(&msg, nullptr, 0, 0) > 0) {

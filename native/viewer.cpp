@@ -60,6 +60,25 @@ int layoutWidth = 1920, layoutHeight = 1080;
 bool full = false, hidden = false, allow = false;
 ULONGLONG dragStart = 0;
 WINDOWPLACEMENT normal{sizeof(WINDOWPLACEMENT)};
+// The HEVC extension can be installed independently of Windows. Use the
+// registered synchronous decoder, which can in turn use D3D11 acceleration.
+ComPtr<IMFTransform> hevcDecoder() {
+    MFT_REGISTER_TYPE_INFO input{MFMediaType_Video, MFVideoFormat_HEVC};
+    IMFActivate **items = nullptr;
+    UINT32 count = 0;
+    ComPtr<IMFTransform> decoder;
+    if (SUCCEEDED(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER,
+                            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+                            &input, nullptr, &items, &count))) {
+        for (UINT32 i = 0; i < count; ++i) {
+            if (!decoder)
+                items[i]->ActivateObject(IID_PPV_ARGS(&decoder));
+            items[i]->Release();
+        }
+        CoTaskMemFree(items);
+    }
+    return decoder;
+}
 struct Decoder {
     ComPtr<IMFTransform> mft;
     ComPtr<IMFDXGIDeviceManager> manager;
@@ -92,7 +111,7 @@ struct Decoder {
             return;
         }
     }
-    void setup(bool hardware) {
+    void setup(bool hardware, bool hevc) {
         DXGI_SWAP_CHAIN_DESC sc{};
         sc.BufferDesc.Width = w;
         sc.BufferDesc.Height = h;
@@ -125,8 +144,14 @@ struct Decoder {
         auto rgb = scaler.setup(device.Get(), w, h);
         check(vd->CreateVideoProcessorOutputView(rgb, enumerator.Get(), &out, &target));
         vc->VideoProcessorSetStreamAutoProcessingMode(processor.Get(), 0, FALSE);
-        check(
-            CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mft)));
+        if (hevc) {
+            mft = hevcDecoder();
+            if (!mft)
+                throw MF_E_TOPO_CODEC_NOT_FOUND;
+        } else {
+            check(CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&mft)));
+        }
         ComPtr<IMFAttributes> attr;
         check(mft->GetAttributes(&attr));
         attr->SetUINT32(MF_LOW_LATENCY, TRUE);
@@ -147,7 +172,7 @@ struct Decoder {
         ComPtr<IMFMediaType> in;
         check(MFCreateMediaType(&in));
         check(in->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
-        check(in->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264));
+        check(in->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264));
         check(MFSetAttributeSize(in.Get(), MF_MT_FRAME_SIZE, w, h));
         check(MFSetAttributeRatio(in.Get(), MF_MT_FRAME_RATE, UINT(frameRate), 1));
         check(in->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
@@ -619,7 +644,8 @@ extern "C" int viewer_init(int count, int dual, int headless, const desktop::Pre
     }
     return hr;
 }
-extern "C" int viewer_size(int width, int height, int fps, int view, int quality) {
+extern "C" bool viewer_hevc() { return hevcDecoder() != nullptr; }
+extern "C" int viewer_size(int width, int height, int fps, int view, int quality, bool hevc) {
     w = width;
     h = height;
     cursorX = -1;
@@ -629,11 +655,11 @@ extern "C" int viewer_size(int width, int height, int fps, int view, int quality
     try {
         try {
             dec = std::make_unique<Decoder>();
-            dec->setup(true);
+            dec->setup(true, hevc);
         } catch (HRESULT) {
             dec.reset();
             dec = std::make_unique<Decoder>();
-            dec->setup(false);
+            dec->setup(false, hevc);
         }
         return 0;
     } catch (HRESULT hr) {

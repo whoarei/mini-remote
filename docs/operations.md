@@ -1,6 +1,27 @@
 # mini-remote 运行与验收
 
-当前适配范围按 0.4.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+当前适配范围按 0.5.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+
+## 0.5.0 共享编码验证
+
+- Linux 运行下方的 `test-dual.sh`。用 `LAB_HEVC` 指向与测试 H.264 相同尺寸的单帧 Annex B HEVC 关键帧时，可额外验证双人共享一路 HEVC、画质同步、解码失败集体回退到 AVC。未指定时模拟 HEVC 编码器启动失败。测试同时验证审批、两端输入、成员退出和新成员继承画质。
+- Windows 的 `build/test-tabs.cjs` 和 Linux 的 `build/test-session.py` 检查同屏成员状态及追加邀请。`build/test-access.sh` 检查可信设备同时登录和断开暂停策略。
+- 在专用测试环境执行 `python build/smoke.py 172.16.0.79 --avc` 验证不支持 HEVC 的客户端。`--qos` 在前五秒报告模拟的 600 ms 往返延时，再恢复正常反馈，检查渲染帧率下降及恢复。仅用于测试，实际链路未被限速。`--quality` 依次检查单屏与并排四档画质。
+- 服务端按 `view` 和时间查看 `encoder_start`、`subscribe`、`frame_rate`、`avc_fallback` 和 `encoder_stop`，多名订阅者会有各自的会话标识。窗口启停、画质变化和编码切换会重建采集服务。`format.hevc` 为真表示客户端使用 H.265。`first_frame.dxgi` 表示取得 DXGI 表面。
+
+### 2026-12-15 安装后实测
+
+Deepin 25 RK3588 被控，Windows x64 同机运行两个独立查看器进程，双方均使用 0.5.0 发布包。真实桌面测试只收视频，键鼠测试在隔离的 Xvfb 完成。
+
+| 场景 | 结果 |
+| --- | --- |
+| 两人同屏并依次切屏 | 主屏、双屏并排、副屏共 6 次订阅，3 次启动编码，每个视图各启动一次 H.265。两个查看器均完成三种视图的解码 |
+| 第二人只支持 AVC | 第二个进程关闭 HEVC 能力声明。第一路 H.265 切换为共享 H.264，两个查看器均完成三种视图的解码 |
+| 单屏和双屏四档画质 | 1920×1080 和 3840×1080 都完成四档 H.265 首帧显示，共 8 次 |
+| 模拟拥塞反馈 | 目标帧率从 30 逐步降至 25、20、15，恢复至 18、21、24 后测试结束。实收渲染统计中最低 15，结束前为 21 fps。未测真实弱网 |
+| 会话回收 | 退出后采集套接字连接数为 0，托盘重新按原策略监听 |
+
+本次未做 16 人满载、异构网络长时间运行或 Windows 被控多路实机压测。
 
 ## 0.4.0 双角色验证
 
@@ -25,7 +46,7 @@ Windows 在 x64 开发环境编译 `build/test-encoder.cpp`，链接库与 `buil
 | --- | --- | --- |
 | Windows 发现列表 | `%LOCALAPPDATA%\mini-remote\logs\discovery.jsonl` | 每轮发现耗时、结果数量、成功标志 |
 | Windows 会话进程 | `%LOCALAPPDATA%\mini-remote\logs\client.jsonl` | `first_frame`、`render_stats`、`rtt_ms`、`fps`、`dxgi`、`discarded` |
-| 被控端普通用户 | `~/.local/state/mini-remote/host.jsonl` | `paired`、`rtc_connected`、`view`、`video_stats`、`kbps`、`input_paused`、`failure`、`closed` |
+| 被控端普通用户 | `~/.local/state/mini-remote/host.jsonl` | `paired`、`rtc_connected`、`view`、`video_stats`、`kbps`、`input_paused`、`session_failed`、`session_closed`、`failure`、`closed` |
 | 采集进程 | `journalctl -u 'mini-remote@*' --since '-10min'` | `capture_stats` 中的进程号、尺寸、帧率、单核 CPU 占用，以及驱动输出 |
 | 本机激活套接字 | `systemctl status mini-remote.socket` | 空闲时应为 listening 且 Connected 为 0，采集进程退出 |
 
@@ -89,7 +110,7 @@ Windows 在 x64 开发环境编译 `build/test-encoder.cpp`，链接库与 `buil
 
 默认高清，目标为 30 fps 和 16 Mbps。另有流畅（15 fps、4 Mbps）、标准（30 fps、8 Mbps）和极清（30 fps、30 Mbps）。切换时沿用当前连接和显示器，释放旧输入并重建视频管线。等收到新视图首帧且双方确认后再恢复控制。
 
-客户端标题栏显示当前编码画面尺寸、实测渲染帧率、实收视频码率和心跳 RTT。码率按本地收到的 H.264 访问单元字节数计算，不包含传输头和重传。目标值不会要求编码器用填充数据补齐。静态桌面码率低于目标是正常现象。两端的 `view` 与 `format` 日志记录目标 `quality`、`target_fps`、`target_mbps` 和尺寸。客户端 `render_stats.kbps` 是实测值，`display_scale` 记录原始比例切换及画布物理尺寸。
+客户端标题栏显示当前编码画面尺寸、实测渲染帧率、实收视频码率和心跳 RTT。码率按本地收到的 H.264 / H.265 访问单元字节数计算，不包含传输头和重传。目标值不会要求编码器用填充数据补齐。静态桌面码率低于目标是正常现象。两端的 `view` 与 `format` 日志记录目标 `quality`、`target_fps`、`target_mbps` 和尺寸。客户端 `render_stats.kbps` 是实测值，`display_scale` 记录原始比例切换及画布物理尺寸。
 
 2026-12-15 在同一会话内完成单屏与双屏各四档的切换测试。每个组合均有第一帧及 DXGI 输出，原生并排帧为 3840×1080。流畅档在稳定窗口为 15 fps，其余三个档位为 30 fps。此次测量使用桌面当前内容，尚未在高速运动画面上评估视觉质量和峰值带宽。旧版的 CPU 测量不能推断新版 30 fps 的资源占用。
 

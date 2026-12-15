@@ -33,6 +33,10 @@ class Viewer:
     def __init__(self, app, request):
         self.app = app
         self.gst, self.decoder = decoder()
+        self.hevc = False
+        self.hevc_decoder = next((name for name in ('avdec_h265', 'libde265dec')
+                                  if self.gst.ElementFactory.find(name)), None)
+        request['hevc'] = bool(self.hevc_decoder and self.gst.ElementFactory.find('h265parse'))
         self.closed = self.enabled = self.full = self.busy = False
         self.pipeline = self.frame = self.layout = self.pointer = None
         self.epoch = self.sequence = self.target = self.view = 0
@@ -252,13 +256,26 @@ class Viewer:
             primary = next((d for d in m['list'] if d['primary']),m['list'][0])
             self.screens.set_active_id(str(primary['id']))
         elif kind == 'ready':
-            if not self.busy or self.pipeline or self.view != m['id']:
-                raise ValueError()
+            if self.view != m['id'] or m['epoch'] <= self.epoch:
+                return
+            self.release()
+            self.enabled = self.received = False
+            self.busy = True
+            self.screens.set_sensitive(False)
+            self.quality.set_sensitive(False)
+            self.quality.set_active_id(m['quality'])
+            if self.pipeline:
+                self.pipeline.set_state(self.gst.State.NULL)
+                self.pipeline = None
             self.w, self.h, self.epoch = m['w'], m['h'], m['epoch']
+            self.last = time.monotonic()
+            self.hevc = m.get('hevc',False)
+            codec = 'h265' if self.hevc else 'h264'
+            decoder_name = self.hevc_decoder if self.hevc else self.decoder
             self.pipeline = self.gst.parse_launch(
                 'appsrc name=source is-live=true format=time do-timestamp=true block=false '
-                'caps=video/x-h264,stream-format=byte-stream,alignment=au ! h264parse ! ' +
-                self.decoder + ' ! videoconvert ! video/x-raw,format=RGB ! '
+                f'caps=video/x-{codec},stream-format=byte-stream,alignment=au ! {codec}parse ! ' +
+                decoder_name + ' ! videoconvert ! video/x-raw,format=RGB ! '
                 'appsink name=sink sync=false max-buffers=1 drop=true')
             self.source = self.pipeline.get_by_name('source')
             self.sink = self.pipeline.get_by_name('sink')
@@ -267,7 +284,8 @@ class Viewer:
             self.target, self.epoch = m['id'], m['epoch']
             self.busy = False
             self.enabled = True
-            self.label.set_text(f'{self.w} × {self.h}  ·  控制屏幕 {self.target}')
+            codec = 'H.265' if self.hevc else 'H.264'
+            self.label.set_text(f'{self.w} × {self.h}  ·  {codec}  ·  控制屏幕 {self.target}')
             GLib.timeout_add(160, self.unlock_controls)
         elif kind == 'cursor' and m['epoch'] == self.epoch and self.view in (0,m['id']):
             self.pointer = (m['id'],m['x'],m['y'])
@@ -345,11 +363,22 @@ class Viewer:
                     if not self.received:
                         self.received = True
                         self.send('ack',epoch=self.epoch)
-                if time.monotonic()-self.last > 5:
+                if time.monotonic()-self.last > (2 if self.hevc else 5):
                     raise RuntimeError()
             elif time.monotonic()-self.last > (8 if self.busy else 90):
                 raise TimeoutError()
         except (GLib.Error,RuntimeError,ValueError,KeyError,TypeError,TimeoutError):
+            if self.hevc:
+                self.hevc = self.enabled = self.received = False
+                self.busy = True
+                if self.pipeline:
+                    self.pipeline.set_state(self.gst.State.NULL)
+                    self.pipeline = None
+                self.last = time.monotonic()
+                self.release()
+                self.send('fallback', epoch=self.epoch)
+                self.label.set_text('正在切换到 H.264…')
+                return True
             self.close(message='连接超时或无法播放画面，请检查网络和 GStreamer 解码器')
             return False
         return True

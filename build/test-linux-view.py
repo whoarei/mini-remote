@@ -1,6 +1,7 @@
 """Exercise GTK viewing, decode acknowledgement and input against a synthetic peer."""
 import os
 import sys
+import socket
 import runpy
 import time
 from pathlib import Path
@@ -22,24 +23,43 @@ gdk = m['Gdk']
 def wait(predicate, seconds=15):
     start = time.monotonic()
     while not predicate():
-        if time.monotonic()-start > seconds or app.viewer is None:
+        if time.monotonic()-start > seconds:
             raise AssertionError((app.remote_hint.get_text(),app.viewer and app.viewer.label.get_text()))
         ctx.iteration(False)
         time.sleep(.002)
 
 
+def invite():
+    return next(line.strip() for line in sys.stdin if len(line.strip()) == 8 and line.strip().isdigit())
+
+
+def join():
+    return m['remote_view'].Viewer(app, dict(ip=os.environ['LAB_IP'], mode='code', code=invite()))
+
+
 with patch.object(m['access_settings'],'helper',return_value=[]):
     app.remote_tab.clicked()
 app.target_ip.set_text(os.environ['LAB_IP'])
-app.secret.set_text(next(line.strip() for line in sys.stdin if len(line.strip()) == 8 and line.strip().isdigit()))
+app.secret.set_text(invite())
 app.start_remote.clicked()
 v = app.viewer
 assert v, app.remote_hint.get_text()
+second = replacement = None
 try:
     wait(lambda: v.enabled)
     assert v.received and v.layout and v.frame.get_width()==640 and v.frame.get_height()==480
     assert not app.child and app.session_action.get_visible()
     print('GTK displayed 640x480 and received input permission',flush=True)
+    rejected = join()
+    wait(lambda: rejected.closed)
+    assert v.enabled
+    second = join()
+    wait(lambda: second.enabled)
+    assert second.received and second.frame.get_width() == 640 and v.enabled
+    print('Two separately paired viewers are receiving video', flush=True)
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        assert probe.connect_ex((os.environ['LAB_IP'], 47321)) != 0, 'invitation listener remained open after pairing'
     # Only the isolated lab harness supplies an Xvfb peer for input.
     if os.environ.get('LAB_INPUT')=='xvfb' and os.environ['LAB_IP']=='192.168.88.1':
         left,top,w,h=v.layout
@@ -49,17 +69,50 @@ try:
             v.key(None,SimpleNamespace(keyval=gdk.KEY_a,hardware_keycode=38,state=0),down)
     start=time.monotonic()
     wait(lambda: time.monotonic()-start>0.55)
+    epoch = v.epoch
     v.quality.set_active_id('smooth')
-    wait(lambda: v.enabled and v.epoch>=2)
-    print('Quality change acknowledged',flush=True)
+    wait(lambda: v.enabled and v.epoch > epoch and second.enabled and second.quality.get_active_id() == 'smooth')
+    assert second.hevc == v.hevc == bool(os.getenv('LAB_HEVC'))
+    if second.hevc:
+        second.send('fallback', epoch=second.epoch)
+        wait(lambda: v.enabled and second.enabled and not v.hevc and not second.hevc)
+        print('Both viewers switched from HEVC to AVC without reconnecting', flush=True)
+    print('Shared quality change acknowledged',flush=True)
+    if os.environ.get('LAB_INPUT') == 'xvfb' and os.environ['LAB_IP'] == '192.168.88.1':
+        left, top, w, h = second.layout
+        for kind in (gdk.EventType.BUTTON_PRESS, gdk.EventType.BUTTON_RELEASE):
+            second.mouse(None, SimpleNamespace(type=kind, button=3, x=left+w/3, y=top+h/3))
+        for down in (True, False):
+            second.key(None, SimpleNamespace(keyval=gdk.KEY_b, hardware_keycode=56, state=0), down)
     app.session_action.clicked()
     start = time.monotonic()
     while app.viewer and time.monotonic()-start < 3:
         ctx.iteration(False)
         time.sleep(.005)
     assert app.viewer is None and app.action.get_sensitive()
-    print('Controller disconnected and returned to idle',flush=True)
+    assert second.enabled
+    epoch = second.epoch
+    second.quality.set_active_id('standard')
+    start = time.monotonic()
+    while not second.enabled and time.monotonic() - start < 4:
+        ctx.iteration(False)
+        time.sleep(.005)
+    assert second.enabled and second.epoch > epoch
+    print('Remaining viewer switched quality after first disconnected',flush=True)
+    replacement = join()
+    wait(lambda: replacement.enabled)
+    assert second.enabled and second.epoch > epoch
+    assert replacement.quality.get_active_id() == 'standard'
+    print('New viewer inherited existing quality', flush=True)
+    replacement.close()
+    replacement.worker.wait(timeout=3)
+    second.close()
+    second.worker.wait(timeout=3)
 finally:
+    if replacement:
+        replacement.close()
+    if second:
+        second.close()
     if v:
         v.close()
     app.exit_app()

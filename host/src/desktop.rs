@@ -1,6 +1,6 @@
+use crate::input::Held;
 use anyhow::{ensure, Result};
 use mini_core::Display;
-use std::collections::BTreeSet;
 use x11rb::{
     connection::Connection,
     protocol::{
@@ -15,7 +15,7 @@ pub struct Desktop {
     x: RustConnection,
     root: u32,
     pub list: Vec<Display>,
-    held: BTreeSet<(bool, u8)>,
+    held: Held,
 }
 impl Desktop {
     pub fn open() -> Result<Self> {
@@ -25,7 +25,7 @@ impl Desktop {
             x,
             root,
             list: vec![],
-            held: BTreeSet::new(),
+            held: Held::default(),
         };
         d.list = d.monitors()?;
         ensure!(!d.list.is_empty(), "no display");
@@ -127,26 +127,21 @@ impl Desktop {
         self.inject(true, code + 8, down)
     }
     fn inject(&mut self, key: bool, n: u8, down: bool) -> Result<()> {
-        if down {
-            if !self.held.insert((key, n)) {
-                return Ok(());
-            }
-        } else if !self.held.remove(&(key, n)) {
-            return Ok(());
-        }
-        let ty = match (key, down) {
-            (true, true) => 2,
-            (true, false) => 3,
-            (false, true) => 4,
-            (false, false) => 5,
-        };
-        xtest::fake_input(&self.x, ty, n, 0, 0, 0, 0, 0)?;
-        self.x.flush()?;
-        Ok(())
+        self.held.toggle((key, n.into()), down, || {
+            let ty = match (key, down) {
+                (true, true) => 2,
+                (true, false) => 3,
+                (false, true) => 4,
+                (false, false) => 5,
+            };
+            xtest::fake_input(&self.x, ty, n, 0, 0, 0, 0, 0)?;
+            self.x.flush()?;
+            Ok(())
+        })
     }
     pub fn release(&mut self) {
-        for (key, n) in self.held.clone() {
-            let _ = self.inject(key, n, false);
+        for (key, n) in self.held.controls() {
+            let _ = self.inject(key, n as u8, false);
         }
     }
 }

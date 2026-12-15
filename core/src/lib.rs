@@ -75,7 +75,19 @@ pub enum Msg {
         #[serde(default)]
         quality: Quality,
     }, // zero is a side-by-side composite
+    Capabilities {
+        hevc: bool,
+    },
+    Feedback {
+        rtt_ms: u32,
+        drops: u32,
+    },
+    Fallback {
+        epoch: u32,
+    },
     Ready {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hevc: bool,
         epoch: u32,
         id: u32,
         first: u32,
@@ -124,9 +136,28 @@ pub enum Msg {
         y: u16,
     },
 }
+/// Annex B random-access pictures. Neither parameter sets nor P slices can restart decoding.
+pub fn keyframe(bytes: &[u8], hevc: bool) -> bool {
+    bytes.windows(4).any(|b| {
+        b[..3] == [0, 0, 1]
+            && if hevc {
+                matches!((b[3] >> 1) & 63, 16..=21)
+            } else {
+                b[3] & 31 == 5
+            }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn random_access_is_codec_specific() {
+        assert!(keyframe(&[0, 0, 0, 1, 0x65], false));
+        assert!(!keyframe(&[0, 0, 1, 0x41], false));
+        assert!(keyframe(&[0, 0, 1, 0x26, 1], true));
+        assert!(!keyframe(&[0, 0, 1, 0x40, 1], true));
+    }
     #[test]
     fn preserves_both_desktops_and_never_upscales() {
         assert_eq!(output_size(1920, 1080, true), (3840, 1080));

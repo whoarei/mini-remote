@@ -5,6 +5,11 @@ base=pathlib.Path(__file__).resolve().parents[1]
 drag='--drag' in sys.argv
 dock='--dock' in sys.argv
 quality='--quality' in sys.argv
+if '--avc' in sys.argv:
+    os.environ['MINI_SMOKE_AVC']='1'
+if '--qos' in sys.argv:
+    os.environ['MINI_SMOKE_QOS']='1'
+    os.environ['MINI_SMOKE_FRAMES']='300'
 tray='--tray' in sys.argv
 virtual='--virtual' in sys.argv or drag or tray or dock
 if quality:
@@ -69,6 +74,12 @@ fi
     if r.returncode: raise RuntimeError(f'Windows worker exited {r.returncode}')
     if host.wait(8):raise RuntimeError('Host failed')
     records=[json.loads(s) for s in r.stderr.splitlines() if s.startswith('{')]
+    if '--avc' in sys.argv and any(s['fields'].get('hevc') for s in records if s['event']=='format'):
+        raise RuntimeError('Unexpected HEVC while AVC forced')
+    if '--qos' in sys.argv:
+        rates=[s['fields']['fps'] for s in records if s['event']=='render_stats']
+        if len(rates)<8 or min(rates[3:])>22 or rates[-1]<=min(rates[3:]):
+            raise RuntimeError(f'No rate reduction and recovery: {rates}')
     if quality:
         formats=[s['fields'] for s in records if s['event']=='format']
         expected=[('high',30,16),('smooth',15,4),('standard',30,8),('ultra',30,30)]

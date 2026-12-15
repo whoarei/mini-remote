@@ -30,7 +30,7 @@ s.bind(os.environ['MINI_CAPTURE_SOCKET'])
 s.listen()
 c,_=s.accept()
 w,h=(1920,1080) if sys.argv[2]=='dock' else (640,480)
-assert c.recv(32,socket.MSG_WAITALL)==struct.pack('<8I',0,0,w,h,w,h,30,16)
+assert c.recv(36,socket.MSG_WAITALL)==struct.pack('<9I',0,0,w,h,w,h,30,16,0)
 try:
     for _ in range(600):
         c.sendall(struct.pack('<I',len(data))+data)

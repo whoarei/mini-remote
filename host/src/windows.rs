@@ -1,13 +1,11 @@
 //! Per-invitation Windows worker. No unattended access, one fresh local decision per session.
-use super::{active, STOP};
+use super::{active, input::Held};
 use anyhow::{ensure, Result};
 use mini_core::{Display, Quality, MAX_VIDEO};
 use std::{
-    collections::BTreeSet,
-    io::BufRead,
     net::Ipv4Addr,
     sync::{
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{sync_channel, Receiver, TrySendError},
         Arc,
     },
@@ -26,40 +24,16 @@ extern "C" {
     fn win_video_stop();
 }
 
-static APPROVAL: AtomicU8 = AtomicU8::new(0);
 pub fn available() -> bool {
     unsafe { win_available() }
 }
-pub fn watch() {
-    thread::spawn(|| {
-        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-            if line != "YES"
-                || APPROVAL
-                    .compare_exchange(1, 2, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_err()
-            {
-                break;
-            }
-        }
-        STOP.store(true, Ordering::SeqCst);
-    });
-}
-pub fn approve(request: &str) -> Result<()> {
-    APPROVAL.store(1, Ordering::SeqCst);
-    println!("APPROVE {request}");
-    let now = Instant::now();
-    while active() && now.elapsed() < Duration::from_secs(45) {
-        if APPROVAL.load(Ordering::SeqCst) == 2 {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(40));
-    }
-    anyhow::bail!("未获本机授权")
-}
-pub fn show_bar(ip: Ipv4Addr) -> Result<()> {
-    let label: Vec<_> = format!("正在被控  ·  {ip}     |     断开连接\0")
-        .encode_utf16()
-        .collect();
+pub fn show_bar(ips: &[Ipv4Addr]) -> Result<()> {
+    let status = if ips.len() > 1 {
+        format!("{} 人正在控制  ·  断开全部", ips.len())
+    } else {
+        format!("正在被控  ·  {}     |     断开连接", ips[0])
+    };
+    let label: Vec<_> = format!("{status}\0").encode_utf16().collect();
     ensure!(
         unsafe { win_bar(label.as_ptr()) },
         "cannot show local disconnect control"
@@ -68,13 +42,13 @@ pub fn show_bar(ip: Ipv4Addr) -> Result<()> {
 }
 pub struct Desktop {
     pub list: Vec<Display>,
-    held: BTreeSet<(i32, u16)>,
+    held: Held,
 }
 impl Desktop {
     pub fn open() -> Result<Self> {
         let mut d = Self {
             list: vec![],
-            held: BTreeSet::new(),
+            held: Held::default(),
         };
         d.list = d.monitors()?;
         Ok(d)
@@ -119,19 +93,13 @@ impl Desktop {
         Ok(None)
     }
     fn toggle(&mut self, kind: i32, code: u16, down: bool) -> Result<()> {
-        if self.held.contains(&(kind, code)) == down {
-            return Ok(());
-        }
-        ensure!(
-            unsafe { win_inject(kind, code, down, 0, 0) },
-            "input unavailable"
-        );
-        if down {
-            self.held.insert((kind, code));
-        } else {
-            self.held.remove(&(kind, code));
-        }
-        Ok(())
+        self.held.toggle((kind == 1, code), down, || {
+            ensure!(
+                unsafe { win_inject(kind, code, down, 0, 0) },
+                "input unavailable"
+            );
+            Ok(())
+        })
     }
     pub fn key(&mut self, scan: u16, down: bool) -> Result<()> {
         if matches!(scan,1..=83|86..=88|0x11c|0x11d|0x135|0x137|0x138|0x147..=0x153|0x15b..=0x15d) {
@@ -156,10 +124,8 @@ impl Desktop {
         Ok(())
     }
     pub fn release(&mut self) {
-        for (k, c) in std::mem::take(&mut self.held) {
-            unsafe {
-                win_inject(k, c, false, 0, 0);
-            }
+        for (key, code) in self.held.controls() {
+            let _ = self.toggle(if key { 1 } else { 2 }, code, false);
         }
     }
 }
@@ -173,7 +139,14 @@ pub struct Video {
     pub w: u32,
     pub h: u32,
     stop: Arc<AtomicBool>,
+    fps: Arc<AtomicU32>,
     worker: Option<thread::JoinHandle<()>>,
+}
+impl Video {
+    pub fn set_fps(&mut self, fps: u32) -> Result<()> {
+        self.fps.store(fps, Ordering::Release);
+        Ok(())
+    }
 }
 impl Drop for Video {
     fn drop(&mut self) {
@@ -184,11 +157,26 @@ impl Drop for Video {
     }
 }
 pub trait VideoBackend {
-    fn start(&self, list: &[Display], id: u32, quality: Quality) -> Result<Video>;
+    fn start(
+        &self,
+        list: &[Display],
+        id: u32,
+        quality: Quality,
+        hevc: bool,
+        fps: u32,
+    ) -> Result<Video>;
 }
 pub struct Backend;
 impl VideoBackend for Backend {
-    fn start(&self, list: &[Display], id: u32, quality: Quality) -> Result<Video> {
+    fn start(
+        &self,
+        list: &[Display],
+        id: u32,
+        quality: Quality,
+        hevc: bool,
+        fps: u32,
+    ) -> Result<Video> {
+        ensure!(!hevc);
         let d = &list[id.saturating_sub(1) as usize];
         let (w, h) = mini_core::output_size(d.w, d.h, id == 0);
         ensure!(w >= 64 && h >= 64);
@@ -203,13 +191,18 @@ impl VideoBackend for Backend {
         let (tx, frames) = sync_channel(2);
         let stop = Arc::new(AtomicBool::new(false));
         let end = stop.clone();
+        let fps = Arc::new(AtomicU32::new(fps));
+        let rate = fps.clone();
         let worker = thread::spawn(move || {
             let mut buf = vec![0; MAX_VIDEO];
-            if !unsafe { win_video_start(rect.as_ptr(), quality.fps(), quality.mbps()) } {
+            if !unsafe {
+                win_video_start(rect.as_ptr(), rate.load(Ordering::Acquire), quality.mbps())
+            } {
                 return;
             }
-            let interval = Duration::from_secs_f64(1. / quality.fps() as f64);
+
             'encode: while !end.load(Ordering::Acquire) && active() {
+                let interval = Duration::from_secs_f64(1. / rate.load(Ordering::Acquire) as f64);
                 let now = Instant::now();
                 let n = unsafe { win_frame(buf.as_mut_ptr(), buf.len() as i32) };
                 if n < 0 {
@@ -239,6 +232,7 @@ impl VideoBackend for Backend {
             w,
             h,
             stop,
+            fps,
             worker: Some(worker),
         })
     }

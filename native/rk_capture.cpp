@@ -37,7 +37,7 @@ struct FD {
     }
 };
 struct View {
-    uint32_t x, y, w, h, width, height, fps, mbps;
+    uint32_t x, y, w, h, width, height, fps, mbps, hevc;
 };
 struct Encoder {
     MppCtx ctx = nullptr;
@@ -68,7 +68,8 @@ struct Encoder {
         stride = (w + 15) & ~15;
         rows = (h + 15) & ~15;
         ok(mpp_create(&ctx, &api), "mpp_create");
-        ok(mpp_init(ctx, MPP_CTX_ENC, MPP_VIDEO_CodingAVC), "mpp_init");
+        const auto coding = v.hevc ? MPP_VIDEO_CodingHEVC : MPP_VIDEO_CodingAVC;
+        ok(mpp_init(ctx, MPP_CTX_ENC, coding), "mpp_init");
         ok(mpp_enc_cfg_init(&cfg), "cfg_init");
         ok(api->control(ctx, MPP_ENC_GET_CFG, cfg), "get_cfg");
         auto set = [&](const char *key, int val) { ok(mpp_enc_cfg_set_s32(cfg, key, val), key); };
@@ -93,10 +94,12 @@ struct Encoder {
         set("rc:fps_out_num", fps);
         set("rc:fps_out_denom", 1);
         set("rc:gop", fps);
-        set("codec:type", MPP_VIDEO_CodingAVC);
-        set("h264:profile", 100);
-        set("h264:level", w > 1920 ? 50 : 41);
-        set("h264:cabac_en", 1);
+        set("codec:type", coding);
+        if (!v.hevc) {
+            set("h264:profile", 100);
+            set("h264:level", w > 1920 ? 50 : 41);
+            set("h264:cabac_en", 1);
+        }
         ok(api->control(ctx, MPP_ENC_SET_CFG, cfg), "set_cfg");
         MppEncHeaderMode hdr = MPP_ENC_HEADER_MODE_EACH_IDR;
         ok(api->control(ctx, MPP_ENC_SET_HEADER_MODE, &hdr), "set_header");
@@ -110,7 +113,20 @@ struct Encoder {
         mpp_frame_set_fmt(frame, MPP_FMT_YUV420SP);
         mpp_frame_set_buffer(frame, buf);
     }
-    void encode(int drm, uint32_t plane, const View &v, int sock, int idx) {
+    void rate(const View &v) {
+        fps = v.fps;
+        int base = v.mbps == 4 ? 15 : 30;
+        int bps = int(v.mbps) * 1000000 * std::min(fps, base) / base;
+        auto set = [&](const char *key, int val) { ok(mpp_enc_cfg_set_s32(cfg, key, val), key); };
+        set("rc:fps_in_num", fps);
+        set("rc:fps_out_num", fps);
+        set("rc:gop", fps);
+        set("rc:bps_target", bps);
+        set("rc:bps_min", bps * 7 / 8);
+        set("rc:bps_max", bps * 9 / 8);
+        ok(api->control(ctx, MPP_ENC_SET_CFG, cfg), "change_rate");
+    }
+    void encode(int drm, uint32_t plane, const View &v, int sock, int64_t pts) {
         auto p = drmModeGetPlane(drm, plane);
         require(p, "plane");
         auto fb = drmModeGetFB2(drm, p->fb_id);
@@ -131,7 +147,7 @@ struct Encoder {
         im_rect region = {int(v.x), int(v.y), int(v.w), int(v.h)};
         auto status = improcess(src, dst, {}, region, {0, 0, w, h}, {}, IM_SYNC);
         require(status == IM_STATUS_SUCCESS, "rga_process");
-        mpp_frame_set_pts(frame, idx * 1000000LL / fps);
+        mpp_frame_set_pts(frame, pts);
         ok(api->encode_put_frame(ctx, frame), "put_frame");
         MppPacket pkt = nullptr;
         ok(api->encode_get_packet(ctx, &pkt), "get_packet");
@@ -229,8 +245,8 @@ int main() {
                     v.width <= v.w && v.height <= v.h &&
                     !((v.x | v.y | v.w | v.h | v.width | v.height) & 1),
                 "invalid_geometry");
-        require((v.fps == 15 && v.mbps == 4) ||
-                    (v.fps == 30 && (v.mbps == 8 || v.mbps == 16 || v.mbps == 30)),
+        require(v.hevc <= 1 && v.fps >= 10 && v.fps <= 30 &&
+                    (v.mbps == 4 || v.mbps == 8 || v.mbps == 16 || v.mbps == 30),
                 "invalid_quality");
         FD drm{open("/dev/dri/card0", O_RDWR | O_CLOEXEC)};
         require(drm.fd >= 0, "open_drm");
@@ -242,13 +258,23 @@ int main() {
         auto sample = deadline;
         auto cpu = std::clock();
         int frames = 0;
-        for (int i = 0;; ++i) {
+        auto started = deadline, check = deadline;
+        for (;;) {
             pollfd event{sock, POLLIN, 0};
-            if (poll(&event, 1, 0) != 0)
-                break;
-            if (i % ((v.fps + 1) / 2) == 0)
+            if (poll(&event, 1, 0) != 0) {
+                uint8_t rate = 0;
+                if (recv(sock, &rate, 1, 0) != 1)
+                    break;
+                require(rate >= 10 && rate <= 30, "invalid_rate");
+                v.fps = rate;
+                enc.rate(v);
+            }
+            if (steady_clock::now() >= check) {
                 authorize(sock);
-            enc.encode(drm.fd, plane, v, sock, i);
+                check = steady_clock::now() + milliseconds(500);
+            }
+            enc.encode(drm.fd, plane, v, sock,
+                       duration_cast<microseconds>(steady_clock::now() - started).count());
             ++frames;
             auto now = steady_clock::now();
             if (now - sample >= seconds(5)) {

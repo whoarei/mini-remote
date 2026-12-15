@@ -75,8 +75,9 @@ function hostStatus(label, message) {
   info.textContent = message;
 }
 let closingShare = false;
-endShare.onclick = $('#deny').onclick = async () => {
+endShare.onclick = async () => {
   closingShare = true;
+  share.hidden = true;
   approval.hidden = true;
   endShare.disabled = true;
   $('#invite-code').textContent = '••-••••••';
@@ -84,14 +85,25 @@ endShare.onclick = $('#deny').onclick = async () => {
   try { await invoke('disconnect'); }
   catch (e) { if (sharing) { endShare.disabled = false; info.textContent = String(e); } }
 };
-$('#allow').onclick = async () => {
+let requestId;
+async function decide(allow) {
   if (approval.hidden || !sharing || closingShare) return;
   approval.hidden = true;
-  hostStatus('正在连接','已允许本次控制，正在建立连接…');
-  try { await invoke('approve_share'); } catch (e) { info.textContent = String(e); }
-};
+  hostStatus(allow ? '正在连接' : '已拒绝',allow ? '正在建立连接…' : '已拒绝本次请求');
+  try { await invoke('approve_share', {request:requestId, allow}); }
+  catch (e) { info.textContent = String(e); }
+}
+$('#allow').onclick = () => decide(true);
+$('#deny').onclick = () => decide(false);
 share.onclick = async () => {
-  if (!addresses.value || sharing || connecting) return;
+  if (sharing) {
+    if (closingShare || share.hidden) return;
+    share.hidden = true;
+    try { await invoke('invite_again'); }
+    catch (e) { share.hidden = false; info.textContent = String(e); }
+    return;
+  }
+  if (!addresses.value || connecting) return;
   sharing = true;
   closingShare = false;
   clearTimeout(scheduled);
@@ -104,31 +116,62 @@ share.onclick = async () => {
   hostStatus('被控','正在生成一次性配对码…');
   const status = new window.__TAURI__.core.Channel();
   let timer, done = false, summary = '被控会话已结束';
+  const peers = new Map();
+  const title = $('#invite-title'), value = $('#invite-code');
+  function showPeers() {
+    if (!peers.size || !approval.hidden || timer) return;
+    const multiple = peers.size > 1;
+    const ips = [...peers.values()].map(p => p.ip).join('、');
+    const pending = [...peers.values()].some(p => !p.connected);
+    share.hidden = peers.size >= 16 || pending;
+    share.textContent = '邀请更多人';
+    endShare.textContent = multiple ? '断开全部' : '断开连接';
+    title.textContent = multiple ? '共享桌面' : '对方 IP';
+    value.textContent = multiple ? peers.size + ' 台设备' : ips;
+    hostStatus(pending ? '正在连接' : '正在被控', multiple ? peers.size + ' 台设备共享桌面' : pending ? '正在协商视频连接…' : '对方可操作本机所有显示器');
+    if (multiple) invite.textContent = ips;
+  }
   status.onmessage = line => {
     if (done || closingShare) return;
     const fields = line.split(' ');
+    if (fields[0] === 'CONNECTED') {
+      const peer = peers.get(fields[1]);
+      if (peer) peer.connected = true;
+      showPeers();
+      return;
+    }
+    if (fields[0] === 'LEFT') {
+      peers.delete(fields[1]);
+      showPeers();
+      return;
+    }
     clearInterval(timer);
-    if (fields[0] !== 'CONNECTED') $('#invite-code').textContent = '••-••••••';
+    timer = null;
+    value.textContent = '••-••••••';
+    share.hidden = true;
     if (fields[0] === 'PAIR') {
-      $('#invite-code').textContent = fields[1].slice(0,2) + '-' + fields[1].slice(2);
+      title.textContent = peers.size ? '追加一次性配对码' : '一次性配对码';
+      value.textContent = fields[1].slice(0,2) + '-' + fields[1].slice(2);
       const deadline = Date.now() + 120000;
-      const tick = () => hostStatus('等待配对','配对码剩余 ' + Math.max(0,Math.ceil((deadline-Date.now())/1000)) + ' 秒');
+      const tick = () => hostStatus(peers.size ? '正在被控' : '等待配对','配对码剩余 ' + Math.max(0,Math.ceil((deadline-Date.now())/1000)) + ' 秒');
       tick();
       timer = setInterval(tick, 1000);
     } else if (fields[0] === 'APPROVE') {
       activate($('#in'));
-      $('#question').textContent = '允许 ' + fields[2] + ' 控制这台电脑吗？';
+      requestId = Number(fields.at(-1));
+      $('#question').textContent = '允许 ' + fields[2] + (peers.size ? ' 加入并共同控制这台电脑吗？' : ' 控制这台电脑吗？');
       approval.hidden = false;
       $('#deny').focus();
       hostStatus('待确认','请在 45 秒内核对来源地址并确认');
     } else if (fields[0] === 'PAIRED') {
-      endShare.textContent = '断开连接';
-      $('#invite-code').textContent = fields[1];
-      $('#invite-title').textContent = '对方 IP';
-      hostStatus('正在连接','正在协商视频连接…');
-    } else if (fields[0] === 'CONNECTED') {
-      hostStatus('正在被控','对方可操作本机所有显示器');
-    } else if (fields[0] === 'EXPIRED') summary = '配对码过期或尝试次数已用完';
+      peers.set(fields[2], {ip:fields[1], connected:false});
+      showPeers();
+    } else if (['EXPIRED','REJECTED','INVITE_FAILED'].includes(fields[0])) {
+      approval.hidden = true;
+      if (!peers.size) summary = fields[0] === 'EXPIRED' ? '配对码过期或尝试次数已用完' : '本次请求未获允许';
+      showPeers();
+      if (fields[0] === 'INVITE_FAILED') invite.textContent = '邀请失败，请检查本机网卡和端口';
+    }
   };
   try { await invoke('share',{ip:addresses.value,status}); }
   catch (e) { if (!closingShare) summary = String(e); }
@@ -142,6 +185,7 @@ share.onclick = async () => {
     $('#invite-code').textContent = '••-••••••';
     $('#invite-title').textContent = '一次性配对码';
     endShare.hidden = approval.hidden = true;
+    share.textContent = '生成配对码';
     addresses.disabled = $('#local-refresh').disabled = share.hidden = false;
     lockControls(false);
     scan();

@@ -45,19 +45,29 @@ fn clean_sdp(sdp: &str, ip: Ipv4Addr) -> Result<String> {
     Ok(out)
 }
 pub struct Peer {
-    _private: (),
+    // The native adapter keeps one peer on its owning thread.
+    _private: std::marker::PhantomData<std::rc::Rc<()>>,
 }
+thread_local! { static USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 impl Peer {
     pub fn connect(mut signal: Signal, host: bool, ip: Ipv4Addr, other: Ipv4Addr) -> Result<Self> {
-        static USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        ensure!(
-            !USED.swap(true, std::sync::atomic::Ordering::SeqCst),
-            "one peer per worker"
-        );
-        let p = Self { _private: () };
+        ensure!(!USED.replace(true), "one peer per thread");
+        let p = Self {
+            _private: std::marker::PhantomData,
+        };
         let begin = Instant::now();
         let bind = CString::new(ip.to_string())?;
-        check(unsafe { mini_init(bind.as_ptr(), host as i32, rand::random::<u32>() | 1) })?;
+        check(unsafe {
+            mini_init(
+                bind.as_ptr(),
+                if host && signal.modern && cfg!(unix) {
+                    2
+                } else {
+                    host as i32
+                },
+                rand::random::<u32>() | 1,
+            )
+        })?;
         let local = |s: &mut Signal| -> Result<()> {
             let mut b = vec![0; 65536];
             check(unsafe { mini_local(host as i32, b.as_mut_ptr(), b.len() as i32) })?;
@@ -127,20 +137,28 @@ impl Peer {
         }
         Ok(None)
     }
-    pub fn video(&self, b: &[u8], ts: u32) -> Result<()> {
+    pub fn video(&self, b: &[u8], ts: u32, hevc: bool) -> Result<()> {
         ensure!(b.len() <= crate::MAX_VIDEO);
-        check(unsafe { mini_send(2, b.as_ptr(), b.len() as i32, ts) })?;
+        check(unsafe { mini_send(2 + hevc as i32, b.as_ptr(), b.len() as i32, ts) })?;
         Ok(())
     }
-    pub fn frame(&self, b: &mut [u8]) -> Result<Option<(usize, u32)>> {
+    pub fn frame(&self, b: &mut [u8], hevc: bool) -> Result<Option<(usize, u32)>> {
         let mut ts = 0;
-        let n = check(unsafe { mini_next(2, b.as_mut_ptr(), b.len().try_into()?, &mut ts) })?;
+        let n = check(unsafe {
+            mini_next(
+                2 + hevc as i32,
+                b.as_mut_ptr(),
+                b.len().try_into()?,
+                &mut ts,
+            )
+        })?;
         Ok((n > 0).then_some((n as usize, ts)))
     }
 }
 impl Drop for Peer {
     fn drop(&mut self) {
         unsafe { mini_stop() }
+        USED.set(false);
     }
 }
 

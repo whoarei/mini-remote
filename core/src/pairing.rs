@@ -17,9 +17,10 @@ pub fn valid(code: &str) -> bool {
     code.len() == 8 && code.bytes().all(|b| b.is_ascii_digit())
 }
 
-pub fn advertise(ip: Ipv4Addr, port: u16, code: &str) -> Result<ServiceDaemon> {
+pub type Discovery = ServiceDaemon;
+pub fn advertise(ip: Ipv4Addr, port: u16, code: &str, enroll: bool) -> Result<ServiceDaemon> {
     ensure!(valid(code));
-    let bind = if cfg!(windows) { "0" } else { "1" };
+    let bind = if enroll { "1" } else { "0" };
     publish(
         ip,
         port,
@@ -197,6 +198,7 @@ pub fn code_timeout(socket: &TcpStream) -> Result<()> {
 // Fixed record order: two confirmations, optional enrollment request/reply,
 // then the two SDP records. Each step uses a unique nonce per fresh key.
 pub struct Signal {
+    pub modern: bool,
     socket: TcpStream,
     key: AeadBox,
     step: u8,
@@ -247,6 +249,7 @@ impl Signal {
             .unwrap();
         let key = AeadBox::new_from_slice(&bytes[..32]).unwrap();
         let mut link = Self {
+            modern: true,
             socket,
             key,
             step: 0,
@@ -254,11 +257,15 @@ impl Signal {
             server,
         };
         if server {
-            ensure!(link.recv()? == "client-v1");
-            link.send("host-v1")?;
+            link.modern = match link.recv()?.as_str() {
+                "client-v1" => false,
+                "client-v2" => true,
+                _ => bail!("unknown client version"),
+            };
+            link.send(if link.modern { "host-v2" } else { "host-v1" })?;
         } else {
-            link.send("client-v1")?;
-            ensure!(link.recv()? == "host-v1");
+            link.send("client-v2")?;
+            ensure!(link.recv()? == "host-v2", "请升级被控端至 0.5.0");
         }
         crate::telemetry::session(format!(
             "{:016x}",

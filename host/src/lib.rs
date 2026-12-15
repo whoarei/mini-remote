@@ -3,15 +3,18 @@ mod access;
 mod capture;
 #[cfg(unix)]
 mod desktop;
+mod input;
+mod shared;
+use shared::{Subscription, Update};
 #[cfg(unix)]
 mod view;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
 use anyhow::Context;
-use anyhow::{bail, ensure, Result};
+use anyhow::{ensure, Result};
 #[cfg(unix)]
-use capture::{Rockchip as Backend, VideoBackend};
+use capture::{Rockchip as Backend, Video, VideoBackend};
 #[cfg(unix)]
 use desktop::Desktop;
 use mini_core::{
@@ -23,15 +26,12 @@ use mini_core::{
 use serde_json::json;
 use std::{
     net::Ipv4Addr,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::TryRecvError,
-    },
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
 #[cfg(windows)]
-use windows::{Backend, Desktop, VideoBackend};
+use windows::{Backend, Desktop, Video, VideoBackend};
 static STOP: AtomicBool = AtomicBool::new(false);
 #[cfg(unix)]
 extern "C" fn stop(_: i32) {
@@ -66,7 +66,6 @@ fn run() -> Result<()> {
 #[cfg(windows)]
 pub fn windows_host(ip: Ipv4Addr) -> Result<()> {
     init("host");
-    windows::watch();
     serve(ip)
 }
 fn serve(ip: Ipv4Addr) -> Result<()> {
@@ -74,24 +73,30 @@ fn serve(ip: Ipv4Addr) -> Result<()> {
         local_peer(ip) && active(),
         "LAN interface or desktop unavailable"
     );
-    let d = Desktop::open()?;
-    let Some((link, remote)) = access::listen(ip, d.list.len())? else {
-        return Ok(());
-    };
-    ensure!(active());
-    println!("PAIRED {remote}");
-    log("paired", json!({"display_count":d.list.len()}));
+    let list = Desktop::open()?.list.clone();
+    access::serve(ip, list)
+}
+fn session(
+    ip: Ipv4Addr,
+    remote: Ipv4Addr,
+    link: Signal,
+    list: Vec<mini_core::Display>,
+    id: u64,
+    connected: &AtomicBool,
+) -> Result<()> {
+    log("paired", json!({"display_count":list.len()}));
+    let modern = link.modern;
     let peer = Peer::connect(link, true, ip, remote)?;
+    let d = Desktop::open()?;
     ensure!(
-        active() && d.monitors()? == d.list,
+        active() && d.list == list,
         "pairing stopped or display list changed"
     );
-    #[cfg(windows)]
-    windows::show_bar(remote)?;
-    println!("CONNECTED");
-    stream(&peer, d, &Backend)
+    connected.store(true, Ordering::Release);
+    println!("CONNECTED {id}");
+    stream(&peer, d, id, modern)
 }
-fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()> {
+fn stream(peer: &Peer, mut d: Desktop, user: u64, modern: bool) -> Result<()> {
     let dual = d.dual();
     peer.send(&Msg::Displays {
         list: d.list.clone(),
@@ -103,7 +108,12 @@ fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()>
     let mut cursor = start;
     let mut last_frame = start;
     let mut stats = start;
-    let mut video = None;
+    let mut video: Option<Subscription> = None;
+    let mut hevc_ok = false;
+    let mut requested = mini_core::Quality::High;
+    let mut format_pending = false;
+    let mut hevc_active = false;
+    let mut ack_start = None::<Instant>;
     let mut view = u32::MAX;
     let mut epoch = 0u32;
     let mut selected = 0;
@@ -118,6 +128,9 @@ fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()>
     let mut stalled = false;
     while active() {
         peer.pump()?;
+        if *input::PAUSED.lock().unwrap() {
+            d.release();
+        }
         ensure!(ping.elapsed() < Duration::from_secs(5), "heartbeat timeout");
         ensure!(
             last_frame.elapsed() < Duration::from_secs(4),
@@ -154,6 +167,18 @@ fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()>
                 }
                 Msg::Stop => return Ok(()),
                 Msg::Release => d.release(),
+                Msg::Capabilities { hevc } if modern && video.is_none() => hevc_ok = hevc,
+                Msg::Feedback { rtt_ms, drops } if modern => {
+                    if let Some(v) = &video {
+                        v.feedback(rtt_ms, drops);
+                    }
+                }
+                Msg::Fallback { epoch: e } if modern && e == epoch && hevc_active => {
+                    hevc_ok = false;
+                    if let Some(v) = &video {
+                        v.fallback()?;
+                    }
+                }
                 Msg::View { id, quality } => {
                     ensure!(
                         if id == 0 {
@@ -172,7 +197,14 @@ fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()>
                     last_switch = Some(Instant::now());
                     d.release();
                     enabled = false;
-                    epoch += 1;
+                    requested = quality;
+                    if view == id {
+                        video.as_mut().unwrap().change(quality)?;
+                    } else {
+                        drop(video.take());
+                        video = Some(Subscription::join(&d.list, id, user, quality, hevc_ok)?);
+                    }
+                    format_pending = true;
                     view = id;
                     selected = if id != 0 {
                         id
@@ -181,30 +213,11 @@ fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()>
                     } else {
                         d.list[0].id
                     };
-                    drop(video.take());
-                    let v = backend.start(&d.list, id, quality)?;
-                    let ts = ((start.elapsed().as_micros() * 9) / 100) as u32;
-                    first = Some(ts);
-                    last_frame = Instant::now();
-                    prev = None;
-                    stats = Instant::now();
-                    count = 0;
-                    bytes = 0;
-                    log(
-                        "view",
-                        json!({"epoch":epoch,"display":id,"width":v.w,"height":v.h,"quality":quality,"target_fps":quality.fps(),"target_mbps":quality.mbps()}),
-                    );
-                    peer.send(&Msg::Ready {
-                        epoch,
-                        id,
-                        first: ts,
-                        w: v.w,
-                        h: v.h,
-                        quality,
-                    })?;
-                    video = Some(v);
                 }
-                Msg::Ack { epoch: e } if e == epoch && first.is_none() && video.is_some() => {
+                Msg::Ack { epoch: e }
+                    if e == epoch && !format_pending && first.is_none() && video.is_some() =>
+                {
+                    ack_start = None;
                     enabled = true;
                     peer.send(&Msg::Selected {
                         epoch,
@@ -234,31 +247,80 @@ fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()>
                     && (button != 0 || s > seq) =>
                 {
                     seq = seq.max(s);
-                    d.mouse(id, x, y, button, down)?;
+                    let paused = input::PAUSED.lock().unwrap();
+                    if !*paused {
+                        d.mouse(id, x, y, button, down)?;
+                    }
                 }
                 Msg::Key {
                     epoch: e,
                     id,
                     scan,
                     down,
-                } if enabled && !stalled && e == epoch && selected == id => d.key(scan, down)?,
+                } if enabled && !stalled && e == epoch && selected == id => {
+                    let paused = input::PAUSED.lock().unwrap();
+                    if !*paused {
+                        d.key(scan, down)?;
+                    }
+                }
                 _ => {}
             }
         }
-        if let Some(v) = &video {
-            match v.frames.try_recv() {
-                Ok(b) => {
+        if let Some(v) = &mut video {
+            if hevc_active
+                && !format_pending
+                && ack_start.is_some_and(|t| t.elapsed() > Duration::from_millis(2800))
+            {
+                hevc_ok = false;
+                v.fallback()?;
+            }
+            match v.poll()? {
+                Update::Format {
+                    w,
+                    h,
+                    hevc,
+                    quality,
+                    fps,
+                } => {
+                    d.release();
+                    enabled = false;
+                    format_pending = false;
+                    hevc_active = hevc;
+                    epoch += 1;
+                    let ts = ((start.elapsed().as_micros() * 9) / 100) as u32;
+                    first = Some(ts);
+                    last_frame = Instant::now();
+                    ack_start = Some(last_frame);
+                    prev = None;
+                    stats = last_frame;
+                    count = 0;
+                    bytes = 0;
+                    log(
+                        "view",
+                        json!({"epoch":epoch,"display":view,"width":w,"height":h,"quality":quality,"hevc":hevc,"target_fps":fps,"target_mbps":quality.mbps()}),
+                    );
+                    // Old viewers reject a profile different from their last request.
+                    peer.send(&Msg::Ready {
+                        epoch,
+                        id: view,
+                        first: ts,
+                        w,
+                        h,
+                        hevc,
+                        quality: if modern { quality } else { requested },
+                    })?;
+                }
+                Update::Frame(b, hevc) => {
                     let ts = first
                         .take()
                         .unwrap_or_else(|| ((start.elapsed().as_micros() * 9) / 100) as u32);
-                    peer.video(&b, ts)?;
+                    peer.video(&b, ts, hevc)?;
                     last_frame = Instant::now();
                     count += 1;
                     bytes += b.len();
                     total += 1;
                 }
-                Err(TryRecvError::Empty) => (),
-                Err(_) => bail!("capture disconnected"),
+                Update::Wait => (),
             }
         }
         if cursor.elapsed() > Duration::from_millis(65) && enabled {

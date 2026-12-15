@@ -7,6 +7,11 @@ use std::{
     collections::HashMap,
     io::{self, Read},
     net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -22,7 +27,6 @@ struct Policy {
     retry: Option<String>,
 }
 
-#[cfg(unix)]
 fn input() -> Result<String> {
     let mut line = String::new();
     ensure!(io::stdin().read_line(&mut line)? > 0);
@@ -49,13 +53,58 @@ pub fn configure(action: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
-use super::windows::approve;
-#[cfg(unix)]
-fn approve(request: &str) -> Result<()> {
-    println!("APPROVE {request}");
-    ensure!(input()?.trim() == "YES" && active(), "未授权");
-    Ok(())
+const MAX_PEERS: usize = 16;
+
+struct Local {
+    commands: Receiver<String>,
+    request: u64,
+}
+
+impl Local {
+    fn watch(managed: bool) -> Self {
+        let (tx, commands) = mpsc::channel();
+        if managed {
+            thread::spawn(move || {
+                while let Ok(line) = input() {
+                    let cmd = line.trim();
+                    if cmd == "STOP" || tx.send(cmd.to_owned()).is_err() {
+                        break;
+                    }
+                }
+                super::STOP.store(true, Ordering::Release);
+            });
+        }
+        Self {
+            commands,
+            request: 0,
+        }
+    }
+
+    fn approve(&mut self, request: &str) -> Result<()> {
+        self.request += 1;
+        let id = self.request;
+        *super::input::PAUSED.lock().unwrap() = true;
+        println!("APPROVE {request} {id}");
+        let start = Instant::now();
+        let mut accepted = false;
+        while active() && start.elapsed() < Duration::from_secs(45) {
+            if let Ok(command) = self.commands.recv_timeout(Duration::from_millis(50)) {
+                if command == format!("YES {id}") {
+                    accepted = true;
+                    break;
+                }
+                if command == format!("NO {id}") {
+                    break;
+                }
+            }
+        }
+        *super::input::PAUSED.lock().unwrap() = false;
+        if !accepted {
+            println!("REJECTED {id}");
+        }
+        ensure!(accepted && active(), "未获本机授权");
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -98,8 +147,8 @@ impl Policy {
         s: TcpStream,
         ip: Ipv4Addr,
         limits: &mut Limits,
-        elapsed: Duration,
-    ) -> Result<Signal> {
+        retry: &HashMap<String, Instant>,
+    ) -> Result<(Signal, String)> {
         let (link, kind) = match method(&s)? {
             PASSWORD => {
                 let file = self.password.as_ref().context("password disabled")?;
@@ -107,11 +156,20 @@ impl Policy {
                 (file.accept(s)?, "password".to_owned())
             }
             tag @ (TRUSTED | RETRY) => {
+                let eligible: Vec<_>;
                 let allowed = if tag == RETRY {
-                    ensure!(elapsed <= Duration::from_secs(30));
-                    let key = self.retry.as_ref().context("retry disabled")?;
-                    ensure!(self.allowed.contains(key));
-                    std::slice::from_ref(key)
+                    eligible = self
+                        .allowed
+                        .iter()
+                        .filter(|k| {
+                            retry
+                                .get(*k)
+                                .is_some_and(|t| t.elapsed() <= Duration::from_secs(30))
+                        })
+                        .cloned()
+                        .collect();
+                    ensure!(!eligible.is_empty(), "retry disabled");
+                    eligible.as_slice()
                 } else {
                     self.allowed.as_slice()
                 };
@@ -124,15 +182,137 @@ impl Policy {
             }
             _ => bail!("unsupported method"),
         };
-        if self.confirm {
-            approve(&format!("once {ip} {kind}"))?;
-        }
-        println!("METHOD {kind}");
-        Ok(link)
+        Ok((link, kind))
     }
 }
 
-pub fn listen(ip: Ipv4Addr, displays: usize) -> Result<Option<(Signal, Ipv4Addr)>> {
+struct Session {
+    id: u64,
+    method: String,
+    #[cfg(windows)]
+    remote: Ipv4Addr,
+    connected: Arc<AtomicBool>,
+    worker: thread::JoinHandle<Result<()>>,
+}
+
+impl Session {
+    fn start(
+        id: u64,
+        method: String,
+        ip: Ipv4Addr,
+        remote: Ipv4Addr,
+        link: Signal,
+        list: Vec<mini_core::Display>,
+    ) -> Self {
+        let trace = mini_core::telemetry::take_session();
+        let connected = Arc::new(AtomicBool::new(false));
+        let live = connected.clone();
+        let worker = thread::spawn(move || {
+            if let Some(trace) = trace {
+                mini_core::telemetry::session(trace);
+            }
+            let result = super::session(ip, remote, link, list, id, &live);
+            if let Err(e) = &result {
+                log("session_failed", json!({"error":format!("{e:#}")}));
+            } else {
+                log("session_closed", json!({}));
+            }
+            result
+        });
+        Self {
+            id,
+            method,
+            #[cfg(windows)]
+            remote,
+            connected,
+            worker,
+        }
+    }
+}
+
+// The socket and its advertisement always have the same lifetime.
+struct Listener {
+    socket: TcpListener,
+    discovery: Option<Discovery>,
+    code: Option<String>,
+    started: Instant,
+    attempts: u8,
+}
+impl Drop for Listener {
+    fn drop(&mut self) {
+        if let Some(service) = self.discovery.take() {
+            let _ = service.shutdown();
+        }
+    }
+}
+impl Listener {
+    fn open(
+        ip: Ipv4Addr,
+        policy: &Policy,
+        invite: bool,
+        first: bool,
+        displays: usize,
+    ) -> Result<Self> {
+        let socket = TcpListener::bind((ip, 47321))?;
+        socket.set_nonblocking(true)?;
+        let code = invite.then(new_code);
+        let discovery = if let Some(code) = &code {
+            let service = advertise(ip, 47321, code, first && policy.keys.is_some());
+            println!("PAIR {code} {displays}");
+            service
+        } else {
+            let keys = policy.keys.as_ref().context("no host identity")?;
+            ensure!(policy.password.is_some() || !policy.allowed.is_empty());
+            let service = advertise_access(
+                ip,
+                47321,
+                &keys.public,
+                policy.password.is_some(),
+                !policy.allowed.is_empty(),
+            );
+            if first {
+                println!("READY");
+            }
+            service
+        }
+        .map_err(|_| log("discovery_unavailable", json!({})))
+        .ok();
+        Ok(Self {
+            socket,
+            discovery,
+            code,
+            started: Instant::now(),
+            attempts: 0,
+        })
+    }
+
+    fn expired(&self) -> bool {
+        self.code.is_some() && self.started.elapsed() >= Duration::from_secs(120)
+    }
+
+    fn accept(&self) -> Result<Option<(TcpStream, Ipv4Addr)>> {
+        let (s, addr) = match self.socket.accept() {
+            Ok(a) => a,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let IpAddr::V4(remote) = addr.ip() else {
+            return Ok(None);
+        };
+        if !local_peer(remote) {
+            return Ok(None);
+        }
+        #[cfg(windows)]
+        if mini_core::desktop::local().addresses.contains(&remote) {
+            return Ok(None);
+        }
+        // Winsock inherits nonblocking mode. Authentication uses timed blocking I/O.
+        s.set_nonblocking(false)?;
+        Ok(Some((s, remote)))
+    }
+}
+
+pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     #[cfg(unix)]
     let mode = std::env::args().nth(2);
     #[cfg(unix)]
@@ -152,101 +332,157 @@ pub fn listen(ip: Ipv4Addr, displays: usize) -> Result<Option<(Signal, Ipv4Addr)
             ..Policy::default()
         },
     );
-    let listener = TcpListener::bind((ip, 47321))?;
-    listener.set_nonblocking(true)?;
-    let code = new_code();
-    let md = if standby {
-        let keys = policy.keys.as_ref().context("no host identity")?;
-        ensure!(policy.password.is_some() || !policy.allowed.is_empty());
-        advertise_access(
-            ip,
-            47321,
-            &keys.public,
-            policy.password.is_some(),
-            !policy.allowed.is_empty(),
-        )
-    } else {
-        advertise(ip, 47321, &code)
+    let mut local = Local::watch(cfg!(windows) || std::env::args().nth(2).is_some());
+    let mut sessions = Vec::<Session>::new();
+    let mut retries = HashMap::new();
+    if let Some(key) = &policy.retry {
+        retries.insert(key.clone(), Instant::now());
     }
-    .map_err(|_| log("discovery_unavailable", json!({})))
-    .ok();
-    if standby {
-        println!("READY");
-    } else {
-        println!("PAIR {code} {displays}");
-    }
-    let start = Instant::now();
-    let mut attempts = 0;
     let mut limits = Limits::default();
-    let valid_time = || start.elapsed() < Duration::from_secs(120);
-    while active() && (standby || (valid_time() && attempts < 5)) {
-        let (s, addr) = match listener.accept() {
-            Ok(a) => a,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(50));
+    let mut next_id = 0;
+    let mut invite = !standby;
+    let mut listener = None;
+    let result = (|| -> Result<()> {
+        while active() {
+            if let Some(i) = sessions.iter().position(|s| s.worker.is_finished()) {
+                let s = sessions.remove(i);
+                let result = s
+                    .worker
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("session panicked")));
+                if sessions.is_empty() {
+                    // GTK restores its current policy and retry window after the last exit.
+                    return result;
+                }
+                if result.is_err()
+                    && s.connected.load(Ordering::Acquire)
+                    && policy.allowed.contains(&s.method)
+                {
+                    retries.insert(s.method, Instant::now());
+                }
+                println!("LEFT {}", s.id);
+                #[cfg(windows)]
+                super::windows::show_bar(&sessions.iter().map(|s| s.remote).collect::<Vec<_>>())?;
+            }
+            let room = sessions.len() < MAX_PEERS;
+            if local.commands.try_recv().as_deref() == Ok("INVITE")
+                && room
+                && !sessions.is_empty()
+                && !invite
+            {
+                invite = true;
+                listener = None;
+            }
+            if !room || (!standby && !invite) {
+                listener = None;
+                thread::sleep(Duration::from_millis(40));
                 continue;
             }
-            Err(e) => return Err(e.into()),
-        };
-        let IpAddr::V4(remote) = addr.ip() else {
-            continue;
-        };
-        if !local_peer(remote) {
-            continue;
-        }
-        #[cfg(windows)]
-        if mini_core::desktop::local().addresses.contains(&remote) {
-            continue;
-        }
-        // Winsock inherits the listener's nonblocking mode. The authenticated
-        // handshake uses blocking reads with per-step timeouts on both OSes.
-        s.set_nonblocking(false)?;
-        let result = if standby {
-            policy.authenticate(s, remote, &mut limits, start.elapsed())
-        } else {
-            attempts += 1;
-            let tag = method(&s).unwrap_or_default();
-            let link = match tag {
-                b'A' => Signal::pair(s, &code, true),
-                ENROLL if policy.keys.is_some() => accept_enrollment(s, &code),
-                _ => Err(anyhow::anyhow!("unsupported method")),
-            };
-            if link.is_ok() {
-                ensure!(active() && valid_time(), "expired");
-                if let Some(md) = md.as_ref() {
-                    let _ = md.shutdown();
-                }
-            }
-            // Once the code is proven, consume it even on rejection or I/O failure.
-            match link {
-                Ok(link) if tag == ENROLL => {
-                    let keys = policy.keys.as_ref().context("trust disabled")?;
-                    let link = keys.trust(link, |key, name| {
-                        approve(&format!("bind {remote} {key} {name}"))
-                    })?;
-                    return Ok(Some((link, remote)));
-                }
-                Ok(link) => {
-                    if policy.confirm {
-                        approve(&format!("once {remote} code"))?;
+            if listener.is_none() {
+                match Listener::open(ip, &policy, invite, sessions.is_empty(), displays.len()) {
+                    Ok(socket) => listener = Some(socket),
+                    Err(e) if !sessions.is_empty() => {
+                        // Port contention must not disconnect an existing controller.
+                        log("listen_failed", json!({"error":e.to_string()}));
+                        if invite {
+                            println!("INVITE_FAILED");
+                            invite = false;
+                        }
+                        thread::sleep(Duration::from_millis(500));
+                        continue;
                     }
-                    return Ok(Some((link, remote)));
+                    Err(e) => return Err(e),
                 }
-                Err(e) => Err(e),
             }
-        };
-        if let Ok(link) = result {
-            if let Some(md) = md {
-                let _ = md.shutdown();
+            let incoming = listener.as_mut().unwrap();
+            if incoming.expired() || incoming.attempts >= 5 {
+                println!("EXPIRED");
+                if sessions.is_empty() {
+                    return Ok(());
+                }
+                listener = None;
+                invite = false;
+                continue;
             }
-            return Ok(Some((link, remote)));
+            let Some((s, remote)) = incoming.accept()? else {
+                thread::sleep(Duration::from_millis(40));
+                continue;
+            };
+            let auth = if let Some(code) = &incoming.code {
+                incoming.attempts += 1;
+                match method(&s).unwrap_or_default() {
+                    b'A' => Signal::pair(s, code, true).map(|link| (link, "code".to_string())),
+                    ENROLL if policy.keys.is_some() && sessions.is_empty() => {
+                        accept_enrollment(s, code).map(|link| (link, "bind".to_string()))
+                    }
+                    _ => Err(anyhow::anyhow!("unsupported method")),
+                }
+            } else {
+                policy.authenticate(s, remote, &mut limits, &retries)
+            };
+            let Ok((link, mut kind)) = auth else {
+                log("pair_failed", json!({"standby":!invite}));
+                thread::sleep(Duration::from_millis(350));
+                continue;
+            };
+            if invite {
+                // Consume the invitation before requesting consent, including on rejection.
+                let expired = incoming.expired();
+                listener = None;
+                invite = false;
+                if expired {
+                    println!("EXPIRED");
+                    if sessions.is_empty() {
+                        return Ok(());
+                    }
+                    continue;
+                }
+            }
+            if !active() {
+                break;
+            }
+            let link = if kind == "bind" {
+                policy
+                    .keys
+                    .as_ref()
+                    .context("trust disabled")?
+                    .trust(link, |key, name| {
+                        local.approve(&format!("bind {remote} {key} {name}"))?;
+                        kind = key.to_owned();
+                        Ok(())
+                    })?
+            } else {
+                if (policy.confirm || (kind == "code" && !sessions.is_empty()))
+                    && local.approve(&format!("once {remote} {kind}")).is_err()
+                {
+                    if !standby && sessions.is_empty() {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                link
+            };
+            if !active() {
+                break;
+            }
+            next_id += 1;
+            let id = next_id;
+            retries.remove(&kind);
+            #[cfg(windows)]
+            {
+                let mut ips: Vec<_> = sessions.iter().map(|s| s.remote).collect();
+                ips.push(remote);
+                super::windows::show_bar(&ips)?;
+            }
+            println!("PAIRED {remote} {id} {kind}");
+            sessions.push(Session::start(id, kind, ip, remote, link, displays.clone()));
         }
-        log("pair_failed", json!({"standby":standby}));
-        thread::sleep(Duration::from_millis(350));
+        Ok(())
+    })();
+    super::STOP.store(true, Ordering::Release);
+    drop(listener);
+    for s in sessions {
+        let _ = s.worker.join();
     }
-    if let Some(md) = md {
-        let _ = md.shutdown();
-    }
-    println!("EXPIRED");
-    Ok(None)
+    result
 }

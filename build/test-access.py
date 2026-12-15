@@ -104,6 +104,12 @@ try:
     assert client.stdout.readline().strip() == 'true'
     wait(lambda: app.peer_ip)
     assert app.method == key
+    # A second independently authenticated client can use standby access
+    # during the first connection, even when both have the same IP.
+    send('login')
+    assert client.stdout.readline().strip() == 'true'
+    wait(lambda: len(app.members) == 2)
+    assert app.bar.disconnect_button.get_label() == '断开全部'
     app.disconnect()
     ready()
     send('login')

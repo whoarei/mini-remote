@@ -7,7 +7,7 @@ use std::{
 };
 static OUT: OnceLock<Mutex<File>> = OnceLock::new();
 static ROLE: OnceLock<&str> = OnceLock::new();
-static SESSION: OnceLock<String> = OnceLock::new();
+thread_local! { static SESSION: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) }; }
 pub fn init(role: &'static str) {
     init_version(role, env!("CARGO_PKG_VERSION"));
 }
@@ -37,11 +37,14 @@ pub fn init_version(role: &'static str, version: &str) {
     log("start", json!({"version":version}));
 }
 pub fn session(id: String) {
-    let _ = SESSION.set(id);
+    SESSION.replace(Some(id));
+}
+pub fn take_session() -> Option<String> {
+    SESSION.take()
 }
 pub fn log(event: &str, fields: Value) {
     let line = json!({"ts_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
- "pid":std::process::id(),"role":ROLE.get(),"session":SESSION.get(),"event":event,"fields":fields});
+ "pid":std::process::id(),"role":ROLE.get(),"session":SESSION.with_borrow(Clone::clone),"event":event,"fields":fields});
     if let Some(f) = OUT.get() {
         if let Ok(mut f) = f.lock() {
             let _ = writeln!(f, "{line}");

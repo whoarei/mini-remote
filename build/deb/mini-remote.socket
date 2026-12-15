@@ -4,7 +4,8 @@ Description=mini-remote local capture socket
 [Socket]
 ListenStream=/run/mini-remote/capture.sock
 Accept=yes
-MaxConnections=2
+# Three views, each may start a replacement while its old encoder exits.
+MaxConnections=6
 SocketMode=0660
 SocketGroup=video
 RemoveOnStop=yes

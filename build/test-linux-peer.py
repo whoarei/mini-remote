@@ -10,33 +10,56 @@ from pathlib import Path
 
 assert os.environ['DISPLAY'] != ':0'
 data=Path(os.environ['LAB_FRAME']).read_bytes()
+hevc = Path(os.environ['LAB_HEVC']).read_bytes() if os.getenv('LAB_HEVC') else None
 serv=socket.socket(socket.AF_UNIX)
 serv.bind(os.environ['MINI_CAPTURE_SOCKET'])
 serv.listen()
 
 
+def frames(conn):
+    with conn:
+        params = struct.unpack('<9I', conn.recv(36, socket.MSG_WAITALL))
+        assert params[:6] == (0, 0, 640, 480, 640, 480)
+        with (Path(os.environ['HOME']) / 'encoders').open('a') as out:
+            print(params[8], params[7], file=out)
+        frame = hevc if params[8] else data
+        if not frame:
+            # Simulate MPP not supporting HEVC on this platform.
+            return
+        try:
+            for _ in range(400):
+                conn.sendall(struct.pack('<I', len(frame)) + frame)
+                time.sleep(.05)
+        except OSError:
+            pass
+
+
 def capture():
-    for _ in range(2):
-        conn,_=serv.accept()
-        with conn:
-            params=struct.unpack('<8I',conn.recv(32,socket.MSG_WAITALL))
-            assert params[:6]==(0,0,640,480,640,480)
-            try:
-                for i in range(400):
-                    conn.sendall(struct.pack('<I',len(data))+data)
-                    time.sleep(.05)
-            except OSError:
-                pass
+    while True:
+        conn, _ = serv.accept()
+        threading.Thread(target=frames, args=(conn,), daemon=True).start()
 
 
-threading.Thread(target=capture,daemon=True).start()
-with subprocess.Popen([os.environ['LAB_BIN'],os.environ['LAB_IP']],stdout=subprocess.PIPE,text=True) as p:
+threading.Thread(target=capture, daemon=True).start()
+with subprocess.Popen([os.environ['LAB_BIN'], os.environ['LAB_IP'], '--invite'],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1) as p:
     try:
-        pair=p.stdout.readline().split()
-        assert pair[0]=='PAIR'
-        print(pair[1],flush=True)
+        p.stdin.write('{}\n')
         for line in p.stdout:
-            print(line,file=sys.stderr,flush=True)
+            fields = line.split()
+            if fields[0] == 'PAIR':
+                print(fields[1], flush=True)
+            elif fields[0] == 'APPROVE':
+                assert fields[1:4] == ['once', '192.168.88.2', 'code']
+                # Reject once, then approve the next independently issued invitation.
+                if fields[-1] == '1':
+                    p.stdin.write('NO 1\n')
+                else:
+                    p.stdin.write('YES ' + fields[-1] + '\n')
+            elif line.strip() in ('CONNECTED 1', 'REJECTED 1', 'LEFT 1'):
+                p.stdin.write('INVITE\n')
+            else:
+                print(line, file=sys.stderr, flush=True)
         sys.exit(p.wait())
     finally:
         if p.poll() is None:

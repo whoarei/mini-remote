@@ -30,9 +30,17 @@ async function run() {
               window.eventFromWorker = args.status.onmessage;
               window.eventFromWorker('PAIR 01234567 1');
             });
+            if (cmd === 'invite_again') return window.eventFromWorker('PAIR 76543210 1');
             if (cmd === 'approve_share') {
-              window.eventFromWorker('PAIRED 192.168.1.36');
-              window.eventFromWorker('CONNECTED');
+              if (args.request === 1 && !args.allow) return window.finish();
+              if (args.request === 2) {
+                if (!args.allow) return window.eventFromWorker('REJECTED 2');
+                window.eventFromWorker('PAIRED 192.168.1.37 2 code');
+                window.eventFromWorker('CONNECTED 2');
+                return;
+              }
+              window.eventFromWorker('PAIRED 192.168.1.36 1 code');
+              window.eventFromWorker('CONNECTED 1');
               return;
             }
             if (cmd === 'connect') {
@@ -71,14 +79,32 @@ async function run() {
     await shot('windows-share');
     await click('#out');
     assert(await get('#connect').isDisabled());
-    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code'));
+    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code 1'));
     assert(await get('#approval').isVisible());
     await click('#deny');
     await click('#share');
-    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code'));
+    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code 1'));
     await click('#allow');
     assert.equal(await get('#sharing').textContent(),'正在被控');
     assert.equal(await get('#invite-code').textContent(),'192.168.1.36');
+    assert.equal(await get('#share').textContent(),'邀请更多人');
+    await click('#share');
+    assert.equal(await get('#invite-code').textContent(),'76-543210');
+    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.37 code 2'));
+    await click('#deny');
+    assert.equal(await get('#invite-code').textContent(),'192.168.1.36');
+    await click('#share');
+    await page.evaluate(() => window.eventFromWorker('EXPIRED'));
+    assert.equal(await get('#sharing').textContent(),'正在被控');
+    await click('#share');
+    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.37 code 2'));
+    await click('#allow');
+    assert.equal(await get('#end-share').textContent(),'断开全部');
+    assert(await get('#share').isVisible());
+    assert.match(await get('#invite-message').textContent(),/192.168.1.36、192.168.1.37/);
+    await page.evaluate(() => window.eventFromWorker('LEFT 1'));
+    assert.equal(await get('#invite-code').textContent(),'192.168.1.37');
+    assert(await get('#share').isVisible());
     await click('#end-share');
     await get('#in').press('ArrowUp');
     await click('#use-code');
