@@ -1,0 +1,130 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布标签，留空按 Cargo.toml 自动生成（如 v0.6.0）'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: '1.95.0'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: version
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, tomllib
+          version = tomllib.loads(pathlib.Path('Cargo.toml').read_text())['workspace']['package']['version']
+          tag = 'v' + version
+          if not re.fullmatch(r'v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', tag):
+              raise SystemExit('Expected a stable vX.Y.Z version')
+          if json.loads(pathlib.Path('client/tauri.conf.json').read_text())['version'] != version or \
+             'Version: ' + version not in pathlib.Path('build/deb/control').read_text().splitlines():
+              raise SystemExit('Windows, Debian and Cargo versions must agree')
+          if os.environ['REQUESTED_TAG'] not in ('', tag) or \
+             (os.environ['GITHUB_REF_TYPE'] == 'tag' and os.environ['GITHUB_REF_NAME'] != tag):
+              raise SystemExit(f'Release tag must be {tag}')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f'tag={tag}', file=output)
+          PY
+      - run: python3 build/test-update.py
+
+  windows:
+    needs: version
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --target aarch64-unknown-linux-gnu
+      - name: Build Windows x64 ZIP
+        run: ./build/release.ps1 -Target client
+      - name: Test and lint
+        run: ./build/verify.ps1
+      - name: Test the Windows UI
+        run: |
+          npm install --no-save --ignore-scripts playwright@1.66.0
+          node build/test-tabs.cjs
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows
+          path: dist/mini-remote_*_windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  arm64:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-unknown-linux-gnu
+      - run: bash build/ci-arm64.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: arm64
+          path: dist/mini-remote_*_arm64.deb
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted)
+    needs: [version, windows, arm64]
+    runs-on: ubuntu-24.04
+    concurrency: release-${{ needs.version.outputs.tag }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Publish both packages together
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          version=${TAG#v}
+          zip=mini-remote_${version}_windows-x64.zip
+          deb=mini-remote_${version}_arm64.deb
+          unzip -t "$zip"
+          test "$(dpkg-deb -f "$deb" Version)" = "$version"
+          test "$(dpkg-deb -f "$deb" Architecture)" = arm64
+          sha256sum "$zip" "$deb" > SHA256SUMS
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists. Refusing to overwrite it."
+            exit 1
+          fi
+          if ! gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent; then
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          fi
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$TAG" --verify-tag --title "mini-remote $TAG" --generate-notes \
+            "$zip" "$deb" SHA256SUMS

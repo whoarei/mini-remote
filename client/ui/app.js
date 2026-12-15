@@ -26,6 +26,54 @@ const disconnect = $('#disconnect'), manual = $('#manual');
 let sharing = false;
 const addresses = $('#addresses'), share = $('#share'), endShare = $('#end-share');
 const invite = $('#invite-message'), localStatus = $('#sharing'), approval = $('#approval');
+const checkUpdate = $('#check-update'), updateDialog = $('#update');
+const dismissUpdate = $('#dismiss-update'), installUpdate = $('#install-update');
+const updateMessage = $('#update-message'), progress = $('#update progress');
+let checking = false;
+dismissUpdate.onclick = () => updateDialog.close();
+updateDialog.oncancel = e => { if (dismissUpdate.disabled) e.preventDefault(); };
+checkUpdate.onclick = async () => {
+  if (checking || connecting || sharing) return;
+  checking = checkUpdate.disabled = true;
+  installUpdate.hidden = true;
+  progress.hidden = false;
+  dismissUpdate.textContent = '关闭';
+  updateMessage.textContent = '正在从 GitHub 检查新版本…';
+  updateDialog.showModal();
+  try {
+    const {current, latest, available} = await invoke('check_update');
+    if (!updateDialog.open) return;
+    if (!available) {
+      updateMessage.textContent = `当前版本 ${current} 已是最新版本。`;
+      return;
+    }
+    updateMessage.textContent = `当前版本 ${current}，发现新版本 ${latest}。\n确认后将从 GitHub 下载并校验更新包，安装完成后自动重启 mini-remote。`;
+    dismissUpdate.textContent = '稍后';
+    installUpdate.hidden = false;
+    installUpdate.onclick = async () => {
+      if (connecting || sharing || dismissUpdate.disabled) return;
+      dismissUpdate.disabled = installUpdate.hidden = true;
+      progress.hidden = false;
+      updateMessage.textContent = `正在下载、校验并安装 ${latest}，请勿关闭程序…`;
+      try {
+        await invoke('install_update', {version: latest});
+        updateMessage.textContent = '更新包已就绪，正在重启 mini-remote…';
+      } catch (e) {
+        updateMessage.textContent = '更新失败，' + String(e);
+        dismissUpdate.disabled = false;
+        progress.hidden = true;
+        dismissUpdate.textContent = '关闭';
+        dismissUpdate.focus();
+      }
+    };
+  } catch (e) {
+    updateMessage.textContent = '检查更新失败，' + String(e);
+  } finally {
+    checking = false;
+    checkUpdate.disabled = connecting || sharing;
+    progress.hidden = true;
+  }
+};
 async function localInfo() {
   if (sharing) return;
   try {
@@ -66,6 +114,8 @@ for (const tab of tabs) {
 }
 $('#local-refresh').onclick = localInfo;
 function lockControls(locked) {
+  checkUpdate.disabled = locked || checking;
+  checkUpdate.title = locked ? '请先结束配对或会话' : '从 GitHub 检查新版本';
   for (const item of document.querySelectorAll('#controller button, #controller input')) item.disabled = locked;
   refresh.disabled = locked || scanning;
 }

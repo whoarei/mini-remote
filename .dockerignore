@@ -2,3 +2,7 @@
 !.cache
 .cache/*
 !.cache/libdatachannel-v0.25.0.zip
+!.cache/ci
+.cache/ci/*
+!.cache/ci/mpp.tar.gz
+!.cache/ci/rga.tar.gz

@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod access;
 mod display;
+mod update;
 use access::{Request, Unavailable};
 use anyhow::{ensure, Context, Result};
 use display::Preferences;
@@ -609,8 +610,8 @@ fn share_worker(
         "请重新选择本机局域网地址"
     );
     let mut session = SESSION
-        .lock()
-        .map_err(|_| anyhow::anyhow!("无法读取会话状态"))?;
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("正在更新或启动会话，请稍后再试"))?;
     ensure!(session.is_none(), "请先结束当前会话");
     let mut worker = Command::new(std::env::current_exe()?)
         .arg("--host")
@@ -683,8 +684,8 @@ async fn connect(request: Request, status: tauri::ipc::Channel<()>) -> Result<St
 fn run_worker(request: Request, status: tauri::ipc::Channel<()>) -> Result<String> {
     use std::io::{BufRead, BufReader};
     let mut session = SESSION
-        .lock()
-        .map_err(|_| anyhow::anyhow!("无法读取会话状态"))?;
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("正在更新或启动会话，请稍后再试"))?;
     ensure!(session.is_none(), "已有远控会话");
     CANCEL.store(false, Ordering::SeqCst);
     let mut worker = Command::new(std::env::current_exe()?)
@@ -802,6 +803,8 @@ fn main() {
             connect,
             list_devices,
             forget,
+            update::check_update,
+            update::install_update,
             cancel_retry
         ])
         .run(tauri::generate_context!())

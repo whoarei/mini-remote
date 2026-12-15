@@ -18,11 +18,24 @@ async function run() {
         {name:'RK3588-02', ip:'192.168.1.38', saved:true, trusted:true, offline:true, id:'id2'}
       ];
       window.requests = [];
+      window.checks = 0;
+      window.installs = [];
       window.__TAURI__ = {
         window: {getCurrentWindow: () => ({isMaximized: async () => false})},
         core: {
           Channel: class {},
           invoke: async (cmd, args) => {
+            if (cmd === 'check_update') {
+              window.checks++;
+              if (window.checks === 1) throw '无法连接到 GitHub';
+              const available = window.checks > 2;
+              return {current:'0.6.0', latest:available ? '0.6.1' : '0.6.0', available};
+            }
+            if (cmd === 'install_update') {
+              window.installs.push(args.version);
+              if (window.installs.length === 1) throw '校验失败';
+              return new Promise(resolve => { window.restart = resolve; });
+            }
             if (cmd === 'list_devices') return rows;
             if (cmd === 'local_desktop') return {name:'Studio-PC', addresses:['192.168.1.102']};
             if (cmd === 'share') return new Promise(resolve => {
@@ -65,8 +78,28 @@ async function run() {
       if (process.env.MINI_UI_PREVIEW) await page.screenshot({path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
     };
     await get('.quick').first().waitFor();
+    assert.equal(await page.evaluate(() => window.checks),0);
     await shot('windows');
+    await click('#check-update');
+    assert.match(await get('#update-message').textContent(),/无法连接到 GitHub/);
+    assert(await get('#install-update').isHidden());
+    await click('#dismiss-update');
+    await click('#check-update');
+    assert.match(await get('#update-message').textContent(),/0\.6\.0 已是最新/);
+    assert(await get('#install-update').isHidden());
+    await page.keyboard.press('Escape');
+    await click('#check-update');
+    assert.match(await get('#update-message').textContent(),/0\.6\.0.*0\.6\.1/);
+    await shot('windows-update');
+    await click('#dismiss-update');
+    assert.deepEqual(await page.evaluate(() => window.installs),[]);
+    await click('#check-update');
+    await click('#install-update');
+    assert.match(await get('#update-message').textContent(),/校验失败/);
+    assert.deepEqual(await page.evaluate(() => window.installs),['0.6.1']);
+    await click('#dismiss-update');
     await click('.device:first-child .quick');
+    assert(await get('#check-update').isDisabled());
     assert.equal((await latest()).mode,'trusted');
     await click('#in');
     assert.equal(await get('#hostname').textContent(),'Studio-PC');
@@ -75,6 +108,7 @@ async function run() {
     await click('#disconnect');
     await get('#disconnect').waitFor({state:'hidden'});
     await click('#share');
+    assert(await get('#check-update').isDisabled());
     assert.equal(await get('#invite-code').textContent(),'01-234567');
     await shot('windows-share');
     await click('#out');
@@ -145,8 +179,18 @@ async function run() {
       assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth &&
         document.querySelector('main').scrollWidth <= document.querySelector('main').clientWidth));
     }
+    await click('#check-update');
+    await shot('windows-update-narrow');
+    await click('#install-update');
+    await page.keyboard.press('Escape');
+    assert(await get('#update progress').isVisible());
+    assert(await get('#dismiss-update').isDisabled());
+    assert(await get('#install-update').isHidden());
+    await page.evaluate(() => window.restart());
+    assert.match(await get('#update-message').textContent(),/正在重启/);
+    assert.deepEqual(await page.evaluate(() => window.installs),['0.6.1','0.6.1']);
     assert.deepEqual(errors,[]);
-    console.log('Tabs, LAN selection, connection modes, disconnect, forget and narrow window passed');
+    console.log('Updates, tabs, LAN selection, connection modes, disconnect, forget and narrow window passed');
   } finally { await browser.close(); }
 }
 run().catch(e => { console.error(e); process.exitCode = 1; });

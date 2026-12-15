@@ -12,7 +12,13 @@ button{cursor:pointer;border:none;border-radius:8px;background:transparent;font:
 button:hover:enabled{background:#e9f1ff}
 button:focus-visible,input:focus{outline:2px solid #508bff;outline-offset:1px}
 button:disabled{opacity:.65;cursor:default}
-.actions{margin-left:auto;display:flex;height:100%}
+#check-update{margin-left:auto;font-weight:400;white-space:nowrap}
+#update{width:370px;color:inherit;box-shadow:0 12px 40px #192e4b30}
+#update::backdrop{background:#192e4b50}
+#update-message{color:var(--sub);overflow-wrap:anywhere;white-space:pre-line;line-height:1.8}
+#update progress{width:100%;accent-color:var(--blue)}
+#install-update{background:var(--blue);color:white;padding:8px 14px}
+.actions{display:flex;height:100%}
 .actions button{color:inherit;width:44px;border-radius:0}
 .actions button:hover{background:#edf1f8}
 .actions #close:hover{background:#c83247;color:white}
@@ -80,6 +86,7 @@ footer{min-height:42px;border-top:1px solid var(--border);padding-block:5px;font
 #info{margin-left:auto;text-align:right;overflow-wrap:anywhere}
 footer button{flex:none}
 @media(max-width:620px){
+ header small{display:none}
  body{grid-template-columns:62px minmax(0,1fr)}
  section{padding:15px}
  .box{padding:12px}

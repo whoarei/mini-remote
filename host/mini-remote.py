@@ -9,7 +9,9 @@ import threading
 import socket
 import time
 import sys
+from pathlib import Path
 import autostart
+import updates
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('AyatanaAppIndicator3', '0.1')
@@ -490,6 +492,10 @@ class Pairing(Gtk.Application):
                 icon.set_from_icon_name('computer-symbolic', Gtk.IconSize.LARGE_TOOLBAR)
         bar.pack_start(icon)
         bar.pack_start(Gtk.Label(label='mini-remote'))
+        update = Gtk.Button(label='检查更新', name='link')
+        update.set_tooltip_text(f'当前版本 {updates.CURRENT}，从 GitHub 检查新版本期间暂停常驻访问')
+        update.connect('clicked', self.check_update)
+        bar.pack_start(update)
         for icon, label, action in (
             ('window-close-symbolic', '关闭窗口，取消等待中的配对', self.close),
             ('window-minimize-symbolic', '最小化到托盘，保留配对码或当前连接', self.hide_to_tray),
@@ -506,6 +512,88 @@ class Pairing(Gtk.Application):
                 self.minimize_button = button
             bar.pack_end(button)
         self.window.set_titlebar(bar)
+
+    def check_update(self, *_):
+        if self.editing or self.exiting:
+            return
+        if self.viewer or self.locked or self.stopping or self.peer_ip or self.prompt or (
+                self.child and not self.standby):
+            self.update_notice('暂时无法更新', '请先解锁并结束配对或远控会话。')
+            return
+        # A listener must not accept a new session while the installer is opening.
+        if self.child:
+            self.after_stop = self.check_update
+            self.stop()
+            return
+        self.editing = True
+        try:
+            release = self.update_task('正在从 GitHub 检查更新…', lambda _: updates.check())
+            if release is None:
+                self.update_notice('已是最新版本', f'当前版本 {updates.CURRENT}')
+                return
+            dialog = access_settings.ask(self.window, f'发现新版本 {release.version}',
+                f'当前版本 {updates.CURRENT}。将从 GitHub 下载并校验 ARM64 安装包'
+                f'（{release.size / 1048576:.1f} MB）。\n打开系统安装器后将退出托盘，安装完成后请重新启动。', '下载并安装')
+            response = dialog.run()
+            dialog.destroy()
+            if response != Gtk.ResponseType.OK or self.locked or self.exiting:
+                return
+            directory = Path(GLib.get_user_cache_dir()) / 'mini-remote/updates'
+            path = self.update_task('正在下载并校验安装包…',
+                                    lambda cancel: updates.download(release, directory, cancel))
+            if self.locked or self.viewer or self.child or self.exiting:
+                return
+            try:
+                if Gio.AppInfo.launch_default_for_uri(path.as_uri(), None):
+                    self.exit_app()
+                    return
+            except GLib.Error:
+                pass
+            self.update_notice('无法打开系统安装器', f'已通过校验。请退出托盘后手动安装：\n{path}')
+        except InterruptedError:
+            pass
+        except ValueError:
+            self.update_notice('更新失败', '无法从 GitHub 获取有效的更新信息或安装包。请稍后重试，当前版本未更改。')
+        finally:
+            self.editing = False
+            self.maintain()
+
+    def update_notice(self, title, message):
+        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, text=title,
+                                   buttons=Gtk.ButtonsType.CLOSE)
+        dialog.format_secondary_text(message)
+        dialog.run()
+        dialog.destroy()
+
+    def update_task(self, title, task):
+        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, text=title,
+                                   buttons=Gtk.ButtonsType.CANCEL)
+        dialog.format_secondary_text(f'当前版本 {updates.CURRENT} · 更新期间暂停远程访问')
+        cancelled = threading.Event()
+        result = []
+
+        def complete(value):
+            if not cancelled.is_set():
+                result.append(value)
+                dialog.response(Gtk.ResponseType.OK)
+            return False
+
+        def worker():
+            try:
+                value = task(cancelled)
+            except Exception as error:
+                value = error
+            GLib.idle_add(complete, value)
+
+        threading.Thread(target=worker, daemon=True).start()
+        response = dialog.run()
+        cancelled.set()
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK or self.locked or self.exiting:
+            raise InterruptedError()
+        if isinstance(result[0], Exception):
+            raise ValueError('Update failed') from result[0]
+        return result[0]
 
     def hide_to_tray(self, *_):
         # Keep the process, pairing deadline and mDNS publication untouched.
@@ -879,11 +967,10 @@ class Pairing(Gtk.Application):
         return True
 
     def exit_app(self,*_):
+        self.exiting = True
         if self.viewer:
-            self.exiting = True
             self.viewer.close()
         if self.child:
-            self.exiting=True
             self.stop()
             return
         self.tray.set_visible(False)
@@ -892,7 +979,7 @@ class Pairing(Gtk.Application):
         self.quit()
 
     def toggle(self, *_):
-        if self.viewer:
+        if self.viewer or self.editing:
             return
         if self.peer_ip:
             self.disconnect()

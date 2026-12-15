@@ -1,8 +1,12 @@
 # mini-remote 一期方案 · libdatachannel 局域网直连
 
-> 当前实现为 0.4.0。两端的认证协议、权限边界、凭据生命周期和验收范围见[安全设计](security-design.md)，实测记录见[运行与验收](operations.md)。本文另保留早期选型和后续扩展目标。
+> 当前实现为 0.6.0。两端的认证协议、权限边界、凭据生命周期和验收范围见[安全设计](security-design.md)，实测记录见[运行与验收](operations.md)。本文另保留早期选型和后续扩展目标。
 
 [Linux ARM64 构建与独立发布方案](linux-arm64-build.md)
+
+## 0.6.0 · 发布与在线更新
+
+两端主窗口支持用户主动检查 GitHub Releases，确认后下载并校验本平台安装包。Windows 替换便携包后重启，Deepin 交给系统安装器。远控会话仍可离线运行，沿用 [0.5.0 多人共享编码](shared-video.md)和访问策略。发布触发、版本约定、会话互斥和失败恢复见[发布与在线更新设计](updates.md)。
 
 ## 0.4.0 · Windows 与 Linux 双角色
 

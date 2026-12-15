@@ -11,6 +11,7 @@
 <header data-tauri-drag-region>
   <svg class="brand" aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m-4-10 3-3 2 4 3-3"/></svg>
   mini-remote <small>局域网直连</small>
+  <button id="check-update" aria-haspopup="dialog" title="从 GitHub 检查新版本">检查更新</button>
   <div class="actions">
     <button id="minimize" title="最小化" aria-label="最小化"><svg viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button>
     <button id="maximize" title="最大化" aria-label="最大化"><svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
@@ -79,6 +80,15 @@
   <button id="end-share" hidden>停止配对</button>
   <button id="cancel" hidden>停止重连</button><button id="disconnect" hidden>断开</button>
 </footer>
+<dialog id="update" class="box" aria-labelledby="update-title" aria-describedby="update-message">
+  <h2 id="update-title">软件更新</h2>
+  <p id="update-message" role="status"></p>
+  <progress aria-label="更新进度"></progress>
+  <div class="options">
+    <button id="dismiss-update" autofocus>关闭</button>
+    <button id="install-update" hidden>安装并重启</button>
+  </div>
+</dialog>
 <template id="device">
   <div class="device">
     <button class="select" type="button">

@@ -1,6 +1,10 @@
 # mini-remote 运行与验收
 
-当前适配范围按 0.5.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+当前适配范围按 0.6.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+
+## 0.6.0 在线更新排查
+
+先结束配对、重连与远控。检查更新失败时，确认可访问 GitHub API 和发布包下载服务。摘要或文件大小不符时请停止安装，核对 [Releases](https://github.com/whoarei/mini-remote/releases) 的版本和 `SHA256SUMS`。Windows 需关闭其他实例并检查目录写权限。Deepin 需检查默认 DEB 安装器，手动安装前退出托盘。详见[更新与恢复](updates.md)。
 
 ## 0.5.0 共享编码验证
 
