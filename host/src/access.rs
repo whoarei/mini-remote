@@ -4,13 +4,13 @@ use mini_core::{access::*, pairing::*, telemetry::log};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{self, Read},
     net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -55,6 +55,25 @@ pub fn configure(action: &str) -> Result<()> {
 
 const MAX_PEERS: usize = 16;
 
+// The accept loop may be waiting for authentication or local approval. The
+// stdin reader and the Windows bar must still be able to stop a single peer.
+static CONTROLS: Mutex<BTreeMap<u64, Arc<Control>>> = Mutex::new(BTreeMap::new());
+
+pub(super) struct Control {
+    pub(super) cancelled: AtomicBool,
+    pub(super) connected: AtomicBool,
+    pub(super) signaling: Mutex<Option<TcpStream>>,
+}
+
+pub(super) extern "C" fn disconnect(id: u64) {
+    if let Some(control) = CONTROLS.lock().unwrap().get(&id) {
+        control.cancelled.store(true, Ordering::Release);
+        if let Some(s) = control.signaling.lock().unwrap().take() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
 struct Local {
     commands: Receiver<String>,
     request: u64,
@@ -67,6 +86,12 @@ impl Local {
             thread::spawn(move || {
                 while let Ok(line) = input() {
                     let cmd = line.trim();
+                    if let Some(id) = cmd.strip_prefix("DISCONNECT ") {
+                        if let Ok(id) = id.parse() {
+                            disconnect(id);
+                        }
+                        continue;
+                    }
                     if cmd == "STOP" || tx.send(cmd.to_owned()).is_err() {
                         break;
                     }
@@ -189,9 +214,7 @@ impl Policy {
 struct Session {
     id: u64,
     method: String,
-    #[cfg(windows)]
-    remote: Ipv4Addr,
-    connected: Arc<AtomicBool>,
+    control: Arc<Control>,
     worker: thread::JoinHandle<Result<()>>,
 }
 
@@ -203,15 +226,27 @@ impl Session {
         remote: Ipv4Addr,
         link: Signal,
         list: Vec<mini_core::Display>,
-    ) -> Self {
+    ) -> Result<Self> {
         let trace = mini_core::telemetry::take_session();
-        let connected = Arc::new(AtomicBool::new(false));
-        let live = connected.clone();
+        let control = Arc::new(Control {
+            cancelled: AtomicBool::new(false),
+            connected: AtomicBool::new(false),
+            signaling: Mutex::new(Some(link.interrupt_handle()?)),
+        });
+        CONTROLS.lock().unwrap().insert(id, control.clone());
+        #[cfg(windows)]
+        super::windows::add_peer(id, remote)?;
+        println!("PAIRED {remote} {id} {method}");
+        let live = control.clone();
         let worker = thread::spawn(move || {
             if let Some(trace) = trace {
                 mini_core::telemetry::session(trace);
             }
             let result = super::session(ip, remote, link, list, id, &live);
+            if live.cancelled.load(Ordering::Acquire) {
+                log("session_disconnected", json!({}));
+                return Ok(());
+            }
             if let Err(e) = &result {
                 log("session_failed", json!({"error":format!("{e:#}")}));
             } else {
@@ -219,14 +254,12 @@ impl Session {
             }
             result
         });
-        Self {
+        Ok(Self {
             id,
             method,
-            #[cfg(windows)]
-            remote,
-            connected,
+            control,
             worker,
-        }
+        })
     }
 }
 
@@ -333,6 +366,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
         },
     );
     let mut local = Local::watch(cfg!(windows) || std::env::args().nth(2).is_some());
+    let mut policy = policy;
     let mut sessions = Vec::<Session>::new();
     let mut retries = HashMap::new();
     if let Some(key) = &policy.retry {
@@ -346,6 +380,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
         while active() {
             if let Some(i) = sessions.iter().position(|s| s.worker.is_finished()) {
                 let s = sessions.remove(i);
+                CONTROLS.lock().unwrap().remove(&s.id);
                 let result = s
                     .worker
                     .join()
@@ -354,15 +389,19 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     // GTK restores its current policy and retry window after the last exit.
                     return result;
                 }
-                if result.is_err()
-                    && s.connected.load(Ordering::Acquire)
+                // Mirror GTK's trusted-device pause in the worker's policy snapshot.
+                if s.control.cancelled.load(Ordering::Acquire) {
+                    policy.allowed.retain(|key| *key != s.method);
+                    retries.remove(&s.method);
+                } else if result.is_err()
+                    && s.control.connected.load(Ordering::Acquire)
                     && policy.allowed.contains(&s.method)
                 {
                     retries.insert(s.method, Instant::now());
                 }
                 println!("LEFT {}", s.id);
                 #[cfg(windows)]
-                super::windows::show_bar(&sessions.iter().map(|s| s.remote).collect::<Vec<_>>())?;
+                super::windows::remove_peer(s.id);
             }
             let room = sessions.len() < MAX_PEERS;
             if local.commands.try_recv().as_deref() == Ok("INVITE")
@@ -373,7 +412,10 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 invite = true;
                 listener = None;
             }
-            if !room || (!standby && !invite) {
+            if !room
+                || (!invite
+                    && (!standby || (policy.allowed.is_empty() && policy.password.is_none())))
+            {
                 listener = None;
                 thread::sleep(Duration::from_millis(40));
                 continue;
@@ -408,6 +450,13 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 thread::sleep(Duration::from_millis(40));
                 continue;
             };
+            // Pause new trusted logins even while the selected session is still
+            // releasing held keys or waiting for its video subscription to close.
+            for s in &sessions {
+                if s.control.cancelled.load(Ordering::Acquire) {
+                    policy.allowed.retain(|key| *key != s.method);
+                }
+            }
             let auth = if let Some(code) = &incoming.code {
                 incoming.attempts += 1;
                 match method(&s).unwrap_or_default() {
@@ -465,17 +514,24 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             if !active() {
                 break;
             }
+            if policy.allowed.contains(&kind)
+                && sessions
+                    .iter()
+                    .any(|s| s.method == kind && s.control.cancelled.load(Ordering::Acquire))
+            {
+                continue;
+            }
             next_id += 1;
             let id = next_id;
             retries.remove(&kind);
-            #[cfg(windows)]
-            {
-                let mut ips: Vec<_> = sessions.iter().map(|s| s.remote).collect();
-                ips.push(remote);
-                super::windows::show_bar(&ips)?;
-            }
-            println!("PAIRED {remote} {id} {kind}");
-            sessions.push(Session::start(id, kind, ip, remote, link, displays.clone()));
+            sessions.push(Session::start(
+                id,
+                kind,
+                ip,
+                remote,
+                link,
+                displays.clone(),
+            )?);
         }
         Ok(())
     })();

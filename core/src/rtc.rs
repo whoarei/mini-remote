@@ -50,7 +50,17 @@ pub struct Peer {
 }
 thread_local! { static USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 impl Peer {
-    pub fn connect(mut signal: Signal, host: bool, ip: Ipv4Addr, other: Ipv4Addr) -> Result<Self> {
+    pub fn connect(signal: Signal, host: bool, ip: Ipv4Addr, other: Ipv4Addr) -> Result<Self> {
+        Self::connect_while(signal, host, ip, other, || true)
+    }
+    pub fn connect_while(
+        mut signal: Signal,
+        host: bool,
+        ip: Ipv4Addr,
+        other: Ipv4Addr,
+        running: impl Fn() -> bool,
+    ) -> Result<Self> {
+        ensure!(running(), "connection cancelled");
         ensure!(!USED.replace(true), "one peer per thread");
         let p = Self {
             _private: std::marker::PhantomData,
@@ -89,6 +99,7 @@ impl Peer {
         drop(signal);
         log("sdp_ok", json!({"elapsed_ms":begin.elapsed().as_millis()}));
         while check(unsafe { mini_ready() })? == 0 {
+            ensure!(running(), "connection cancelled");
             ensure!(
                 begin.elapsed() < Duration::from_secs(15),
                 "ICE/DTLS timeout"

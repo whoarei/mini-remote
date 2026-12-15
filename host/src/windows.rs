@@ -15,7 +15,8 @@ use std::{
 
 extern "C" {
     fn win_available() -> bool;
-    fn win_bar(ip: *const u16) -> bool;
+    fn win_bar(id: u64, ip: u32, disconnect: extern "C" fn(u64)) -> bool;
+    fn win_bar_update(id: u64, connected: bool);
     fn win_monitors(out: *mut [i32; 5], count: i32) -> i32;
     fn win_cursor(x: *mut i32, y: *mut i32) -> bool;
     fn win_inject(kind: i32, code: u16, down: bool, x: i32, y: i32) -> bool;
@@ -27,18 +28,18 @@ extern "C" {
 pub fn available() -> bool {
     unsafe { win_available() }
 }
-pub fn show_bar(ips: &[Ipv4Addr]) -> Result<()> {
-    let status = if ips.len() > 1 {
-        format!("{} 人正在控制  ·  断开全部", ips.len())
-    } else {
-        format!("正在被控  ·  {}     |     断开连接", ips[0])
-    };
-    let label: Vec<_> = format!("{status}\0").encode_utf16().collect();
+pub fn add_peer(id: u64, ip: Ipv4Addr) -> Result<()> {
     ensure!(
-        unsafe { win_bar(label.as_ptr()) },
+        unsafe { win_bar(id, u32::from(ip), super::access::disconnect) },
         "cannot show local disconnect control"
     );
     Ok(())
+}
+pub fn connected(id: u64) {
+    unsafe { win_bar_update(id, true) }
+}
+pub fn remove_peer(id: u64) {
+    unsafe { win_bar_update(id, false) }
 }
 pub struct Desktop {
     pub list: Vec<Display>,

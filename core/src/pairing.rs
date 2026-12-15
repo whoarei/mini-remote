@@ -206,6 +206,10 @@ pub struct Signal {
     server: bool,
 }
 impl Signal {
+    /// Interrupt a blocked SDP exchange from the local session controls.
+    pub fn interrupt_handle(&self) -> std::io::Result<TcpStream> {
+        self.socket.try_clone()
+    }
     pub fn pair(socket: TcpStream, code: &str, server: bool) -> Result<Self> {
         Self::spake(socket, code, server, false)
     }

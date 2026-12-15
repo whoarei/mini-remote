@@ -76,11 +76,11 @@ try:
     print('PAIR',token.replace('-',''),1,flush=True)
     wait(lambda: app.connected_at is not None,15)
     assert not app.window.is_visible() and app.bar.is_visible()
-    assert app.peer_ip and app.peer_ip in app.bar.status.get_text()
+    assert app.peer_ip and len(app.bar.rows)==1
     assert app.peer_ip in app.client_address.get_label() and app.code.get_text()==app.peer_ip
     assert app.end_item in app.clients_item.get_submenu().get_children()
     assert app.end_item.get_visible() and app.end_item.get_sensitive()
-    assert app.bar.disconnect_button.get_sensitive()
+    assert app.bar.get_sensitive()
     wait(lambda: app.child is None,15)
     assert worker.returncode==0 and not app.bar.is_visible() and app.peer_ip is None
     print('Tray hide, double-click, unchanged code/deadline and hidden pairing passed',file=sys.stderr)

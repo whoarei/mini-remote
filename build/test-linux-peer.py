@@ -45,6 +45,13 @@ with subprocess.Popen([os.environ['LAB_BIN'], os.environ['LAB_IP'], '--invite'],
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1) as p:
     try:
         p.stdin.write('{}\n')
+        def disconnect_first():
+            while p.poll() is None:
+                if (Path.home() / 'disconnect-first').exists():
+                    p.stdin.write('DISCONNECT 1\n')
+                    return
+                time.sleep(.02)
+        threading.Thread(target=disconnect_first, daemon=True).start()
         for line in p.stdout:
             fields = line.split()
             if fields[0] == 'PAIR':

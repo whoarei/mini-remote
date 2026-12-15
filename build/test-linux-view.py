@@ -78,19 +78,16 @@ try:
         wait(lambda: v.enabled and second.enabled and not v.hevc and not second.hevc)
         print('Both viewers switched from HEVC to AVC without reconnecting', flush=True)
     print('Shared quality change acknowledged',flush=True)
+    # Both clients have the same address. Disconnect only the first at the host.
+    (Path.home() / 'disconnect-first').touch()
+    wait(lambda: app.viewer is None and app.action.get_sensitive(), 4)
+    assert second.enabled
     if os.environ.get('LAB_INPUT') == 'xvfb' and os.environ['LAB_IP'] == '192.168.88.1':
         left, top, w, h = second.layout
         for kind in (gdk.EventType.BUTTON_PRESS, gdk.EventType.BUTTON_RELEASE):
             second.mouse(None, SimpleNamespace(type=kind, button=3, x=left+w/3, y=top+h/3))
         for down in (True, False):
             second.key(None, SimpleNamespace(keyval=gdk.KEY_b, hardware_keycode=56, state=0), down)
-    app.session_action.clicked()
-    start = time.monotonic()
-    while app.viewer and time.monotonic()-start < 3:
-        ctx.iteration(False)
-        time.sleep(.005)
-    assert app.viewer is None and app.action.get_sensitive()
-    assert second.enabled
     epoch = second.epoch
     second.quality.set_active_id('standard')
     start = time.monotonic()

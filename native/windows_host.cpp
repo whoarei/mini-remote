@@ -13,9 +13,10 @@
 #include <string>
 #include <memory>
 #include <cstdio>
+#include "session_bar.hpp"
 using Microsoft::WRL::ComPtr;
 namespace {
-std::atomic<bool> stopped{false};
+using session_bar::stopped;
 struct Screens {
     int (*out)[5];
     int count, capacity;
@@ -34,35 +35,6 @@ BOOL CALLBACK addScreen(HMONITOR m, HDC, LPRECT, LPARAM arg) {
     v[4] = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
     return TRUE;
 }
-LRESULT CALLBACK barProc(HWND win, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_LBUTTONDOWN || msg == WM_CLOSE) {
-        stopped = true;
-        DestroyWindow(win);
-        return 0;
-    }
-    if (msg == WM_DESTROY) {
-        PostQuitMessage(0);
-        return 0;
-    }
-    if (msg == WM_PAINT) {
-        PAINTSTRUCT p{};
-        HDC dc = BeginPaint(win, &p);
-        RECT r;
-        GetClientRect(win, &r);
-        HBRUSH bg = CreateSolidBrush(RGB(165, 36, 57));
-        FillRect(dc, &r, bg);
-        DeleteObject(bg);
-        SetTextColor(dc, RGB(255, 255, 255));
-        SetBkMode(dc, TRANSPARENT);
-        SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-        wchar_t label[128];
-        GetWindowTextW(win, label, 128);
-        DrawTextW(dc, label, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        EndPaint(win, &p);
-        return 0;
-    }
-    return DefWindowProcW(win, msg, wp, lp);
-}
 } // namespace
 extern "C" bool win_available() {
     if (stopped)
@@ -77,43 +49,6 @@ extern "C" bool win_available() {
     if (!ok)
         stopped = true;
     return ok;
-}
-extern "C" bool win_bar(const wchar_t *text) {
-    static HWND bar = nullptr;
-    if (bar) {
-        if (!SetWindowTextW(bar, text))
-            return false;
-        InvalidateRect(bar, nullptr, FALSE);
-        return !stopped;
-    }
-    HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!ready)
-        return false;
-    std::thread([label = std::wstring(text), ready] {
-        WNDCLASSW wc{};
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpszClassName = L"MiniRemoteLive";
-        wc.lpfnWndProc = barProc;
-        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));
-        RegisterClassW(&wc);
-        auto win = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName,
-                                   label.c_str(), WS_POPUP | WS_VISIBLE,
-                                   (GetSystemMetrics(SM_CXSCREEN) - 340) / 2, 8, 340, 36, nullptr,
-                                   nullptr, wc.hInstance, nullptr);
-        if (!win)
-            stopped = true;
-        bar = win;
-        SetEvent(ready);
-        MSG msg{};
-        while (win && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        stopped = true;
-    }).detach();
-    WaitForSingleObject(ready, INFINITE);
-    CloseHandle(ready);
-    return !stopped;
 }
 extern "C" int win_monitors(int (*out)[5], int count) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

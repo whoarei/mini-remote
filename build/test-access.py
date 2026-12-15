@@ -109,7 +109,14 @@ try:
     send('login')
     assert client.stdout.readline().strip() == 'true'
     wait(lambda: len(app.members) == 2)
-    assert app.bar.disconnect_button.get_label() == '断开全部'
+    assert app.bar.end_all.get_label() == '断开全部'
+    worker = app.child
+    first, second = app.members
+    app.bar.rows[first][2].clicked()
+    assert key in app.settings.data['blocked'] and not app.stopping
+    assert app.child is worker and app.bar.rows[second][2].get_sensitive()
+    send('login')
+    assert client.stdout.readline().strip() == 'false'
     app.disconnect()
     ready()
     send('login')

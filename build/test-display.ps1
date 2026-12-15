@@ -4,8 +4,8 @@ $PSNativeCommandUseErrorActionPreference = $true
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     New-Item -ItemType Directory -Path '.cache' -Force | Out-Null
-    foreach ($name in 'test-scaling','test-viewer') {
-        cl.exe /nologo /std:c++20 /O2 /utf-8 /EHsc "/Fo.cache/$name.obj" "/Fe.cache/$name.exe" "build/$name.cpp" d3d11.lib d3dcompiler.lib user32.lib gdi32.lib gdiplus.lib dxgi.lib mfplat.lib mf.lib mfuuid.lib wmcodecdspuuid.lib ole32.lib
+    foreach ($name in 'test-scaling','test-viewer','test-session-bar') {
+        cl.exe /nologo /std:c++20 /O2 /utf-8 /EHsc "/Fo.cache/$name.obj" "/Fe.cache/$name.exe" "build/$name.cpp" d3d11.lib d3dcompiler.lib user32.lib gdi32.lib gdiplus.lib advapi32.lib dxgi.lib mfplat.lib mf.lib mfuuid.lib wmcodecdspuuid.lib ole32.lib
         & ".\.cache\$name.exe"
         if ($LASTEXITCODE -ne 0) { throw "$name failed ($LASTEXITCODE)" }
     }

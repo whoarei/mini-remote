@@ -17,6 +17,7 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('AyatanaAppIndicator3', '0.1')
 import access_settings
 import remote_view
+import session_bar
 from gi.repository import Gtk, GLib, Gdk, Gio, GdkPixbuf, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
 
@@ -58,12 +59,7 @@ window { background:#f3f6fb; color:#1c2e47; }
 #main #stop:disabled, #main #cancel:disabled { background:#e6ebf3; color:#50617a; }
 #caption { background:white; color:#172b48; border-bottom:1px solid #dce2eb; min-height:42px; padding:0 8px; }
 #caption button { min-width:26px; min-height:26px; padding:2px; margin:3px 0; }
-#session { background:#182a44; color:white; border:1px solid #405775; }
-#session label { color:white; font-weight:bold; }
-#session #elapsed { color:#c0d4f0; font-family:monospace; }
-#session #stop { padding:4px 12px; font-weight:bold; background:#c42f43; }
-#session #stop:disabled { background:#55647a; }
-"""
+""" + session_bar.CSS
 def interfaces():
     result = {}
     data = subprocess.check_output(['/usr/sbin/ip','-j','-4','addr','show','up'])
@@ -75,49 +71,6 @@ def interfaces():
             if any(ipaddress.ip_address(a['local']) in net for net in lans):
                 result[a['local']] = interface['ifname']
     return result
-
-class SessionBar(Gtk.Window):
-    """Keep a local disconnect button visible without taking keyboard focus."""
-    def __init__(self, app):
-        super().__init__(application=app, title='mini-remote · 远程控制', name='session')
-        self.set_decorated(False)
-        self.set_resizable(False)
-        self.set_accept_focus(False)
-        self.set_keep_above(True)
-        self.set_skip_taskbar_hint(True)
-        self.set_skip_pager_hint(True)
-        self.stick()
-        self.connect('delete-event', lambda *_: True)
-        box = Gtk.Box(spacing=12)
-        box.set_border_width(6)
-        self.add(box)
-        handle = Gtk.EventBox()
-        handle.set_tooltip_text('拖动此处移动提示条')
-        handle.connect('button-press-event', self.drag)
-        self.status = Gtk.Label(margin_start=6)
-        handle.add(self.status)
-        self.elapsed = Gtk.Label(name='elapsed', width_chars=8)
-        self.disconnect_button = Gtk.Button(label='断开连接', name='stop')
-        self.disconnect_button.connect('clicked', app.disconnect)
-        for item in (handle, self.elapsed, self.disconnect_button):
-            box.pack_start(item, False, False, 0)
-
-    def drag(self, widget, event):
-        if event.button != 1:
-            return False
-        self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
-        return True
-
-    def start(self, ip):
-        self.status.set_text(f'正在连接  ·  {ip}')
-        self.elapsed.set_text('--:--:--')
-        self.disconnect_button.set_sensitive(True)
-        self.show_all()
-        display = self.get_display()
-        monitor = display.get_primary_monitor() or display.get_monitor(0)
-        area = monitor.get_workarea()
-        self.move(area.x + max(0, (area.width - self.get_size().width) // 2), area.y + 12)
-
 
 class Pairing(Gtk.Application):
     def __init__(self):
@@ -184,7 +137,7 @@ class Pairing(Gtk.Application):
         self.window.connect('delete-event', self.close)
         self.make_caption()
         self.make_content()
-        self.bar = SessionBar(self)
+        self.bar = session_bar.SessionBar(self)
         self.make_tray()
         self.sync_autostart()
         self.autostart.connect('toggled',self.toggle_autostart)
@@ -708,7 +661,6 @@ class Pairing(Gtk.Application):
         self.session_action.set_sensitive(not self.stopping)
         end = '断开全部' if len(self.members) > 1 else '断开连接'
         self.end_item.set_label(end)
-        self.bar.disconnect_button.set_label(end)
         self.session_action.set_label(end if live else '停止配对')
         self.add_peer.set_visible(0 < len(self.members) < 16 and self.connected_at is not None
                                   and not self.stopping and not self.until and not self.prompt)
@@ -920,8 +872,23 @@ class Pairing(Gtk.Application):
         dialog.show_all()
         dialog.present()
 
+    def disconnect_peer(self, button, session):
+        if self.stopping or session not in self.members or not self.child:
+            return
+        self.pause_trusted([self.members[session]])
+        try:
+            self.child.stdin.write(f'DISCONNECT {session}\n'.encode())
+            button.set_sensitive(False)
+            button.set_label('正在断开')
+        except OSError:
+            self.bar.status.set_text('断开失败，请重试')
+
     def disconnect(self, *_):
-        trusted = {method for _, method, _ in self.members.values()
+        self.pause_trusted(self.members.values())
+        self.stop()
+
+    def pause_trusted(self, members):
+        trusted = {method for _, method, _ in members
                    if method in self.settings.data.get('devices', {})}
         if trusted:
             cfg = self.settings.data
@@ -929,7 +896,6 @@ class Pairing(Gtk.Application):
                 self.settings.save(dict(cfg, blocked=sorted(set(cfg.get('blocked', [])) | trusted)))
             except OSError:
                 self.settings.error = True
-        self.stop()
 
     def stop(self, *_):
         if not self.child or self.stopping or self.child.poll() is not None:
@@ -943,7 +909,7 @@ class Pairing(Gtk.Application):
         # Pairing and ICE can block until their own network timeouts.
         GLib.timeout_add(1500, self.force_stop, self.child)
         self.action.set_sensitive(False)
-        self.bar.disconnect_button.set_sensitive(False)
+        self.bar.set_sensitive(False)
         if self.peer_ip:
             self.bar.status.set_text('正在断开连接…')
             self.detail.set_text('正在断开连接…')
@@ -1057,9 +1023,8 @@ class Pairing(Gtk.Application):
         self.action.set_name('stop')
         self.action.set_label('断开全部' if multiple else '断开连接')
         if not self.bar.is_visible():
-            self.bar.start(label)
             self.window.hide()
-        self.bar.status.set_text(f'{state}  ·  {label}')
+        self.bar.update(self.members)
         self.tray_state(state)
         if self.connected_at:
             self.update_elapsed()
@@ -1112,9 +1077,8 @@ class Pairing(Gtk.Application):
         return True
 
     def update_elapsed(self):
-        minutes, seconds = divmod(int(time.monotonic() - self.connected_at), 60)
-        duration = f'{minutes//60:02d}:{minutes%60:02d}:{seconds:02d}'
-        self.bar.elapsed.set_text(duration)
+        duration = session_bar.duration(self.connected_at)
+        self.bar.update_elapsed(self.members)
         if not self.until and not self.prompt:
             status = '正在连接' if any(not t for _, _, t in self.members.values()) else '远程控制中'
             self.client_status.set_label(f'{status} · {duration}')
@@ -1132,9 +1096,7 @@ class Pairing(Gtk.Application):
             self.child.stdout.close()
             self.child=None
             self.standby=False
-            self.bar.hide()
-            self.bar.status.set_text('')
-            self.bar.elapsed.set_text('')
+            self.bar.clear()
             self.members.clear()
             self.peer_ip=None
             self.connected_at=None

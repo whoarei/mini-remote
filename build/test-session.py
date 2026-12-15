@@ -24,7 +24,11 @@ def start(events, ignore_stop=False):
     script = 'import signal, time\n'
     if ignore_stop:
         script += 'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
-    script += f'print({events!r}, flush=True)\ntime.sleep(10)'
+    script += f'print({events!r}, flush=True)\n'
+    if 'CONNECTED 1' in events and 'CONNECTED 2' not in events:
+        script += "input()\nassert input() == 'DISCONNECT 1'\n"
+    else:
+        script += 'time.sleep(10)'
     spawn = subprocess.Popen
     def worker(args, **kwargs):
         return spawn([sys.executable, '-c', script], **kwargs)
@@ -92,45 +96,55 @@ with TemporaryDirectory() as config:
         app.close()
         check_idle()
 
-        for control in (app.bar.disconnect_button, app.end_item, app.action, app.session_action):
+        for control in ('row', app.end_item, app.action, app.session_action):
             worker = start(paired + '\nCONNECTED 1')
             wait(lambda: app.connected_at is not None)
             assert app.until is None and app.bar.is_visible() and not app.window.is_visible()
-            assert ip in app.bar.status.get_text() and ip in app.client_address.get_label()
+            assert '1' in app.bar.rows and ip in app.client_address.get_label()
             assert app.client_address.get_visible() and app.client_status.get_visible()
             assert app.end_item.get_visible() and app.end_item.get_sensitive()
             assert not app.cancel_pairing.get_visible()
             assert '远程控制中' in app.client_status.get_label()
-            assert app.bar.disconnect_button.get_sensitive()
+            assert app.bar.get_sensitive() and not app.bar.footer.get_visible()
             app.show_item.activate()
             assert app.window.is_visible() and app.code.get_text() == ip
             assert app.info_label.get_text() == '当前客户端 IP'
             assert app.local_ip.get_text() == '192.168.1.2'
             assert '远程控制中' in app.status.get_text()
-            assert app.detail.get_text() == '已连接 ' + app.bar.elapsed.get_text()
+            assert app.detail.get_text() == '已连接 ' + app.bar.rows['1'][1].get_text()
             assert app.action.get_name() == 'stop'
             size = app.window.get_preferred_size().natural_size
             assert (size.width, size.height) == (pairing_size.width, pairing_size.height)
             assert app.action.get_label() == app.end_item.get_label() == '断开连接'
-            if control is app.bar.disconnect_button:
+            if control == 'row':
+                control = app.bar.rows['1'][2]
                 app.close()
                 assert app.bar.is_visible() and worker.poll() is None
-                wait(lambda: app.bar.elapsed.get_text() > '00:00:00')
-                assert app.bar.elapsed.get_text() in app.client_status.get_label()
-                assert app.bar.elapsed.get_text() in app.detail.get_text()
+                wait(lambda: app.bar.rows['1'][1].get_text() > '00:00:00')
+                assert app.bar.rows['1'][1].get_text() in app.client_status.get_label()
+                assert app.bar.rows['1'][1].get_text() in app.detail.get_text()
             if control is app.end_item:
                 control.activate()
             else:
                 control.clicked()
-            assert not app.bar.disconnect_button.get_sensitive()
+            row = control is app.bar.rows['1'][2]
+            assert not (control if row else app.bar).get_sensitive()
             check_idle()
-            assert worker.returncode == -signal.SIGTERM
+            assert worker.returncode == (0 if row else -signal.SIGTERM)
 
         worker = start(paired + '\nCONNECTED 1\nPAIRED 192.168.1.31 2 code\nCONNECTED 2')
         wait(lambda: len(app.members) == 2 and app.members['2'][2])
         assert app.add_peer.get_visible()
         assert app.action.get_label() == '断开全部' and ip in app.client_address.get_label()
         assert '192.168.1.31' in app.client_address.get_label()
+        assert app.bar.footer.get_visible() and len(app.bar.rows) == 2
+        wait(lambda: not app.bar.expanded and app.bar.get_size().width <= 40)
+        assert app.bar.count.get_text() == '2'
+        app.bar.expand(True)
+        wait(lambda: app.bar.get_size().width > 200)
+        app.bar.rows['1'][2].clicked()
+        assert not app.bar.rows['1'][2].get_sensitive() and app.bar.rows['2'][2].get_sensitive()
+        assert worker.poll() is None and not app.stopping
         from io import BytesIO
         app.read(BytesIO(b'LEFT 1\n'), None, worker)
         assert app.peer_ip == '192.168.1.31' and app.add_peer.get_visible()

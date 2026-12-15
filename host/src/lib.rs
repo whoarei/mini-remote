@@ -82,21 +82,31 @@ fn session(
     link: Signal,
     list: Vec<mini_core::Display>,
     id: u64,
-    connected: &AtomicBool,
+    control: &access::Control,
 ) -> Result<()> {
     log("paired", json!({"display_count":list.len()}));
     let modern = link.modern;
-    let peer = Peer::connect(link, true, ip, remote)?;
+    let running = || active() && !control.cancelled.load(Ordering::Acquire);
+    let peer = Peer::connect_while(link, true, ip, remote, running)?;
+    control.signaling.lock().unwrap().take();
     let d = Desktop::open()?;
     ensure!(
-        active() && d.list == list,
+        running() && d.list == list,
         "pairing stopped or display list changed"
     );
-    connected.store(true, Ordering::Release);
+    control.connected.store(true, Ordering::Release);
+    #[cfg(windows)]
+    windows::connected(id);
     println!("CONNECTED {id}");
-    stream(&peer, d, id, modern)
+    stream(&peer, d, id, modern, &control.cancelled)
 }
-fn stream(peer: &Peer, mut d: Desktop, user: u64, modern: bool) -> Result<()> {
+fn stream(
+    peer: &Peer,
+    mut d: Desktop,
+    user: u64,
+    modern: bool,
+    cancelled: &AtomicBool,
+) -> Result<()> {
     let dual = d.dual();
     peer.send(&Msg::Displays {
         list: d.list.clone(),
@@ -126,7 +136,7 @@ fn stream(peer: &Peer, mut d: Desktop, user: u64, modern: bool) -> Result<()> {
     let mut total = 0u64;
     let mut last_switch = None;
     let mut stalled = false;
-    while active() {
+    while active() && !cancelled.load(Ordering::Acquire) {
         peer.pump()?;
         if *input::PAUSED.lock().unwrap() {
             d.release();
@@ -159,6 +169,9 @@ fn stream(peer: &Peer, mut d: Desktop, user: u64, modern: bool) -> Result<()> {
             layout = Instant::now();
         }
         for _ in 0..32 {
+            if cancelled.load(Ordering::Acquire) {
+                break;
+            }
             let Some(m) = peer.receive()? else { break };
             match m {
                 Msg::Ping { ms } => {
@@ -266,6 +279,9 @@ fn stream(peer: &Peer, mut d: Desktop, user: u64, modern: bool) -> Result<()> {
                 _ => {}
             }
         }
+        if cancelled.load(Ordering::Acquire) {
+            break;
+        }
         if let Some(v) = &mut video {
             if hevc_active
                 && !format_pending
@@ -345,7 +361,11 @@ fn stream(peer: &Peer, mut d: Desktop, user: u64, modern: bool) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(3));
     }
-    let _ = peer.send(&Msg::Stop);
+    d.release();
+    drop(video);
+    if peer.send(&Msg::Stop).is_ok() {
+        thread::sleep(Duration::from_millis(50));
+    }
     Ok(())
 }
 #[cfg(unix)]
