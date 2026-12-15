@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 mod access;
+mod display;
 use access::{Request, Unavailable};
 use anyhow::{ensure, Context, Result};
+use display::Preferences;
 use mini_core::{
     pairing::*,
     rtc::Peer,
@@ -16,18 +18,24 @@ use std::{
 };
 
 extern "C" {
-    fn viewer_init(count: i32, dual: i32, hidden: i32) -> i32;
+    fn viewer_init(count: i32, dual: i32, hidden: i32, prefs: *const Preferences) -> i32;
     fn viewer_size(w: i32, h: i32, fps: i32, view: i32, quality: i32) -> i32;
     fn viewer_poll(e: *mut i32) -> i32;
     fn viewer_frame(b: *const u8, n: i32) -> i32;
     fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32);
     fn viewer_cursor(x: i32, y: i32);
-    fn viewer_stop();
+    fn viewer_stop(prefs: *mut Preferences);
 }
-struct Viewer;
+struct Viewer {
+    prefs: Preferences,
+    save: bool,
+}
 impl Drop for Viewer {
     fn drop(&mut self) {
-        unsafe { viewer_stop() }
+        unsafe { viewer_stop(&mut self.prefs) }
+        if self.save && self.prefs.save().is_err() {
+            log("viewer_settings_error", json!({"action":"save"}));
+        }
     }
 }
 fn native(rc: i32) -> Result<i32> {
@@ -55,14 +63,22 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     ensure!(!list.is_empty() && list.len() <= 16);
     let primary = list.iter().find(|d| d.primary).unwrap_or(&list[0]).id;
     let hidden = smoke && std::env::var_os("MINI_SMOKE_WINDOW").is_none();
-    native(unsafe { viewer_init(list.len() as i32, dual as i32, hidden as i32) })?;
-    let _v = Viewer;
+    let prefs = if smoke {
+        Preferences::default()
+    } else {
+        Preferences::load()
+    };
+    native(unsafe { viewer_init(list.len() as i32, dual as i32, hidden as i32, &prefs) })?;
+    let _v = Viewer {
+        prefs,
+        save: !smoke,
+    };
     if !smoke {
         println!("CONNECTED");
     }
     let mut current = primary;
     let mut selected = primary;
-    let mut quality = Quality::default();
+    let mut quality = prefs.profile();
     peer.send(&Msg::View {
         id: primary,
         quality,
@@ -363,6 +379,12 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 log(
                     "display_scale",
                     json!({"native_pixels":event[1]!=0,"width":event[2],"height":event[3]}),
+                );
+            }
+            if event[0] == 9 {
+                log(
+                    "viewer_settings",
+                    json!({"zoom_permille":event[1],"sharpness":event[2],"dock_pinned":event[3]!=0}),
                 );
             }
             if smoke {

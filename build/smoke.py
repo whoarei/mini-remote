@@ -17,7 +17,7 @@ ip=str(ipaddress.IPv4Address(sys.argv[1]))
 cmd=f'exec timeout 90s runuser -u linaro -- env DISPLAY=:0 XAUTHORITY=/home/linaro/.Xauthority /usr/lib/mini-remote/mini-host {ip}'
 os.environ.pop('MINI_XVFB_TEST',None)
 if virtual:
-    cmd=f'exec timeout 50s runuser -u linaro -- sh -s -- {ip}'
+    cmd=f'exec timeout {90 if dock else 50}s runuser -u linaro -- sh -s -- {ip}'
     if drag or dock:
         os.environ['MINI_SMOKE_WINDOW']='1'
         os.environ['MINI_SMOKE_FRAMES']='360'
@@ -78,7 +78,7 @@ fi
         if len([s for s in records if s['event']=='first_frame'])!=len(formats):
             raise RuntimeError('Did not decode every profile')
     if dock and not any(s['event']=='display_scale' and s['fields']=={'native_pixels':True,'width':1920,'height':1080} for s in records):
-        raise RuntimeError('Select 100% while the dock test is open')
+        raise RuntimeError('Choose 原始比例 in the zoom menu or press Ctrl+1 before the dock test closes')
     if drag and not all(token in r.stderr for token in ('window_move_start','window_move_end','smoke_pass')):
         raise RuntimeError('Start and finish moving the native viewer during the 36 second test window')
     if os.environ.get('MINI_SMOKE_STALL_MS') and not all(token in r.stderr for token in ('test_render_pause','video_backlog','video_resumed','smoke_pass')):

@@ -9,6 +9,7 @@ enum {
     Monitor = 100,
     Zoom = 200,
     Preset,
+    Sharpen,
     Expand,
     Pin,
     Disconnect,
@@ -18,7 +19,12 @@ enum {
     Close,
     Show,
     More,
-    Profile = 300
+    Profile = 300,
+    SharpLevel = 310,
+    FitView = 320,
+    NativeView,
+    Smaller,
+    Larger
 };
 struct Tool {
     int id, x, width;
@@ -26,14 +32,22 @@ struct Tool {
 };
 std::vector<Tool> tools;
 constexpr const wchar_t *names[] = {L"流畅", L"标准", L"高清", L"极清"};
+constexpr const wchar_t *sharpNames[] = {L"关", L"低", L"中", L"高"};
+constexpr const wchar_t *zoomNames[] = {L"适应窗口", L"原始比例", L"缩小", L"放大"};
+constexpr const wchar_t *zoomHints[] = {L"Ctrl + 0", L"Ctrl + 1", L"Ctrl + 滚轮 ↓", L"Ctrl + 滚轮 ↑"};
 constexpr const wchar_t *rates[] = {L"15 fps    4 Mbps", L"30 fps    8 Mbps", L"30 fps   16 Mbps",
                                     L"30 fps   30 Mbps"};
 int count = 0, view = 1, quality = 2, selected = 0, hover = 0, titleHover = 0, menu = 0, barWidth = 0,
     popupX = 0;
 int fps = 0, rtt = 0, panX = 0, panY = 0;
 uint32_t bitrate = 0;
-bool dual = false, pinned = false, collapsed = false, actual = false, busy = false;
-bool autoScale = true;
+bool dual = false, pinned = false, collapsed = false, busy = false;
+int sharpness = 2, zoomPermille = 0, wheelCarry = 0;
+ULONGLONG lastPan = 0, lastZoom = 0;
+bool viewReady = false;
+bool localKeys[256]{};
+int ctrlScan = 0;
+bool ctrlSent = false, ctrlLocal = false;
 int shownWidth = 0, shownHeight = 0;
 bool pixelPerfect() { return shownWidth == layoutWidth && shownHeight == layoutHeight; }
 ULONGLONG lastTouch = 0;
@@ -93,6 +107,14 @@ void glyph(Graphics &g, int id, int x, int y, DWORD color) {
             l(-5, 2, -2, -1);
             l(-2, -1, 0, 1);
             l(0, 1, 4, -3);
+            break;
+        case Sharpen:
+            l(0, -8, 8, 0);
+            l(8, 0, 0, 8);
+            l(0, 8, -8, 0);
+            l(-8, 0, 0, -8);
+            l(0, -5, 0, 5);
+            l(3, -1, 3, 1);
             break;
         case Expand:
             for (int i = 0; i < 4; i++) {
@@ -204,8 +226,14 @@ template <class F> void paint(HWND hwnd, int height, F draw) {
     }
     EndPaint(hwnd, &ps);
 }
-int options() { return menu == Preset ? 4 : count + (dual ? 1 : 0); }
-int optionId(int i) { return menu == Preset ? Profile + i : Monitor + (i < count ? i + 1 : 0); }
+int options() { return menu == More ? count + (dual ? 1 : 0) : 4; }
+int optionId(int i) {
+    if (menu == Zoom)
+        return FitView + i;
+    if (menu == Sharpen)
+        return SharpLevel + i;
+    return menu == Preset ? Profile + i : Monitor + (i < count ? i + 1 : 0);
+}
 std::wstring displayName(int id) { return id ? L"显示器 " + std::to_wstring(id) : L"双屏并排"; }
 int hitDock(int x, int y) {
     if (collapsed)
@@ -231,14 +259,14 @@ void drawDock(Graphics &g, int width) {
             g.DrawLine(&pen, t.x - 8, 13, t.x - 8, 37);
         }
         bool current = t.id == Monitor + view || t.id == More || t.id == menu;
-        bool enabled = (t.id == Zoom && pixelPerfect()) || (t.id == Pin && pinned);
+        bool enabled = (t.id == Zoom && zoomPermille != 0) || (t.id == Pin && pinned);
         if (current || hover == t.id || enabled)
             roundRect(g, current ? Accent : (enabled ? 0xff254577 : Hover), t.x, 7, t.width, 36, 8);
         DWORD color = t.id == Disconnect ? Red : (enabled ? 0xff9dccff : Light);
         glyph(g, t.id, t.x + (t.name.empty() ? t.width / 2 : 18), 25, color);
         if (!t.name.empty())
             label(g, t.name, t.x + 32, 7, t.width - 34, 36, color, 13);
-        if (t.id == Preset || t.id == More) {
+        if (t.id == Preset || t.id == More || t.id == Sharpen || t.id == Zoom) {
             int x = t.x + t.width - 15;
             Pen p(Color(color), 1.4f);
             g.DrawLine(&p, x - 4, 23, x, 27);
@@ -249,13 +277,27 @@ void drawDock(Graphics &g, int width) {
     if (menu) {
         for (int i = 0; i < options(); ++i) {
             int id = optionId(i), y = 62 + i * 36;
-            bool active = menu == Preset ? i == quality : id == Monitor + view;
+            bool active = menu == Sharpen  ? i == sharpness
+                          : menu == Zoom   ? (i == 0 && !zoomPermille) || (i == 1 && zoomPermille == 1000)
+                          : menu == Preset ? i == quality
+                                           : id == Monitor + view;
             if (active || hover == id)
                 roundRect(g, active ? 0xff244779 : Hover, popupX + 6, y, 210, 34, 6);
-            label(g, menu == Preset ? names[i] : displayName(id - Monitor), popupX + 18, y, 90, 34,
-                  active ? 0xffacd2ff : Light, 13, true);
+            std::wstring text = menu == Sharpen  ? sharpNames[i]
+                                : menu == Zoom   ? zoomNames[i]
+                                : menu == Preset ? names[i]
+                                                 : displayName(id - Monitor);
+            label(g, text, popupX + 18, y, 90, 34, active ? 0xffacd2ff : Light, 13, true);
             if (menu == Preset)
                 label(g, rates[i], popupX + 77, y, 137, 34, Muted, 12);
+            if (menu == Zoom)
+                label(g, zoomHints[i], popupX + 108, y, 105, 34, Muted, 12);
+            if (menu == Sharpen) {
+                constexpr const wchar_t *detail[] = {L"只做缩放", L"轻微增强", L"平衡 · 默认",
+                                                     L"强调细节"};
+                label(g, pixelPerfect() && active ? L"1:1 时不锐化" : detail[i], popupX + 85, y, 130, 34,
+                      Muted, 12);
+            }
         }
     }
 }
@@ -264,7 +306,7 @@ void positionDock() {
     GetClientRect(window, &r);
     if (!dock || !r.right || IsIconic(window))
         return;
-    bool compact = dip(r.right) < 824;
+    bool compact = dip(r.right) < 920, narrow = dip(r.right) < 650;
     tools.clear();
     int x = 8;
     auto add = [&](int id, int width, std::wstring text = L"") {
@@ -279,10 +321,14 @@ void positionDock() {
         if (dual)
             add(Monitor, 98, displayName(0));
     } else
-        add(More, 128, displayName(view));
+        add(More, narrow ? 96 : 128,
+            narrow ? (view ? L"屏 " + std::to_wstring(view) : L"双屏") : displayName(view));
     x += 14;
-    add(Preset, 90, names[quality]);
-    add(Zoom, compact ? 82 : 98, (actual || (autoScale && pixelPerfect())) ? L"适应" : L"原大");
+    add(Preset, narrow ? 80 : 90, names[quality]);
+    add(Sharpen, narrow ? 68 : 108,
+        narrow ? sharpNames[sharpness] : std::wstring(L"锐化 ") + sharpNames[sharpness]);
+    add(Zoom, narrow ? 90 : 100,
+        zoomPermille ? std::to_wstring((zoomPermille + 5) / 10) + L"%" : L"适应");
     add(Expand, compact ? 38 : 76, compact ? L"" : full ? L"还原" : L"全屏");
     x += 14;
     add(Pin, 38);
@@ -352,21 +398,38 @@ void updateStatus(WPARAM a, LPARAM b) {
     bitrate = uint32_t(uint64_t(b) >> 16);
     redrawTitle();
 }
-void layout() {
+void placeCanvas(int vw, int vh) {
+    panX = std::clamp(panX, 0, std::max(0, shownWidth - vw));
+    panY = std::clamp(panY, 0, std::max(0, shownHeight - vh));
+    int left = std::max(0, (vw - shownWidth) / 2);
+    int y = std::max(0, (vh - shownHeight) / 2);
+    // Use the full virtual rectangle for hit testing. Render only the visible
+    // crop, including at 1:1, to bound GPU allocation on zoomed dual monitors.
+    area = {left - panX, top() + y - panY, left - panX + shownWidth, top() + y - panY + shownHeight};
+    {
+        std::lock_guard<std::mutex> guard(cropLock);
+        currentCrop = {UINT(shownWidth), UINT(shownHeight), UINT(panX), UINT(panY), sharpness};
+    }
+    MoveWindow(canvas, left, y, std::min(shownWidth, vw), std::min(shownHeight, vh), TRUE);
+}
+void layout(const POINT *anchor = nullptr) {
     if (!viewport || !canvas || busy || IsIconic(window))
         return;
     busy = true;
+    const auto previous = area;
     RECT r;
     GetClientRect(window, &r);
     int ww = std::max(1L, r.right), hh = std::max(1L, r.bottom - top());
     SetWindowPos(viewport, HWND_BOTTOM, 0, top(), ww, hh, SWP_NOACTIVATE);
     bool sx = false, sy = false;
-    if (actual) {
+    if (zoomPermille) {
         int sw = GetSystemMetricsForDpi(SM_CXVSCROLL, dpi),
             sh = GetSystemMetricsForDpi(SM_CYHSCROLL, dpi);
+        int scaledWidth = MulDiv(layoutWidth, zoomPermille, 1000);
+        int scaledHeight = MulDiv(layoutHeight, zoomPermille, 1000);
         for (int i = 0; i < 2; i++) {
-            sx = layoutWidth > ww - (sy ? sw : 0);
-            sy = layoutHeight > hh - (sx ? sh : 0);
+            sx = scaledWidth > ww - (sy ? sw : 0);
+            sy = scaledHeight > hh - (sx ? sh : 0);
         }
     }
     ShowScrollBar(viewport, SB_HORZ, sx);
@@ -374,12 +437,18 @@ void layout() {
     RECT v;
     GetClientRect(viewport, &v);
     int vw = std::max(1L, v.right), vh = std::max(1L, v.bottom);
-    double factor = actual ? 1. : std::min(double(vw) / layoutWidth, double(vh) / layoutHeight);
-    if (autoScale)
-        factor = std::min(1., factor);
-    int width = std::max(1, int(layoutWidth * factor)), height = std::max(1, int(layoutHeight * factor));
+    double factor = zoomPermille ? zoomPermille / 1000.
+                                 : std::min(double(vw) / layoutWidth, double(vh) / layoutHeight);
+    int width = std::max(1, int(std::round(layoutWidth * factor)));
+    int height = std::max(1, int(std::round(layoutHeight * factor)));
     shownWidth = width;
     shownHeight = height;
+    if (anchor && previous.right > previous.left && previous.bottom > previous.top) {
+        double u = double(anchor->x - previous.left) / std::max(1L, previous.right - previous.left - 1);
+        double v = double(anchor->y - previous.top) / std::max(1L, previous.bottom - previous.top - 1);
+        panX = desktop::anchoredPan(u, anchor->x, width, vw);
+        panY = desktop::anchoredPan(v, anchor->y - top(), height, vh);
+    }
     auto scroll = [&](int axis, int size, int page, int &pos) {
         pos = std::clamp(pos, 0, std::max(0, size - page));
         SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS, 0, size - 1, UINT(page), pos};
@@ -388,12 +457,123 @@ void layout() {
     };
     scroll(SB_HORZ, width, vw, panX);
     scroll(SB_VERT, height, vh, panY);
-    int x = std::max(0, (vw - width) / 2) - panX, y = std::max(0, (vh - height) / 2) - panY;
-    area = {x, y + top(), x + width, y + top() + height};
-    MoveWindow(canvas, x, y, width, height, TRUE);
+    if (!hidden && (width > vw || height > vh))
+        SetTimer(window, 2, 20, nullptr);
+    else
+        KillTimer(window, 2);
+    placeCanvas(vw, vh);
     positionDock();
     redrawTitle();
     busy = false;
+}
+void noteSettings() { emit({9, zoomPermille, sharpness, pinned}); }
+void zoomTo(int value, const POINT *cursor = nullptr) {
+    RECT v;
+    GetClientRect(viewport, &v);
+    POINT anchor{v.right / 2, top() + v.bottom / 2};
+    if (cursor && PtInRect(&area, *cursor))
+        anchor = *cursor;
+    if (!cursor && view == 0 && !zoomPermille && value && selected > 0)
+        anchor.x = area.left + shownWidth * (selected == 2 ? 3 : 1) / 4;
+    if (GetCapture() == window)
+        ReleaseCapture();
+    emit({4});
+    menu = 0;
+    zoomPermille = value;
+    lastZoom = GetTickCount64();
+    layout(&anchor);
+    emit({8, pixelPerfect(), shownWidth, shownHeight});
+    noteSettings();
+}
+void stepZoom(int steps, const POINT *p = nullptr) {
+    auto current = zoomPermille ? zoomPermille / 1000. : double(shownWidth) / layoutWidth;
+    zoomTo(desktop::scaleStep(current, steps), p);
+}
+void followEdge() {
+    auto now = GetTickCount64();
+    int elapsed = int(std::min<ULONGLONG>(now - lastPan, 45));
+    lastPan = now;
+    if (!zoomPermille || !allow || hidden || dragStart || menu || now - lastZoom < 350 ||
+        GetForegroundWindow() != window || IsIconic(window) || GetKeyState(VK_CONTROL) < 0)
+        return;
+    POINT p{};
+    GetCursorPos(&p);
+    if (WindowFromPoint(p) == dock)
+        return;
+    ScreenToClient(viewport, &p);
+    RECT v;
+    GetClientRect(viewport, &v);
+    if (!PtInRect(&v, p))
+        return;
+    int x = std::clamp(panX + desktop::edgeStep(p.x, v.right, px(20), elapsed), 0,
+                       std::max(0, shownWidth - int(v.right)));
+    int y = std::clamp(panY + desktop::edgeStep(p.y, v.bottom, px(20), elapsed), 0,
+                       std::max(0, shownHeight - int(v.bottom)));
+    if (x == panX && y == panY)
+        return;
+    panX = x;
+    panY = y;
+    SetScrollPos(viewport, SB_HORZ, x, TRUE);
+    SetScrollPos(viewport, SB_VERT, y, TRUE);
+    placeCanvas(v.right, v.bottom);
+    p.y += top();
+    if (PtInRect(&area, p))
+        emit({1, MulDiv(p.x - area.left, 65535, std::max(1, shownWidth - 1)),
+              MulDiv(p.y - area.top, 65535, std::max(1, shownHeight - 1)), 0, 0});
+}
+// Delay the Ctrl press until the next action distinguishes a local zoom
+// gesture from a remote shortcut. Never forward the local key-up either.
+void flushCtrl() {
+    if (ctrlScan && !ctrlSent && allow) {
+        emit({2, ctrlScan, 1});
+        ctrlSent = true;
+    }
+}
+bool zoomKey(WPARAM key, LPARAM flags, bool down) {
+    if (key == VK_CONTROL) {
+        if (down) {
+            if (!ctrlScan)
+                ctrlScan = int((flags >> 16) & 511);
+        } else {
+            if (!ctrlLocal)
+                flushCtrl();
+            if (ctrlSent)
+                emit({2, ctrlScan, 0});
+            ctrlSent = ctrlLocal = false;
+            ctrlScan = wheelCarry = 0;
+        }
+        return true;
+    }
+    if (key < 256 && localKeys[key]) {
+        if (!down)
+            localKeys[key] = false;
+        return true;
+    }
+    if (down && (ctrlScan || GetKeyState(VK_CONTROL) < 0) && GetKeyState(VK_MENU) >= 0 &&
+        (key == '0' || key == '1' || key == VK_NUMPAD0 || key == VK_NUMPAD1)) {
+        localKeys[key] = true;
+        ctrlLocal = true;
+        ctrlSent = false;
+        zoomTo((key == '0' || key == VK_NUMPAD0) ? 0 : 1000);
+        return true;
+    }
+    if (down)
+        flushCtrl();
+    return false;
+}
+bool zoomWheel(WPARAM state, LPARAM loc) {
+    if (!(GET_KEYSTATE_WPARAM(state) & MK_CONTROL))
+        return false;
+    POINT p{GET_X_LPARAM(loc), GET_Y_LPARAM(loc)};
+    ScreenToClient(window, &p);
+    ctrlLocal = true;
+    ctrlSent = false;
+    wheelCarry += GET_WHEEL_DELTA_WPARAM(state);
+    int steps = wheelCarry / WHEEL_DELTA;
+    wheelCarry %= WHEEL_DELTA;
+    if (steps)
+        stepZoom(steps, &p);
+    return true;
 }
 void fullscreen() {
     if (!full) {
@@ -420,7 +600,7 @@ void action(int id) {
     reveal();
     emit({4});
     SetFocus(window);
-    if (id == Preset || id == More) {
+    if (id == Preset || id == More || id == Sharpen || id == Zoom) {
         menu = menu == id ? 0 : id;
         positionDock();
         return;
@@ -431,21 +611,25 @@ void action(int id) {
         emit({3, id - Monitor});
     if (id >= Profile && id < Profile + 4 && allow && id - Profile != quality)
         emit({7, id - Profile});
-    if (id == Zoom) {
-        actual = !(actual || (autoScale && pixelPerfect()));
-        autoScale = false;
-        panX = actual && view == 0 && selected == 2 ? layoutWidth / 2 : 0;
-        panY = 0;
+    if (id >= SharpLevel && id < SharpLevel + 4) {
+        sharpness = id - SharpLevel;
         layout();
-        emit({8, pixelPerfect(), shownWidth, shownHeight});
+        noteSettings();
     }
+    if (id == FitView || id == NativeView)
+        zoomTo(id == FitView ? 0 : 1000);
+    if (id == Smaller || id == Larger)
+        stepZoom(id == Larger ? 1 : -1);
     if (id == Expand)
         fullscreen();
-    if (id == Pin)
+    if (id == Pin) {
         pinned = !pinned;
+        noteSettings();
+    }
     if (id == Collapse) {
         pinned = false;
         collapsed = true;
+        noteSettings();
     }
     if (id == Disconnect || id == Close)
         running = false;

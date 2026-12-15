@@ -23,6 +23,7 @@
 #include <gdiplus.h>
 #include <cmath>
 #include "desktop_scaler.hpp"
+#include "view_geometry.hpp"
 using Microsoft::WRL::ComPtr;
 namespace {
 void check(HRESULT hr) {
@@ -34,6 +35,9 @@ struct Event {
 };
 std::deque<Event> events;
 std::mutex eventLock;
+desktop::Preferences preferences{};
+std::mutex cropLock;
+desktop::Crop currentCrop{};
 std::thread uiThread;
 std::atomic<bool> running{true};
 constexpr UINT ChangeView = WM_APP + 1, UpdateStatus = WM_APP + 2, Finish = WM_APP + 3;
@@ -199,16 +203,22 @@ struct Decoder {
         stream.pInputSurface = view.Get();
         check(vc->VideoProcessorBlt(processor.Get(), target.Get(), 0, 1, &stream));
         RECT bounds{};
-        if (!GetClientRect(canvas, &bounds) || bounds.right <= 0 || bounds.bottom <= 0)
+        desktop::Crop crop{};
+        {
+            std::lock_guard<std::mutex> guard(cropLock);
+            crop = currentCrop;
+        }
+        if (!GetClientRect(canvas, &bounds) || bounds.right <= 0 || bounds.bottom <= 0 ||
+            UINT(bounds.right) + crop.left > crop.width || UINT(bounds.bottom) + crop.top > crop.height)
             return;
-        scaler.render(device.Get(), context.Get(), swap.Get(), bounds.right, bounds.bottom);
+        scaler.render(device.Get(), context.Get(), swap.Get(), bounds.right, bounds.bottom, crop);
         check(swap->Present(0, 0));
         if (!hidden && cursorX >= 0) {
             POINT pos{};
             GetCursorPos(&pos);
             ScreenToClient(canvas, &pos);
-            int x = MulDiv(cursorX, bounds.right - 1, 65535);
-            int y = MulDiv(cursorY, bounds.bottom - 1, 65535);
+            int x = MulDiv(cursorX, crop.width - 1, 65535) - int(crop.left);
+            int y = MulDiv(cursorY, crop.height - 1, 65535) - int(crop.top);
             if (abs(pos.x - x) > 14 || abs(pos.y - y) > 14) {
                 HDC dc = GetDC(canvas);
                 DrawIconEx(dc, x, y, LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)), 22, 22, 0, nullptr,
@@ -297,7 +307,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_ERASEBKGND)
         return 1;
     if (m == WM_TIMER) {
-        timer();
+        if (wp == 2)
+            followEdge();
+        else
+            timer();
         return 0;
     }
     if (m == WM_NCHITTEST && !full) {
@@ -349,16 +362,19 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         layoutWidth = std::clamp(int(LOWORD(wp)), 1, 3840);
         layoutHeight = std::clamp(int(HIWORD(wp)), 1, 1080);
         int next = LOWORD(lp);
-        if (next != view) {
-            panX = actual && next == 0 && selected == 2 ? layoutWidth / 2 : 0;
+        if (!viewReady || next != view) {
+            panX =
+                zoomPermille && next == 0 && selected == 2 ? MulDiv(layoutWidth, zoomPermille, 2000) : 0;
             panY = 0;
         }
+        viewReady = true;
         view = next;
         quality = std::min(3, int(HIWORD(lp)));
         allow = false;
         menu = 0;
         layout();
         emit({8, pixelPerfect(), shownWidth, shownHeight});
+        noteSettings();
         return 0;
     }
     if (m == UpdateStatus) {
@@ -384,16 +400,25 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (m == WM_SIZE && canvas) {
+        if (!full && wp == SIZE_RESTORED && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
+            preferences.width = dip(LOWORD(lp));
+            preferences.height = dip(HIWORD(lp));
+        }
         layout();
         return 0;
     }
     if (m == WM_KILLFOCUS || m == WM_CANCELMODE) {
+        ctrlScan = wheelCarry = 0;
+        ctrlSent = ctrlLocal = false;
+        std::fill_n(localKeys, 256, false);
         menu = 0;
         positionDock();
         emit({4});
     }
     if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)) {
         bool down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+        if (zoomKey(wp, lp, down))
+            return 0;
         if (wp == VK_ESCAPE && menu) {
             menu = 0;
             positionDock();
@@ -417,6 +442,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
             emit({2, int((lp >> 16) & 511), down});
         return 0;
     }
+    if (m == WM_MOUSEWHEEL && zoomWheel(wp, lp))
+        return 0;
     if (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST && allow && !dragStart) {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         if (m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL)
@@ -462,6 +489,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        if (btn && down)
+            flushCtrl();
         if (btn && btn <= 3) {
             if (down) {
                 SetFocus(hwnd);
@@ -478,6 +507,11 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
 int createWindow(int displays, int isDual) {
     chrome::count = displays;
     chrome::dual = isDual;
+    sharpness = preferences.sharpness;
+    pinned = preferences.pinned != 0;
+    zoomPermille = preferences.zoomPermille;
+    quality = preferences.quality;
+    const bool maximize = preferences.maximized != 0;
     try {
         WNDCLASSW wc{};
         wc.lpfnWndProc = proc;
@@ -498,8 +532,8 @@ int createWindow(int displays, int isDual) {
         RegisterClassW(&wc);
         RECT room;
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &room, 0);
-        int ww = std::min<int>(std::max(px(1200), 1920), room.right - room.left - px(24));
-        int hh = std::min<int>(std::max(px(730), 1080 + top()), room.bottom - room.top - px(24));
+        int ww = std::min<int>(px(preferences.width), room.right - room.left - px(24));
+        int hh = std::min<int>(px(preferences.height), room.bottom - room.top - px(24));
         window = CreateWindowW(
             L"MiniRemoteNative", L"mini-remote · 远程桌面", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             room.left + (room.right - room.left - ww) / 2, room.top + (room.bottom - room.top - hh) / 2,
@@ -522,7 +556,7 @@ int createWindow(int displays, int isDual) {
         SetTimer(window, 1, 120, nullptr);
         layout();
         if (!hidden)
-            ShowWindow(window, SW_SHOW);
+            ShowWindow(window, maximize ? SW_SHOWMAXIMIZED : SW_SHOW);
         return 0;
     } catch (HRESULT hr) {
         return hr;
@@ -547,11 +581,17 @@ void runUi(int count, int dual, std::promise<int> ready) {
         DispatchMessageW(&msg);
     }
     running = false;
+    preferences.maximized = full ? normal.showCmd == SW_SHOWMAXIMIZED : IsZoomed(window) != FALSE;
+    preferences.sharpness = sharpness;
+    preferences.zoomPermille = zoomPermille;
+    preferences.pinned = pinned;
+    preferences.quality = quality;
     DestroyWindow(window);
     Gdiplus::GdiplusShutdown(token);
 }
 } // namespace
-extern "C" int viewer_init(int count, int dual, int headless) {
+extern "C" int viewer_init(int count, int dual, int headless, const desktop::Preferences *prefs) {
+    preferences = *prefs;
     hidden = headless;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -625,12 +665,13 @@ extern "C" int viewer_poll(Event *out) {
     events.pop_front();
     return 1;
 }
-extern "C" void viewer_stop() {
+extern "C" void viewer_stop(desktop::Preferences *prefs) {
     dec.reset();
     PostMessageW(window, WM_CANCELMODE, 0, 0);
     PostMessageW(window, Finish, 0, 0);
     if (uiThread.joinable())
         uiThread.join();
+    *prefs = preferences;
     MFShutdown();
     CoUninitialize();
 }

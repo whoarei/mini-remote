@@ -34,7 +34,7 @@ assert c.recv(32,socket.MSG_WAITALL)==struct.pack('<8I',0,0,w,h,w,h,30,16)
 try:
     for _ in range(600):
         c.sendall(struct.pack('<I',len(data))+data)
-        time.sleep(1/10 if sys.argv[2] in ('drag','dock') else 1/15)
+        time.sleep({'drag':0.1,'dock':0.2}.get(sys.argv[2],1/15))
 except OSError: pass
 PY
 mock=$!
