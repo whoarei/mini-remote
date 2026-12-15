@@ -7,7 +7,7 @@ $package = "$PSScriptRoot/../$out/mini-remote_${version}_windows-x64"
 $setup = (Resolve-Path -LiteralPath "$package-setup.exe").Path
 $root = Join-Path $env:LOCALAPPDATA 'Programs\mini-remote'
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\mini-remote'
-$link = Join-Path ([Environment]::GetFolderPath('Programs')) 'mini-remote 远程控制.lnk'
+$link = Join-Path ([Environment]::GetFolderPath('Programs')) 'mini-remote (x64).lnk'
 $uninstaller = "$root\uninstall.exe"
 
 # Exercise the actual release binary only on a clean user profile.
@@ -26,8 +26,10 @@ function Test-InstalledFiles {
     $registration = Get-ItemProperty -LiteralPath $key
     if ($registration.DisplayVersion -ne $version -or $registration.InstallLocation -ne $root -or
         $registration.UninstallString -ne ('"' + $uninstaller + '"')) { throw 'Bad uninstall registration' }
-    $shell = New-Object -ComObject WScript.Shell
-    if ($shell.CreateShortcut($link).TargetPath -ne "$root\mini-remote.exe") { throw 'Bad Start menu shortcut' }
+    $shortcut = Get-Item -LiteralPath $link
+    $shell = New-Object -ComObject Shell.Application
+    $target = $shell.Namespace($shortcut.DirectoryName).ParseName($shortcut.Name).GetLink.Path
+    if ($target -ne "$root\mini-remote.exe") { throw "Shortcut $link points to '$target', expected $root\mini-remote.exe" }
     $archive = [IO.Compression.ZipFile]::OpenRead("$package.zip")
     try {
         foreach ($entry in $archive.Entries) {

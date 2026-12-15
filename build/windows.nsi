@@ -14,7 +14,7 @@ BrandingText "mini-remote ${VERSION}"
 !include "WordFunc.nsh"
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\mini-remote"
-!define LINK "mini-remote 远程控制.lnk"
+!define LINK "mini-remote (x64).lnk"
 !define MUI_ICON "..\client\icons\icon.ico"
 !define MUI_UNICON "..\client\icons\icon.ico"
 
