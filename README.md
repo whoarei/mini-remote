@@ -1,4 +1,4 @@
-# mini-remote 0.6.0
+# mini-remote 0.7.0
 
 局域网内最多 16 人同时远程控制同一台电脑。Windows x64 与 Deepin 25 ARM64（RK3588、X11）均可发起或接受控制。每台电脑安装本平台的一个软件包即可。所有人共享已登录桌面和键鼠焦点，请仅在可信局域网内使用。
 
@@ -11,14 +11,17 @@
 
 从 [GitHub Releases](https://github.com/whoarei/mini-remote/releases/latest) 下载对应平台的安装包。0.5.0 及更早版本需要手动升级一次。
 
-- **Windows**　解压 `mini-remote_0.6.0_windows-x64.zip`，保留同目录的 `datachannel.dll`，运行 `mini-remote.exe`。需要 WebView2、Visual C++ x64 运行库、系统 Media Foundation H.264 编码器及支持 D3D11 视频处理的驱动。
-- **Deepin**　退出旧托盘程序。在安装包所在目录执行 `sudo apt install ./mini-remote_0.6.0_arm64.deb` 后，从菜单打开「mini-remote 远程控制」。安装包依赖 GStreamer、H.264 解析和解码组件，离线环境请提前准备相应软件包。被控仍需原有 RK3588 驱动和 video 组权限。此 DEB 仅适用于支持的 ARM64 设备。
+- **Windows 安装版**　退出旧版，双击 `mini-remote_0.7.0_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`，无需管理员权限。从开始菜单打开「mini-remote 远程控制」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
+- **Windows 便携版**　如需免安装，解压 `mini-remote_0.7.0_windows-x64.zip` 到可写目录，保留同目录的 `datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
+- **Deepin**　退出旧托盘程序。在安装包所在目录执行 `sudo apt install ./mini-remote_0.7.0_arm64.deb` 后，从菜单打开「mini-remote 远程控制」。安装包依赖 GStreamer、H.264 解析和解码组件，离线环境请提前准备相应软件包。被控仍需原有 RK3588 驱动和 video 组权限。此 DEB 仅适用于支持的 ARM64 设备。
+
+两种 Windows 包均需要 WebView2、Visual C++ x64 运行库、系统 Media Foundation H.264 编码器及支持 D3D11 视频处理的驱动。安装包不附带这些系统组件。
 
 ## 在线更新
 
 从 0.6.0 起，结束配对和远控会话后，点击标题栏的「检查更新」。只有主动检查时才访问 GitHub。发现新版本后，确认下载，程序会核对安装包大小和 SHA-256。
 
-- **Windows**　将便携包解压到可写目录，关闭其他实例。确认「安装并重启」后程序自动替换文件并重启。需要系统自带的 curl 和 Windows PowerShell。
+- **Windows**　安装版和便携版都通过 ZIP 更新。关闭其他实例，确认「安装并重启」后程序自动替换文件并重启。需要系统自带的 curl 和 Windows PowerShell。**0.6.0 便携版在线升级后仍是便携版。** 如需改用安装版，请退出便携版并运行上面的安装程序。同一 Windows 用户可继续使用原有绑定和显示偏好。
 - **Deepin**　检查期间暂停常驻访问。确认后打开系统 DEB 安装器并退出托盘，完成安装后请手动重开。取消检查或下载后，按原策略恢复监听。
 
 离线环境可手动复制发布包和 `SHA256SUMS`。详见[发布与在线更新设计](docs/updates.md)。

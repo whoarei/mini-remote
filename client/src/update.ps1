@@ -53,4 +53,14 @@ try {
     [Windows.Forms.MessageBox]::Show($message, 'mini-remote') | Out-Null
     exit 1
 }
+# Keep the installed apps entry current. A portable copy must not change it.
+try {
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\mini-remote'
+    if ((Get-ItemPropertyValue -LiteralPath $key -Name InstallLocation) -eq $root) {
+        $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion
+        Set-ItemProperty -LiteralPath $key -Name DisplayVersion -Value $version
+    }
+} catch {
+    # Missing or read-only registration does not affect a successful update.
+}
 [IO.Directory]::Delete($stage.FullName, $true)

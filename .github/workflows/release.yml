@@ -59,8 +59,10 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --target aarch64-unknown-linux-gnu
-      - name: Build Windows x64 ZIP
+      - name: Build Windows x64 installer and ZIP
         run: ./build/release.ps1 -Target client
+      - name: Test Windows installation, repair and removal
+        run: ./build/test-installer.ps1
       - name: Test and lint
         run: ./build/verify.ps1
       - name: Test the Windows UI
@@ -70,7 +72,9 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows
-          path: dist/mini-remote_*_windows-x64.zip
+          path: |
+            dist/mini-remote_*_windows-x64.zip
+            dist/mini-remote_*_windows-x64-setup.exe
           if-no-files-found: error
           compression-level: 0
 
@@ -103,7 +107,7 @@ jobs:
         with:
           merge-multiple: true
           path: dist
-      - name: Publish both packages together
+      - name: Publish all packages together
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
@@ -112,11 +116,13 @@ jobs:
         run: |
           version=${TAG#v}
           zip=mini-remote_${version}_windows-x64.zip
+          setup=mini-remote_${version}_windows-x64-setup.exe
           deb=mini-remote_${version}_arm64.deb
           unzip -t "$zip"
+          test -s "$setup"
           test "$(dpkg-deb -f "$deb" Version)" = "$version"
           test "$(dpkg-deb -f "$deb" Architecture)" = arm64
-          sha256sum "$zip" "$deb" > SHA256SUMS
+          sha256sum "$setup" "$zip" "$deb" > SHA256SUMS
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::Release $TAG already exists. Refusing to overwrite it."
             exit 1
@@ -127,4 +133,4 @@ jobs:
           fi
           test "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$TAG" --verify-tag --title "mini-remote $TAG" --generate-notes \
-            "$zip" "$deb" SHA256SUMS
+            "$setup" "$zip" "$deb" SHA256SUMS

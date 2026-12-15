@@ -1,0 +1,129 @@
+Unicode true
+RequestExecutionLevel user
+ManifestDPIAware true
+AllowSkipFiles off
+SetCompressor /SOLID lzma
+Name "mini-remote"
+OutFile "${OUTPUT}"
+InstallDir "$LOCALAPPDATA\Programs\mini-remote"
+BrandingText "mini-remote ${VERSION}"
+
+!include "MUI2.nsh"
+!include "x64.nsh"
+!include "FileFunc.nsh"
+!include "WordFunc.nsh"
+
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\mini-remote"
+!define LINK "mini-remote 远程控制.lnk"
+!define MUI_ICON "..\client\icons\icon.ico"
+!define MUI_UNICON "..\client\icons\icon.ico"
+
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductName" "mini-remote"
+VIAddVersionKey "FileDescription" "mini-remote 安装程序"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" "mini-remote contributors"
+
+!define MUI_WELCOMEPAGE_TITLE "安装 mini-remote ${VERSION}"
+!define MUI_WELCOMEPAGE_TEXT "将为当前用户安装局域网远程控制程序，并添加开始菜单快捷方式。$\r$\n$\r$\n安装位置$\r$\n$INSTDIR$\r$\n$\r$\n请先退出旧版程序。运行需要 WebView2 和 Visual C++ x64 运行库。"
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN "$INSTDIR\mini-remote.exe"
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "创建桌面快捷方式"
+!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcut
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "SimpChinese"
+
+Function .onInit
+  ${IfNot} ${IsNativeAMD64}
+    MessageBox MB_ICONSTOP|MB_OK "此安装包需要 Windows x64。" /SD IDOK
+    Abort
+  ${EndIf}
+  SetRegView 64
+  ; Repair and upgrade the registered copy even when launched with /D.
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $0 != ""
+    StrCpy $INSTDIR $0
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\mini-remote.exe"
+    ${GetFileVersion} "$INSTDIR\mini-remote.exe" $0
+    ${VersionCompare} $0 "${VERSION}.0" $1
+    ${If} $1 == 1
+      MessageBox MB_ICONSTOP|MB_OK "已安装更高版本的 mini-remote。" /SD IDOK
+      Abort
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; Check both binaries before changing either. Never terminate a live session.
+!macro CheckUnlocked file
+  ${If} ${FileExists} "$INSTDIR\${file}"
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\${file}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
+    ${If} $0 == -1
+      MessageBox MB_ICONSTOP|MB_OK "无法修改 ${file}。请退出 mini-remote 并检查目录写入权限后重试。" /SD IDOK
+      Abort
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r0)'
+  ${EndIf}
+!macroend
+
+Function CreateDesktopShortcut
+  CreateShortcut "$DESKTOP\${LINK}" "$INSTDIR\mini-remote.exe"
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "DesktopShortcut" 1
+FunctionEnd
+
+Section
+  !insertmacro CheckUnlocked "mini-remote.exe"
+  !insertmacro CheckUnlocked "datachannel.dll"
+  SetOutPath "$INSTDIR\licenses"
+  File "${SOURCE}\licenses\*.txt"
+  SetOutPath "$INSTDIR"
+  File "${SOURCE}\mini-remote.exe"
+  File "${SOURCE}\datachannel.dll"
+  ClearErrors
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\${LINK}" "$INSTDIR\mini-remote.exe"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "mini-remote"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\mini-remote.exe"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+  ${If} ${Errors}
+    MessageBox MB_ICONSTOP|MB_OK "无法完成安装。请检查当前用户的写入权限后重新安装。" /SD IDOK
+    Abort
+  ${EndIf}
+SectionEnd
+
+Section "Uninstall"
+  SetRegView 64
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $0 != $INSTDIR
+    Abort
+  ${EndIf}
+  !insertmacro CheckUnlocked "mini-remote.exe"
+  !insertmacro CheckUnlocked "datachannel.dll"
+  Delete "$INSTDIR\mini-remote.exe"
+  Delete "$INSTDIR\datachannel.dll"
+  Delete "$INSTDIR\licenses\libdatachannel.txt"
+  Delete "$INSTDIR\licenses\libjuice.txt"
+  Delete "$INSTDIR\licenses\libsrtp.txt"
+  Delete "$INSTDIR\licenses\OpenSSL.txt"
+  Delete "$INSTDIR\licenses\usrsctp.txt"
+  RMDir "$INSTDIR\licenses"
+  Delete "$SMPROGRAMS\${LINK}"
+  ReadRegDWORD $0 HKCU "${UNINSTALL_KEY}" "DesktopShortcut"
+  ${If} $0 == 1
+    Delete "$DESKTOP\${LINK}"
+  ${EndIf}
+  DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+SectionEnd
