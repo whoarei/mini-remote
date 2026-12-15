@@ -21,23 +21,76 @@ const modes = ['code', 'password', 'trusted'];
 const key = d => d.id || (d.ip + '/' + d.index);
 let mode = 'code', selected, scanning = false, connecting = false, cancelled = false;
 let scheduled, lastSnapshot;
+const tabs = [...document.querySelectorAll('nav button')];
+const disconnect = $('#disconnect'), manual = $('#manual');
+async function localInfo() {
+  try {
+    const local = await invoke('local_desktop');
+    $('#hostname').textContent = local.name || '本机';
+    $('#addresses').textContent = local.addresses.join('　') || '未找到局域网地址';
+  } catch {
+    $('#addresses').textContent = '读取失败，请刷新';
+  }
+}
+function activate(tab) {
+  if (tab === $('#in') && mode === 'password') password.value = '';
+  for (const t of tabs) {
+    t.tabIndex = t === tab ? 0 : -1;
+    t.setAttribute('aria-selected', String(t === tab));
+    document.getElementById(t.getAttribute('aria-controls')).hidden = t !== tab;
+  }
+  $('main').scrollTop = 0;
+  tab.focus();
+  if (tab === $('#in')) {
+    clearTimeout(scheduled);
+    localInfo();
+  } else scan();
+}
+for (const tab of tabs) {
+  tab.onclick = () => activate(tab);
+  tab.onkeydown = e => {
+    if (!['ArrowUp','ArrowDown','Home','End'].includes(e.key)) return;
+    e.preventDefault();
+    activate(e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[1] : tabs.find(t => t !== tab));
+  };
+}
+$('#local-refresh').onclick = localInfo;
+$('#back').onclick = () => activate($('#out'));
+function showAddress(visible) {
+  $('#address').hidden = !visible;
+  manual.textContent = visible ? '自动查找' : '指定 IP';
+  manual.setAttribute('aria-expanded', String(visible));
+  code.placeholder = visible ? '输入 8 位配对码' : '输入 8 位配对码或设备 IP';
+}
+manual.onclick = () => {
+  if ($('#address').hidden) {
+    showAddress(true);
+    ip.focus();
+  } else {
+    ip.value = '';
+    ip.oninput();
+    showAddress(false);
+    code.focus();
+  }
+};
 
 function choose(next) {
   if (connecting) return;
   mode = next;
   $('#confirm-forget').hidden = true;
   $('#forget').hidden = !selected?.saved;
-  $('#use-trusted').hidden = !selected?.saved;
+  $('#use-trusted').hidden = !selected?.saved || mode === 'trusted';
+  $('#use-code').hidden = mode === 'code';
+  $('#use-password').hidden = mode === 'password';
+  manual.hidden = $('.remember').hidden = mode !== 'code';
+  showAddress(mode !== 'code' || !!ip.value);
   $('#pair').hidden = mode !== 'code';
   password.hidden = mode !== 'password';
   if (password.hidden) password.value = '';
   if (mode !== 'code') code.value = '';
-  for (const name of modes) $('#use-' + name).setAttribute('aria-pressed', String(name === mode));
-  $('#address-label').textContent = mode === 'code' ? '设备 IP（可选）' : '设备 IP';
-  ip.placeholder = mode === 'code' ? '留空时按配对码自动查找' : '选择设备或输入 IP';
   info.textContent = mode === 'trusted' ? '连接时将验证双方的设备密钥' :
     mode === 'password' ? '仅授权本次连接，不会添加可信设备' : '请输入被控端显示的 8 位配对码';
-  for (const row of list.children) row.setAttribute('aria-pressed', String(selected && row.dataset.key === key(selected) || false));
+  for (const row of list.children) row.querySelector('.select').setAttribute('aria-pressed', String(!!selected && row.dataset.key === key(selected)));
   (mode === 'code' ? code : mode === 'trusted' ? connect : password).focus();
 }
 for (const name of modes) $('#use-' + name).onclick = () => choose(name);
@@ -51,6 +104,8 @@ function render(devices) {
     const match = devices.find(d => key(d) === key(selected));
     if (!match) {
       selected = undefined;
+      code.value = password.value = '';
+      remember.checked = false;
       ip.value = '';
       choose('code');
       info.textContent = '设备已离开，请重新选择';
@@ -64,14 +119,16 @@ function render(devices) {
     const trusted = device.saved && device.trusted;
     row.dataset.key = key(device);
     row.classList.toggle('saved', Boolean(trusted));
-    row.classList.toggle('offline', device.offline);
-    row.setAttribute('aria-pressed', String(Boolean(selected && key(selected) === key(device))));
+    row.classList.toggle('offline', Boolean(device.offline));
+    const select = row.querySelector('.select'), quick = row.querySelector('.quick');
+    select.setAttribute('aria-pressed', String(Boolean(selected && key(selected) === key(device))));
     row.querySelector('strong').textContent = device.name || '远程电脑';
-    const detail = device.index ? '配对码前缀 ' + device.index :
-      device.offline ? '上次地址' : trusted ? '已绑定' : device.password ? '长期密码' : '仅限可信设备';
-    row.querySelector('span').textContent = device.ip + '  ·  ' + detail;
-    row.querySelector('i').textContent = device.offline ? '离线' : trusted ? '双击连接' : '选择';
-    row.onclick = () => {
+    row.querySelector('.detail').textContent = device.ip + (device.index ? ' · 配对码前缀 ' + device.index : device.offline ? ' · 上次地址' : '');
+    row.querySelector('.state').textContent = device.offline ? '已绑定 · 离线' : trusted ? '已绑定 · 在线' :
+      device.index ? '待配对' : device.password ? '长期密码' : '仅限可信设备';
+    quick.textContent = device.offline ? '管理' : trusted ? '连接' : device.index ? '配对' : '选择';
+    quick.setAttribute('aria-label', quick.textContent + ' ' + (device.name || device.ip));
+    select.onclick = () => {
       if (connecting) return;
       if (!selected || key(selected) !== key(device)) {
         code.value = password.value = '';
@@ -82,7 +139,12 @@ function render(devices) {
       choose(trusted ? 'trusted' : device.password ? 'password' : 'code');
       if (!device.index && !trusted && !device.password) info.textContent = '请先在被控端生成一次性配对码';
     };
-    row.ondblclick = () => {
+    quick.onclick = () => {
+      if (connecting) return;
+      select.click();
+      if (trusted && !device.offline) $('form').requestSubmit();
+    };
+    select.ondblclick = () => {
       if (trusted && !device.offline && !connecting) $('form').requestSubmit();
     };
     fragment.append(row);
@@ -90,24 +152,31 @@ function render(devices) {
   list.replaceChildren(fragment);
   $('#count').textContent = String(devices.length);
   empty.hidden = devices.length > 0;
-  empty.textContent = '未发现设备，请开启远控或手动输入 IP';
+  empty.textContent = '未发现设备，请在对方「被控」页生成配对码，或手动指定 IP';
 }
 
 async function scan() {
-  if (scanning || connecting || document.hidden) return;
+  if (scanning || connecting || document.hidden || $('#controller').hidden) return;
   clearTimeout(scheduled);
   scanning = refresh.disabled = true;
   refresh.setAttribute('aria-busy','true');
   try {
     const devices = await invoke('list_devices');
-    if (!connecting) render(devices);
+    if (!connecting && !$('#controller').hidden) render(devices);
   } catch {
-    if (!connecting) info.textContent = '查找失败，请刷新或手动输入 IP';
+    if (!connecting && !$('#controller').hidden) {
+      info.textContent = '查找失败，请刷新或手动输入 IP';
+      lastSnapshot = undefined;
+      list.replaceChildren();
+      $('#count').textContent = '';
+      empty.hidden = false;
+      empty.textContent = '未能获取局域网设备';
+    }
   } finally {
     scanning = false;
     refresh.disabled = connecting;
     refresh.setAttribute('aria-busy','false');
-    if (!connecting) scheduled = setTimeout(scan, 5000);
+    if (!connecting && !$('#controller').hidden) scheduled = setTimeout(scan, 5000);
   }
 }
 
@@ -115,7 +184,7 @@ ip.oninput = () => {
   if (mode !== 'trusted' && selected) {
     selected = undefined;
     $('#forget').hidden = $('#use-trusted').hidden = $('#confirm-forget').hidden = true;
-    for (const row of list.children) row.setAttribute('aria-pressed', 'false');
+    for (const row of list.querySelectorAll('.select')) row.setAttribute('aria-pressed', 'false');
   }
 };
 refresh.onclick = scan;
@@ -138,13 +207,30 @@ cancel.onclick = () => {
   cancel.hidden = true;
 };
 
-function attempt(request) {
+disconnect.onclick = async () => {
+  disconnect.disabled = true;
+  cancelled = true;
+  info.textContent = '正在断开…';
+  try { await invoke('disconnect'); }
+  catch (e) { if (connecting) info.textContent = String(e); disconnect.disabled = false; }
+};
+
+async function attempt(request) {
   const status = new window.__TAURI__.core.Channel();
+  let active = true;
   status.onmessage = () => {
-    info.textContent = '已连接，正在远程控制中';
+    if (!active) return;
+    info.textContent = '正在远控 · ' + (request.name || request.ip || '远程设备');
+    $('#out').classList.add('active');
+    disconnect.hidden = disconnect.disabled = false;
     cancel.hidden = true;
   };
-  return invoke('connect', {request, status});
+  try { return await invoke('connect', {request, status}); }
+  finally {
+    active = false;
+    disconnect.hidden = true;
+    $('#out').classList.remove('active');
+  }
 }
 
 async function run(request) {
@@ -162,12 +248,26 @@ async function run(request) {
     if (request.retryMs <= 0) throw new Error('30 秒内未能恢复连接');
     result = await attempt(request);
   }
-  info.textContent = cancelled ? '已停止重连' : '会话已结束';
+  info.textContent = cancelled && result !== 'closed' ? '已停止重连' : '会话已结束';
 }
 
 $('form').onsubmit = async e => {
   e.preventDefault();
   if (connecting) return;
+  if (mode === 'code' && $('#address').hidden && code.value.includes('.')) {
+    const address = code.value.trim();
+    const parts = address.split('.');
+    if (parts.length !== 4 || !parts.every(n => /^(0|[1-9]\d{0,2})$/.test(n) && Number(n) < 256)) {
+      info.textContent = '请输入有效的 IPv4 地址';
+      return;
+    }
+    code.value = '';
+    ip.value = address;
+    showAddress(true);
+    code.focus();
+    info.textContent = '已指定 IP，请输入配对码或选择长期密码';
+    return;
+  }
   const digits = code.value.replace(/[- ]/g, '');
   if (mode === 'code' && !/^\d{8}$/.test(digits)) {
     info.textContent = '请输入 8 位数字配对码';
@@ -186,7 +286,7 @@ $('form').onsubmit = async e => {
   connecting = true;
   cancelled = false;
   clearTimeout(scheduled);
-  for (const item of document.querySelectorAll('main button:not(#cancel), main input')) item.disabled = true;
+  for (const item of document.querySelectorAll('#controller button, #controller input')) item.disabled = true;
   info.textContent = request.mode === 'enroll' ? '请在被控端确认绑定这台电脑…' : '正在连接，请留意被控端的确认提示…';
   $('#confirm-forget').hidden = true;
   code.value = password.value = '';
@@ -198,7 +298,7 @@ $('form').onsubmit = async e => {
   } finally {
     cancel.hidden = true;
     connecting = false;
-    for (const item of document.querySelectorAll('main button, main input')) item.disabled = false;
+    for (const item of document.querySelectorAll('#controller button, #controller input')) item.disabled = false;
     refresh.disabled = scanning;
     lastSnapshot = undefined;
     scan();

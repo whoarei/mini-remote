@@ -67,8 +67,19 @@ with TemporaryDirectory() as config:
     paired = f'PAIR 12345678 1\nPAIRED {ip}'
     try:
         check_idle()
+        assert app.pages.get_visible_child_name() == 'host'
         worker = start('PAIR 12345678 1')
         wait(lambda: app.until is not None)
+        deadline = app.until
+        with patch.object(module['access_settings'], 'helper', return_value=[
+                {'name': 'Test-PC', 'ip': ip, 'index': '63'}]):
+            app.remote_tab.clicked()
+            wait(lambda: app.refresh.get_sensitive())
+        assert app.pages.get_visible_child_name() == 'controller'
+        assert app.peers.get_children()[0].get_children()[0].get_text() == 'Test-PC'
+        assert app.session_action.get_visible() and app.child is worker and app.until == deadline
+        app.host_tab.clicked()
+        assert app.pages.get_visible_child_name() == 'host'
         assert app.info_label.get_text() == '一次性配对码'
         assert app.code.get_text() == '12-345678' and app.detail.get_text().startswith('剩余 ')
         assert '等待配对' in app.status.get_text()
@@ -81,7 +92,7 @@ with TemporaryDirectory() as config:
         app.close()
         check_idle()
 
-        for control in (app.bar.disconnect_button, app.end_item, app.action):
+        for control in (app.bar.disconnect_button, app.end_item, app.action, app.session_action):
             worker = start(paired + '\nCONNECTED')
             wait(lambda: app.connected_at is not None)
             assert app.until is None and app.bar.is_visible() and not app.window.is_visible()

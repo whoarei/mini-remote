@@ -5,6 +5,8 @@ import json
 import ipaddress
 import signal
 import subprocess
+import threading
+import socket
 import time
 import sys
 import autostart
@@ -12,13 +14,24 @@ import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('AyatanaAppIndicator3', '0.1')
 import access_settings
-from gi.repository import Gtk, GLib, Gdk, Gio
+from gi.repository import Gtk, GLib, Gdk, Gio, GdkPixbuf, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
 
 CSS = b"""
 window { background:#f3f6fb; color:#1c2e47; }
 #main { background:#f5f7fb; color:#172b48; font-size:14px; }
 #title { font-size:20px; font-weight:bold; }
+#rail { background:white; border-right:1px solid #dce2eb; padding:18px 8px; }
+#rail button { min-width:62px; min-height:64px; padding:0; background:white; color:#546984; border:0; border-radius:9px; }
+#rail button:hover { background:#f3f6fb; }
+#rail button:checked { color:#205ad8; font-weight:bold; background:#e7efff; box-shadow:inset 3px 0 #225de9; }
+#rail button label, #caption label, #bottom label { color:inherit; }
+#bottom { background:white; border-top:1px solid #dce2eb; padding:0 16px; min-height:42px; color:#546984; }
+#main #link { background:transparent; border:0; color:#205ad8; padding:4px 6px; }
+#main #link:hover { background:#e7efff; }
+#main #peers { background:white; border:1px solid #dce2eb; border-radius:10px; padding:12px; }
+#main #peer { padding:10px 0; color:#192e4b; }
+#main #peer + #peer { border-top:1px solid #dce2eb; }
 #status, #detail, #hint, #address label, #startup { color:#50617a; font-size:13px; }
 #status.waiting { color:#164cbe; }
 #status.live { color:#097254; }
@@ -133,6 +146,7 @@ class Pairing(Gtk.Application):
         self.show_window()
 
     def show_window(self, *_):
+        self.host_tab.set_active(True)
         if not self.child:
             self.update_ips()
         self.sync_autostart()
@@ -155,7 +169,7 @@ class Pairing(Gtk.Application):
         provider.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, 600)
         self.window = Gtk.ApplicationWindow(application=self,title='mini-remote',name='main')
-        self.window.set_default_size(360, -1)
+        self.window.set_default_size(570, -1)
         self.window.set_icon_name('mini-remote')
         self.window.set_position(Gtk.WindowPosition.CENTER)
         self.window.set_resizable(False)
@@ -191,13 +205,33 @@ class Pairing(Gtk.Application):
         GLib.timeout_add_seconds(3, self.maintain)
 
     def make_content(self):
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.window.add(root)
+        layout = Gtk.Box()
+        root.pack_start(layout, True, True, 0)
+        rail = Gtk.Box(name='rail', orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        layout.pack_start(rail, False, False, 0)
+        self.pages = Gtk.Stack()
+        layout.pack_start(self.pages, True, True, 0)
+        self.remote_tab = self.make_tab(rail, '远控', 'controller', None)
+        self.host_tab = self.make_tab(rail, '被控', 'host', self.remote_tab)
+        self.make_discovery()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         box.set_border_width(20)
-        self.window.add(box)
+        self.pages.add_named(box, 'host')
         heading = Gtk.Box(spacing=8)
-        heading.pack_start(Gtk.Label(label='远程控制', name='title'), False, False, 0)
+        heading.pack_start(Gtk.Label(label='允许控制本机', name='title'), False, False, 0)
+        heading.pack_end(Gtk.Label(label=socket.gethostname(), name='detail',
+                                   max_width_chars=22, ellipsize=Pango.EllipsizeMode.END), False, False, 0)
+        bottom = Gtk.Box(name='bottom', spacing=10)
+        root.pack_end(bottom, False, False, 0)
         self.status = Gtk.Label(name='status')
-        heading.pack_end(self.status, False, False, 0)
+        bottom.pack_start(self.status, False, False, 0)
+        self.session_action = Gtk.Button(name='link', no_show_all=True)
+        self.session_action.connect('clicked', lambda *_: self.disconnect() if self.peer_ip else self.stop())
+        bottom.pack_end(self.session_action, False, False, 0)
+        self.session_info = Gtk.Label(name='detail')
+        bottom.pack_end(self.session_info, False, False, 0)
 
         address = Gtk.Box(name='address', spacing=8)
         address.pack_start(Gtk.Label(label='本机 IP'), False, False, 0)
@@ -223,13 +257,13 @@ class Pairing(Gtk.Application):
         self.hint.set_line_wrap(True)
         self.hint.set_max_width_chars(36)
         self.hint.set_justify(Gtk.Justification.CENTER)
-        self.action = Gtk.Button(label='开启远控', name='action')
+        self.action = Gtk.Button(label='生成一次性配对码', name='action')
         self.action.connect('clicked', self.toggle)
 
         footer = Gtk.Box(spacing=6)
         self.autostart = Gtk.CheckButton(label='开机自启动（登录后驻留托盘）', name='startup')
         footer.pack_start(self.autostart, False, False, 0)
-        settings = Gtk.Button.new_from_icon_name('emblem-system-symbolic', Gtk.IconSize.BUTTON)
+        settings = Gtk.Button(label='远程访问设置', name='link')
         settings.set_relief(Gtk.ReliefStyle.NONE)
         settings.set_tooltip_text('远程访问设置')
         settings.get_accessible().set_name('远程访问设置')
@@ -237,6 +271,94 @@ class Pairing(Gtk.Application):
         footer.pack_end(settings, False, False, 0)
         for item in (heading, address, self.info, self.hint, self.action, footer):
             box.pack_start(item, False, False, 0)
+        self.pages.show_all()
+        self.host_tab.set_active(True)
+
+    def make_tab(self, rail, label, page, group):
+        button = Gtk.RadioButton.new_from_widget(group)
+        button.set_mode(False)
+        button.get_accessible().set_name(label)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
+        arrow = 'M12 13V7m-3 3 3-3 3 3' if page == 'controller' else 'M12 7v6m-3-3 3 3 3-3'
+        icon = Gtk.Image()
+        def draw(active):
+            color = '#205ad8' if active else '#546984'
+            svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
+                fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2"/>
+                <path d="M8 21h8m-4-4v4{arrow}"/></svg>"""
+            try:
+                loader = GdkPixbuf.PixbufLoader.new_with_type('svg')
+                loader.write(svg.encode())
+                loader.close()
+                icon.set_from_pixbuf(loader.get_pixbuf())
+            except GLib.Error:
+                icon.set_from_icon_name('go-up-symbolic' if page == 'controller' else 'go-down-symbolic',
+                                        Gtk.IconSize.LARGE_TOOLBAR)
+        def switch(tab):
+            draw(tab.get_active())
+            if tab.get_active():
+                self.pages.set_visible_child_name(page)
+                if page == 'controller':
+                    self.discover()
+        draw(button.get_active())
+        content.pack_start(icon, False, False, 0)
+        content.pack_start(Gtk.Label(label=label), False, False, 0)
+        button.add(content)
+        button.connect('toggled', switch)
+        rail.pack_start(button, False, False, 0)
+        return button
+
+    def make_discovery(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=20)
+        self.pages.add_named(page, 'controller')
+        heading = Gtk.Box()
+        heading.pack_start(Gtk.Label(label='局域网设备', name='title'), False, False, 0)
+        self.refresh = Gtk.Button(label='刷新', name='link')
+        self.refresh.connect('clicked', self.discover)
+        heading.pack_end(self.refresh, False, False, 0)
+        page.pack_start(heading, False, False, 0)
+        page.pack_start(Gtk.Label(label='当前 Linux 版本可查找设备，发起控制请使用 Windows 版。',
+                                  xalign=0, name='detail', wrap=True, max_width_chars=32), False, False, 0)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.peers = Gtk.Box(name='peers', orientation=Gtk.Orientation.VERTICAL)
+        scroll.add(self.peers)
+        page.pack_start(scroll, True, True, 0)
+
+    def discover(self, *_):
+        if not self.refresh.get_sensitive():
+            return
+        self.refresh.set_sensitive(False)
+        self.show_peers([], '正在查找局域网设备…')
+        def scan():
+            try:
+                devices = access_settings.helper('--nearby')
+                message = '未发现其他设备'
+            except (OSError, ValueError, subprocess.SubprocessError):
+                devices, message = [], '查找失败，请检查网络后刷新'
+            GLib.idle_add(self.finish_discovery, devices, message)
+        threading.Thread(target=scan, daemon=True).start()
+
+    def finish_discovery(self, devices, message):
+        self.refresh.set_sensitive(True)
+        self.show_peers(devices, message)
+        return False
+
+    def show_peers(self, devices, message):
+        for child in self.peers.get_children():
+            child.destroy()
+        if not devices:
+            self.peers.pack_start(Gtk.Label(label=message, name='detail'), True, False, 0)
+        for device in devices:
+            row = Gtk.Box(name='peer', spacing=10)
+            label = Gtk.Label(label=device.get('name') or '远程电脑', xalign=0,
+                              max_width_chars=18, ellipsize=Pango.EllipsizeMode.END)
+            row.pack_start(label, True, True, 0)
+            row.pack_start(Gtk.Label(label=device['ip'], selectable=True), False, False, 0)
+            kind = '待配对' if device.get('index') else '长期密码' if device.get('password') else '仅限可信设备'
+            row.pack_end(Gtk.Label(label=kind, name='detail'), False, False, 0)
+            self.peers.pack_start(row, False, False, 0)
+        self.peers.show_all()
 
     def show_info(self, label, value, detail='', mode=None):
         style = self.info.get_style_context()
@@ -252,6 +374,12 @@ class Pairing(Gtk.Application):
         bar = Gtk.HeaderBar(name='caption')
         bar.set_show_close_button(False)
         icon = Gtk.Image.new_from_icon_name('mini-remote', Gtk.IconSize.LARGE_TOOLBAR)
+        if not Gtk.IconTheme.get_default().has_icon('mini-remote'):
+            try:
+                icon.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    str(access_settings.HOST.with_name('mini-remote.svg')), 26, 26, True))
+            except GLib.Error:
+                icon.set_from_icon_name('computer-symbolic', Gtk.IconSize.LARGE_TOOLBAR)
         bar.pack_start(icon)
         bar.pack_start(Gtk.Label(label='mini-remote'))
         for icon, label, action in (
@@ -368,7 +496,11 @@ class Pairing(Gtk.Application):
 
     def tray_state(self, text):
         live = self.peer_ip is not None
-        self.status.set_text('●  ' + text)
+        self.status.set_text('●  被控 · ' + text)
+        self.session_info.set_text(self.peer_ip or '')
+        self.session_action.set_visible(bool(self.child) and (live or not self.standby))
+        self.session_action.set_sensitive(not self.stopping)
+        self.session_action.set_label('断开连接' if live else '停止配对')
         status_style = self.status.get_style_context()
         status_style.remove_class('waiting')
         status_style.remove_class('live')
@@ -448,7 +580,7 @@ class Pairing(Gtk.Application):
             self.hint.set_text('暂停期间不会接受远程连接')
             self.action.set_label('恢复远控')
         elif not self.child:
-            self.action.set_label('开启远控')
+            self.action.set_label('生成一次性配对码')
             self.show_info('远程访问', '未开启', '暂无连接的客户端')
             self.tray_state('未开启')
             if self.settings.error:
@@ -756,6 +888,7 @@ class Pairing(Gtk.Application):
         if self.until:
             left=max(0,int(self.until-time.monotonic()+0.99))
             self.detail.set_text(f'剩余 {left//60:02d}:{left%60:02d}')
+            self.session_info.set_text(self.detail.get_text())
             if not left:
                 self.stop()
         return True

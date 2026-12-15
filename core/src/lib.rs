@@ -1,4 +1,5 @@
 pub mod access;
+pub mod desktop;
 pub mod pairing;
 pub mod rtc;
 pub mod telemetry;

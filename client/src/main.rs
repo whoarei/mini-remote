@@ -5,7 +5,7 @@ use access::{Request, Unavailable};
 use anyhow::{ensure, Context, Result};
 use display::Preferences;
 use mini_core::{
-    pairing::*,
+    desktop,
     rtc::Peer,
     telemetry::{init_version, log},
     Msg, Quality, MAX_VIDEO,
@@ -14,6 +14,10 @@ use serde_json::json;
 use std::{
     io::Write,
     process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -74,6 +78,14 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         save: !smoke,
     };
     if !smoke {
+        // Only an explicit request from the launcher closes a running viewer.
+        // Closing the launcher alone still leaves the viewer usable.
+        std::thread::spawn(|| {
+            let mut command = String::new();
+            if std::io::stdin().read_line(&mut command).is_ok() && command.trim() == "STOP" {
+                STOP_VIEWER.store(true, Ordering::Release);
+            }
+        });
         println!("CONNECTED");
     }
     let mut current = primary;
@@ -132,6 +144,11 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         24
     };
     loop {
+        if STOP_VIEWER.load(Ordering::Acquire) {
+            let _ = peer.send(&Msg::Release);
+            let _ = peer.send(&Msg::Stop);
+            return Ok(());
+        }
         peer.pump().context(Lost)?;
         let gap = last_loop.elapsed();
         last_loop = Instant::now();
@@ -487,16 +504,26 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     }
 }
 #[tauri::command]
+fn local_desktop() -> desktop::DesktopInfo {
+    desktop::local()
+}
+
+#[tauri::command]
 async fn list_devices() -> Result<Vec<access::Row>, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let start = Instant::now();
-        let result = scan(47321, Duration::from_millis(1800));
+        let result = desktop::nearby();
         log(
             "discovery",
             json!({"elapsed_ms":start.elapsed().as_millis(),
             "count":result.as_ref().ok().map(Vec::len),"ok":result.is_ok()}),
         );
-        Ok(access::rows(result.unwrap_or_default()))
+        let failed = result.is_err();
+        let rows = access::rows(result.unwrap_or_default());
+        if failed && rows.is_empty() {
+            return Err("未能获取局域网设备".to_owned());
+        }
+        Ok(rows)
     })
     .await
     .map_err(|_| "发现服务异常，请重试".to_owned())?
@@ -506,10 +533,19 @@ fn forget(id: String) -> Result<(), String> {
     access::forget(&id).map_err(|_| "无法移除本地凭据".into())
 }
 
-static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CANCEL: AtomicBool = AtomicBool::new(false);
+static STOP_VIEWER: AtomicBool = AtomicBool::new(false);
+static SESSION: Mutex<Option<std::process::ChildStdin>> = Mutex::new(None);
+
+#[tauri::command]
+fn disconnect() -> Result<(), String> {
+    let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
+    let pipe = session.as_mut().ok_or("会话已结束")?;
+    writeln!(pipe, "STOP").map_err(|_| "无法通知会话进程，请从远控窗口断开".into())
+}
 #[tauri::command]
 fn cancel_retry() {
-    CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+    CANCEL.store(true, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -523,7 +559,10 @@ async fn connect(request: Request, status: tauri::ipc::Channel<()>) -> Result<St
 
 fn run_worker(request: Request, status: tauri::ipc::Channel<()>) -> Result<String> {
     use std::io::{BufRead, BufReader};
-    use std::sync::atomic::Ordering;
+    let mut session = SESSION
+        .lock()
+        .map_err(|_| anyhow::anyhow!("无法读取会话状态"))?;
+    ensure!(session.is_none(), "已有远控会话");
     CANCEL.store(false, Ordering::SeqCst);
     let mut worker = Command::new(std::env::current_exe()?)
         .arg("--worker")
@@ -531,10 +570,21 @@ fn run_worker(request: Request, status: tauri::ipc::Channel<()>) -> Result<Strin
         .stdout(Stdio::piped())
         .spawn()?;
     writeln!(
-        worker.stdin.take().unwrap(),
+        worker.stdin.as_mut().unwrap(),
         "{}",
         serde_json::to_string(&request)?
     )?;
+    *session = worker.stdin.take();
+    drop(session);
+    struct ClearSession;
+    impl Drop for ClearSession {
+        fn drop(&mut self) {
+            if let Ok(mut session) = SESSION.lock() {
+                *session = None;
+            }
+        }
+    }
+    let _clear = ClearSession;
     let stdout = worker.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
@@ -619,6 +669,8 @@ fn main() {
     init_version("discovery", env!("CARGO_PKG_VERSION"));
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            local_desktop,
+            disconnect,
             connect,
             list_devices,
             forget,

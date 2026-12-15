@@ -1,0 +1,102 @@
+// Run with Node + Playwright on Windows. No real network, credentials or desktop.
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const { pathToFileURL } = require('node:url');
+const path = require('node:path');
+
+async function run() {
+  const browser = await chromium.launch({ channel: 'msedge' });
+  try {
+    const page = await browser.newPage({viewport:{width:760,height:600}});
+    page.setDefaultTimeout(4000);
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.addInitScript(() => {
+      const rows = [
+        {name:'RK3588-01', ip:'192.168.1.36', saved:true, trusted:true, id:'id1'},
+        {name:'Office-PC', ip:'192.168.1.52', index:'36'},
+        {name:'RK3588-02', ip:'192.168.1.38', saved:true, trusted:true, offline:true, id:'id2'}
+      ];
+      window.requests = [];
+      window.__TAURI__ = {
+        window: {getCurrentWindow: () => ({isMaximized: async () => false})},
+        core: {
+          Channel: class {},
+          invoke: async (cmd, args) => {
+            if (cmd === 'list_devices') return rows;
+            if (cmd === 'local_desktop') return {name:'Studio-PC', addresses:['192.168.1.102']};
+            if (cmd === 'connect') {
+              window.requests.push({...args.request});
+              return new Promise(resolve => {
+                window.finish = resolve;
+                args.status.onmessage();
+              });
+            }
+            if (cmd === 'disconnect') return window.finish('closed');
+            if (cmd === 'forget') return rows.splice(rows.findIndex(d => d.id === args.id), 1);
+            throw Error(cmd);
+          }
+        }
+      };
+    });
+    await page.goto(pathToFileURL(path.resolve(__dirname, '../client/ui/index.html')).href);
+    const get = s => page.locator(s);
+    const click = s => get(s).click();
+    const latest = () => page.evaluate(() => window.requests.at(-1));
+    const shot = async name => {
+      if (process.env.MINI_UI_PREVIEW) await page.screenshot({path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
+    };
+    await get('.quick').first().waitFor();
+    await shot('windows');
+    await click('.device:first-child .quick');
+    assert.equal((await latest()).mode,'trusted');
+    await click('#in');
+    assert.equal(await get('#hostname').textContent(),'Studio-PC');
+    assert.match(await get('#info').textContent(),/RK3588-01/);
+    await shot('windows-local');
+    await click('#disconnect');
+    await get('#disconnect').waitFor({state:'hidden'});
+    await get('#in').press('ArrowUp');
+    await click('#use-code');
+    await click('#manual');
+    await get('#code').fill('192.168.1.52');
+    await click('#connect');
+    assert.equal(await get('#ip').inputValue(),'192.168.1.52');
+    await click('.device:nth-child(2) .quick');
+    await get('#code').fill('99123456');
+    await click('#connect');
+    assert.match(await get('#info').textContent(),/不符/);
+    await get('#code').fill('36-123456');
+    await get('#remember').check();
+    await click('#in');
+    await click('#back');
+    await click('#connect');
+    assert.equal((await latest()).mode,'enroll');
+    assert.equal((await latest()).code,'36123456');
+    await click('#disconnect');
+    await click('#use-password');
+    await get('#password').fill('do-not-keep');
+    await click('#in');
+    await click('#back');
+    assert.equal(await get('#password').inputValue(),'');
+    await get('#password').fill('sample-test-only');
+    await click('#connect');
+    assert.equal((await latest()).mode,'password');
+    assert.equal(await get('#password').inputValue(),'');
+    await click('#disconnect');
+    await click('.device:last-child .quick');
+    assert.equal(await page.evaluate(() => window.requests.length),3);
+    await click('#forget');
+    await click('#remove');
+    await get('.device:nth-child(3)').waitFor({state:'detached'});
+    await page.setViewportSize({width:430,height:440});
+    for (const tab of ['#out','#in']) {
+      await click(tab);
+      assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth &&
+        document.querySelector('main').scrollWidth <= document.querySelector('main').clientWidth));
+    }
+    assert.deepEqual(errors,[]);
+    console.log('Tabs, LAN selection, connection modes, disconnect, forget and narrow window passed');
+  } finally { await browser.close(); }
+}
+run().catch(e => { console.error(e); process.exitCode = 1; });

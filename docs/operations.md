@@ -1,6 +1,12 @@
 # mini-remote 运行与验收
 
-当前适配范围按 0.2.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+当前适配范围按 0.3.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+
+## 0.3.0 双标签回归
+
+- Windows 安装 Node、Playwright 和 Edge 后运行 `node build/test-tabs.cjs`。以模拟的 Tauri 接口检查切页、绑定、密码、地址、断开与最小窗口布局。设置 `MINI_UI_PREVIEW` 为已有目录可保存界面截图。
+- Linux 运行 `dbus-run-session -- xvfb-run -a /usr/bin/python3 build/test-session.py`，检查 GTK 标签切换、邀请有效期、托盘和底部断开操作。运行 `sh build/test-access.sh` 检查隔离网络的认证、真实查询时排除自身、监听进程保持及撤销授权。
+- 实机另验 Windows 主窗口断开后远端键鼠释放、双屏画质与偏好保存、Deepin 托盘和锁屏，以及不同版本之间的连接。
 
 ## 日志与排障
 

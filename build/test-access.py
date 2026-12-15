@@ -60,6 +60,12 @@ try:
     glib.timeout_add(100, set_password)
     app.configure()
     ready()
+    listener = app.child
+    app.remote_tab.clicked()
+    wait(lambda: app.refresh.get_sensitive())
+    assert app.peers.get_children()[0].get_text() == '未发现其他设备'
+    assert app.child is listener and listener.poll() is None
+    app.host_tab.clicked()
     assert 'long-password-for-test' not in app.settings.path.read_text()
     assert app.settings.path.stat().st_mode & 0o777 == 0o600
     send('password', 'wrong-password-for-test')

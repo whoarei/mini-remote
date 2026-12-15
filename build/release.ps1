@@ -24,7 +24,7 @@ try {
  $dir=(Get-Location).Path
  $version=((Get-Content Cargo.toml | Select-String '^version = ' | Select-Object -First 1).Line.Split('"')[1])
  $clientVersion=(Get-Content client/tauri.conf.json -Raw | ConvertFrom-Json).version
- if ((Get-Content client/Cargo.toml) -notcontains "version = `"$clientVersion`""){throw 'Windows version mismatch'}
+ if ($clientVersion -ne $version -or (Get-Content client/Cargo.toml) -notcontains 'version.workspace = true'){throw 'Windows version mismatch'}
  if ((Get-Content build/deb/control) -notcontains "Version: $version"){throw 'Version mismatch'}
  $out=if($Stage){Join-Path $dir '.cache/candidate'}else{Join-Path $dir 'dist'}
  New-Item -ItemType Directory -Force -Path .cache,$out | Out-Null

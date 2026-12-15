@@ -32,6 +32,7 @@ fn input() -> Result<String> {
 // registration material on the command line or in diagnostic messages.
 pub fn configure(action: &str) -> Result<()> {
     match action {
+        "--nearby" => println!("{}", serde_json::to_string(&mini_core::desktop::nearby()?)?),
         "--keys" => println!("{}", serde_json::to_string(&Keys::new()?)?),
         "--password" => {
             let pass: String =
