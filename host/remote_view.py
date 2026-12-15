@@ -55,9 +55,12 @@ class Viewer:
         self.window.connect('key-release-event', self.key, False)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.window.add(box)
-        bar = Gtk.Box(spacing=8, border_width=6)
+        bar = Gtk.Box(name='viewer-tools', spacing=10, border_width=0)
         self.screens = Gtk.ComboBoxText()
+        self.screens.set_no_show_all(True)
+        self.screens.get_accessible().set_name('选择显示器')
         self.quality = Gtk.ComboBoxText()
+        self.quality.get_accessible().set_name('画质')
         for name, label in [('smooth','流畅'),('standard','标准'),('high','高清'),('ultra','极清')]:
             self.quality.append(name, label)
         self.quality.set_active_id('high')
@@ -67,8 +70,9 @@ class Viewer:
             bar.pack_start(widget, False, False, 0)
         self.label = Gtk.Label(label='正在连接，请留意对方的授权提示…')
         bar.pack_start(self.label, True, True, 0)
-        for label, action in [('全屏 F11', self.fullscreen), ('断开', self.close)]:
-            button = Gtk.Button(label=label, can_focus=False)
+        self.expand = Gtk.Button(label='全屏', tooltip_text='F11', can_focus=False)
+        end = Gtk.Button(name='danger', label='断开', tooltip_text='Alt + F4', can_focus=False)
+        for button, action in [(self.expand, self.fullscreen), (end, self.close)]:
             button.connect('clicked', action)
             bar.pack_start(button, False, False, 0)
         box.pack_start(bar, False, False, 0)
@@ -173,6 +177,7 @@ class Viewer:
 
     def fullscreen(self, *_):
         self.full = not self.full
+        self.expand.set_label('退出全屏' if self.full else '全屏')
         (self.window.fullscreen if self.full else self.window.unfullscreen)()
 
     def key(self, widget, event, down):
@@ -252,6 +257,7 @@ class Viewer:
         if kind == 'displays':
             if self.screens.get_active_id() is not None:
                 raise ValueError()
+            self.screens.set_visible(len(m['list']) > 1)
             for d in m['list']:
                 self.screens.append(str(d['id']), '屏幕 '+str(d['id'])+(' · 主屏' if d['primary'] else ''))
             if m['dual'] and len(m['list']) == 2:
@@ -288,7 +294,8 @@ class Viewer:
             self.busy = False
             self.enabled = True
             codec = 'H.265' if self.hevc else 'H.264'
-            self.label.set_text(f'{self.w} × {self.h}  ·  {codec}  ·  控制屏幕 {self.target}')
+            target = f'  ·  控制屏幕 {self.target}' if self.view == 0 else ''
+            self.label.set_text(f'{self.w} × {self.h}  ·  {codec}{target}')
             GLib.timeout_add(160, self.unlock_controls)
         elif kind == 'cursor' and m['epoch'] == self.epoch and self.view in (0,m['id']):
             self.pointer = (m['id'],m['x'],m['y'])

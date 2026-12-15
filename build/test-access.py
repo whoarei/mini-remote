@@ -49,8 +49,15 @@ def set_password():
     assert app.pages.get_visible_child_name() == 'access'
     assert not any(isinstance(w, gtk.Dialog) and w.get_visible() for w in gtk.Window.list_toplevels())
     items = list(controls(app.access_page))
-    next(w for w in items if isinstance(w, gtk.CheckButton) and w.get_label() == '允许长期密码连接').set_active(True)
+    toggle = next(w for w in items if isinstance(w, gtk.CheckButton) and w.get_label() == '允许长期密码连接')
     field = next(w for w in items if isinstance(w, gtk.Entry))
+    assert not field.get_parent().get_visible()
+    toggle.set_active(True)
+    assert field.get_parent().get_visible()
+    field.set_text('unused')
+    toggle.set_active(False)
+    assert not field.get_parent().get_visible() and field.get_text() == ''
+    toggle.set_active(True)
     save = next(w for w in items if isinstance(w, gtk.Button) and w.get_label() == '保存')
     field.set_text('123')
     save.clicked()

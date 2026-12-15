@@ -18,39 +18,43 @@ PALETTE = {
 }
 
 CSS = """
-#main, #main stack, #main viewport { background:@canvas; color:@ink; font-size:14px; }
+#main, #main stack, #main viewport { background:@paper; color:@ink; font-size:14px; }
 #main label, #caption label { color:inherit; }
 #caption, #bottom, #rail, #main .card { background:@paper; color:@ink; }
 #caption { min-height:49px; padding:0 8px 0 18px; border-bottom:1px solid @line; }
 #caption #brand { font-size:17px; font-weight:bold; }
-#caption #version, #main #count { color:@subtle; background:@canvas; padding:3px 7px;
-    border-radius:6px; font-size:12px; font-weight:bold; }
-#main #count { background:@line; }
+#main #count { color:@subtle; font-size:13px; }
 #main #detail, #main #hint, #main #local, #main #elapsed,
 #main #status, #main #explanation { color:@subtle; font-size:13px; }
 #main #title { font-size:22px; font-weight:bold; }
 #main #heading { font-size:15px; font-weight:bold; }
-#main #machine { font-size:17px; font-weight:bold; }
+#main #machine { font-size:15px; font-weight:bold; }
 #main button, #caption button {
     background:transparent; color:@accent; border:0; padding:6px 8px; min-height:20px; min-width:0;
     box-shadow:none; text-shadow:none; border-radius:8px; font-size:13px; }
 #main button:hover, #caption button:hover { background:@hover; }
 #caption button { color:@ink; min-width:28px; min-height:30px; }
-#rail { padding:18px 8px; border-right:1px solid @line; }
+#rail { padding:18px 8px; background:@canvas; }
 #main #rail button { min-width:65px; min-height:66px; padding:0; color:@subtle; }
 #main #rail #symbol { color:inherit; }
 #main #rail button:checked { color:@accent; background:@tint; font-weight:bold; }
 #bottom { min-height:41px; padding:0 18px; border-top:1px solid @line; }
-#main .card { border:1px solid @line; border-radius:14px; padding:18px 20px; }
+#main #info { background:@canvas; border-radius:14px; padding:24px; }
+#main #info #heading { font-size:16px; }
+#main #form button:not(#action), #main #refresh #symbol, #main #preferences #symbol,
+#main #help #symbol { color:@subtle; }
+#main #form button:not(#action):hover, #main #refresh:hover #symbol { color:@accent; }
+#main #select-peer { color:@ink; padding:0; }
+#main #select-peer label { font-size:15px; }
+#main #select-peer #detail { font-size:13px; }
 #main #info stack, #main .card viewport { background:transparent; color:@ink; }
-#main #peers { padding:0 15px; }
 #main #peer { padding:10px 0; min-height:50px; }
 #main #peer + #peer, #main #member + #member { border-top:1px solid @line; }
 #main #member { padding:4px 0; }
 #main #member #elapsed { font-family:monospace; }
 #main #badge { padding:9px; background:@tint; border-radius:10px; color:@accent; }
 #main #badge.linux { background:alpha(@online,0.11); }
-#main #quick { background:@tint; min-width:54px; }
+#main #quick { background:@canvas; min-width:54px; }
 #main #quick:hover { background:@hover; }
 #main #status.live, #main #online { color:@online; }
 #main #status.waiting, #main #pending { color:@pending; }
@@ -61,7 +65,8 @@ CSS = """
 #main entry, #main combobox button {
     min-height:40px; border:1px solid @line; border-radius:8px; background:@paper;
     color:@ink; padding:0 12px; box-shadow:none; }
-#main entry:focus { border-color:#427aff; box-shadow:0 0 0 3px alpha(#427aff,0.14); }
+#main #form entry { background:@canvas; border-color:transparent; min-height:44px; }
+#main #form entry:focus, #main entry:focus { background:@paper; border-color:#427aff; box-shadow:0 0 0 3px alpha(#427aff,0.14); }
 #main entry image, #main entry placeholder { color:@subtle; }
 #main combobox button { min-height:32px; padding:0 8px; }
 #main separator { background:@line; min-height:1px; }
@@ -72,10 +77,16 @@ CSS = """
     border:none; min-height:5px; background:@line; border-radius:4px; }
 #main progressbar progress { background:#306cf1; }
 #main #symbol { color:@accent; }
-#main #preferences { padding:0 20px; }
 #main #option + #option { border-top:1px solid @line; }
-#main #access-form { padding:14px 18px; }
+#main #access-form { padding:0 2px; }
 #main #access-form checkbutton { color:@ink; }
+#viewer-tools { background:@paper; padding:6px 12px; }
+#viewer-tools label { color:@subtle; font-size:13px; }
+#viewer-tools button { background:@canvas; border:0; border-radius:7px; padding:4px 12px;
+    color:@ink; box-shadow:none; text-shadow:none; }
+#viewer-tools button:hover { background:@tint; }
+#viewer-tools button label { color:inherit; }
+#viewer-tools #danger { color:@danger; }
 """
 
 
@@ -130,6 +141,13 @@ def symbol(name, size=17):
     icon.set_pixel_size(size)
     icon.set_name('symbol')
     return icon
+
+
+def refresh_button(label):
+    button = Gtk.Button(name='refresh', tooltip_text=label)
+    button.get_accessible().set_name(label)
+    button.add(symbol('view-refresh'))
+    return button
 
 
 def device_icon(system):

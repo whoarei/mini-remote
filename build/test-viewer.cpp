@@ -35,6 +35,16 @@ int main() {
     Gdiplus::GdiplusStartupInput init;
     assert(Gdiplus::GdiplusStartup(&token, &init, nullptr) == Gdiplus::Ok);
     assert(createWindow(2, 1) == 0);
+    positionDock();
+    assert(!tools.empty() && (tools.front().id == More || tools.front().id == Monitor + 1));
+    count = 1;
+    dual = false;
+    positionDock();
+    assert(tools.front().id == Preset && tools.back().id == Disconnect);
+    menuSelect(Zoom, 0);
+    count = 2;
+    dual = true;
+    positionDock();
     proc(window, ChangeView, MAKEWPARAM(1920, 1080), MAKELPARAM(1, 2));
     proc(window, UpdateStatus, MAKEWPARAM(1, 30), MAKELPARAM(9, 0));
     assert(zoomPermille == 0 && shownWidth <= 1920);

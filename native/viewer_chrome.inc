@@ -181,7 +181,9 @@ void title(Graphics &g, int width) {
     label(g, L"mini-remote", 44, 0, 115, 40, Light, 15, true);
     SolidBrush dot{Color(allow ? Green : Muted)};
     g.FillEllipse(&dot, 158, 17, 7, 7);
-    auto target = allow ? (L"显示器 " + std::to_wstring(selected)) : std::wstring(L"连接中");
+    std::wstring target = allow ? L"已连接" : L"连接中";
+    if (allow && count > 1)
+        target = L"显示器 " + std::to_wstring(selected);
     label(g, target, 171, 0, 95, 40, Muted);
     wchar_t stats[144], scale[32];
     if (pixelPerfect())
@@ -315,15 +317,18 @@ void positionDock() {
             popupX = x;
         x += width + 2;
     };
-    if (count <= 2 && !compact) {
-        for (int i = 1; i <= count; ++i)
-            add(Monitor + i, 94, displayName(i));
-        if (dual)
-            add(Monitor, 98, displayName(0));
-    } else
-        add(More, narrow ? 96 : 128,
-            narrow ? (view ? L"屏 " + std::to_wstring(view) : L"双屏") : displayName(view));
-    x += 14;
+    if (count > 1) {
+        if (count == 2 && !compact) {
+            for (int i = 1; i <= count; ++i)
+                add(Monitor + i, 94, displayName(i));
+            if (dual)
+                add(Monitor, 98, displayName(0));
+        } else {
+            add(More, narrow ? 96 : 128,
+                narrow ? (view ? L"屏 " + std::to_wstring(view) : L"双屏") : displayName(view));
+        }
+        x += 14;
+    }
     add(Preset, narrow ? 80 : 90, names[quality]);
     add(Sharpen, narrow ? 68 : 108,
         narrow ? sharpNames[sharpness] : std::wstring(L"锐化 ") + sharpNames[sharpness]);

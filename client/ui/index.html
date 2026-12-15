@@ -10,7 +10,7 @@
 <body>
 <header data-tauri-drag-region>
   <svg class="brand" aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m-4-10 3-3 2 4 3-3"/></svg>
-  mini-remote <small id="version"></small>
+  mini-remote
   <div class="actions">
     <button id="minimize" title="最小化到托盘" aria-label="最小化到托盘"><svg viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button>
     <button id="maximize" title="最大化" aria-label="最大化"><svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
@@ -28,20 +28,20 @@
 </nav>
 <main>
   <section id="controller" role="tabpanel" aria-labelledby="out">
-    <div class="row"><h1>控制其他设备</h1><button id="forget" hidden>忘记设备</button></div>
-    <form class="box">
+    <h1>控制其他设备</h1>
+    <form>
       <div class="entry">
-        <div id="pair"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="9" r="6"/><path d="m12 13 8 8 2-2-2-2 1-1-3-3-1 1-2-2M6 8h1"/></svg><input id="code" aria-label="一次性配对码或设备 IP" autocomplete="off" placeholder="输入 8 位配对码或设备 IP" autofocus maxlength="15"></div>
+        <div id="pair"><input id="code" aria-label="一次性配对码或设备 IP" autocomplete="off" placeholder="输入 8 位配对码或设备 IP" autofocus maxlength="15"></div>
         <input id="password" type="password" aria-label="长期密码" placeholder="长期密码（6 至 128 个字符）" autocomplete="off" maxlength="256" hidden>
         <div id="address" hidden><input id="ip" aria-label="设备 IP" autocomplete="off" placeholder="设备 IP" maxlength="15"></div>
-        <button id="connect"><span>连接</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
+        <button id="connect"><span>连接</span></button>
       </div>
       <div class="options">
-        <label class="remember" title="经对方允许并信任后，今后可免码连接"><input id="remember" type="checkbox">记住此设备<span>，今后免码连接</span></label>
-        <button type="button" id="manual" aria-expanded="false" aria-controls="address">指定 IP</button>
+        <label class="remember" title="经对方允许并信任后，今后可免码连接"><input id="remember" type="checkbox">记住此设备</label>
+        <button type="button" id="manual" hidden aria-expanded="false" aria-controls="address">指定 IP</button>
         <button type="button" id="use-trusted" hidden>可信设备</button>
-        <button type="button" id="use-code" hidden>一次性配对码</button>
-        <button type="button" id="use-password">使用长期密码</button>
+        <button type="button" id="use-code" hidden>配对码</button>
+        <button type="button" id="use-password">长期密码</button>
       </div>
       <div id="confirm-forget" hidden>仅删除本机凭据，再次绑定需要重新配对。
         <button type="button" id="remove">确定忘记</button><button type="button" id="keep">取消</button>
@@ -50,50 +50,51 @@
     <div class="row group">
       <h2>局域网设备 <span id="count"></span></h2>
       <button id="offline-toggle" aria-expanded="true" aria-controls="devices" hidden></button>
-      <button id="refresh"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>刷新</button>
+      <button id="refresh" title="刷新设备" aria-label="刷新设备"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg></button>
     </div>
-    <div class="box list">
+    <div class="list">
       <div id="devices" aria-label="局域网设备"></div>
       <div id="empty" role="status">正在查找局域网设备…</div>
     </div>
   </section>
   <section id="host" role="tabpanel" aria-labelledby="in" hidden>
-    <div class="row"><h1>允许控制本机</h1><button id="local-refresh">刷新</button></div>
-    <div class="box local">
+    <div class="row"><h1>允许控制本机</h1><button id="local-refresh" title="刷新本机地址" aria-label="刷新本机地址"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg></button></div>
+    <div class="local">
       <div class="row machine">
         <h2 id="hostname">本机</h2>
         <div class="row address"><label>本机 IP <select id="addresses" aria-label="本机 IP"></select></label>
           <button id="copy-ip" title="复制本机 IP" aria-label="复制本机 IP" disabled><svg viewBox="0 0 24 24"><use href="#copy-icon"/></svg></button>
         </div>
       </div>
-      <div class="interfaces row">
-        <div><span id="invite-title">一次性配对码</span>
-          <div class="digits"><strong id="invite-code">未生成</strong>
-            <button id="copy-code" title="复制配对码" aria-label="复制配对码" hidden><svg viewBox="0 0 24 24"><use href="#copy-icon"/></svg></button>
+      <div class="invite">
+        <div class="interfaces row">
+          <div>
+            <span id="invite-title">一次性配对码</span>
+            <div class="digits">
+              <strong id="invite-code"></strong>
+              <button id="copy-code" title="复制配对码" aria-label="复制配对码" hidden><svg viewBox="0 0 24 24"><use href="#copy-icon"/></svg></button>
+            </div>
+            <div id="invite-message" role="status">正在读取本机地址…</div>
           </div>
+          <button id="share" disabled>生成配对码</button>
         </div>
-        <button id="share" disabled>生成配对码</button>
+        <progress id="remaining" aria-label="配对码剩余时间" max="120" hidden></progress>
+        <div id="approval" class="options" hidden>
+          <button id="deny">拒绝</button><button id="allow" aria-describedby="invite-code invite-message">允许本次控制</button>
+        </div>
       </div>
-      <div id="invite-message" role="status">正在读取本机地址…</div>
-      <progress id="remaining" aria-label="配对码剩余时间" max="120" hidden></progress>
     </div>
-    <div class="box notice">
-      <div id="approval" hidden>
-        <strong id="question"></strong>
-        <div class="options"><button id="deny">拒绝</button><button id="allow">允许本次控制</button></div>
-      </div>
+    <div class="notice">
       <div id="peers" hidden><h2>当前连接</h2><div id="peer-list"></div></div>
       <div id="instructions">
-        <h2>授权说明</h2>
-        <p><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>配对码 120 秒内有效，仅能使用一次。</p>
-        <p><svg viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Z M8.5 11.5l2.5 2.5 5-5"/></svg>请只发给信任的人。每次连接都需要你在本机确认。</p>
-        <p><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 20c0-8 14-8 14 0m0-16q7 4 0 8m2 3q4 1 4 5"/></svg>最多 16 人同时控制，共用键鼠，可查看所有显示器。</p>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Z M8.5 11.5l2.5 2.5 5-5"/></svg>
+        <div>仅向信任的人提供配对码。每次连接都需要你确认。<br>最多 16 人可查看所有屏幕并操作键鼠。</div>
       </div>
     </div>
   </section>
   <section id="preferences" role="tabpanel" aria-labelledby="settings" hidden>
-    <div class="row"><h1>设置</h1></div>
-    <div class="box">
+    <h1>设置</h1>
+    <div>
       <label class="preference" for="theme">
         <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></svg>
         <span>主界面外观</span>
@@ -107,7 +108,7 @@
     </div>
   </section>
 </main>
-<footer><span class="state offline" id="sharing">被控未开启</span><span id="stats" hidden></span><span id="info" role="status">选择设备或输入配对码</span>
+<footer><span class="state offline" id="sharing"></span><span id="stats" hidden></span><span id="info" role="status"></span>
   <button id="end-share" hidden>停止配对</button>
   <button id="cancel" hidden>停止重连</button><button id="disconnect" hidden>断开</button>
 </footer>

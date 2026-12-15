@@ -95,7 +95,16 @@ async function run() {
     });
     await get('.quick').first().waitFor();
     assert.equal(await page.evaluate(() => window.checks),0);
+    assert(await get('footer').isHidden());
+    assert(await get('#manual').isHidden());
     await shot('windows');
+    await get('#code').fill('12345678');
+    assert(await get('#manual').isVisible());
+    await click('#manual');
+    assert(await get('#ip').isVisible());
+    await get('#ip').press('Escape');
+    assert(await get('#ip').isHidden() && await get('#manual').isHidden());
+    assert.equal(await get('#code').inputValue(),'');
     assert.equal(await get('#out').evaluate(el => getComputedStyle(el,'::before').content),'none');
     await get('#out').press('End');
     assert.equal(await get('#settings').getAttribute('aria-selected'),'true');
@@ -163,6 +172,8 @@ async function run() {
     assert(await get('#stats').isHidden());
     await click('#out');
     await click('#in');
+    assert(await get('.digits').isHidden());
+    assert(await get('footer').isHidden());
     await shot('windows-idle');
     await click('#copy-ip');
     assert.equal(await page.evaluate(() => window.copied),'192.168.1.102');
@@ -181,7 +192,8 @@ async function run() {
     assert(await get('#preferences').isHidden());
     assert(await get('#approval').isVisible());
     assert(await get('#copy-code').isHidden());
-    assert.equal(await get('#invite-code').textContent(),'等待确认');
+    assert.equal(await get('#invite-code').textContent(),'192.168.1.36');
+    assert(await get('#instructions').isHidden());
     await shot('windows-approval');
     await click('#deny');
     await click('#share');
@@ -206,6 +218,25 @@ async function run() {
     assert.deepEqual(await get('#peer-list .state').allTextContents(),['192.168.1.36','192.168.1.37']);
     await page.waitForFunction(() => document.querySelector('#peer-list time').textContent !== '00:00:00');
     await shot('windows-peers');
+    // Fill the smallest window with multiple sessions sharing an address.
+    await page.setViewportSize({width:430,height:440});
+    await page.evaluate(() => {
+      for (let id = 3; id <= 16; id++) {
+        window.eventFromWorker('PAIRED 192.168.1.36 ' + id + ' code');
+        window.eventFromWorker('CONNECTED ' + id);
+      }
+    });
+    assert.equal(await get('#peer-list button').count(),16);
+    assert(await get('#share').isHidden() && await get('#end-share').isVisible());
+    await get('#peer-list button').last().click();
+    assert.equal(await page.evaluate(() => window.stopped),16);
+    assert.equal(await get('#peer-list button').count(),15);
+    assert(await get('#share').isVisible());
+    assert(await get('main').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.evaluate(() => {
+      for (let id = 3; id < 16; id++) window.eventFromWorker('LEFT ' + id);
+    });
+    await page.setViewportSize({width:760,height:600});
     await get('#peer-list button').first().click();
     assert.equal(await page.evaluate(() => window.stopped),1);
     assert.equal(await get('#peer-list .state').textContent(),'192.168.1.37');
@@ -251,10 +282,16 @@ async function run() {
     assert.equal(await get('#password').inputValue(),'');
     await click('#disconnect');
     await click('.device:last-child .quick');
+    assert(await get('#ip').evaluate(el => el === document.activeElement && el.selectionEnd === el.value.length));
+    assert.equal(await page.evaluate(() => window.requests.length),3);
+    await get('.more').last().click();
+    await click('#menu-forget');
+    await click('#keep');
     assert.equal(await page.evaluate(() => window.requests.length),3);
     await get('.more').last().click();
     await click('#menu-forget');
     await click('#remove');
+    assert.equal(await page.evaluate(() => window.requests.length),3);
     await get('.device:nth-child(3)').waitFor({state:'detached'});
     await page.setViewportSize({width:430,height:440});
     for (const tab of ['#out','#in','#settings']) {

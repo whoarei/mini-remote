@@ -49,6 +49,12 @@ try:
     wait(lambda: v.enabled)
     assert v.received and v.layout and v.frame.get_width()==640 and v.frame.get_height()==480
     assert not app.child and app.session_action.get_visible()
+    assert not v.screens.get_visible() and v.quality.get_visible()
+    assert '控制屏幕' not in v.label.get_text()
+    v.expand.clicked()
+    assert v.full and v.expand.get_label() == '退出全屏'
+    v.expand.clicked()
+    assert not v.full and v.expand.get_label() == '全屏'
     print('GTK displayed 640x480 and received input permission',flush=True)
     rejected = join()
     wait(lambda: rejected.closed)

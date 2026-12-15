@@ -55,12 +55,12 @@ def check_idle():
     assert not app.end_item.get_visible() and not app.cancel_pairing.get_visible()
     assert app.client_address.get_label() == '暂无连接的客户端'
     assert not app.client_status.get_visible() and not app.client_status.get_label()
-    assert app.action.get_visible() and app.action.get_sensitive() and app.code.get_text() == '未生成'
+    assert app.action.get_visible() and app.action.get_sensitive() and not app.digits.get_visible() and not app.code.get_text()
     assert app.address_view.get_visible_child() is app.local_ip
     assert app.local_ip.get_text() == '192.168.1.2'
     assert not app.copy_code.get_visible() and not app.progress.get_visible()
     assert app.details.get_visible_child_name() == 'help' and not app.member_rows
-    assert '生成配对码' in app.detail.get_text()
+    assert '2 分钟' in app.detail.get_text() and not app.bottom.get_visible()
     assert ip not in app.item.get_label() and ip not in app.bar.status.get_text()
 
 
@@ -118,7 +118,17 @@ with TemporaryDirectory() as config:
             app.remote_tab.clicked()
             wait(lambda: app.refresh.get_sensitive())
         assert app.count.get_text() == '3'
+        assert not app.manual.get_visible()
         screenshot('remote')
+        app.secret.set_text('12345678')
+        assert app.manual.get_visible()
+        app.manual.clicked()
+        assert app.target_ip.get_visible()
+        assert app.clear_entry(None, module['Gdk'].Event.new(module['Gdk'].EventType.KEY_PRESS)) is False
+        event = module['Gdk'].Event.new(module['Gdk'].EventType.KEY_PRESS)
+        event.keyval = module['Gdk'].KEY_Escape
+        assert app.clear_entry(None, event)
+        assert not app.manual.get_visible() and not app.secret.get_text()
         app.theme.set_active_id('dark')
         assert app.appearance.path.read_text() == 'dark'
         screenshot('dark')
@@ -169,7 +179,7 @@ with TemporaryDirectory() as config:
             app.remote_tab.clicked()
             wait(lambda: app.refresh.get_sensitive())
         assert app.pages.get_visible_child_name() == 'controller'
-        assert app.peers.get_children()[0].get_children()[1].get_children()[0].get_text() == 'Test-PC'
+        assert 'Test-PC' in app.peers.get_children()[0].get_children()[1].get_accessible().get_name()
         assert app.session_action.get_visible() and app.child is worker and app.until == deadline
         app.host_tab.clicked()
         assert app.pages.get_visible_child_name() == 'host'
@@ -179,7 +189,7 @@ with TemporaryDirectory() as config:
         assert not app.action.get_visible() and app.session_action.get_label() == '停止配对'
         assert app.address_view.get_visible_child() is app.local_ip
         assert app.local_ip.get_text() == '192.168.1.2'
-        assert app.copy_code.get_visible() and app.progress.get_visible()
+        assert app.digits.get_visible() and app.copy_code.get_visible() and app.progress.get_visible()
         app.until -= 30
         app.tick()
         assert .74 < app.progress.get_fraction() < .76
@@ -209,7 +219,7 @@ with TemporaryDirectory() as config:
             assert ip in app.member_rows['1'][0].get_children()[0].get_text()
             assert app.local_ip.get_text() == '192.168.1.2'
             assert '远程控制中' in app.status.get_text()
-            assert app.detail.get_text() == '已连接 ' + app.bar.rows['1'][1].get_text()
+            assert app.member_rows['1'][1].get_text() == app.bar.rows['1'][1].get_text()
             assert not app.action.get_visible() and app.session_action.get_visible()
             size = app.window.get_size()
             assert (size.width, size.height) == (pairing_size.width, pairing_size.height)
@@ -222,7 +232,7 @@ with TemporaryDirectory() as config:
                 assert app.bar.is_visible() and worker.poll() is None
                 wait(lambda: app.bar.rows['1'][1].get_text() > '00:00:00')
                 assert app.bar.rows['1'][1].get_text() in app.client_status.get_label()
-                assert app.bar.rows['1'][1].get_text() in app.detail.get_text()
+                assert app.bar.rows['1'][1].get_text() == app.member_rows['1'][1].get_text()
             if control is app.end_item:
                 control.activate()
             else:
@@ -244,10 +254,19 @@ with TemporaryDirectory() as config:
         wait(lambda: app.bar.get_size().width > 200)
         app.show_item.activate()
         screenshot('peers')
+        from io import BytesIO
+        for sid in range(3, 17):
+            app.read(BytesIO(f'PAIRED {ip} {sid} code\n'.encode()), None, worker)
+            app.read(BytesIO(f'CONNECTED {sid}\n'.encode()), None, worker)
+        assert len(app.member_rows) == 16 and not app.add_peer.get_visible()
+        app.member_rows['16'][2].clicked()
+        assert not app.bar.rows['16'][2].get_sensitive() and app.bar.rows['1'][2].get_sensitive()
+        for sid in range(16, 2, -1):
+            app.read(BytesIO(f'LEFT {sid}\n'.encode()), None, worker)
+        assert len(app.member_rows) == 2 and app.add_peer.get_visible()
         app.member_rows['1'][2].clicked()
         assert not app.bar.rows['1'][2].get_sensitive() and app.bar.rows['2'][2].get_sensitive()
         assert worker.poll() is None and not app.stopping
-        from io import BytesIO
         app.read(BytesIO(b'LEFT 1\n'), None, worker)
         assert app.peer_ip == '192.168.1.31' and app.add_peer.get_visible()
         assert list(app.member_rows) == ['2'] and app.member_rows['2'][2].get_sensitive()

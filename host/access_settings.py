@@ -74,15 +74,16 @@ def editor(app):
     devices = dict(cfg.get('devices', {}))
     blocked = set(cfg.get('blocked', []))
     page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
-                   margin_top=22, margin_start=30, margin_end=30, margin_bottom=22)
+                   margin_top=32, margin_start=38, margin_end=38, margin_bottom=22)
     page.add(Gtk.Label(label='远程访问设置', name='title', xalign=0))
     viewport = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
     page.pack_start(viewport, True, True, 0)
-    box = appearance.card('access-form', 8)
+    box = appearance.card('access-form', 12)
     box.set_valign(Gtk.Align.START)
     viewport.add(box)
-    box.add(Gtk.Label(label='仅在本机登录并解锁后，允许同网段电脑连接。', xalign=0))
+    box.add(Gtk.Label(label='仅在本机登录并解锁后，允许同网段电脑连接。', name='detail', xalign=0))
     interface = Gtk.ComboBoxText()
+    interface.get_accessible().set_name('允许连接的网卡')
     addresses = app.interfaces()
     for ip, name in addresses.items():
         interface.append(name, f'{name}    {ip}')
@@ -113,10 +114,20 @@ def editor(app):
     generate.connect('clicked', random_password)
     row.add(generate)
     row.add(show)
-    password.connect('toggled', lambda w: row.set_sensitive(w.get_active()))
-    row.set_sensitive(password.get_active())
+    def password_changed(toggle):
+        if toggle.get_active():
+            row.show()
+        else:
+            show.set_active(False)
+            entry.set_text('')
+            row.hide()
+
+    password.connect('toggled', password_changed)
+    row.show_all()
+    row.set_no_show_all(True)
+    row.set_visible(password.get_active())
     for widget in (trust, password, row, confirm, Gtk.Separator(),
-                   Gtk.Label(label='已信任的电脑', xalign=0)):
+                   Gtk.Label(label='可信设备', name='heading', xalign=0)):
         box.add(widget)
     rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
     box.add(rows)
@@ -127,7 +138,7 @@ def editor(app):
         for child in rows.get_children():
             child.destroy()
         if not devices:
-            rows.add(Gtk.Label(label='首次配对时在 Windows 勾选「记住此设备」', xalign=0))
+            rows.add(Gtk.Label(label='首次配对时，在 Windows 端勾选「记住此设备」。', name='detail', xalign=0))
         for key, name in devices.items():
             line = Gtk.Box(spacing=6)
             line.pack_start(Gtk.Label(label=f'{name[:20]} · {key[:8]}', xalign=0), True, True, 0)
@@ -189,7 +200,8 @@ def editor(app):
     actions = Gtk.Box(spacing=12)
     reset = Gtk.Button(label='撤销全部访问', name='danger')
     reset.connect('clicked', revoke)
-    actions.add(reset)
+    if cfg.get('devices') or cfg.get('password') or app.settings.error:
+        actions.add(reset)
     apply = Gtk.Button(label='保存', name='action', width_request=96)
     apply.connect('clicked', save)
     actions.pack_end(apply, False, False, 0)
