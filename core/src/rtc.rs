@@ -1,0 +1,164 @@
+use crate::{pairing::Signal, telemetry::log, Msg};
+use anyhow::{ensure, Context, Result};
+use serde_json::json;
+use std::{
+    ffi::{c_char, CStr, CString},
+    net::Ipv4Addr,
+    time::{Duration, Instant},
+};
+extern "C" {
+    fn mini_init(ip: *const c_char, host: i32, ssrc: u32) -> i32;
+    fn mini_local(host: i32, buf: *mut u8, len: i32) -> i32;
+    fn mini_remote(host: i32, desc: *const c_char) -> i32;
+    fn mini_ready() -> i32;
+    fn mini_video_drops() -> u32;
+    fn mini_next(stream: i32, dst: *mut u8, cap: i32, ts: *mut u32) -> i32;
+    fn mini_send(stream: i32, data: *const u8, size: i32, ts: u32) -> i32;
+    fn mini_stop();
+}
+fn check(n: i32) -> Result<i32> {
+    ensure!(n >= 0, "rtc error {n}");
+    Ok(n)
+}
+fn clean_sdp(sdp: &str, ip: Ipv4Addr) -> Result<String> {
+    let mut out = String::new();
+    let mut count = 0;
+    for l in sdp.lines() {
+        if l.starts_with("a=candidate:") {
+            let p: Vec<_> = l.split_ascii_whitespace().collect();
+            if p.len() < 8
+                || !p[2].eq_ignore_ascii_case("udp")
+                || p[4] != ip.to_string()
+                || p[7] != "host"
+            {
+                continue;
+            }
+            count += 1;
+        }
+        out.push_str(l);
+        out.push_str("\r\n");
+    }
+    ensure!(
+        count > 0 && out.contains("a=fingerprint:"),
+        "no matching LAN candidate or fingerprint"
+    );
+    Ok(out)
+}
+pub struct Peer {
+    _private: (),
+}
+impl Peer {
+    pub fn connect(mut signal: Signal, host: bool, ip: Ipv4Addr, other: Ipv4Addr) -> Result<Self> {
+        static USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        ensure!(
+            !USED.swap(true, std::sync::atomic::Ordering::SeqCst),
+            "one peer per worker"
+        );
+        let p = Self { _private: () };
+        let begin = Instant::now();
+        let bind = CString::new(ip.to_string())?;
+        check(unsafe { mini_init(bind.as_ptr(), host as i32, rand::random::<u32>() | 1) })?;
+        let local = |s: &mut Signal| -> Result<()> {
+            let mut b = vec![0; 65536];
+            check(unsafe { mini_local(host as i32, b.as_mut_ptr(), b.len() as i32) })?;
+            let text = CStr::from_bytes_until_nul(&b)?.to_str()?;
+            s.send(&clean_sdp(text, ip)?)
+        };
+        let remote = |s: &mut Signal| -> Result<()> {
+            let text = CString::new(clean_sdp(&s.recv()?, other)?)?;
+            check(unsafe { mini_remote(host as i32, text.as_ptr()) })?;
+            Ok(())
+        };
+        if host {
+            local(&mut signal)?;
+            remote(&mut signal)?;
+        } else {
+            remote(&mut signal)?;
+            local(&mut signal)?;
+        }
+        drop(signal);
+        log("sdp_ok", json!({"elapsed_ms":begin.elapsed().as_millis()}));
+        while check(unsafe { mini_ready() })? == 0 {
+            ensure!(
+                begin.elapsed() < Duration::from_secs(15),
+                "ICE/DTLS timeout"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        log(
+            "rtc_connected",
+            json!({"elapsed_ms":begin.elapsed().as_millis()}),
+        );
+        Ok(p)
+    }
+    pub fn pump(&self) -> Result<()> {
+        match unsafe { mini_ready() } {
+            1 => Ok(()),
+            0 => anyhow::bail!("远端通道已关闭"),
+            -2 => anyhow::bail!("WebRTC 传输失败"),
+            -3 => anyhow::bail!("WebRTC 连接已关闭"),
+            -4 => anyhow::bail!("接收消息长度无效"),
+            -5 => anyhow::bail!("控制消息队列已满"),
+            -6 => anyhow::bail!("视频轨初始化失败"),
+            n => anyhow::bail!("RTC 状态异常 ({n})"),
+        }
+    }
+    pub fn video_drops(&self) -> u32 {
+        unsafe { mini_video_drops() }
+    }
+    pub fn send(&self, m: &Msg) -> Result<()> {
+        let b = serde_json::to_vec(m)?;
+        let ch = matches!(m, Msg::Mouse { button: 0, .. } | Msg::Cursor { .. }) as i32;
+        check(unsafe { mini_send(ch, b.as_ptr(), b.len() as i32, 0) })?;
+        Ok(())
+    }
+    pub fn receive(&self) -> Result<Option<Msg>> {
+        let mut b = [0; 8192];
+        let mut ts = 0;
+        for ch in [0, 1] {
+            let n = check(unsafe { mini_next(ch, b.as_mut_ptr(), 8192, &mut ts) })? as usize;
+            if n > 0 {
+                let m: Msg = serde_json::from_slice(&b[..n])
+                    .ok()
+                    .context("invalid message")?;
+                ensure!(ch == 0 || matches!(m, Msg::Mouse { button: 0, .. } | Msg::Cursor { .. }));
+                return Ok(Some(m));
+            }
+        }
+        Ok(None)
+    }
+    pub fn video(&self, b: &[u8], ts: u32) -> Result<()> {
+        ensure!(b.len() <= crate::MAX_VIDEO);
+        check(unsafe { mini_send(2, b.as_ptr(), b.len() as i32, ts) })?;
+        Ok(())
+    }
+    pub fn frame(&self, b: &mut [u8]) -> Result<Option<(usize, u32)>> {
+        let mut ts = 0;
+        let n = check(unsafe { mini_next(2, b.as_mut_ptr(), b.len().try_into()?, &mut ts) })?;
+        Ok((n > 0).then_some((n as usize, ts)))
+    }
+}
+impl Drop for Peer {
+    fn drop(&mut self) {
+        unsafe { mini_stop() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_accept_peer_host_udp_candidates() {
+        let sdp = "v=0\na=fingerprint:sha-256 AA\na=candidate:1 1 UDP 1 192.168.1.3 1234 typ host\na=candidate:2 1 UDP 1 192.168.1.4 1234 typ host\na=candidate:3 1 TCP 1 192.168.1.3 1234 typ host\na=candidate:4 1 UDP 1 192.168.1.3 1234 typ relay\n";
+        let clean = clean_sdp(sdp, Ipv4Addr::new(192, 168, 1, 3)).unwrap();
+        assert_eq!(clean.matches("a=candidate:").count(), 1);
+        assert!(clean.contains("candidate:1 "));
+        assert!(clean_sdp(sdp, Ipv4Addr::new(192, 168, 1, 90)).is_err());
+        assert!(clean_sdp(
+            &sdp.replace("a=fingerprint:", "a=unknown:"),
+            Ipv4Addr::new(192, 168, 1, 3)
+        )
+        .is_err());
+    }
+}

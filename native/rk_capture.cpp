@@ -1,0 +1,263 @@
+// Local one-session capture worker. No internet sockets, paths, shell commands
+// or codec options can be supplied by the peer. Activated by systemd.
+#include <xf86drm.h>
+#include <xf86drmMode.h>
+#include <drm_fourcc.h>
+#include <rk_mpi.h>
+#include <rk_venc_cfg.h>
+#include <im2d.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <dlfcn.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <poll.h>
+#include <chrono>
+#include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
+#include <algorithm>
+#include <thread>
+#include <stdexcept>
+#include <csignal>
+#include <ctime>
+using namespace std::chrono;
+namespace {
+void require(bool ok, const char *stage) {
+    if (!ok)
+        throw std::runtime_error(stage);
+}
+void ok(int result, const char *stage) { require(result == 0, stage); }
+struct FD {
+    int fd = -1;
+    ~FD() {
+        if (fd >= 0)
+            close(fd);
+    }
+};
+struct View {
+    uint32_t x, y, w, h, width, height;
+};
+struct Encoder {
+    MppCtx ctx = nullptr;
+    MppApi *api = nullptr;
+    MppBufferGroup group = nullptr;
+    MppBuffer buf = nullptr;
+    MppEncCfg cfg = nullptr;
+    MppFrame frame = nullptr;
+    int w, h, stride, rows;
+    ~Encoder() {
+        if (ctx && api)
+            api->reset(ctx);
+        if (frame)
+            mpp_frame_deinit(&frame);
+        if (cfg)
+            mpp_enc_cfg_deinit(cfg);
+        if (buf)
+            mpp_buffer_put(buf);
+        if (group)
+            mpp_buffer_group_put(group);
+        if (ctx)
+            mpp_destroy(ctx);
+    }
+    void init(int width, int height) {
+        w = width;
+        h = height;
+        stride = (w + 15) & ~15;
+        rows = (h + 15) & ~15;
+        ok(mpp_create(&ctx, &api), "mpp_create");
+        ok(mpp_init(ctx, MPP_CTX_ENC, MPP_VIDEO_CodingAVC), "mpp_init");
+        ok(mpp_enc_cfg_init(&cfg), "cfg_init");
+        ok(api->control(ctx, MPP_ENC_GET_CFG, cfg), "get_cfg");
+        auto set = [&](const char *key, int val) { ok(mpp_enc_cfg_set_s32(cfg, key, val), key); };
+        set("prep:width", w);
+        set("prep:height", h);
+        set("prep:hor_stride", stride);
+        set("prep:ver_stride", rows);
+        set("prep:format", MPP_FMT_YUV420SP);
+        set("rc:mode", MPP_ENC_RC_MODE_CBR);
+        set("rc:bps_target", 4000000);
+        set("rc:bps_min", 3500000);
+        set("rc:bps_max", 4500000);
+        set("rc:fps_in_flex", 0);
+        set("rc:fps_in_num", 15);
+        set("rc:fps_in_denom", 1);
+        set("rc:fps_out_flex", 0);
+        set("rc:fps_out_num", 15);
+        set("rc:fps_out_denom", 1);
+        set("rc:gop", 15);
+        set("codec:type", MPP_VIDEO_CodingAVC);
+        set("h264:profile", 100);
+        set("h264:level", 40);
+        set("h264:cabac_en", 1);
+        ok(api->control(ctx, MPP_ENC_SET_CFG, cfg), "set_cfg");
+        MppEncHeaderMode hdr = MPP_ENC_HEADER_MODE_EACH_IDR;
+        ok(api->control(ctx, MPP_ENC_SET_HEADER_MODE, &hdr), "set_header");
+        ok(mpp_buffer_group_get_internal(&group, MPP_BUFFER_TYPE_DRM), "buffer_group");
+        ok(mpp_buffer_get(group, &buf, stride * rows * 3 / 2), "buffer_get");
+        ok(mpp_frame_init(&frame), "frame_init");
+        mpp_frame_set_width(frame, w);
+        mpp_frame_set_height(frame, h);
+        mpp_frame_set_hor_stride(frame, stride);
+        mpp_frame_set_ver_stride(frame, rows);
+        mpp_frame_set_fmt(frame, MPP_FMT_YUV420SP);
+        mpp_frame_set_buffer(frame, buf);
+    }
+    void encode(int drm, uint32_t plane, const View &v, int sock, int idx) {
+        auto p = drmModeGetPlane(drm, plane);
+        require(p, "plane");
+        auto fb = drmModeGetFB2(drm, p->fb_id);
+        drmModeFreePlane(p);
+        require(fb, "framebuffer");
+        uint32_t pitch = fb->pitches[0], width = fb->width, height = fb->height;
+        bool valid = fb->pixel_format == DRM_FORMAT_XRGB8888 && fb->offsets[0] == 0 &&
+                     fb->modifier == 0 && width >= v.x + v.w && height >= v.y + v.h && pitch >= width * 4;
+        FD source;
+        int ret = valid ? drmPrimeHandleToFD(drm, fb->handles[0], DRM_CLOEXEC, &source.fd) : -1;
+        if (fb->handles[0])
+            drmCloseBufferHandle(drm, fb->handles[0]);
+        drmModeFreeFB2(fb);
+        ok(ret, "unsupported_framebuffer");
+        auto src = wrapbuffer_fd(source.fd, int(width), int(height), RK_FORMAT_BGRA_8888, int(pitch / 4),
+                                 int(height));
+        auto dst = wrapbuffer_fd(mpp_buffer_get_fd(buf), w, h, RK_FORMAT_YCbCr_420_SP, stride, rows);
+        im_rect region = {int(v.x), int(v.y), int(v.w), int(v.h)};
+        auto status = improcess(src, dst, {}, region, {0, 0, w, h}, {}, IM_SYNC);
+        require(status == IM_STATUS_SUCCESS, "rga_process");
+        mpp_frame_set_pts(frame, idx * 1000000LL / 15);
+        ok(api->encode_put_frame(ctx, frame), "put_frame");
+        MppPacket pkt = nullptr;
+        ok(api->encode_get_packet(ctx, &pkt), "get_packet");
+        require(pkt, "empty_packet");
+        auto size = mpp_packet_get_length(pkt);
+        uint32_t n = uint32_t(size);
+        auto push = [&](const void *b, size_t count) {
+            auto s = static_cast<const char *>(b);
+            while (count) {
+                auto wrote = send(sock, s, count, MSG_NOSIGNAL);
+                if (wrote <= 0)
+                    return false;
+                count -= wrote;
+                s += wrote;
+            }
+            return true;
+        };
+        bool sent = size > 0 && size <= 4194304 && push(&n, 4) && push(mpp_packet_get_pos(pkt), n);
+        mpp_packet_deinit(&pkt);
+        require(sent, "consumer_gone");
+    }
+};
+void authorize(int sock) {
+    ucred cred{};
+    socklen_t len = sizeof(cred);
+    ok(getsockopt(sock, SOL_SOCKET, SO_PEERCRED, &cred, &len), "peer");
+    auto lib = dlopen("libsystemd.so.0", RTLD_NOW | RTLD_LOCAL);
+    require(lib, "logind");
+    auto active =
+        reinterpret_cast<int (*)(const char *, char **, uid_t *)>(dlsym(lib, "sd_seat_get_active"));
+    auto bus_open = reinterpret_cast<int (*)(void **)>(dlsym(lib, "sd_bus_open_system"));
+    auto bus_close = reinterpret_cast<void *(*)(void *)>(dlsym(lib, "sd_bus_unref"));
+    auto path_encode =
+        reinterpret_cast<int (*)(const char *, const char *, char **)>(dlsym(lib, "sd_bus_path_encode"));
+    auto property =
+        reinterpret_cast<int (*)(void *, const char *, const char *, const char *, const char *, void *,
+                                 char, void *)>(dlsym(lib, "sd_bus_get_property_trivial"));
+    uid_t uid = 0;
+    char *session = nullptr;
+    require(active && active("seat0", &session, &uid) >= 0 && uid != 0 && uid == cred.uid,
+            "inactive_user");
+    void *bus = nullptr;
+    char *path = nullptr;
+    int locked = 1;
+    require(bus_open && bus_close && path_encode && property && bus_open(&bus) >= 0, "system_bus");
+    require(path_encode("/org/freedesktop/login1/session", session, &path) >= 0, "session_path");
+    int result = property(bus, "org.freedesktop.login1", path, "org.freedesktop.login1.Session",
+                          "LockedHint", nullptr, 'b', &locked);
+    bus_close(bus);
+    free(path);
+    free(session);
+    dlclose(lib);
+    require(result >= 0 && !locked, "session_locked");
+}
+uint32_t find_plane(int fd, const View &v) {
+    auto planes = drmModeGetPlaneResources(fd);
+    require(planes, "plane_list");
+    uint32_t best = 0;
+    for (uint32_t i = 0; i < planes->count_planes; i++) {
+        auto p = drmModeGetPlane(fd, planes->planes[i]);
+        if (!p)
+            continue;
+        if (p->fb_id && p->crtc_id) {
+            auto fb = drmModeGetFB2(fd, p->fb_id);
+            if (fb) {
+                if (fb->pixel_format == DRM_FORMAT_XRGB8888 && fb->width >= v.x + v.w &&
+                    fb->height >= v.y + v.h)
+                    best = p->plane_id;
+                if (fb->handles[0])
+                    drmCloseBufferHandle(fd, fb->handles[0]);
+                drmModeFreeFB2(fb);
+            }
+        }
+        drmModeFreePlane(p);
+        if (best)
+            break;
+    }
+    drmModeFreePlaneResources(planes);
+    require(best, "no_compatible_plane");
+    return best;
+}
+} // namespace
+int main() {
+    try {
+        std::signal(SIGPIPE, SIG_IGN);
+        int sock = 0;
+        authorize(sock);
+        timeval tv = {2, 0};
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        View v{};
+        require(recv(sock, &v, sizeof v, MSG_WAITALL) == sizeof v, "view");
+        require(v.w >= 64 && v.h >= 64 && v.w <= 8192 && v.h <= 4320 && v.x <= 8192 && v.y <= 4320 &&
+                    v.width >= 64 && v.width <= 1920 && v.height >= 64 && v.height <= 1080 &&
+                    !((v.x | v.y | v.w | v.h | v.width | v.height) & 1),
+                "invalid_geometry");
+        FD drm{open("/dev/dri/card0", O_RDWR | O_CLOEXEC)};
+        require(drm.fd >= 0, "open_drm");
+        ok(drmSetClientCap(drm.fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1), "universal_planes");
+        auto plane = find_plane(drm.fd, v);
+        Encoder enc;
+        enc.init(v.width, v.height);
+        auto deadline = steady_clock::now();
+        auto sample = deadline;
+        auto cpu = std::clock();
+        int frames = 0;
+        for (int i = 0;; ++i) {
+            pollfd event{sock, POLLIN, 0};
+            if (poll(&event, 1, 0) != 0)
+                break;
+            if (i % 8 == 0)
+                authorize(sock);
+            enc.encode(drm.fd, plane, v, sock, i);
+            ++frames;
+            auto now = steady_clock::now();
+            if (now - sample >= seconds(5)) {
+                double elapsed = duration<double>(now - sample).count();
+                auto t = std::clock();
+                fprintf(stderr,
+                        "{\"event\":\"capture_stats\",\"pid\":%d,\"fps\":%.2f,\"cpu_pct_one_core\":%.2f,"
+                        "\"width\":%u,\"height\":%u}\n",
+                        int(getpid()), frames / elapsed, 100.0 * (t - cpu) / CLOCKS_PER_SEC / elapsed,
+                        v.width, v.height);
+                cpu = t;
+                frames = 0;
+                sample = now;
+            }
+            deadline = std::max(steady_clock::now(), deadline + microseconds(66667));
+            std::this_thread::sleep_until(deadline);
+        }
+    } catch (const std::exception &e) {
+        fprintf(stderr, "mini-capture: %s\n", e.what());
+        return 1;
+    }
+}

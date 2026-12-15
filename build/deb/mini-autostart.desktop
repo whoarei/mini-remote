@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=mini-remote
+Name[zh_CN]=mini-remote 远程控制
+Comment=Start the local tray without accepting remote connections
+Exec=/usr/lib/mini-remote/mini-remote.py --tray
+TryExec=/usr/lib/mini-remote/mini-remote.py
+Icon=mini-remote
+Terminal=false
+X-GNOME-Autostart-enabled=true

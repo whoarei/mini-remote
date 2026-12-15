@@ -1,0 +1,81 @@
+#!/bin/sh
+# Test fixture for the installed DEB. Invoke using xvfb-run; refuse seat0.
+set -eu
+case "$DISPLAY" in :[1-9][0-9]*) ;; *) echo "Refusing non-lab display" >&2; exit 2;; esac
+xrandr --listmonitors | grep -q '640/.*x480/.*screen' || exit 3
+work=$(mktemp -d)
+export MINI_CAPTURE_SOCKET="$work/inert.sock"
+trap 'kill "${events:-}" "${mock:-}" 2>/dev/null || true; rm -f "$work/inert.sock" "$work/test.h264" "$work/events"; rmdir "$work"' EXIT
+/usr/local/ans/bin/ffmpeg -loglevel error -f lavfi -i color=c=blue:s=640x480:r=15 -frames:v 1 -c:v libx264 -preset ultrafast -threads 1 -f h264 "$work/test.h264"
+stdbuf -oL xev -root -event mouse -event keyboard >"$work/events" 2>/dev/null &
+events=$!
+python3 - "$work/test.h264" "$2" <<'PY' &
+import os,sys,socket,time,struct
+data=open(sys.argv[1],'rb').read()
+s=socket.socket(socket.AF_UNIX)
+s.bind(os.environ['MINI_CAPTURE_SOCKET'])
+s.listen()
+c,_=s.accept()
+assert c.recv(24,socket.MSG_WAITALL)==struct.pack('<6I',0,0,640,480,640,480)
+try:
+    for _ in range(600):
+        c.sendall(struct.pack('<I',len(data))+data)
+        time.sleep(1/10 if sys.argv[2]=='drag' else 1/15)
+except OSError: pass
+PY
+mock=$!
+sleep 0.3
+if [ "$2" = tray ]; then
+    NO_AT_BRIDGE=1 XDG_CONFIG_HOME="$work/config" dbus-run-session -- python3 - "$1" <<'PY'
+import sys, time, runpy
+sys.path.insert(0,'/usr/lib/mini-remote')
+m=runpy.run_path('/usr/lib/mini-remote/mini-remote.py',run_name='mini_tray_test')
+app=m['Pairing']()
+assert app.register()
+app.activate()
+ctx=m['GLib'].MainContext.default()
+def wait(predicate, seconds=4):
+    end=time.monotonic()+seconds
+    while not predicate():
+        if time.monotonic()>end:
+            raise RuntimeError('tray test timed out')
+        ctx.iteration(False)
+        time.sleep(.01)
+try:
+    assert app.addr.set_active_id(sys.argv[1])
+    app.action.clicked()
+    wait(lambda: app.until is not None)
+    token=app.code.get_text()
+    until=app.until
+    worker=app.child
+    app.minimize_button.clicked()
+    assert not app.window.is_visible()
+    event=m['Gdk'].Event.new(m['Gdk'].EventType.BUTTON_PRESS)
+    event.button=1
+    app.tray.emit('button-press-event',event)
+    assert not app.window.is_visible()
+    app.tray.emit('button-press-event',event)
+    assert app.window.is_visible() and app.child is worker
+    assert app.code.get_text()==token and app.until==until
+    app.minimize_button.clicked()
+    assert not app.window.is_visible()
+    print('PAIR',token.replace('-',''),1,flush=True)
+    wait(lambda: app.connected,15)
+    assert not app.window.is_visible()
+    wait(lambda: app.child is None,15)
+    assert worker.returncode==0
+    print('Tray hide, double-click, unchanged code/deadline and hidden pairing passed',file=sys.stderr)
+finally:
+    app.exit_app()
+PY
+    exit 0
+fi
+/usr/lib/mini-remote/mini-host "$1"
+[ "$2" = drag ] && exit 0
+sleep 0.2
+grep -q 'ButtonPress event' "$work/events"
+grep -q 'ButtonRelease event' "$work/events"
+grep -q '160,240' "$work/events"
+grep -q 'keycode 38 ' "$work/events"
+test "$(grep -c 'KeyRelease event' "$work/events")" -ge 2
+echo 'Virtual X11 keyboard, button, coordinates and modifier release verified' >&2

@@ -1,0 +1,100 @@
+# mini-remote 0.1.0 构建与发布
+
+Windows x64 使用 Rust MSVC 构建客户端和 ARM64 Rust 静态库。Docker Desktop 使用本地 Linux 构建器，在 Debian 12 x64 容器里用 aarch64-linux-gnu-g++ 交叉编译 libdatachannel、DRM/RGA/MPP 采集服务，链接静态库后用 dpkg-deb 打包。目标板无需 Docker 或编译工具。设备端窗口使用系统 GTK 3 / Python GI，Windows 表单随 Tauri 打包。
+
+## 构建发布包
+
+开发环境为 PowerShell 7.4+、稳定版 Rust（实测 1.95）、MSVC 2022 C++ 工具、Windows SDK、Docker Desktop Linux 引擎、OpenSSH、curl.exe 和 tar。以下命令从 mini-remote 根目录执行。
+
+```powershell
+rustup target add aarch64-unknown-linux-gnu
+./build/rk3588/build.ps1 -Device root@172.16.0.79 -Target prepare
+# 将路径改为上一步输出的已核对 SDK 目录
+./build/release.ps1 -Sdk ./build/rk3588/.local/sdk-<快照ID>
+./build/verify.ps1
+```
+
+- [release.ps1](../build/release.ps1) 默认生成两端发布物。首次需要网络，下载固定版本的官方 libdatachannel 0.25.0 源码与 Windows 动态库并校验 SHA256。Cargo 使用锁文件。后续可用 `-Offline` 复用本机缓存和 `mini-remote-cross:rtc` 镜像。单独构建 Windows 用 `-Target client`，单独构建设备用 `-Target host -Sdk <路径>`。重建前退出 dist 目录下正在使用的客户端。
+- 构建容器通过只读挂载读取源代码和 SDK，最终链接及打包阶段无网络连接。构建 SDK 不随包发布。发行文件在 `dist/`，包含 ARM64 DEB、Windows x64 ZIP 和 SHA256SUMS。Windows 需要保留 DLL 和 EXE 同目录。
+- `./build/verify.ps1` 执行格式检查、共享模块测试及三个模块的 Clippy 检查。Linux 模块必须使用 ARM64 目标，避免在 Windows 上直接构建整个 workspace。
+- 当前已在本机运行 Docker 构建、DEB 安装和跨机验证。基础镜像标签和 APT 包尚未锁定到镜像摘要及快照，不保证不同日期逐字节复现。
+
+## 实机回归
+
+仅在已授权的专用测试网络运行。脚本针对测试机的 linaro X11 会话，使用本机已配置的 SSH 密钥临时启动普通用户会话，经管道传递配对码。默认检查只接收画面，不在实际桌面注入输入。测试时关闭其他配对窗口。
+
+```powershell
+python build/smoke.py 172.16.0.79
+python build/smoke.py 172.16.0.79 --discover
+python build/smoke.py 172.16.0.79 --abrupt
+# 在隔离桌面验证保持配对码的最小化和托盘双击。
+python build/smoke.py 172.16.0.79 --tray
+# 36 秒内移动并释放弹出的合成画面窗口，检查移动起止事件及正常结束。
+python build/smoke.py 172.16.0.79 --drag
+# 模拟视频消费暂停，强制经过丢弃和恢复路径。
+$env:MINI_SMOKE_FRAMES='90'
+$env:MINI_SMOKE_STALL_MS='1100'
+try { python build/smoke.py 172.16.0.79 } finally {
+    Remove-Item Env:MINI_SMOKE_STALL_MS,Env:MINI_SMOKE_FRAMES
+}
+# 隔离键鼠测试仅在调试构建启用。需要测试机上的 xev 和带 libx264 的 FFmpeg。
+cargo build --locked -p mini-remote
+Copy-Item .cache/libdatachannel-v0.25.0-windows-x64/bin/datachannel.dll target/debug/
+python build/smoke.py 172.16.0.79 --virtual
+```
+
+虚拟测试只在 Xvfb、640×480 合成帧下发送测试键鼠。若系统未安装 Xvfb，脚本临时下载并解包，退出时回收。常规测试设置环境变量 `MINI_SMOKE_FRAMES=150` 可令每个视图接收 150 帧。详细结果见[验收记录](operations.md)。
+
+## 附录 · 早期 ARM64 原生工具链实验
+
+以下步骤是可选的 ABI 检查及原生工具链预研。正式包走前述交叉编译路径，无需构建大型 ARM64 Tauri 工具链镜像。
+
+### 可执行的编译检查
+
+在项目根目录用 PowerShell 执行。将示例设备地址换成已有 SSH 主机密钥记录、可读取 SDK 的账户。脚本不保存密码。Docker 必须使用可信的本地 Linux 构建器，命名上下文会把所选 SDK 文件传给构建器。
+
+```powershell
+# 三个目标可独立运行，各自准备一份 SDK 快照。
+cd build/rk3588
+./build.ps1 -Device linaro@172.16.0.79 -Target prepare
+./build.ps1 -Device linaro@172.16.0.79 -Target probe
+./build.ps1 -Device linaro@172.16.0.79 -Target toolchain
+```
+
+| 目标 | 产物及边界 |
+| --- | --- |
+| `prepare` | 只将两组头文件和两份运行库复制到本机 `.local/sdk-*/`，显示库的 SHA256。不调用 Docker |
+| `probe` | 通过容器编译并检查 ELF 机器类型和动态依赖，导出 `.local/out/mini-rk-probe`。不在容器中加载硬件驱动 |
+| `toolchain` | 构建 `mini-remote-toolchain:bookworm-arm64`，包括 Rust、CMake、Clang、GTK、WebKitGTK、X11 和 DRM 开发依赖，以及链接检查程序。SDK 仅作为编译阶段的只读挂载 |
+
+复用已经准备好的 SDK 时，可在同一目录执行下面的命令，变量使用已核对的快照目录。
+
+```powershell
+$sdk = (Get-ChildItem -Directory .local -Filter 'sdk-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+docker buildx build --platform linux/arm64 --build-context "rksdk=$sdk" --target probe --output type=local,dest=.local/out .
+```
+
+### 硬件 SDK 与验证
+
+首台设备头文件来自 `/opt/hzhy-vendor/include/{rockchip,rga}`，链接目标为 `/usr/local/ans/lib/librockchip_mpp.so.1` 和 `librga.so.2`。设备上 `/opt/hzhy-vendor/lib` 还有另一套同名库，哈希不同。发布前核对头文件、库和驱动的兼容性，防止在系统中覆盖共享库。快照仅供本地构建，发布前审查第三方库的再分发许可。
+
+已验证两条路径。目标机以普通用户执行 `probe.sh` 可编译并运行。Windows 的 Docker Desktop Buildx 也已构建 ARM64 检查程序，在 RK3588 上核对 SHA256 后以普通用户运行，成功加载 `/usr/local/ans/lib` 的 MPP、RGA 和系统 DRM。MPP 初始化仍提示部分驱动未就绪。检查程序不主动申请编码会话，不能验证真实编码或运行时性能。原生 Rust/Tauri 工具链镜像未用于当前发布。
+
+## 一期只发布独立 DEB
+
+控制界面以普通桌面用户运行。当前 KMS 采集要求 DRM master 或较高权限，见 [FFmpeg KMS 说明](https://ffmpeg.org/ffmpeg-devices.html#kmsgrab)。计划将采集服务作为独立的系统组件安装，通过受限本机接口提供经授权的采集功能。安装包与服务交换协议版本，缺失或不兼容时显示原因并停止远控。保持桌面程序和网络进程无特权。
+
+安装包独立管理桌面程序、应用入口和本机采集服务，不要求安装 AVS Studio 或 Docker。系统库通过包依赖解析，Rockchip 驱动与板级运行库由设备系统提供，安装和卸载均不得替换这些共享组件。升级前停止远控会话并释放编码设备，卸载时仅移除本包管理的组件。
+
+### 其他格式评估
+
+一期不交付压缩包、AppImage 或 Flatpak。下表保留选型依据。
+
+| 形式 | 建议用途 | 前提 |
+| --- | --- | --- |
+| ARM64 `.deb` | 一期面向已验证设备的主发布包 | 管理桌面入口、运行时依赖、采集服务的安装、更新和卸载。可独立于其他应用安装 |
+| ARM64 `.tar.gz` | 内测和已预装采集服务的设备 | 解压后直接启动界面和会话程序。依赖匹配的系统库、采集服务和驱动 |
+| ARM64 AppImage | 候选的单文件桌面程序 | 验证 WebKitGTK 打包、FUSE 和图形库兼容性。采集服务及硬件驱动仍由系统提供。当前目标机已有 FUSE 2 和 3 |
+| Flatpak | 未来通用 Linux 桌面版本 | 需安装 Flatpak 与匹配的 ARM64 Runtime。优先验证 RemoteDesktop 和 ScreenCast 门户及 PipeWire，或对接已安装的受限本机服务。不能假设 DRI 权限同时提供 MPP、RGA 和 KMS 采集能力 |
+
+当前设备没有安装 Flatpak。DDE 声明提供两种门户接口，但尚未实测 PipeWire 采集、键鼠授权或硬件缓冲区传递。单文件 `.flatpak` 默认不包括依赖，离线交付需另备运行时。参考 [Flatpak 单文件分发](https://docs.flatpak.org/en/latest/single-file-bundles.html)、[沙箱权限](https://docs.flatpak.org/en/latest/sandbox-permissions.html) 和 [远程桌面门户](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html)。

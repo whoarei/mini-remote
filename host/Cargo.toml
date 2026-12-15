@@ -1,0 +1,12 @@
+[package]
+name = "mini-host"
+version.workspace = true
+edition.workspace = true
+[lib]
+crate-type=["staticlib"]
+[dependencies]
+mini-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+libc = "0.2"
+x11rb = {version="0.13",features=["xtest","randr","xfixes"]}

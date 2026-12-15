@@ -1,0 +1,65 @@
+use anyhow::{ensure, Result};
+use mini_core::{Display, MAX_VIDEO};
+use std::{
+    io::{Read, Write},
+    net::Shutdown,
+    os::unix::net::UnixStream,
+    sync::mpsc::{sync_channel, Receiver},
+    time::Duration,
+};
+pub struct Video {
+    pub frames: Receiver<Vec<u8>>,
+    socket: UnixStream,
+    pub w: u32,
+    pub h: u32,
+}
+pub trait VideoBackend {
+    fn start(&self, list: &[Display], id: u32) -> Result<Video>;
+}
+pub struct Rockchip;
+impl VideoBackend for Rockchip {
+    fn start(&self, list: &[Display], id: u32) -> Result<Video> {
+        let d = &list[id.saturating_sub(1) as usize];
+        let sw = if id == 0 { d.w * 2 } else { d.w };
+        let scale = (1920.0 / sw as f64).min(1080.0 / d.h as f64).min(1.0);
+        let w = (sw as f64 * scale) as u32 & !3;
+        let h = (d.h as f64 * scale) as u32 & !1;
+        ensure!(
+            d.x >= 0 && d.y >= 0 && w >= 64 && h >= 64,
+            "layout unsupported"
+        );
+        let path = std::env::var("MINI_CAPTURE_SOCKET")
+            .unwrap_or_else(|_| "/run/mini-remote/capture.sock".into());
+        let mut socket = UnixStream::connect(path)?;
+        socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        for u in [d.x as u32, d.y as u32, sw, d.h, w, h] {
+            socket.write_all(&u.to_le_bytes())?;
+        }
+        let mut pipe = socket.try_clone()?;
+        let (tx, frames) = sync_channel(2);
+        std::thread::spawn(move || {
+            let mut len = [0; 4];
+            while pipe.read_exact(&mut len).is_ok() {
+                let n = u32::from_le_bytes(len) as usize;
+                if n == 0 || n > MAX_VIDEO {
+                    break;
+                }
+                let mut buf = vec![0; n];
+                if pipe.read_exact(&mut buf).is_err() || tx.send(buf).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Video {
+            frames,
+            socket,
+            w,
+            h,
+        })
+    }
+}
+impl Drop for Video {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(Shutdown::Both);
+    }
+}

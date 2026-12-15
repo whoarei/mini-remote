@@ -1,0 +1,55 @@
+[CmdletBinding()]
+param(
+ [ValidateSet('all','client','host')][string]$Target='all',
+ [string]$Sdk,
+ [switch]$Offline
+)
+$ErrorActionPreference='Stop'
+$PSNativeCommandUseErrorActionPreference=$true
+if ($PSVersionTable.PSVersion -lt [version]'7.4'){throw 'Use PowerShell 7.4+'}
+if ($Sdk) { $Sdk=(Resolve-Path -LiteralPath $Sdk).Path }
+Push-Location (Join-Path $PSScriptRoot '..')
+function Get-RtcArchive([string]$Archive,[string]$Expected){
+    $p=".cache/$Archive"
+    if (!(Test-Path -LiteralPath $p)){
+        if ($Offline){throw "Missing $Archive"}
+        curl.exe -fsSL --retry 3 -o "$p.part" "https://github.com/paullouisageneau/libdatachannel/releases/download/v0.25.0/$Archive"
+        if ((Get-FileHash "$p.part").Hash -ne $Expected){throw 'Source archive checksum failed'}
+        Move-Item -LiteralPath "$p.part" -Destination $p
+    }
+    if ((Get-FileHash $p).Hash -ne $Expected){throw "Bad SHA256 $Archive"}
+}
+try {
+ $dir=(Get-Location).Path
+ $version=((Get-Content Cargo.toml | Select-String '^version = ' | Select-Object -First 1).Line.Split('"')[1])
+ $clientVersion=(Get-Content client/tauri.conf.json -Raw | ConvertFrom-Json).version
+ if ((Get-Content client/Cargo.toml) -notcontains "version = `"$clientVersion`""){throw 'Windows version mismatch'}
+ if ((Get-Content build/deb/control) -notcontains "Version: $version"){throw 'Version mismatch'}
+ New-Item -ItemType Directory -Force -Path .cache,dist | Out-Null
+ if ($Offline){$env:CARGO_NET_OFFLINE='true'}
+ Get-RtcArchive libdatachannel-v0.25.0-windows-x64.zip 9b7b0bc1446af329290adccde2bc17034991b09ec23321e64115ac8fd9330e52
+ tar -xf .cache/libdatachannel-v0.25.0-windows-x64.zip -C .cache
+ $rtc=".cache/libdatachannel-v0.25.0-windows-x64"
+ cargo test -p mini-core --locked -j 2
+ if ($Target -ne 'client'){
+    if (!$Sdk){throw 'Provide -Sdk pointing to a verified SDK snapshot (build/rk3588/build.ps1 -Target prepare)'}
+    foreach($file in 'include/rga/im2d.h','include/rockchip/rk_mpi.h','lib/librockchip_mpp.so.1','lib/librga.so.2'){
+       if(!(Test-Path -LiteralPath (Join-Path $Sdk $file))){throw "Missing SDK file $file"}
+    }
+    if ((docker context show) -ne 'desktop-linux'){throw 'Select local Docker Desktop Linux engine for SDK builds'}
+    Get-RtcArchive libdatachannel-v0.25.0.zip 237bef682765b9cdc455b705618e2bae9468bb68673ce5c4b1c510dad978beff
+    if (!$Offline){docker build -t mini-remote-cross:rtc --target rtc -f build/Dockerfile .}
+    cargo build --locked --release --target aarch64-unknown-linux-gnu -p mini-host -j 2
+    docker run --rm --network none --cpus 2 --memory 1500m --mount "type=bind,src=$dir,dst=/src,readonly" --mount "type=bind,src=$Sdk,dst=/sdk,readonly" --mount "type=bind,src=$dir\dist,dst=/dist" -w /src -e RK_HEADERS=/sdk/include -e RK_LIBS=/sdk/lib -e CXX=aarch64-linux-gnu-g++ -e RTC_PREFIX=/opt/rtc -e HOST_LIB=/src/target/aarch64-unknown-linux-gnu/release/libmini_host.a -e OUT=/work mini-remote-cross:rtc sh -ec 'sh build/package.sh && cp /work/*.deb /dist/'
+ }
+ if ($Target -ne 'host'){
+    cargo build -p mini-remote --release --locked -j 3
+    $stage='dist/windows-x64'
+    New-Item -ItemType Directory -Path "$stage/licenses" -Force | Out-Null
+    Copy-Item -LiteralPath target/release/mini-remote.exe,"$rtc/bin/datachannel.dll" -Destination $stage
+    Copy-Item "$rtc/share/licenses/*.txt" -Destination "$stage/licenses"
+    Copy-Item -LiteralPath "$rtc/LICENSE" -Destination "$stage/licenses/libdatachannel.txt"
+    Compress-Archive -Path "$stage/*" -DestinationPath "dist/mini-remote_${clientVersion}_windows-x64.zip" -Force
+ }
+ Get-ChildItem -File -Path "dist/mini-remote_*" | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" } | Set-Content -Encoding ascii dist/SHA256SUMS
+} finally { Pop-Location }

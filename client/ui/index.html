@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mini-remote</title>
+<link rel="stylesheet" href="app.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<header>
+  <svg class="brand" aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m-4-10 3-3 2 4 3-3"/></svg>
+  mini-remote <small>局域网直连</small>
+</header>
+<main>
+  <section aria-labelledby="nearby">
+    <div class="row">
+      <h2 id="nearby">可配对设备 <span id="count"></span></h2>
+      <button type="button" id="refresh"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>刷新</button>
+    </div>
+    <div id="devices" aria-label="局域网设备"></div>
+    <div id="empty" role="status">正在查找局域网设备…</div>
+  </section>
+  <form>
+    <h1>连接远程电脑</h1>
+    <label for="code">一次性配对码</label>
+    <input id="code" autocomplete="off" inputmode="numeric" placeholder="00-000000" autofocus required maxlength="9">
+    <label for="ip">设备 IP（可选）</label>
+    <input id="ip" autocomplete="off" placeholder="留空时按配对码自动查找" maxlength="15">
+    <button id="connect">连接</button>
+  </form>
+</main>
+<div id="info" role="status">选择设备或直接输入 8 位配对码</div>
+<template id="device">
+  <button type="button" class="device">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+    <div><strong></strong><span></span></div><i></i>
+  </button>
+</template>
+</body>
+</html>

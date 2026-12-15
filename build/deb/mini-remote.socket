@@ -1,0 +1,13 @@
+[Unit]
+Description=mini-remote local capture socket
+
+[Socket]
+ListenStream=/run/mini-remote/capture.sock
+Accept=yes
+MaxConnections=2
+SocketMode=0660
+SocketGroup=video
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

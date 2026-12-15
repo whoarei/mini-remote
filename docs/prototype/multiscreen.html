@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mini-remote · Windows 多屏操作预览</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:3vw 2.6vw;font:14px/1.5 "Microsoft YaHei UI","Noto Sans CJK SC",sans-serif;background:#e5edf7;color:#1e3049;min-height:100vh;display:grid;align-content:center}
+main{background:white;max-width:1440px;width:100%;margin:auto;box-shadow:0 16px 48px #152d501f;border-radius:15px;overflow:hidden;border:1px solid #c9d6e6}
+header,footer,nav,.top,.name,.tags,.status{display:flex;align-items:center;gap:10px}
+header,footer,.top{justify-content:space-between}
+header{padding:14px 20px;flex-wrap:wrap}b{font:600 16px "Segoe UI",sans-serif}
+.logo{color:white;background:#225de9;border-radius:7px;padding:4px;width:27px;height:27px}
+svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round;fill:none}
+nav{background:#eef2f8;border-radius:10px;padding:4px;gap:3px}button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}button:focus-visible{outline:2px solid #5794ff}
+nav button{padding:7px 15px;font-size:13px;color:#54647b;display:flex;align-items:center;gap:7px;border-radius:7px}
+nav button[aria-pressed=true]{background:#fff;box-shadow:0 2px 4px #162a4c18;font-weight:600;color:#1958d7}
+button:hover{filter:brightness(1.13);text-decoration:underline}
+.status{color:#647692;font:13px "Segoe UI",sans-serif}.status:before{content:"";width:7px;height:7px;border-radius:50%;background:#14af85}
+#desk{background:#111b2b;display:flex;justify-content:center;gap:16px;padding:10px 18px 22px}
+article{flex:1;min-width:0;max-width:min(1100px,104vh);container-type:inline-size}
+.top{color:#e3edfd;height:46px;font-size:13px}
+.tag{display:none;font-size:11px;border-radius:5px;padding:2px 7px}
+.tag{color:#75edcc;background:#10443e}.full{color:#99b0cd;font-size:11px}article.active .tag{display:inline-block}article.active .frame{box-shadow:0 0 0 2px #64dcba}.frame{cursor:pointer}article.active .frame{cursor:default}.zoom{font-size:12px;color:#b8cbeb}
+.frame{overflow:hidden;position:relative;aspect-ratio:16/9;border-radius:6px;background:#1b2a41;box-shadow:0 0 0 1px #ffffff20}
+footer{padding:14px 20px;font-size:13px;color:#475c79;flex-wrap:wrap}footer span:last-child{color:#6a7b93;font-size:12px}
+aside{text-align:center;margin:18px auto 0;color:#536880;font-size:13px}
+.art{width:100%;height:100%;display:block;stroke:none;fill:inherit}
+.studio{display:grid;grid-template-rows:10% 1fr 13%;color:#e2ebff;background:#1b2331;font-size:2.1cqw}
+.studio>div{display:flex;align-items:center;justify-content:space-between;padding:0 2.3cqw;background:#2a3445}
+.studio>div strong{font:600 2.4cqw "Segoe UI",sans-serif}
+.studio section{display:grid;grid-template-columns:25% 1fr;gap:1.8cqw;padding:2cqw}
+.list{display:grid;align-content:start;gap:1.4cqw}.list label{color:#a4b3cc}
+.list button{padding:1.7cqw 1.4cqw;text-align:left;background:#283447;border-radius:1cqw}
+.list button[aria-pressed=true]{background:#244e86;box-shadow:inset .55cqw 0 #5ba3ff}
+.monitor{align-self:center;background:#111927;aspect-ratio:16/9;overflow:hidden;border-radius:.7cqw}
+.studio .strip{background:#232e3e;color:#a1b3cb;font-size:1.95cqw}
+.strip em{color:#77e2c1;font-style:normal}.change{color:#a5ccff}
+body[data-mode=second] #first,body[data-mode=first] #second{display:none}
+body[data-mode=both] article{max-width:none}
+body[data-scene="1"] .art{filter:hue-rotate(144deg) saturate(.85)}
+body[data-scene="2"] .art{filter:hue-rotate(266deg) brightness(.84)}
+@media(max-width:780px){nav{order:3;margin:auto}nav button{padding:6px 9px}header{padding:12px}.top{font-size:12px}.full{display:none}#desk{gap:8px;padding:2px 10px 14px}.top,.tags{gap:4px}.tag{font-size:10px;padding:2px 3px}footer{gap:3px}.zoom{padding:0}}
+@media(max-width:520px){nav svg,.tags .full,.status:before{display:none}.top{height:38px}.zoom{font-size:11px}.tags{font-size:11px}.status{font-size:11px}body[data-mode=both] article.active .tag{display:none}body[data-mode=both] .top{flex-wrap:wrap}}
+</style>
+<body data-mode="both" data-scene="0">
+<svg style="position:absolute;width:0;height:0" aria-hidden="true">
+<defs>
+<symbol id="screen" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m-4-10 3-3 2 4 3-3"/></symbol>
+<symbol id="land" viewBox="0 0 960 540">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#397fa4"/><stop offset=".63" stop-color="#f6d9aa"/><stop offset="1" stop-color="#ffab74"/></linearGradient>
+<linearGradient id="sea" x2=".25" y2="1"><stop stop-color="#86baba"/><stop offset="1" stop-color="#153954"/></linearGradient>
+</defs>
+<path fill="url(#sky)" d="M0 0H960V540H0Z"/><circle fill="#fff2ce" cx="663" cy="177" r="71"/>
+<path fill="#659397" d="M0 250L100 159 242 216 403 150 584 252 768 207 960 97V370H0Z"/>
+<path fill="#386b7c" d="M0 134L228 233 339 212 530 301 702 259 755 266 960 164V370H0Z"/>
+<path fill="url(#sea)" d="M0 302H960V540H0Z"/>
+<path stroke="#fff0c3" opacity=".68" stroke-width="3" d="M585 310h146m-90 8h69m-120 9h110m-45 10h80m-150 8h92m-46 16h70m-101 9h50"/>
+<path fill="#153b52" d="M0 173L133 248 188 245 443 347 238 359 0 349Z M960 212L700 308 960 321Z"/>
+<path fill="#0c2c42" d="M0 358L183 422 272 430 537 540H0Z M960 364L891 412 801 418 593 540H960Z"/>
+<path fill="#fff3cc" d="M553 372v-38l-23 38zm4-24v24h11z"/><path fill="#1a394e" d="M527 376h45l-9 6h-29z"/>
+<g fill="white" font-family="Microsoft YaHei,sans-serif"><text x="68" y="126" font-size="19" letter-spacing="6">山水系列   /   01</text><text x="62" y="213" font-size="72" font-weight="600" letter-spacing="8">湖畔时光</text><text x="68" y="260" font-size="18" letter-spacing="7">LAKESIDE</text></g>
+</symbol></svg>
+<main>
+<header><div class="name"><svg class="logo"><use href="#screen"/></svg><b>mini-remote</b></div>
+<nav aria-label="切换视图">
+<button data-view="first"><svg><use href="#screen"/></svg>显示器 1</button>
+<button data-view="second"><svg><use href="#screen"/></svg>显示器 2</button><button data-view="both"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M12 4v16"/></svg>双屏并排</button>
+</nav>
+<div class="status">172.16.0.79</div></header>
+<div id="desk">
+<article id="first"><div class="top"><div class="tags">显示器 1<span class="tag">当前控制</span></div><button class="zoom" data-focus="first">单独查看 ↗</button></div>
+<div class="frame" tabindex="0" aria-label="选择显示器 1"><svg class="art" viewBox="0 0 960 540"><use href="#land"/></svg></div></article>
+<article id="second"><div class="top"><div class="tags">显示器 2 <span class="full">主显示器</span><span class="tag">当前控制</span></div><button class="zoom" data-focus="second">单独查看 ↗</button></div>
+<div class="frame studio" tabindex="0" aria-label="选择显示器 2">
+<div><strong>Palette</strong><span>画布　　图层　　配色</span></div>
+<section><div class="list"><label>颜色预设</label><button data-index="0" aria-pressed="true">01　湖蓝</button><button data-index="1">02　晚霞</button><button data-index="2">03　青山</button></div>
+<div class="monitor"><svg class="art" viewBox="0 0 960 540"><use href="#land"/></svg></div></section>
+<div class="strip"><em>●　已同步</em><span class="change" id="selection">湖畔时光　/　湖蓝</span><span>1920 × 1080</span></div>
+</div></article></div>
+<footer><span id="note" role="status"></span><span id="resolution"></span></footer>
+</main>
+<aside>Windows 客户端交互原型 · 点击任一画面切换控制目标，首次点击只切换焦点。画面为模拟内容。</aside>
+<script>
+const body=document.body;
+const views=document.querySelectorAll('[data-view]'),focusButtons=document.querySelectorAll('[data-focus]'),colors=document.querySelectorAll('[data-index]');
+const panels=document.querySelectorAll('article');
+let target='second';
+function select(id){
+ if(body.dataset.mode!=='both' && body.dataset.mode!==id)return;
+ target=id;
+ for(const panel of panels)panel.classList.toggle('active',panel.id===target);
+ const number=target==='first'?1:2;
+ document.getElementById('note').textContent='正在控制显示器 '+number+(body.dataset.mode==='both'?'　·　点击另一块画面切换控制目标':'　·　单屏视图');
+}
+function view(mode){
+ body.dataset.mode=mode;
+ for(const btn of views)btn.setAttribute('aria-pressed',btn.dataset.view===mode);
+ for(const btn of focusButtons)btn.textContent=mode==='both'?'单独查看 ↗':'返回双屏';
+ document.getElementById('resolution').textContent=mode==='both'?'双屏预览　每屏 960 × 540':'单屏　1920 × 1080';
+ select(mode==='both'?target:mode);
+}
+for(const btn of views)btn.onclick=()=>view(btn.dataset.view);
+for(const btn of focusButtons)btn.onclick=()=>view(body.dataset.mode==='both'?btn.dataset.focus:'both');
+for(const panel of panels){
+ const frame=panel.querySelector('.frame');
+ frame.addEventListener('click',event=>{
+  if(target!==panel.id){event.stopPropagation();event.preventDefault();select(panel.id)}
+ },true);
+ frame.addEventListener('keydown',event=>{
+  if(event.target===frame && (event.key==='Enter'||event.key===' ')){event.preventDefault();select(panel.id)}
+ });
+}
+for(const btn of colors)btn.onclick=()=>{
+ if(target!=='second'){select('second');return}
+ body.dataset.scene=btn.dataset.index;
+ for(const b of colors)b.setAttribute('aria-pressed',b===btn);
+ document.getElementById('selection').textContent='湖畔时光　/　'+['湖蓝','晚霞','青山'][Number(btn.dataset.index)];
+};
+view('both');
+</script>
+</body></html>

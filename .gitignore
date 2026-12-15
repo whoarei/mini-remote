@@ -1,0 +1,21 @@
+/.cache/
+/target/
+/dist/
+*.log
+*.pdb
+/node_modules/
+/client/frontend/node_modules/
+
+/client/gen/
+
+# Local development environments and private settings
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
