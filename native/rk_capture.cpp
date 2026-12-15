@@ -37,7 +37,7 @@ struct FD {
     }
 };
 struct View {
-    uint32_t x, y, w, h, width, height;
+    uint32_t x, y, w, h, width, height, fps, mbps;
 };
 struct Encoder {
     MppCtx ctx = nullptr;
@@ -46,7 +46,7 @@ struct Encoder {
     MppBuffer buf = nullptr;
     MppEncCfg cfg = nullptr;
     MppFrame frame = nullptr;
-    int w, h, stride, rows;
+    int w, h, stride, rows, fps;
     ~Encoder() {
         if (ctx && api)
             api->reset(ctx);
@@ -61,9 +61,10 @@ struct Encoder {
         if (ctx)
             mpp_destroy(ctx);
     }
-    void init(int width, int height) {
-        w = width;
-        h = height;
+    void init(const View &v) {
+        w = v.width;
+        h = v.height;
+        fps = v.fps;
         stride = (w + 15) & ~15;
         rows = (h + 15) & ~15;
         ok(mpp_create(&ctx, &api), "mpp_create");
@@ -77,19 +78,24 @@ struct Encoder {
         set("prep:ver_stride", rows);
         set("prep:format", MPP_FMT_YUV420SP);
         set("rc:mode", MPP_ENC_RC_MODE_CBR);
-        set("rc:bps_target", 4000000);
-        set("rc:bps_min", 3500000);
-        set("rc:bps_max", 4500000);
+        set("rc:bps_target", v.mbps * 1000000);
+        set("rc:bps_min", v.mbps * 875000);
+        set("rc:bps_max", v.mbps * 1125000);
+        set("rc:qp_init", v.mbps >= 16 ? 18 : 24);
+        set("rc:qp_min", 10);
+        set("rc:qp_min_i", 10);
+        set("rc:qp_max", 48);
+        set("rc:qp_max_i", 44);
         set("rc:fps_in_flex", 0);
-        set("rc:fps_in_num", 15);
+        set("rc:fps_in_num", fps);
         set("rc:fps_in_denom", 1);
         set("rc:fps_out_flex", 0);
-        set("rc:fps_out_num", 15);
+        set("rc:fps_out_num", fps);
         set("rc:fps_out_denom", 1);
-        set("rc:gop", 15);
+        set("rc:gop", fps);
         set("codec:type", MPP_VIDEO_CodingAVC);
         set("h264:profile", 100);
-        set("h264:level", 40);
+        set("h264:level", w > 1920 ? 50 : 41);
         set("h264:cabac_en", 1);
         ok(api->control(ctx, MPP_ENC_SET_CFG, cfg), "set_cfg");
         MppEncHeaderMode hdr = MPP_ENC_HEADER_MODE_EACH_IDR;
@@ -125,7 +131,7 @@ struct Encoder {
         im_rect region = {int(v.x), int(v.y), int(v.w), int(v.h)};
         auto status = improcess(src, dst, {}, region, {0, 0, w, h}, {}, IM_SYNC);
         require(status == IM_STATUS_SUCCESS, "rga_process");
-        mpp_frame_set_pts(frame, idx * 1000000LL / 15);
+        mpp_frame_set_pts(frame, idx * 1000000LL / fps);
         ok(api->encode_put_frame(ctx, frame), "put_frame");
         MppPacket pkt = nullptr;
         ok(api->encode_get_packet(ctx, &pkt), "get_packet");
@@ -219,15 +225,19 @@ int main() {
         View v{};
         require(recv(sock, &v, sizeof v, MSG_WAITALL) == sizeof v, "view");
         require(v.w >= 64 && v.h >= 64 && v.w <= 8192 && v.h <= 4320 && v.x <= 8192 && v.y <= 4320 &&
-                    v.width >= 64 && v.width <= 1920 && v.height >= 64 && v.height <= 1080 &&
+                    v.width >= 64 && v.width <= 3840 && v.height >= 64 && v.height <= 1080 &&
+                    v.width <= v.w && v.height <= v.h &&
                     !((v.x | v.y | v.w | v.h | v.width | v.height) & 1),
                 "invalid_geometry");
+        require((v.fps == 15 && v.mbps == 4) ||
+                    (v.fps == 30 && (v.mbps == 8 || v.mbps == 16 || v.mbps == 30)),
+                "invalid_quality");
         FD drm{open("/dev/dri/card0", O_RDWR | O_CLOEXEC)};
         require(drm.fd >= 0, "open_drm");
         ok(drmSetClientCap(drm.fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1), "universal_planes");
         auto plane = find_plane(drm.fd, v);
         Encoder enc;
-        enc.init(v.width, v.height);
+        enc.init(v);
         auto deadline = steady_clock::now();
         auto sample = deadline;
         auto cpu = std::clock();
@@ -236,7 +246,7 @@ int main() {
             pollfd event{sock, POLLIN, 0};
             if (poll(&event, 1, 0) != 0)
                 break;
-            if (i % 8 == 0)
+            if (i % ((v.fps + 1) / 2) == 0)
                 authorize(sock);
             enc.encode(drm.fd, plane, v, sock, i);
             ++frames;
@@ -246,14 +256,14 @@ int main() {
                 auto t = std::clock();
                 fprintf(stderr,
                         "{\"event\":\"capture_stats\",\"pid\":%d,\"fps\":%.2f,\"cpu_pct_one_core\":%.2f,"
-                        "\"width\":%u,\"height\":%u}\n",
+                        "\"width\":%u,\"height\":%u,\"target_mbps\":%u,\"target_fps\":%u}\n",
                         int(getpid()), frames / elapsed, 100.0 * (t - cpu) / CLOCKS_PER_SEC / elapsed,
-                        v.width, v.height);
+                        v.width, v.height, v.mbps, v.fps);
                 cpu = t;
                 frames = 0;
                 sample = now;
             }
-            deadline = std::max(steady_clock::now(), deadline + microseconds(66667));
+            deadline = std::max(steady_clock::now(), deadline + microseconds(1000000 / v.fps));
             std::this_thread::sleep_until(deadline);
         }
     } catch (const std::exception &e) {

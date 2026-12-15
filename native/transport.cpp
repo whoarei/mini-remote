@@ -120,7 +120,7 @@ extern "C" int mini_init(const char *ip, int sender, uint32_t ssrc) {
         media.name = "desktop";
         media.msid = "mini";
         media.trackId = "display";
-        media.profile = "profile-level-id=640028;packetization-mode=1;level-asymmetry-allowed=1";
+        media.profile = "profile-level-id=640032;packetization-mode=1;level-asymmetry-allowed=1";
         int tr = rtcAddTrackEx(pc, &media);
         TRY(tr);
         track = tr;

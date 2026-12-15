@@ -156,7 +156,7 @@ fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()>
                 }
                 Msg::Stop => return Ok(()),
                 Msg::Release => d.release(),
-                Msg::View { id } => {
+                Msg::View { id, quality } => {
                     ensure!(
                         if id == 0 {
                             dual
@@ -184,14 +184,17 @@ fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()>
                         d.list[0].id
                     };
                     drop(video.take());
-                    let v = backend.start(&d.list, id)?;
+                    let v = backend.start(&d.list, id, quality)?;
                     let ts = ((start.elapsed().as_micros() * 9) / 100) as u32;
                     first = Some(ts);
                     last_frame = Instant::now();
                     prev = None;
+                    stats = Instant::now();
+                    count = 0;
+                    bytes = 0;
                     log(
                         "view",
-                        json!({"epoch":epoch,"display":id,"width":v.w,"height":v.h}),
+                        json!({"epoch":epoch,"display":id,"width":v.w,"height":v.h,"quality":quality,"target_fps":quality.fps(),"target_mbps":quality.mbps()}),
                     );
                     peer.send(&Msg::Ready {
                         epoch,
@@ -199,6 +202,7 @@ fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()>
                         first: ts,
                         w: v.w,
                         h: v.h,
+                        quality,
                     })?;
                     video = Some(v);
                 }

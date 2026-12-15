@@ -20,6 +20,8 @@
 #include <future>
 #include <mutex>
 #include <thread>
+#include <gdiplus.h>
+#include <cmath>
 using Microsoft::WRL::ComPtr;
 namespace {
 void check(HRESULT hr) {
@@ -45,15 +47,14 @@ void emit(Event e) {
         events.push_back({4});
     }
 }
-HWND window = nullptr, canvas = nullptr, status = nullptr;
-std::vector<HWND> tabs;
+HWND window = nullptr, canvas = nullptr, viewport = nullptr, dock = nullptr;
 RECT area = {};
-int w = 1920, h = 1080, cursorX = -1, cursorY = -1;
+int w = 1920, h = 1080, cursorX = -1, cursorY = -1, frameRate = 30;
 // Only the UI thread touches the layout and HWND state. The decoder owns w/h.
 int layoutWidth = 1920, layoutHeight = 1080;
 bool full = false, hidden = false, allow = false;
 ULONGLONG dragStart = 0;
-RECT normal{};
+WINDOWPLACEMENT normal{sizeof(WINDOWPLACEMENT)};
 struct Decoder {
     ComPtr<IMFTransform> mft;
     ComPtr<IMFDXGIDeviceManager> manager;
@@ -109,7 +110,7 @@ struct Decoder {
         desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
         desc.InputWidth = desc.OutputWidth = w;
         desc.InputHeight = desc.OutputHeight = h;
-        desc.InputFrameRate = desc.OutputFrameRate = {15, 1};
+        desc.InputFrameRate = desc.OutputFrameRate = {UINT(frameRate), 1};
         desc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
         check(vd->CreateVideoProcessorEnumerator(&desc, &enumerator));
         check(vd->CreateVideoProcessor(enumerator.Get(), 0, &processor));
@@ -142,7 +143,7 @@ struct Decoder {
         check(in->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
         check(in->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264));
         check(MFSetAttributeSize(in.Get(), MF_MT_FRAME_SIZE, w, h));
-        check(MFSetAttributeRatio(in.Get(), MF_MT_FRAME_RATE, 15, 1));
+        check(MFSetAttributeRatio(in.Get(), MF_MT_FRAME_RATE, UINT(frameRate), 1));
         check(in->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
         check(mft->SetInputType(0, in.Get(), 0));
         outputType();
@@ -221,8 +222,8 @@ struct Decoder {
         ComPtr<IMFSample> input;
         check(MFCreateSample(&input));
         input->AddBuffer(b.Get());
-        input->SetSampleTime(number++ * 666667);
-        input->SetSampleDuration(666667);
+        input->SetSampleTime(number++ * 10000000LL / frameRate);
+        input->SetSampleDuration(10000000LL / frameRate);
         check(mft->ProcessInput(0, input.Get(), 0));
         int frames = 0;
         for (int i = 0; i < 8; i++) {
@@ -259,51 +260,102 @@ struct Decoder {
     }
 };
 std::unique_ptr<Decoder> dec;
-void layout() {
-    RECT r{};
-    GetClientRect(window, &r);
-    if (!r.right || r.bottom < 58)
-        return;
-    double factor = std::min(double(r.right) / layoutWidth, double(r.bottom - 50) / layoutHeight);
-    int width = int(layoutWidth * factor), height = int(layoutHeight * factor), x = (r.right - width) / 2,
-        y = 50 + (r.bottom - 50 - height) / 2;
-    area = {x, y, x + width, y + height};
-    MoveWindow(canvas, x, y, width, height, TRUE);
-    int offset = 10;
-    for (HWND tab : tabs) {
-        MoveWindow(tab, offset, 9, 96, 32, TRUE);
-        offset += 102;
-    }
-    MoveWindow(status, offset + 12, 16, std::max<int>(0, r.right - offset - 15), 23, TRUE);
-}
-void fullscreen() {
-    if (!full) {
-        GetWindowRect(window, &normal);
-        MONITORINFO mi{sizeof(mi)};
-        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi);
-        auto r = mi.rcMonitor;
-        SetWindowLongPtrW(window, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
-        SetWindowPos(window, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                     SWP_FRAMECHANGED | SWP_NOZORDER);
-    } else {
-        SetWindowLongPtrW(window, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN);
-        SetWindowPos(window, nullptr, normal.left, normal.top, normal.right - normal.left,
-                     normal.bottom - normal.top, SWP_FRAMECHANGED | SWP_NOZORDER);
-    }
-    full = !full;
-}
+#include "viewer_chrome.inc"
+using namespace chrome;
 LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_NCCALCSIZE && wp) {
+        if (IsZoomed(hwnd) && !full) {
+            MONITORINFO info{sizeof(info)};
+            if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info))
+                reinterpret_cast<NCCALCSIZE_PARAMS *>(lp)->rgrc[0] = info.rcWork;
+        }
+        return 0;
+    }
+    if (m == WM_GETMINMAXINFO) {
+        auto limits = reinterpret_cast<MINMAXINFO *>(lp);
+        limits->ptMinTrackSize = {px(552), px(310)};
+        return 0;
+    }
+    if (m == WM_DPICHANGED) {
+        dpi = HIWORD(wp);
+        auto r = reinterpret_cast<RECT *>(lp);
+        SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        layout();
+        return 0;
+    }
+    if (m == WM_PAINT) {
+        paint(hwnd, top(), title);
+        return 0;
+    }
+    if (m == WM_ERASEBKGND)
+        return 1;
+    if (m == WM_TIMER) {
+        timer();
+        return 0;
+    }
+    if (m == WM_NCHITTEST && !full) {
+        RECT r;
+        GetClientRect(hwnd, &r);
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd, &p);
+        int edge = px(5);
+        if (!IsZoomed(hwnd)) {
+            bool l = p.x < edge, rgt = p.x >= r.right - edge;
+            if (p.y < edge)
+                return l ? HTTOPLEFT : rgt ? HTTOPRIGHT : HTTOP;
+            if (p.y >= r.bottom - edge)
+                return l ? HTBOTTOMLEFT : rgt ? HTBOTTOMRIGHT : HTBOTTOM;
+            if (l)
+                return HTLEFT;
+            if (rgt)
+                return HTRIGHT;
+        }
+        if (p.y < top() && !hitTitle(dip(p.x), dip(r.right)))
+            return HTCAPTION;
+        return HTCLIENT;
+    }
+    if (m == WM_MOUSELEAVE && titleHover) {
+        titleHover = 0;
+        redrawTitle();
+    }
+    if (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST && m != WM_MOUSEWHEEL && m != WM_MOUSEHWHEEL) {
+        RECT r;
+        GetClientRect(hwnd, &r);
+        int hit = GET_Y_LPARAM(lp) < top() ? hitTitle(dip(GET_X_LPARAM(lp)), dip(r.right)) : 0;
+        if (titleHover != hit) {
+            titleHover = hit;
+            redrawTitle();
+            leave(hwnd);
+        }
+        if (m == WM_LBUTTONDOWN && menu) {
+            menu = 0;
+            positionDock();
+            return 0;
+        }
+        if (hit && GetCapture() != hwnd) {
+            if (m == WM_LBUTTONDOWN)
+                action(hit);
+            return 0;
+        }
+    }
     if (m == ChangeView) {
-        layoutWidth = std::clamp(int(wp), 1, 1920);
-        layoutHeight = std::clamp(int(lp), 1, 1080);
+        layoutWidth = std::clamp(int(LOWORD(wp)), 1, 3840);
+        layoutHeight = std::clamp(int(HIWORD(wp)), 1, 1080);
+        int next = LOWORD(lp);
+        if (next != view) {
+            panX = actual && next == 0 && selected == 2 ? layoutWidth / 2 : 0;
+            panY = 0;
+        }
+        view = next;
+        quality = std::min(3, int(HIWORD(lp)));
+        allow = false;
+        menu = 0;
         layout();
         return 0;
     }
     if (m == UpdateStatus) {
-        allow = wp != 0;
-        std::wstring t = allow ? L"  正在控制显示器 " + std::to_wstring(wp) : L"  等待画面";
-        t += L"    " + std::to_wstring(LOWORD(lp)) + L" fps    " + std::to_wstring(HIWORD(lp)) + L" ms";
-        SetWindowTextW(status, t.c_str());
+        updateStatus(wp, lp);
         return 0;
     }
     if (m == Finish) {
@@ -327,24 +379,18 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         layout();
         return 0;
     }
-    if (m == WM_COMMAND) {
-        int idx = LOWORD(wp);
-        SetFocus(hwnd);
-        if (idx >= 100 && idx < 150) {
-            emit({4});
-            emit({3, idx - 100});
-        }
-        if (idx == 200)
-            fullscreen();
-        if (idx == 201)
-            running = false;
-        return 0;
-    }
     if (m == WM_KILLFOCUS || m == WM_CANCELMODE) {
+        menu = 0;
+        positionDock();
         emit({4});
     }
     if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)) {
         bool down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+        if (wp == VK_ESCAPE && menu) {
+            menu = 0;
+            positionDock();
+            return 0;
+        }
         if (wp == VK_F11) {
             if (down && !(lp & (1 << 30)))
                 fullscreen();
@@ -398,7 +444,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         default:
             return 0;
         }
-        if (!PtInRect(&area, p)) {
+        RECT bounds;
+        GetClientRect(viewport, &bounds);
+        OffsetRect(&bounds, 0, top());
+        if (!PtInRect(&area, p) || !PtInRect(&bounds, p)) {
             if (!down && btn) {
                 emit({4});
                 ReleaseCapture();
@@ -418,7 +467,9 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     }
     return DefWindowProcW(hwnd, m, wp, lp);
 }
-int createWindow(int count, int dual) {
+int createWindow(int displays, int isDual) {
+    chrome::count = displays;
+    chrome::dual = isDual;
     try {
         WNDCLASSW wc{};
         wc.lpfnWndProc = proc;
@@ -426,31 +477,41 @@ int createWindow(int count, int dual) {
         wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
         wc.hbrBackground = CreateSolidBrush(RGB(22, 31, 48));
         wc.lpszClassName = L"MiniRemoteNative";
+        dpi = GetDpiForSystem();
+        wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(32512));
         RegisterClassW(&wc);
-        window = CreateWindowW(wc.lpszClassName, L"mini-remote", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                               CW_USEDEFAULT, CW_USEDEFAULT, 1240, 790, nullptr, nullptr, wc.hInstance,
-                               nullptr);
+        wc.lpfnWndProc = viewportProc;
+        wc.lpszClassName = L"MiniViewport";
+        RegisterClassW(&wc);
+        wc.lpfnWndProc = dockProc;
+        wc.lpszClassName = L"MiniDock";
+        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));
+        wc.hbrBackground = nullptr;
+        RegisterClassW(&wc);
+        RECT room;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &room, 0);
+        int ww = std::min<int>(px(1200), room.right - room.left - px(24));
+        int hh = std::min<int>(px(730), room.bottom - room.top - px(24));
+        window = CreateWindowW(
+            L"MiniRemoteNative", L"mini-remote · 远程桌面", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            room.left + (room.right - room.left - ww) / 2, room.top + (room.bottom - room.top - hh) / 2,
+            ww, hh, nullptr, nullptr, wc.hInstance, nullptr);
         if (!window)
             return -1;
-        canvas = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_DISABLED, 0, 0, 1, 1, window,
+        dpi = GetDpiForWindow(window);
+        SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                     SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        viewport =
+            CreateWindowW(L"MiniViewport", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                          0, 0, 1, 1, window, nullptr, wc.hInstance, nullptr);
+        canvas = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_DISABLED, 0, 0, 1, 1, viewport,
                                nullptr, nullptr, nullptr);
-        if (!canvas)
+        dock = CreateWindowW(L"MiniDock", L"远程操作栏", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 1, 1, window,
+                             nullptr, wc.hInstance, nullptr);
+        if (!canvas || !viewport || !dock)
             return -1;
-        auto add = [](const wchar_t *label, int id) {
-            auto btn = CreateWindowW(L"BUTTON", label, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0,
-                                     window, (HMENU)(INT_PTR)id, nullptr, nullptr);
-            SendMessageW(btn, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
-            tabs.push_back(btn);
-        };
-        for (int i = 1; i <= count; i++)
-            add((L"显示器 " + std::to_wstring(i)).c_str(), 100 + i);
-        if (dual)
-            add(L"双屏并排", 100);
-        add(L"全屏 F11", 200);
-        add(L"断开", 201);
-        status = CreateWindowW(L"STATIC", L" 连接中", WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 0, 0, window,
-                               nullptr, nullptr, nullptr);
-        SendMessageW(status, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+        lastTouch = GetTickCount64();
+        SetTimer(window, 1, 120, nullptr);
         layout();
         if (!hidden)
             ShowWindow(window, SW_SHOW);
@@ -462,6 +523,12 @@ int createWindow(int count, int dual) {
 // DefWindowProc runs a nested loop during move/size, menu tracking and modal
 // dialogs. It must never own the WebRTC pump, heartbeat or decoder.
 void runUi(int count, int dual, std::promise<int> ready) {
+    Gdiplus::GdiplusStartupInput setup;
+    ULONG_PTR token = 0;
+    if (Gdiplus::GdiplusStartup(&token, &setup, nullptr) != Gdiplus::Ok) {
+        ready.set_value(E_FAIL);
+        return;
+    }
     auto result = createWindow(count, dual);
     ready.set_value(result);
     if (result < 0)
@@ -473,6 +540,7 @@ void runUi(int count, int dual, std::promise<int> ready) {
     }
     running = false;
     DestroyWindow(window);
+    Gdiplus::GdiplusShutdown(token);
 }
 } // namespace
 extern "C" int viewer_init(int count, int dual, int headless) {
@@ -502,11 +570,12 @@ extern "C" int viewer_init(int count, int dual, int headless) {
     }
     return hr;
 }
-extern "C" int viewer_size(int width, int height) {
+extern "C" int viewer_size(int width, int height, int fps, int view, int quality) {
     w = width;
     h = height;
     cursorX = -1;
-    PostMessageW(window, ChangeView, w, h);
+    frameRate = fps;
+    PostMessageW(window, ChangeView, MAKEWPARAM(w, h), MAKELPARAM(view, quality));
     dec.reset();
     try {
         try {
@@ -533,8 +602,9 @@ extern "C" void viewer_cursor(int x, int y) {
     cursorX = x;
     cursorY = y;
 }
-extern "C" void viewer_status(int id, int fps, int rtt, int active) {
-    PostMessageW(window, UpdateStatus, active ? id : 0, MAKELPARAM(fps, rtt));
+extern "C" void viewer_status(int id, int fps, int rtt, int active, uint32_t kbps) {
+    PostMessageW(window, UpdateStatus, MAKEWPARAM(active ? id : 0, fps),
+                 LPARAM((uint64_t(kbps) << 16) | uint16_t(rtt)));
 }
 extern "C" int viewer_poll(Event *out) {
     std::lock_guard<std::mutex> guard(eventLock);

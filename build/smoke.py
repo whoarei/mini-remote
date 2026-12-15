@@ -1,18 +1,24 @@
 """Unattended lab only. Does not inject input by default. No codes on argv or disk."""
 import subprocess as sp
-import os,sys,pathlib,ipaddress
+import os,sys,pathlib,ipaddress,json
 base=pathlib.Path(__file__).resolve().parents[1]
 drag='--drag' in sys.argv
+dock='--dock' in sys.argv
+quality='--quality' in sys.argv
 tray='--tray' in sys.argv
-virtual='--virtual' in sys.argv or drag or tray
-default='target/debug/mini-remote.exe' if virtual and not (drag or tray) else 'dist/windows-x64/mini-remote.exe'
+virtual='--virtual' in sys.argv or drag or tray or dock
+if quality:
+    if virtual: raise ValueError('Quality sweep requires real hardware')
+    os.environ['MINI_SMOKE_QUALITY']='1'
+    os.environ.setdefault('MINI_SMOKE_FRAMES','90')
+default='target/debug/mini-remote.exe' if virtual and not (drag or tray or dock) else 'dist/windows-x64/mini-remote.exe'
 exe=pathlib.Path(os.environ.get('MINI_EXE',base/default)).resolve(strict=True)
 ip=str(ipaddress.IPv4Address(sys.argv[1]))
 cmd=f'exec timeout 90s runuser -u linaro -- env DISPLAY=:0 XAUTHORITY=/home/linaro/.Xauthority /usr/lib/mini-remote/mini-host {ip}'
 os.environ.pop('MINI_XVFB_TEST',None)
 if virtual:
     cmd=f'exec timeout 50s runuser -u linaro -- sh -s -- {ip}'
-    if drag:
+    if drag or dock:
         os.environ['MINI_SMOKE_WINDOW']='1'
         os.environ['MINI_SMOKE_FRAMES']='360'
     elif not tray:
@@ -33,8 +39,9 @@ if ! command -v xvfb-run >/dev/null; then
     export PATH="$tmp/tools/usr/bin:$PATH"
 fi
 """
-        mode='tray' if tray else 'drag' if drag else 'input'
-        host.stdin.write(bootstrap+"xvfb-run -a -s '-screen 0 640x480x24 -nolisten tcp' sh -c "+shlex.quote(script)+" fixture \"$1\" "+mode+"\n")
+        mode='tray' if tray else 'drag' if drag else 'dock' if dock else 'input'
+        size='1920x1080' if dock else '640x480'
+        host.stdin.write(bootstrap+f"xvfb-run -a -s '-screen 0 {size}x24 -nolisten tcp' sh -c "+shlex.quote(script)+" fixture \"$1\" "+mode+"\n")
         host.stdin.close()
     line=host.stdout.readline().strip().split()
     if not line or line[0]!='PAIR':
@@ -61,6 +68,17 @@ fi
     print(r.stdout,r.stderr)
     if r.returncode: raise RuntimeError(f'Windows worker exited {r.returncode}')
     if host.wait(8):raise RuntimeError('Host failed')
+    records=[json.loads(s) for s in r.stderr.splitlines() if s.startswith('{')]
+    if quality:
+        formats=[s['fields'] for s in records if s['event']=='format']
+        expected=[('high',30,16),('smooth',15,4),('standard',30,8),('ultra',30,30)]
+        actual=[(v['quality'],v['target_fps'],v['target_mbps']) for v in formats]
+        if actual!=expected*(2 if any(v['id']==0 for v in formats) else 1):
+            raise RuntimeError('Profile sweep incomplete')
+        if len([s for s in records if s['event']=='first_frame'])!=len(formats):
+            raise RuntimeError('Did not decode every profile')
+    if dock and not any(s['event']=='display_scale' and s['fields']=={'native_pixels':True,'width':1920,'height':1080} for s in records):
+        raise RuntimeError('Select 100% while the dock test is open')
     if drag and not all(token in r.stderr for token in ('window_move_start','window_move_end','smoke_pass')):
         raise RuntimeError('Start and finish moving the native viewer during the 36 second test window')
     if os.environ.get('MINI_SMOKE_STALL_MS') and not all(token in r.stderr for token in ('test_render_pause','video_backlog','video_resumed','smoke_pass')):

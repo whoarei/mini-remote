@@ -8,9 +8,14 @@
 <script defer src="app.js"></script>
 </head>
 <body>
-<header>
+<header data-tauri-drag-region>
   <svg class="brand" aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m-4-10 3-3 2 4 3-3"/></svg>
   mini-remote <small>局域网直连</small>
+  <div class="actions">
+    <button id="minimize" title="最小化" aria-label="最小化"><svg viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button>
+    <button id="maximize" title="最大化" aria-label="最大化"><svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
+    <button id="close" title="关闭" aria-label="关闭"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3 3 13"/></svg></button>
+  </div>
 </header>
 <main>
   <section aria-labelledby="nearby">

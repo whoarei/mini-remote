@@ -1,5 +1,5 @@
 use anyhow::{ensure, Result};
-use mini_core::{Display, MAX_VIDEO};
+use mini_core::{output_size, Display, Quality, MAX_VIDEO};
 use std::{
     io::{Read, Write},
     net::Shutdown,
@@ -14,16 +14,14 @@ pub struct Video {
     pub h: u32,
 }
 pub trait VideoBackend {
-    fn start(&self, list: &[Display], id: u32) -> Result<Video>;
+    fn start(&self, list: &[Display], id: u32, quality: Quality) -> Result<Video>;
 }
 pub struct Rockchip;
 impl VideoBackend for Rockchip {
-    fn start(&self, list: &[Display], id: u32) -> Result<Video> {
+    fn start(&self, list: &[Display], id: u32, quality: Quality) -> Result<Video> {
         let d = &list[id.saturating_sub(1) as usize];
         let sw = if id == 0 { d.w * 2 } else { d.w };
-        let scale = (1920.0 / sw as f64).min(1080.0 / d.h as f64).min(1.0);
-        let w = (sw as f64 * scale) as u32 & !3;
-        let h = (d.h as f64 * scale) as u32 & !1;
+        let (w, h) = output_size(d.w, d.h, id == 0);
         ensure!(
             d.x >= 0 && d.y >= 0 && w >= 64 && h >= 64,
             "layout unsupported"
@@ -32,7 +30,16 @@ impl VideoBackend for Rockchip {
             .unwrap_or_else(|_| "/run/mini-remote/capture.sock".into());
         let mut socket = UnixStream::connect(path)?;
         socket.set_read_timeout(Some(Duration::from_secs(3)))?;
-        for u in [d.x as u32, d.y as u32, sw, d.h, w, h] {
+        for u in [
+            d.x as u32,
+            d.y as u32,
+            sw,
+            d.h,
+            w,
+            h,
+            quality.fps(),
+            quality.mbps(),
+        ] {
             socket.write_all(&u.to_le_bytes())?;
         }
         let mut pipe = socket.try_clone()?;

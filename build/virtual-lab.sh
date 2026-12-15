@@ -2,11 +2,13 @@
 # Test fixture for the installed DEB. Invoke using xvfb-run; refuse seat0.
 set -eu
 case "$DISPLAY" in :[1-9][0-9]*) ;; *) echo "Refusing non-lab display" >&2; exit 2;; esac
-xrandr --listmonitors | grep -q '640/.*x480/.*screen' || exit 3
+size=640x480
+if [ "$2" = dock ]; then size=1920x1080; fi
+xrandr --listmonitors | grep -q "${size%x*}/.*x${size#*x}/.*screen" || exit 3
 work=$(mktemp -d)
 export MINI_CAPTURE_SOCKET="$work/inert.sock"
 trap 'kill "${events:-}" "${mock:-}" 2>/dev/null || true; rm -f "$work/inert.sock" "$work/test.h264" "$work/events"; rmdir "$work"' EXIT
-/usr/local/ans/bin/ffmpeg -loglevel error -f lavfi -i color=c=blue:s=640x480:r=15 -frames:v 1 -c:v libx264 -preset ultrafast -threads 1 -f h264 "$work/test.h264"
+/usr/local/ans/bin/ffmpeg -loglevel error -f lavfi -i "color=c=0x345a8a:s=$size:r=30" -frames:v 1 -c:v libx264 -preset ultrafast -threads 1 -f h264 "$work/test.h264"
 stdbuf -oL xev -root -event mouse -event keyboard >"$work/events" 2>/dev/null &
 events=$!
 python3 - "$work/test.h264" "$2" <<'PY' &
@@ -16,11 +18,12 @@ s=socket.socket(socket.AF_UNIX)
 s.bind(os.environ['MINI_CAPTURE_SOCKET'])
 s.listen()
 c,_=s.accept()
-assert c.recv(24,socket.MSG_WAITALL)==struct.pack('<6I',0,0,640,480,640,480)
+w,h=(1920,1080) if sys.argv[2]=='dock' else (640,480)
+assert c.recv(32,socket.MSG_WAITALL)==struct.pack('<8I',0,0,w,h,w,h,30,16)
 try:
     for _ in range(600):
         c.sendall(struct.pack('<I',len(data))+data)
-        time.sleep(1/10 if sys.argv[2]=='drag' else 1/15)
+        time.sleep(1/10 if sys.argv[2] in ('drag','dock') else 1/15)
 except OSError: pass
 PY
 mock=$!
@@ -72,6 +75,7 @@ PY
 fi
 /usr/lib/mini-remote/mini-host "$1"
 [ "$2" = drag ] && exit 0
+[ "$2" = dock ] && exit 0
 sleep 0.2
 grep -q 'ButtonPress event' "$work/events"
 grep -q 'ButtonRelease event' "$work/events"

@@ -7,6 +7,43 @@ pub const CONTROL: i32 = 0;
 pub const POINTER: i32 = 1;
 pub const VIDEO: i32 = 2;
 pub const MAX_VIDEO: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum Quality {
+    Smooth,
+    Standard,
+    #[default]
+    High,
+    Ultra,
+}
+impl Quality {
+    pub const ALL: [Self; 4] = [Self::Smooth, Self::Standard, Self::High, Self::Ultra];
+    pub fn fps(self) -> u32 {
+        if self == Self::Smooth {
+            15
+        } else {
+            30
+        }
+    }
+    pub fn mbps(self) -> u32 {
+        match self {
+            Self::Smooth => 4,
+            Self::Standard => 8,
+            Self::High => 16,
+            Self::Ultra => 30,
+        }
+    }
+}
+
+/// Each side of a two-monitor view keeps its own 1080p pixel budget.
+pub fn output_size(width: u32, height: u32, dual: bool) -> (u32, u32) {
+    let screens = if dual { 2 } else { 1 };
+    let scale = (1920.0 / width as f64).min(1080.0 / height as f64).min(1.0);
+    let w = (width as f64 * scale) as u32 & !1;
+    (w * screens, (height as f64 * scale) as u32 & !1)
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Display {
     pub id: u32,
@@ -33,6 +70,8 @@ pub enum Msg {
     },
     View {
         id: u32,
+        #[serde(default)]
+        quality: Quality,
     }, // zero is a side-by-side composite
     Ready {
         epoch: u32,
@@ -40,6 +79,7 @@ pub enum Msg {
         first: u32,
         w: u32,
         h: u32,
+        quality: Quality,
     },
     Ack {
         epoch: u32,
@@ -85,6 +125,29 @@ pub enum Msg {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preserves_both_desktops_and_never_upscales() {
+        assert_eq!(output_size(1920, 1080, true), (3840, 1080));
+        assert_eq!(output_size(1920, 1080, false), (1920, 1080));
+        assert_eq!(output_size(1280, 720, true), (2560, 720));
+        assert_eq!(output_size(3840, 2160, false), (1920, 1080));
+        assert_eq!(output_size(1080, 1920, false), (606, 1080));
+    }
+    #[test]
+    fn only_negotiates_known_profiles() {
+        assert_eq!(Quality::default(), Quality::High);
+        assert_eq!(
+            Quality::ALL.map(|q| (q.fps(), q.mbps())),
+            [(15, 4), (30, 8), (30, 16), (30, 30)]
+        );
+        assert!(serde_json::from_str::<Msg>(r#"{"t":"view","id":1,"quality":"unknown"}"#).is_err());
+        for quality in Quality::ALL {
+            let request = serde_json::to_vec(&Msg::View { id: 0, quality }).unwrap();
+            assert!(
+                matches!(serde_json::from_slice::<Msg>(&request),Ok(Msg::View{id:0,quality:q}) if q==quality)
+            );
+        }
+    }
     #[test]
     fn maps_edges() {
         let d = Display {

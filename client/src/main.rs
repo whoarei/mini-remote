@@ -4,7 +4,7 @@ use mini_core::{
     pairing::*,
     rtc::Peer,
     telemetry::{init_version, log},
-    Msg, MAX_VIDEO,
+    Msg, Quality, MAX_VIDEO,
 };
 use serde_json::json;
 use std::{
@@ -16,10 +16,10 @@ use std::{
 
 extern "C" {
     fn viewer_init(count: i32, dual: i32, hidden: i32) -> i32;
-    fn viewer_size(w: i32, h: i32) -> i32;
+    fn viewer_size(w: i32, h: i32, fps: i32, view: i32, quality: i32) -> i32;
     fn viewer_poll(e: *mut i32) -> i32;
     fn viewer_frame(b: *const u8, n: i32) -> i32;
-    fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32);
+    fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32);
     fn viewer_cursor(x: i32, y: i32);
     fn viewer_stop();
 }
@@ -64,7 +64,12 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
     let _v = Viewer;
     let mut current = primary;
     let mut selected = primary;
-    peer.send(&Msg::View { id: primary })?;
+    let mut quality = Quality::default();
+    peer.send(&Msg::View {
+        id: primary,
+        quality,
+    })?;
+    let check_quality = smoke && std::env::var_os("MINI_SMOKE_QUALITY").is_some();
     let mut buffer = vec![0; MAX_VIDEO];
     let mut epoch = 0;
     let mut enabled = false;
@@ -82,6 +87,8 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
     let mut rtt = 0;
     let mut presented = 0;
     let mut received = 0;
+    let mut video_bytes = 0u64;
+    let mut kbps = 0;
     let mut dropped = 0;
     let mut mode = 0;
     let mut phase = 0;
@@ -133,25 +140,55 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
                     first: f,
                     w,
                     h,
+                    quality: actual,
                 } => {
-                    ensure!(w > 0 && w <= 1920 && h > 0 && h <= 1080 && id == current);
+                    ensure!(
+                        w > 0
+                            && w <= (if id == 0 { 3840 } else { 1920 })
+                            && h > 0
+                            && h <= 1080
+                            && id == current
+                            && actual == quality,
+                        "unexpected format"
+                    );
+                    if check_quality && id == 0 {
+                        ensure!(
+                            w == list[0].w * 2 && h == list[0].h,
+                            "dual view unexpectedly downscaled"
+                        );
+                    }
                     epoch = e;
                     first = f;
                     enabled = false;
                     pending = false;
                     need_ack = true;
                     visible = 0;
-                    native(unsafe { viewer_size(w as i32, h as i32) })?;
+                    native(unsafe {
+                        viewer_size(
+                            w as i32,
+                            h as i32,
+                            quality.fps() as i32,
+                            id as i32,
+                            quality as i32,
+                        )
+                    })?;
+                    video_bytes = 0;
+                    received = 0;
+                    presented = 0;
+                    dropped = 0;
+                    fps = 0;
+                    kbps = 0;
+                    stat = Instant::now();
                     log(
                         "format",
-                        json!({"epoch":epoch,"id":id,"width":w,"height":h}),
+                        json!({"epoch":epoch,"id":id,"width":w,"height":h,"quality":quality,"target_fps":quality.fps(),"target_mbps":quality.mbps()}),
                     );
                 }
                 Msg::Selected { epoch: e, id } if e >= epoch && !pending => {
                     epoch = e;
                     selected = id;
                     enabled = true;
-                    unsafe { viewer_status(id as i32, fps, rtt, 1) };
+                    unsafe { viewer_status(id as i32, fps, rtt, 1, kbps) };
                 }
                 Msg::Pong { ms } => {
                     pong = Instant::now();
@@ -190,6 +227,7 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
                 break;
             };
             received += 1;
+            video_bytes += n as u64;
             if pending || epoch == 0 || ts.wrapping_sub(first) > 0x7fff_ffff {
                 dropped += 1;
                 continue;
@@ -229,14 +267,17 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
         }
         let mut change = None;
         if stat.elapsed() >= Duration::from_secs(1) {
-            fps = (presented as f32 / stat.elapsed().as_secs_f32()).round() as i32;
-            unsafe { viewer_status(selected as i32, fps, rtt, enabled as i32) };
+            let seconds = stat.elapsed().as_secs_f64();
+            fps = (presented as f64 / seconds).round() as i32;
+            kbps = (video_bytes as f64 * 0.008 / seconds).round() as u32;
+            unsafe { viewer_status(selected as i32, fps, rtt, enabled as i32, kbps) };
             log(
                 "render_stats",
-                json!({"epoch":epoch,"fps":fps,"rtt_ms":rtt,"received":received,"discarded":dropped,"dxgi":mode==2,"cursor_seen":last_cursor.is_some()}),
+                json!({"epoch":epoch,"fps":fps,"kbps":kbps,"quality":quality,"rtt_ms":rtt,"received":received,"discarded":dropped,"dxgi":mode==2,"cursor_seen":last_cursor.is_some()}),
             );
             stat = Instant::now();
             presented = 0;
+            video_bytes = 0;
             received = 0;
             dropped = 0;
         }
@@ -271,7 +312,15 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
         }
         if smoke && enabled && visible >= limit {
             phase += 1;
-            if phase == 1 && dual {
+            if check_quality && phase < (if dual { 8 } else { 4 }) {
+                quality = [
+                    Quality::High,
+                    Quality::Smooth,
+                    Quality::Standard,
+                    Quality::Ultra,
+                ][phase % 4];
+                change = Some(if phase < 4 { primary } else { 0 });
+            } else if phase == 1 && dual {
                 change = Some(0);
             } else if phase == 2 && dual {
                 change = Some(if primary == 1 { 2 } else { 1 });
@@ -308,6 +357,12 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
                     json!({"epoch":epoch,"elapsed_ms":event[1]}),
                 );
             }
+            if event[0] == 8 {
+                log(
+                    "display_scale",
+                    json!({"native_pixels":event[1]!=0,"width":event[2],"height":event[3]}),
+                );
+            }
             if smoke {
                 continue;
             }
@@ -316,6 +371,15 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
                 3 if enabled && last_switch.elapsed() > Duration::from_millis(250) => {
                     change = Some(a as u32);
                     break;
+                }
+                7 if enabled => {
+                    if let Some(&next) = Quality::ALL.get(a as usize) {
+                        if next != quality {
+                            quality = next;
+                            change = Some(current);
+                            break;
+                        }
+                    }
                 }
                 4 => {
                     peer.send(&Msg::Release)?;
@@ -382,13 +446,18 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
         }
         if let Some(id) = change {
             peer.send(&Msg::Release)?;
-            peer.send(&Msg::View { id })?;
+            if last_switch.elapsed() < Duration::from_millis(120) {
+                std::thread::sleep(
+                    Duration::from_millis(120).saturating_sub(last_switch.elapsed()),
+                );
+            }
+            peer.send(&Msg::View { id, quality })?;
             current = id;
             pending = true;
             enabled = false;
             key_focus = false;
             last_switch = Instant::now();
-            unsafe { viewer_status(0, fps, rtt, 0) }
+            unsafe { viewer_status(0, 0, rtt, 0, 0) }
         }
         std::thread::sleep(Duration::from_millis(2));
     }

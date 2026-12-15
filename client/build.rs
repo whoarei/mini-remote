@@ -22,6 +22,7 @@ fn main() {
         "d3d11",
         "dxgi",
         "gdi32",
+        "gdiplus",
         "user32",
         "comctl32",
     ] {

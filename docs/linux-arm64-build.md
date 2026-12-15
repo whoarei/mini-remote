@@ -16,6 +16,7 @@ rustup target add aarch64-unknown-linux-gnu
 
 - [release.ps1](../build/release.ps1) 默认生成两端发布物。首次需要网络，下载固定版本的官方 libdatachannel 0.25.0 源码与 Windows 动态库并校验 SHA256。Cargo 使用锁文件。后续可用 `-Offline` 复用本机缓存和 `mini-remote-cross:rtc` 镜像。单独构建 Windows 用 `-Target client`，单独构建设备用 `-Target host -Sdk <路径>`。重建前退出 dist 目录下正在使用的客户端。
 - 构建容器通过只读挂载读取源代码和 SDK，最终链接及打包阶段无网络连接。构建 SDK 不随包发布。发行文件在 `dist/`，包含 ARM64 DEB、Windows x64 ZIP 和 SHA256SUMS。Windows 需要保留 DLL 和 EXE 同目录。
+- 若当前客户端运行中，给 `release.ps1` 传入 `-Stage` 将候选包单独生成到 `.cache/candidate/`。切换版本前在客户端和设备端结束旧会话，成对更新 DEB 和 Windows 程序。
 - `./build/verify.ps1` 执行格式检查、共享模块测试及三个模块的 Clippy 检查。Linux 模块必须使用 ARM64 目标，避免在 Windows 上直接构建整个 workspace。
 - 当前已在本机运行 Docker 构建、DEB 安装和跨机验证。基础镜像标签和 APT 包尚未锁定到镜像摘要及快照，不保证不同日期逐字节复现。
 
@@ -27,6 +28,10 @@ rustup target add aarch64-unknown-linux-gnu
 python build/smoke.py 172.16.0.79
 python build/smoke.py 172.16.0.79 --discover
 python build/smoke.py 172.16.0.79 --abrupt
+# 逐一验证四档画质及原生并排分辨率。
+python build/smoke.py 172.16.0.79 --quality --discover
+# 在 36 秒合成画面中唤出 Dock、点击 100%，验证物理像素尺寸。
+python build/smoke.py 172.16.0.79 --dock
 # 在隔离桌面验证保持配对码的最小化和托盘双击。
 python build/smoke.py 172.16.0.79 --tray
 # 36 秒内移动并释放弹出的合成画面窗口，检查移动起止事件及正常结束。

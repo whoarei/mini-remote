@@ -3,6 +3,19 @@ const $ = selector => document.querySelector(selector);
 const ip = $('#ip'), code = $('#code'), list = $('#devices'), info = $('#info');
 const refresh = $('#refresh'), connect = $('#connect'), empty = $('#empty');
 const invoke = window.__TAURI__.core.invoke;
+const appWindow = window.__TAURI__.window.getCurrentWindow();
+$('#minimize').onclick = () => appWindow.minimize();
+$('#maximize').onclick = () => appWindow.toggleMaximize();
+$('#close').onclick = () => appWindow.close();
+async function updateCaption() {
+  const maximized = await appWindow.isMaximized();
+  const button = $('#maximize');
+  button.classList.toggle('restore', maximized);
+  button.title = maximized ? '还原' : '最大化';
+  button.setAttribute('aria-label', button.title);
+}
+window.addEventListener('resize', updateCaption);
+updateCaption();
 let scanning = false, connecting = false, scheduled, selected, lastSnapshot;
 
 function highlight() {
