@@ -1,6 +1,6 @@
 Package: mini-remote
 Architecture: arm64
-Version: 0.1.0
+Version: 0.2.0
 Conflicts: ans-remote (<< 0.1.2)
 Replaces: ans-remote (<< 0.1.2)
 Section: net
@@ -8,4 +8,4 @@ Priority: optional
 Maintainer: mini-remote maintainers <maintainers@mini-remote.invalid>
 Depends: libc6 (>= 2.36), libstdc++6, libssl3, libdrm2, libsystemd0, systemd, libgtk-3-0, python3, python3-gi, gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1, iproute2, rockchip-mpp, librga
 Description: LAN remote desktop host for Rockchip Linux X11
- One-time pairing and WebRTC transport with a hardware-only capture worker.
+ Pairing, trusted devices, optional password access and WebRTC transport with a hardware-only capture worker.

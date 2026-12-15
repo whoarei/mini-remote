@@ -20,19 +20,31 @@
 <main>
   <section aria-labelledby="nearby">
     <div class="row">
-      <h2 id="nearby">可配对设备 <span id="count"></span></h2>
+      <h2 id="nearby">局域网设备 <span id="count"></span></h2>
       <button type="button" id="refresh"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>刷新</button>
     </div>
     <div id="devices" aria-label="局域网设备"></div>
     <div id="empty" role="status">正在查找局域网设备…</div>
   </section>
   <form>
-    <h1>连接远程电脑</h1>
-    <label for="code">一次性配对码</label>
-    <input id="code" autocomplete="off" inputmode="numeric" placeholder="00-000000" autofocus required maxlength="9">
-    <label for="ip">设备 IP（可选）</label>
+    <div class="row"><h1>连接远程电脑</h1><button id="forget" type="button" hidden>忘记设备</button></div>
+    <div class="modes" aria-label="连接方式">
+      <button type="button" id="use-trusted" hidden>可信设备</button>
+      <button type="button" id="use-code" aria-pressed="true">一次性配对码</button>
+      <button type="button" id="use-password" aria-pressed="false">长期密码</button>
+    </div>
+    <div id="pair">
+      <input id="code" aria-label="一次性配对码" autocomplete="off" inputmode="numeric" placeholder="00-000000" autofocus maxlength="10">
+      <label class="remember"><input id="remember" type="checkbox">记住此设备，今后免码连接</label>
+    </div>
+    <input id="password" type="password" aria-label="长期密码" placeholder="输入长期密码（本机不保存）" autocomplete="off" maxlength="256" hidden>
+    <label id="address-label" for="ip">设备 IP（可选）</label>
     <input id="ip" autocomplete="off" placeholder="留空时按配对码自动查找" maxlength="15">
     <button id="connect">连接</button>
+    <button id="cancel" type="button" hidden>停止重连</button>
+    <div id="confirm-forget" hidden>仅删除本机凭据，再次绑定需要重新配对。
+      <button type="button" id="remove">确定忘记</button><button type="button" id="keep">取消</button>
+    </div>
   </form>
 </main>
 <div id="info" role="status">选择设备或直接输入 8 位配对码</div>

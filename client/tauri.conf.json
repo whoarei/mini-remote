@@ -1,8 +1,8 @@
 {
  "$schema":"https://schema.tauri.app/config/2",
- "productName":"mini-remote","version":"0.1.0","identifier":"com.mini.remote.client",
+ "productName":"mini-remote","version":"0.2.0","identifier":"com.mini.remote.client",
  "build":{"frontendDist":"ui"},
- "app":{"withGlobalTauri":true,"windows":[{"title":"mini-remote","width":466,"height":626,"minWidth":390,"minHeight":440,"decorations":false,"resizable":true,"center":true}],
+ "app":{"withGlobalTauri":true,"windows":[{"title":"mini-remote","width":466,"height":668,"minWidth":390,"minHeight":440,"decorations":false,"resizable":true,"center":true}],
  "security":{"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; script-src 'self'; style-src 'self' 'unsafe-inline'"}},
  "bundle":{"active":false}
 }

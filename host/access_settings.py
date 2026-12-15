@@ -1,0 +1,185 @@
+"""Per-desktop-user access policy. The GTK process owns all mutations."""
+import json
+import os
+from pathlib import Path
+import secrets
+import string
+import subprocess
+from tempfile import NamedTemporaryFile
+from gi.repository import GLib, Gtk
+
+HOST = Path(__file__).resolve().with_name('mini-host')
+
+
+def helper(action, value=None):
+    output = subprocess.check_output([HOST, action], input=json.dumps(value).encode()+b'\n',
+                                     timeout=10, stderr=subprocess.DEVNULL)
+    return json.loads(output)
+
+
+class Settings:
+    def __init__(self):
+        self.path = Path(GLib.get_user_config_dir()) / 'mini-remote' / 'access.json'
+        self.data = {}
+        self.error = False
+        try:
+            if self.path.exists():
+                data = json.loads(self.path.read_text(encoding='utf-8'))
+                if not isinstance(data, dict) or not isinstance(data.get('devices', {}), dict):
+                    raise ValueError()
+                self.data = data
+        except (ValueError, OSError):
+            self.error = True
+
+    def save(self, data):
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode='w', dir=self.path.parent, encoding='utf-8',
+                               delete=False) as tmp:
+            try:
+                json.dump(data, tmp)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.replace(tmp.name, self.path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        self.data = data
+        self.error = False
+
+    def policy(self, standby):
+        cfg = self.data
+        enabled = standby and not cfg.get('paused')
+        allowed = [key for key in cfg.get('devices', {}) if key not in cfg.get('blocked', [])]
+        return dict(keys=cfg.get('keys'), confirm=cfg.get('confirm', False),
+                    password=cfg.get('password') if enabled else None,
+                    allowed=allowed if enabled and cfg.get('trust') else [])
+
+    def enabled(self):
+        policy = self.policy(True)
+        return bool(policy['allowed'] or policy['password'])
+
+
+def ask(parent, message, detail, accept):
+    dialog = Gtk.MessageDialog(transient_for=parent, modal=True, text=message,
+                               message_type=Gtk.MessageType.QUESTION)
+    dialog.format_secondary_text(detail)
+    dialog.add_buttons('取消', Gtk.ResponseType.CANCEL, accept, Gtk.ResponseType.OK)
+    dialog.set_default_response(Gtk.ResponseType.CANCEL)
+    return dialog
+
+
+def edit(app):
+    """Edit a copy. Commit changes only after the user presses Save."""
+    cfg = dict(app.settings.data)
+    devices = dict(cfg.get('devices', {}))
+    blocked = set(cfg.get('blocked', []))
+    dialog = Gtk.Dialog(title='远程访问设置', transient_for=app.window, modal=True)
+    dialog.add_buttons('取消', Gtk.ResponseType.CANCEL, '保存', Gtk.ResponseType.OK)
+    box = dialog.get_content_area()
+    box.set_border_width(16)
+    box.set_spacing(9)
+    box.add(Gtk.Label(label='仅在本机登录并解锁后，允许同网段电脑连接。', xalign=0))
+    interface = Gtk.ComboBoxText()
+    for ip, name in app.interfaces().items():
+        interface.append(name, f'{name}    {ip}')
+    if not interface.set_active_id(cfg.get('interface', '')):
+        if not cfg.get('interface'):
+            interface.set_active_id(app.interfaces().get(app.addr.get_active_id(), ''))
+    box.add(interface)
+    trust = Gtk.CheckButton(label='允许可信设备免码连接')
+    trust.set_active(bool(cfg.get('trust')))
+    password = Gtk.CheckButton(label='允许长期密码连接')
+    password.set_active(bool(cfg.get('password')))
+    confirm = Gtk.CheckButton(label='每次连接均需在本机确认')
+    confirm.set_active(bool(cfg.get('confirm')))
+    entry = Gtk.Entry(visibility=False, max_length=128)
+    entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+    entry.set_placeholder_text('留空保留原密码' if cfg.get('password') else '至少 15 个字符')
+    row = Gtk.Box(spacing=6)
+    row.pack_start(entry, True, True, 0)
+    generate = Gtk.Button(label='生成密码')
+    show = Gtk.CheckButton(label='显示')
+    show.connect('toggled', lambda w: entry.set_visibility(w.get_active()))
+
+    def random_password(*_):
+        entry.set_text(''.join(secrets.choice(string.ascii_letters+string.digits) for _ in range(22)))
+        show.set_active(True)
+
+    generate.connect('clicked', random_password)
+    row.add(generate)
+    row.add(show)
+    password.connect('toggled', lambda w: row.set_sensitive(w.get_active()))
+    row.set_sensitive(password.get_active())
+    for widget in (trust, password, row, confirm, Gtk.Separator(),
+                   Gtk.Label(label='已信任的电脑', xalign=0)):
+        box.add(widget)
+    scroll = Gtk.ScrolledWindow(min_content_height=90, min_content_width=390)
+    rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    scroll.add(rows)
+    box.add(scroll)
+    warning = Gtk.Label(xalign=0, wrap=True, max_width_chars=38)
+    box.add(warning)
+
+    def redraw():
+        for child in rows.get_children():
+            child.destroy()
+        if not devices:
+            rows.add(Gtk.Label(label='首次配对时在 Windows 勾选「记住此设备」', xalign=0))
+        for key, name in devices.items():
+            line = Gtk.Box(spacing=6)
+            line.pack_start(Gtk.Label(label=f'{name[:20]} · {key[:8]}', xalign=0), True, True, 0)
+            if key in blocked:
+                resume = Gtk.Button(label='恢复连接')
+                resume.connect('clicked', lambda _, k=key: (blocked.discard(k), redraw()))
+                line.add(resume)
+            remove = Gtk.Button(label='移除')
+            remove.connect('clicked', remove_device, key)
+            line.add(remove)
+            rows.add(line)
+        rows.show_all()
+
+    def remove_device(_, key):
+        devices.pop(key)
+        blocked.discard(key)
+        if password.get_active():
+            warning.set_text('知道长期密码的人仍能连接，建议同时改密。')
+        redraw()
+
+    redraw()
+    reset = Gtk.Button(label='撤销全部访问')
+    reset.connect('clicked', lambda _: dialog.response(1))
+    box.add(reset)
+    dialog.show_all()
+    try:
+        while True:
+            result = dialog.run()
+            if result == 1:
+                confirm_reset = ask(dialog, '撤销全部访问？', '删除所有可信设备和长期密码，停止本机远控。', '全部撤销')
+                ok = confirm_reset.run() == Gtk.ResponseType.OK
+                confirm_reset.destroy()
+                if ok:
+                    app.settings.save({})
+                    return
+                continue
+            if result != Gtk.ResponseType.OK:
+                return
+            if (password.get_active() or trust.get_active()) and not interface.get_active_id():
+                warning.set_text('请选择允许连接的网卡。')
+                continue
+            if password.get_active():
+                value = entry.get_text()
+                if value or not cfg.get('password'):
+                    if len(value) < 15 or not value.strip():
+                        warning.set_text('密码至少需要 15 个字符，不能全为空格。')
+                        continue
+                    cfg['password'] = helper('--password', value)
+            else:
+                cfg.pop('password', None)
+            if (trust.get_active() or password.get_active()) and not cfg.get('keys'):
+                cfg['keys'] = helper('--keys')
+            cfg.update(trust=trust.get_active(), confirm=confirm.get_active(),
+                       interface=interface.get_active_id(), devices=devices, blocked=sorted(blocked))
+            app.settings.save(cfg)
+            return
+    finally:
+        entry.set_text('')
+        dialog.destroy()

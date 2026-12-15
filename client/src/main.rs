@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
-use anyhow::{bail, ensure, Context, Result};
+mod access;
+use access::{Request, Unavailable};
+use anyhow::{ensure, Context, Result};
 use mini_core::{
     pairing::*,
     rtc::Peer,
@@ -9,7 +11,6 @@ use mini_core::{
 use serde_json::json;
 use std::{
     io::Write,
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -33,21 +34,15 @@ fn native(rc: i32) -> Result<i32> {
     ensure!(rc >= 0, "Media Foundation / D3D11: 0x{:08X}", rc as u32);
     Ok(rc)
 }
-fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
-    ensure!(valid(code), "配对码格式错误");
-    let remote = if ip.is_empty() {
-        discover(code, 47321)?
-    } else {
-        ip.parse::<Ipv4Addr>().context("请输入 IPv4 地址")?
-    };
-    ensure!(local_peer(remote), "设备必须在同一局域网");
-    let sock =
-        TcpStream::connect_timeout(&SocketAddr::from((remote, 47321)), Duration::from_secs(5))
-            .context("无法连接设备，请确认已开启远控")?;
-    let IpAddr::V4(local) = sock.local_addr()?.ip() else {
-        bail!("IPv4 required")
-    };
-    let link = Signal::pair(sock, code, false).context("配对失败，请检查配对码和有效期")?;
+#[derive(Debug)]
+struct Lost;
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "连接中断")
+    }
+}
+fn session(request: &Request, smoke: bool) -> Result<()> {
+    let (link, local, remote) = request.open()?;
     let peer = Peer::connect(link, false, local, remote)?;
     let t = Instant::now();
     let (list, dual) = loop {
@@ -62,6 +57,9 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
     let hidden = smoke && std::env::var_os("MINI_SMOKE_WINDOW").is_none();
     native(unsafe { viewer_init(list.len() as i32, dual as i32, hidden as i32) })?;
     let _v = Viewer;
+    if !smoke {
+        println!("CONNECTED");
+    }
     let mut current = primary;
     let mut selected = primary;
     let mut quality = Quality::default();
@@ -118,14 +116,18 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
         24
     };
     loop {
-        peer.pump()?;
+        peer.pump().context(Lost)?;
         let gap = last_loop.elapsed();
         last_loop = Instant::now();
         if gap > Duration::from_millis(450) {
             log("consumer_lag", json!({"ms":gap.as_millis()}));
         }
-        ensure!(pong.elapsed() < Duration::from_secs(6), "设备心跳超时");
-        ensure!(last.elapsed() < Duration::from_secs(5), "设备画面超时");
+        if pong.elapsed() >= Duration::from_secs(6) {
+            return Err(anyhow::anyhow!("设备心跳超时").context(Lost));
+        }
+        if last.elapsed() >= Duration::from_secs(5) {
+            return Err(anyhow::anyhow!("设备画面超时").context(Lost));
+        }
         if ping.elapsed() > Duration::from_millis(750) {
             peer.send(&Msg::Ping {
                 ms: t.elapsed().as_millis() as u64,
@@ -463,7 +465,7 @@ fn session(ip: &str, code: &str, smoke: bool) -> Result<()> {
     }
 }
 #[tauri::command]
-async fn list_devices() -> Result<Vec<Device>, String> {
+async fn list_devices() -> Result<Vec<access::Row>, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let start = Instant::now();
         let result = scan(47321, Duration::from_millis(1800));
@@ -472,54 +474,134 @@ async fn list_devices() -> Result<Vec<Device>, String> {
             json!({"elapsed_ms":start.elapsed().as_millis(),
             "count":result.as_ref().ok().map(Vec::len),"ok":result.is_ok()}),
         );
-        result.map_err(|_| "局域网发现失败，可手动输入 IP".to_owned())
+        Ok(access::rows(result.unwrap_or_default()))
     })
     .await
     .map_err(|_| "发现服务异常，请重试".to_owned())?
 }
 #[tauri::command]
-async fn connect(ip: String, code: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        if !valid(&code) {
-            return Err("配对码格式错误".into());
-        }
-        let mut worker = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
-            .arg("--worker")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        writeln!(worker.stdin.take().unwrap(), "{ip}\n{code}").map_err(|e| e.to_string())?;
-        let out = worker.wait_with_output().map_err(|e| e.to_string())?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-        }
+fn forget(id: String) -> Result<(), String> {
+    access::forget(&id).map_err(|_| "无法移除本地凭据".into())
+}
+
+static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[tauri::command]
+fn cancel_retry() {
+    CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn connect(request: Request, status: tauri::ipc::Channel<()>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        run_worker(request, status).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn run_worker(request: Request, status: tauri::ipc::Channel<()>) -> Result<String> {
+    use std::io::{BufRead, BufReader};
+    use std::sync::atomic::Ordering;
+    CANCEL.store(false, Ordering::SeqCst);
+    let mut worker = Command::new(std::env::current_exe()?)
+        .arg("--worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    writeln!(
+        worker.stdin.take().unwrap(),
+        "{}",
+        serde_json::to_string(&request)?
+    )?;
+    let stdout = worker.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut error = String::new();
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if line == "CONNECTED" {
+                let _ = tx.send(());
+                let _ = status.send(());
+            } else {
+                error = line;
+            }
+        }
+        error
+    });
+    if request.retry_ms > 0 {
+        let start = Instant::now();
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            rx.recv_timeout(Duration::from_millis(100))
+        {
+            if CANCEL.load(Ordering::SeqCst)
+                || start.elapsed().as_millis() >= u128::from(request.retry_ms.min(30000))
+            {
+                let _ = worker.kill();
+                let _ = worker.wait();
+                let _ = reader.join();
+                anyhow::bail!("重连已停止");
+            }
+        }
+    }
+    let status = worker.wait()?;
+    let message = reader.join().unwrap_or_default();
+    match status.code() {
+        Some(0) => Ok("closed".into()),
+        Some(2) if request.mode == "trusted" => Ok("lost".into()),
+        Some(3) if request.retry_ms > 0 => Ok("offline".into()),
+        _ => anyhow::bail!(
+            "{}",
+            if message.is_empty() {
+                "连接进程异常结束"
+            } else {
+                &message
+            }
+        ),
+    }
 }
 fn main() {
     let cmd = std::env::args().nth(1).unwrap_or_default();
     if matches!(cmd.as_str(), "--worker" | "--smoke") {
         init_version("client", env!("CARGO_PKG_VERSION"));
-        let mut ip = String::new();
-        let mut code = String::new();
-        let _ = std::io::stdin().read_line(&mut ip);
-        let _ = std::io::stdin().read_line(&mut code);
-        let res = session(ip.trim(), code.trim(), cmd == "--smoke");
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        let request = if cmd == "--smoke" {
+            let mut code = String::new();
+            let _ = std::io::stdin().read_line(&mut code);
+            Request {
+                ip: line.trim().into(),
+                code: code.trim().into(),
+                mode: "code".into(),
+                ..Default::default()
+            }
+        } else {
+            let Ok(value) = serde_json::from_str(&line) else {
+                std::process::exit(1);
+            };
+            value
+        };
+        let res = session(&request, cmd == "--smoke");
         if let Err(e) = res {
             log("failure", json!({"error":format!("{e:#}")}));
             println!("{e}");
-            std::process::exit(1);
+            std::process::exit(if e.is::<Lost>() {
+                2
+            } else if e.is::<Unavailable>() {
+                3
+            } else {
+                1
+            });
         }
         log("closed", json!({}));
         return;
     }
     init_version("discovery", env!("CARGO_PKG_VERSION"));
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![connect, list_devices])
+        .invoke_handler(tauri::generate_handler![
+            connect,
+            list_devices,
+            forget,
+            cancel_retry
+        ])
         .run(tauri::generate_context!())
         .expect("unable to start UI");
 }

@@ -1,0 +1,127 @@
+"""Invoke through test-access.sh in a private network namespace."""
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import time
+
+root = Path(os.environ['XDG_CONFIG_HOME'])
+assert (root / 'check').is_file() and os.environ['DISPLAY'] != ':0'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
+m = runpy.run_path('host/mini-remote.py', run_name='test_access')
+gtk, glib = m['Gtk'], m['GLib']
+ctx = glib.MainContext.default()
+m['access_settings'].HOST = root / 'mini-host'
+app = m['Pairing']()
+app.set_application_id('com.mini.Remote.AccessTest')
+assert app.register()
+app.unlocked = lambda: not app.locked
+app.activate()
+
+
+def wait(condition, timeout=8):
+    start = time.monotonic()
+    while not condition():
+        if time.monotonic()-start > timeout:
+            raise AssertionError((app.hint.get_text(), app.child and app.child.poll()))
+        ctx.iteration(False)
+        time.sleep(.005)
+
+
+def send(method, value=''):
+    client.stdin.write(method+' '+value+'\n')
+    client.stdin.flush()
+
+
+def ready():
+    wait(lambda: app.child is not None and app.code.get_text() == '等待连接')
+
+
+def controls(container):
+    for w in container.get_children():
+        yield w
+        if isinstance(w, gtk.Container):
+            yield from controls(w)
+
+
+def set_password():
+    dialog = next(w for w in gtk.Window.list_toplevels() if w.get_title() == '远程访问设置')
+    items = list(controls(dialog))
+    next(w for w in items if isinstance(w, gtk.CheckButton) and w.get_label() == '允许长期密码连接').set_active(True)
+    next(w for w in items if isinstance(w, gtk.Entry)).set_text('long-password-for-test')
+    dialog.response(gtk.ResponseType.OK)
+    return False
+
+
+client = subprocess.Popen([root/'check'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+try:
+    assert not app.child
+    glib.timeout_add(100, set_password)
+    app.configure()
+    ready()
+    assert 'long-password-for-test' not in app.settings.path.read_text()
+    assert app.settings.path.stat().st_mode & 0o777 == 0o600
+    send('password', 'wrong-password-for-test')
+    assert client.stdout.readline().strip() == 'false'
+    assert not app.peer_ip
+    time.sleep(1.1)
+    send('password', 'long-password-for-test')
+    assert client.stdout.readline().strip() == 'true'
+    wait(lambda: app.peer_ip)
+    assert app.method == 'password' and not app.settings.data['devices']
+    app.disconnect()
+    ready()
+    app.action.clicked()
+    wait(lambda: app.until)
+    send('bind', app.code.get_text().replace('-', ''))
+    wait(lambda: app.prompt)
+    assert not app.peer_ip
+    app.prompt.response(gtk.ResponseType.OK)
+    assert client.stdout.readline().strip() == 'true'
+    wait(lambda: app.peer_ip)
+    key = app.method
+    assert app.settings.data['devices'][key] == 'WORK-PC'
+    app.stop()
+    ready()
+    send('retry')
+    assert client.stdout.readline().strip() == 'false'
+    send('login')
+    assert client.stdout.readline().strip() == 'true'
+    wait(lambda: app.peer_ip)
+    assert app.method == key
+    # Simulate the media-ready event. The inert WebRTC stub then exits
+    # abnormally so the new worker must accept exactly this client's retry.
+    app.connected_at = time.monotonic()
+    ready()
+    send('retry')
+    assert client.stdout.readline().strip() == 'true'
+    wait(lambda: app.peer_ip)
+    assert app.method == key
+    app.disconnect()
+    ready()
+    send('login')
+    assert client.stdout.readline().strip() == 'false'
+    app.lock(None, None, 'Lock', None)
+    wait(lambda: not app.child)
+    app.maintain()
+    assert not app.child
+    app.lock(None, None, 'Unlock', None)
+    ready()
+    app.pause_access()
+    wait(lambda: not app.child)
+    assert not app.settings.enabled()
+    app.pause_access()
+    ready()
+    app.action.clicked()
+    wait(lambda: app.until)
+    send('code', app.code.get_text().replace('-', ''))
+    assert client.stdout.readline().strip() == 'true'
+    wait(lambda: app.peer_ip)
+    print('Password, approval, trust, authenticated retry, disconnect, lock, pause and legacy code passed')
+finally:
+    client.kill()
+    client.wait()
+    if app.child:
+        app.child.kill()
+        app.child.wait()

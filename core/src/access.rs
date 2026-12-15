@@ -1,0 +1,317 @@
+//! Long-lived access methods. Each produces a fresh authenticated Signal.
+//! Only an explicitly marked SPAKE2 exchange can bind a new device.
+use crate::pairing::{code_timeout, Signal};
+use anyhow::{ensure, Result};
+use opaque_ke::{
+    argon2::Argon2, CipherSuite, ClientLogin, ClientRegistration, CredentialFinalization,
+    CredentialRequest, CredentialResponse, ServerLogin, ServerRegistration, ServerSetup,
+};
+use rand_core::OsRng;
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Write},
+    net::TcpStream,
+};
+
+pub const ENROLL: u8 = b'E';
+pub const PASSWORD: u8 = b'P';
+pub const TRUSTED: u8 = b'T';
+pub const RETRY: u8 = b'R';
+const ACCOUNT: &[u8] = b"mini-remote/password/v2";
+const NOISE: &str = "Noise_KK_25519_ChaChaPoly_SHA256";
+
+fn send(s: &mut TcpStream, msg: &[u8]) -> Result<()> {
+    s.write_all(&u16::try_from(msg.len())?.to_be_bytes())?;
+    s.write_all(msg)?;
+    Ok(())
+}
+fn recv(s: &mut TcpStream) -> Result<Vec<u8>> {
+    let mut len = [0; 2];
+    s.read_exact(&mut len)?;
+    let n = u16::from_be_bytes(len) as usize;
+    ensure!((1..=1024).contains(&n));
+    let mut msg = vec![0; n];
+    s.read_exact(&mut msg)?;
+    Ok(msg)
+}
+
+struct Suite;
+impl CipherSuite for Suite {
+    type OprfCs = opaque_ke::Ristretto255;
+    type KeyExchange = opaque_ke::TripleDh<opaque_ke::Ristretto255, sha2::Sha512>;
+    type Ksf = Argon2<'static>;
+}
+#[derive(Serialize, Deserialize)]
+pub struct PasswordFile {
+    setup: String,
+    record: String,
+}
+pub fn valid_password(password: &str) -> bool {
+    (15..=128).contains(&password.chars().count())
+        && !password.trim().is_empty()
+        && !password.chars().any(char::is_control)
+}
+impl PasswordFile {
+    pub fn register(password: &str) -> Result<Self> {
+        ensure!(valid_password(password), "密码需要 15 至 128 个字符");
+        let pass = password.as_bytes();
+        let setup = ServerSetup::<Suite>::new(&mut OsRng);
+        let client = ClientRegistration::<Suite>::start(&mut OsRng, pass)?;
+        let response = ServerRegistration::start(&setup, client.message, ACCOUNT)?;
+        let upload = client
+            .state
+            .finish(&mut OsRng, pass, response.message, Default::default())?;
+        let record = ServerRegistration::<Suite>::finish(upload.message);
+        Ok(Self {
+            setup: hex::encode(setup.serialize()),
+            record: hex::encode(record.serialize()),
+        })
+    }
+    pub fn accept(&self, mut s: TcpStream) -> Result<Signal> {
+        code_timeout(&s)?;
+        let setup = ServerSetup::<Suite>::deserialize(&hex::decode(&self.setup)?)?;
+        let record = ServerRegistration::<Suite>::deserialize(&hex::decode(&self.record)?)?;
+        let request = CredentialRequest::deserialize(&recv(&mut s)?)?;
+        let login = ServerLogin::start(
+            &mut OsRng,
+            &setup,
+            Some(record),
+            request,
+            ACCOUNT,
+            Default::default(),
+        )?;
+        send(&mut s, &login.message.serialize())?;
+        let result = login.state.finish(
+            CredentialFinalization::deserialize(&recv(&mut s)?)?,
+            Default::default(),
+        )?;
+        Signal::confirm(s, &result.session_key, true, false)
+    }
+}
+pub fn password_login(mut s: TcpStream, password: &str) -> Result<Signal> {
+    ensure!(valid_password(password), "密码需要 15 至 128 个字符");
+    code_timeout(&s)?;
+    s.write_all(&[PASSWORD])?;
+    let login = ClientLogin::<Suite>::start(&mut OsRng, password.as_bytes())?;
+    send(&mut s, &login.message.serialize())?;
+    let response = CredentialResponse::deserialize(&recv(&mut s)?)?;
+    let result = login.state.finish(
+        &mut OsRng,
+        password.as_bytes(),
+        response,
+        Default::default(),
+    )?;
+    send(&mut s, &result.message.serialize())?;
+    Signal::confirm(s, &result.session_key, false, false)
+}
+
+pub fn valid_key(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && s.bytes().any(|b| b != b'0')
+}
+#[derive(Serialize, Deserialize)]
+pub struct Keys {
+    pub public: String,
+    private: String,
+}
+impl Keys {
+    pub fn new() -> Result<Self> {
+        let pair = snow::Builder::new(NOISE.parse()?).generate_keypair()?;
+        Ok(Self {
+            public: hex::encode(pair.public),
+            private: hex::encode(pair.private),
+        })
+    }
+    pub fn enroll(
+        &self,
+        mut socket: TcpStream,
+        code: &str,
+        name: &str,
+    ) -> Result<(Signal, String)> {
+        code_timeout(&socket)?;
+        socket.write_all(&[ENROLL])?;
+        let mut link = Signal::spake(socket, code, false, true)?;
+        link.send(&serde_json::to_string(&(&self.public, name))?)?;
+        let host = link.recv()?;
+        ensure!(valid_key(&host), "未获得本机授权");
+        Ok((link, host))
+    }
+    pub fn trust(
+        &self,
+        mut link: Signal,
+        approve: impl FnOnce(&str, &str) -> Result<()>,
+    ) -> Result<Signal> {
+        let (key, name): (String, String) = serde_json::from_str(&link.recv()?)?;
+        ensure!(
+            valid_key(&key)
+                && !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        );
+        approve(&key, &name)?;
+        link.send(&self.public)?;
+        Ok(link)
+    }
+    pub fn login(&self, mut s: TcpStream, host: &str, retry: bool) -> Result<Signal> {
+        code_timeout(&s)?;
+        s.write_all(&[if retry { RETRY } else { TRUSTED }])?;
+        s.write_all(&hex::decode(&self.public)?)?;
+        self.handshake(s, host, false, retry)
+    }
+    pub fn accept(
+        &self,
+        mut s: TcpStream,
+        allowed: &[String],
+        retry: bool,
+    ) -> Result<(Signal, String)> {
+        code_timeout(&s)?;
+        let mut key = [0; 32];
+        s.read_exact(&mut key)?;
+        let key = hex::encode(key);
+        ensure!(allowed.contains(&key));
+        Ok((self.handshake(s, &key, true, retry)?, key))
+    }
+    fn handshake(&self, mut s: TcpStream, peer: &str, server: bool, retry: bool) -> Result<Signal> {
+        ensure!(valid_key(peer));
+        let local = hex::decode(&self.private)?;
+        let remote = hex::decode(peer)?;
+        let builder = snow::Builder::new(NOISE.parse()?)
+            .prologue(if retry {
+                b"mini-remote/retry/v2"
+            } else {
+                b"mini-remote/trusted/v2"
+            })?
+            .local_private_key(&local)?
+            .remote_public_key(&remote)?;
+        let mut buf = [0; 1024];
+        // Deliver a fresh signaling secret inside KK's authenticated second
+        // payload. Signal confirmation proves liveness before granting access.
+        let mut secret = [0; 32];
+        if server {
+            let mut state = builder.build_responder()?;
+            ensure!(state.read_message(&recv(&mut s)?, &mut buf)? == 0);
+            secret = rand::random();
+            let n = state.write_message(&secret, &mut buf)?;
+            send(&mut s, &buf[..n])?;
+        } else {
+            let mut state = builder.build_initiator()?;
+            let n = state.write_message(&[], &mut buf)?;
+            send(&mut s, &buf[..n])?;
+            ensure!(state.read_message(&recv(&mut s)?, &mut buf)? == 32);
+            secret.copy_from_slice(&buf[..32]);
+        }
+        Signal::confirm(s, &secret, server, false)
+    }
+}
+
+pub fn accept_enrollment(socket: TcpStream, code: &str) -> Result<Signal> {
+    Signal::spake(socket, code, true, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    fn sockets() -> (TcpStream, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        (s, l.accept().unwrap().0)
+    }
+    fn tag(s: &mut TcpStream) -> u8 {
+        let mut b = [0];
+        s.read_exact(&mut b).unwrap();
+        b[0]
+    }
+    fn exchange(mut link: Signal, server: bool) -> Result<()> {
+        if server {
+            link.send("offer")?;
+            ensure!(link.recv()? == "answer");
+        } else {
+            ensure!(link.recv()? == "offer");
+            link.send("answer")?;
+        }
+        ensure!(link.send("extra").is_err());
+        Ok(())
+    }
+    #[test]
+    fn password_change_and_wrong_password() -> Result<()> {
+        let pass = " 密码-test-1234567890 ";
+        assert!(!valid_password("12345678"));
+        assert!(!valid_password(&" ".repeat(16)));
+        let saved = serde_json::to_string(&PasswordFile::register(pass)?)?;
+        assert!(!saved.contains(pass));
+        for (record, expected) in [
+            (serde_json::from_str::<PasswordFile>(&saved)?, true),
+            (PasswordFile::register("new-long-password")?, false),
+        ] {
+            let (c, mut s) = sockets();
+            let server = std::thread::spawn(move || {
+                assert_eq!(tag(&mut s), PASSWORD);
+                exchange(record.accept(s)?, true)
+            });
+            assert_eq!(
+                password_login(c, pass)
+                    .and_then(|l| exchange(l, false))
+                    .is_ok(),
+                expected
+            );
+            assert_eq!(server.join().unwrap().is_ok(), expected);
+        }
+        Ok(())
+    }
+    #[test]
+    fn enrollment_then_trusted_only_with_matching_keys() -> Result<()> {
+        let host = Keys::new()?;
+        let client = Keys::new()?;
+        let (c, mut s) = sockets();
+        std::thread::scope(|scope| -> Result<()> {
+            let h = &host;
+            let key = &client.public;
+            let server = scope.spawn(move || {
+                assert_eq!(tag(&mut s), ENROLL);
+                let link = h.trust(accept_enrollment(s, "12345678")?, |k, n| {
+                    ensure!(k == key && n == "PC");
+                    Ok(())
+                })?;
+                exchange(link, true)
+            });
+            let (link, id) = client.enroll(c, "12345678", "PC")?;
+            assert_eq!(id, host.public);
+            exchange(link, false)?;
+            server.join().unwrap()
+        })?;
+        for case in 0..6 {
+            let (c, mut s) = sockets();
+            let allowed = if case == 1 {
+                vec![]
+            } else {
+                vec![client.public.clone()]
+            };
+            let h = if case == 2 {
+                Keys::new()?
+            } else {
+                serde_json::from_str(&serde_json::to_string(&host)?)?
+            };
+            let server = std::thread::spawn(move || {
+                assert_eq!(tag(&mut s), if case >= 4 { RETRY } else { TRUSTED });
+                exchange(h.accept(s, &allowed, case == 4)?.0, true)
+            });
+            let mut fake = Keys::new()?;
+            fake.public = client.public.clone();
+            let caller = if case == 3 { &fake } else { &client };
+            assert_eq!(
+                caller
+                    .login(c, &host.public, case >= 4)
+                    .and_then(|l| exchange(l, false))
+                    .is_ok(),
+                case == 0 || case == 4
+            );
+            assert_eq!(server.join().unwrap().is_ok(), case == 0 || case == 4);
+        }
+        Ok(())
+    }
+}

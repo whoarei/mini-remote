@@ -14,3 +14,7 @@ rand = "0.9"
 mdns-sd = "0.13.11"
 
 if-addrs = "0.13"
+opaque-ke = {version="4.0.1", features=["argon2","std"]}
+snow = {version="0.10.3", default-features=false, features=["std","default-resolver","use-chacha20poly1305","use-sha2","use-curve25519","use-getrandom"]}
+hex = "0.4"
+rand_core = {version="0.6",features=["getrandom"]}

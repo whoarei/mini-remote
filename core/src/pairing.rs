@@ -19,10 +19,32 @@ pub fn valid(code: &str) -> bool {
 
 pub fn advertise(ip: Ipv4Addr, port: u16, code: &str) -> Result<ServiceDaemon> {
     ensure!(valid(code));
+    publish(ip, port, &[("index", &code[..2]), ("v", "1")])
+}
+pub fn advertise_access(
+    ip: Ipv4Addr,
+    port: u16,
+    id: &str,
+    password: bool,
+    trusted: bool,
+) -> Result<ServiceDaemon> {
+    publish(
+        ip,
+        port,
+        &[
+            ("v", "2"),
+            ("id", id),
+            ("password", if password { "1" } else { "0" }),
+            ("trusted", if trusted { "1" } else { "0" }),
+        ],
+    )
+}
+fn publish(ip: Ipv4Addr, port: u16, fields: &[(&str, &str)]) -> Result<ServiceDaemon> {
     let md = ServiceDaemon::new()?;
-    let label = format!("mini-{}-{:08x}", &code[..2], rand::random::<u32>());
+    let label = format!("mini-{:016x}", rand::random::<u64>());
     let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    let props = [("index", &code[..2]), ("v", "1"), ("name", hostname.trim())];
+    let mut props = fields.to_vec();
+    props.push(("name", hostname.trim()));
     let info = ServiceInfo::new(
         SERVICE,
         &label,
@@ -39,18 +61,39 @@ pub struct Device {
     pub ip: Ipv4Addr,
     pub index: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub password: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trusted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
 fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
     let index = info.get_property_val_str("index").unwrap_or_default();
-    if info.get_port() != port
-        || info.get_property_val_str("v") != Some("1")
-        || index.len() != 2
-        || !index.bytes().all(|b| b.is_ascii_digit())
-    {
+    if info.get_port() != port {
         return vec![];
     }
+    let password = info.get_property_val_str("password") == Some("1");
+    let trusted = info.get_property_val_str("trusted") == Some("1");
+    let id = info
+        .get_property_val_str("id")
+        .filter(|s| crate::access::valid_key(s));
+    let id = match info.get_property_val_str("v") {
+        Some("1")
+            if index.len() == 2
+                && index.bytes().all(|b| b.is_ascii_digit())
+                && !password
+                && !trusted =>
+        {
+            None
+        }
+        Some("2") if index.is_empty() && id.is_some() && (password || trusted) => {
+            id.map(str::to_owned)
+        }
+        _ => return vec![],
+    };
     let name = info
         .get_property_val_str("name")
         .filter(|s| {
@@ -66,6 +109,9 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
             IpAddr::V4(ip) => Some(Device {
                 ip: *ip,
                 index: index.to_owned(),
+                id: id.clone(),
+                password,
+                trusted,
                 name: name.clone(),
             }),
             _ => None,
@@ -140,20 +186,33 @@ pub fn code_timeout(socket: &TcpStream) -> Result<()> {
     socket.set_nodelay(true)?;
     Ok(())
 }
-// AEAD records are limited to the four fixed handshake steps. Each nonce is
-// used once per fresh SPAKE2 secret. SDP binds both DTLS fingerprints.
+// Fixed record order: two confirmations, optional enrollment request/reply,
+// then the two SDP records. Each step uses a unique nonce per fresh key.
 pub struct Signal {
     socket: TcpStream,
     key: AeadBox,
     step: u8,
+    enrollment: bool,
     server: bool,
 }
 impl Signal {
-    pub fn pair(mut socket: TcpStream, code: &str, server: bool) -> Result<Self> {
+    pub fn pair(socket: TcpStream, code: &str, server: bool) -> Result<Self> {
+        Self::spake(socket, code, server, false)
+    }
+    pub(crate) fn spake(
+        mut socket: TcpStream,
+        code: &str,
+        server: bool,
+        enrollment: bool,
+    ) -> Result<Self> {
         ensure!(valid(code), "需要 8 位配对码");
         code_timeout(&socket)?;
         let pass = Password::new(code.as_bytes());
-        let a = Identity::new(b"mini-remote/v1/client");
+        let a = Identity::new(if enrollment {
+            b"mini-remote/enroll/client"
+        } else {
+            b"mini-remote/v1/client"
+        });
         let b = Identity::new(b"mini-remote/v1/host");
         let (s, msg) = if server {
             Spake2::<Ed25519Group>::start_b(&pass, &a, &b)
@@ -166,8 +225,16 @@ impl Signal {
         let shared = s
             .finish(&incoming)
             .map_err(|_| anyhow!("invalid pairing response"))?;
+        Self::confirm(socket, &shared, server, enrollment)
+    }
+    pub(crate) fn confirm(
+        socket: TcpStream,
+        shared: &[u8],
+        server: bool,
+        enrollment: bool,
+    ) -> Result<Self> {
         let mut bytes = [0u8; 40];
-        Hkdf::<Sha256>::new(None, &shared)
+        Hkdf::<Sha256>::new(None, shared)
             .expand(b"mini-remote/signal/v1", &mut bytes)
             .unwrap();
         let key = AeadBox::new_from_slice(&bytes[..32]).unwrap();
@@ -175,6 +242,7 @@ impl Signal {
             socket,
             key,
             step: 0,
+            enrollment,
             server,
         };
         if server {
@@ -188,11 +256,20 @@ impl Signal {
             "{:016x}",
             u64::from_be_bytes(bytes[32..].try_into().unwrap())
         ));
+        if !server {
+            link.socket
+                .set_read_timeout(Some(Duration::from_secs(65)))?;
+        }
         Ok(link)
     }
     fn nonce(&mut self, sending: bool) -> Result<[u8; 12]> {
+        let order: &[bool] = if self.enrollment {
+            &[false, true, false, true, true, false]
+        } else {
+            &[false, true, true, false]
+        };
         ensure!(
-            self.step < 4 && (self.step == 1 || self.step == 2) == (sending == self.server),
+            order.get(self.step as usize) == Some(&(sending == self.server)),
             "invalid signal state"
         );
         let mut n = [0; 12];
@@ -291,6 +368,41 @@ mod code_tests {
             }
         }
     }
+    #[test]
+    fn access_discovery_requires_an_identity_and_never_matches_a_code() {
+        let id = "ab".repeat(32);
+        for (identity, pass, trust, index, ok) in [
+            (id.as_str(), "1", "0", "", true),
+            (id.as_str(), "0", "1", "", true),
+            (id.as_str(), "0", "0", "", false),
+            (id.as_str(), "1", "0", "02", false),
+            ("../file", "1", "0", "", false),
+        ] {
+            let props = [
+                ("v", "2"),
+                ("id", identity),
+                ("password", pass),
+                ("trusted", trust),
+                ("index", index),
+            ];
+            let info = ServiceInfo::new(
+                SERVICE,
+                "demo",
+                "demo.local.",
+                "192.168.1.42",
+                47321,
+                &props[..],
+            )
+            .unwrap();
+            let devices = parse_device(&info, 47321);
+            assert_eq!(devices.len(), usize::from(ok));
+            if ok {
+                assert_eq!(devices[0].id.as_deref(), Some(identity));
+                assert!(devices[0].index.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn codes_preserve_leading_zeroes_and_reject_separators() {
         assert!(valid("00102345"));

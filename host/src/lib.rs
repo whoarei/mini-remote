@@ -1,3 +1,4 @@
+mod access;
 mod capture;
 mod desktop;
 use anyhow::{bail, ensure, Context, Result};
@@ -11,7 +12,7 @@ use mini_core::{
 };
 use serde_json::json;
 use std::{
-    net::{IpAddr, Ipv4Addr, TcpListener},
+    net::Ipv4Addr,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::TryRecvError,
@@ -32,66 +33,28 @@ fn run() -> Result<()> {
         libc::signal(libc::SIGINT, stop as *const () as usize);
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
+    if let Some(action) = std::env::args().nth(1).filter(|a| a.starts_with("--")) {
+        return access::configure(&action);
+    }
     let ip = std::env::args()
         .nth(1)
         .context("provide local LAN IP")?
         .parse::<Ipv4Addr>()?;
     ensure!(local_peer(ip), "LAN interface required");
     let d = Desktop::open()?;
-    let listener = TcpListener::bind((ip, 47321))?;
-    listener.set_nonblocking(true)?;
-    let code = new_code();
-    let md = advertise(ip, 47321, &code)
-        .map_err(|_| log("discovery_unavailable", json!({})))
-        .ok();
-    // Private pipe to the local desktop application; never redirect to diagnostics.
-    println!("PAIR {} {}", code, d.list.len());
-    let start = Instant::now();
-    let mut attempts = 0;
-    while active() && start.elapsed() < Duration::from_secs(120) && attempts < 5 {
-        let (s, addr) = match listener.accept() {
-            Ok(a) => a,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let IpAddr::V4(remote) = addr.ip() else {
-            continue;
-        };
-        if !local_peer(remote) {
-            continue;
-        }
-        attempts += 1;
-        let Ok(link) = Signal::pair(s, &code, true) else {
-            log("pair_failed", json!({"attempt":attempts}));
-            thread::sleep(Duration::from_millis(350));
-            continue;
-        };
-        ensure!(
-            active() && start.elapsed() < Duration::from_secs(120),
-            "expired"
-        );
-        drop(listener);
-        if let Some(md) = md {
-            let _ = md.shutdown();
-        }
-        println!("PAIRED {remote}");
-        log("paired", json!({"display_count":d.list.len()}));
-        let peer = Peer::connect(link, true, ip, remote)?;
-        ensure!(
-            active() && d.monitors()? == d.list,
-            "pairing stopped or display list changed"
-        );
-        println!("CONNECTED");
-        return stream(&peer, d, &Rockchip);
-    }
-    if let Some(md) = md {
-        let _ = md.shutdown();
-    }
-    println!("EXPIRED");
-    Ok(())
+    let Some((link, remote)) = access::listen(ip, d.list.len())? else {
+        return Ok(());
+    };
+    ensure!(active());
+    println!("PAIRED {remote}");
+    log("paired", json!({"display_count":d.list.len()}));
+    let peer = Peer::connect(link, true, ip, remote)?;
+    ensure!(
+        active() && d.monitors()? == d.list,
+        "pairing stopped or display list changed"
+    );
+    println!("CONNECTED");
+    stream(&peer, d, &Rockchip)
 }
 fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()> {
     let dual = d.dual();
