@@ -51,6 +51,7 @@ fn publish(ip: Ipv4Addr, port: u16, fields: &[(&str, &str)]) -> Result<ServiceDa
     let hostname = crate::desktop::local().name;
     let mut props = fields.to_vec();
     props.push(("name", hostname.trim()));
+    props.push(("os", std::env::consts::OS));
     let info = ServiceInfo::new(
         SERVICE,
         &label,
@@ -76,6 +77,8 @@ pub struct Device {
     pub trusted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
 }
 
 fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
@@ -122,6 +125,10 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
                 password,
                 trusted,
                 name: name.clone(),
+                os: info
+                    .get_property_val_str("os")
+                    .filter(|os| matches!(*os, "windows" | "linux"))
+                    .map(str::to_owned),
             }),
             _ => None,
         })
@@ -366,7 +373,7 @@ mod code_tests {
             ("ab", "1", 47321, false),
             ("02123456", "1", 47321, false),
         ] {
-            let props = [("index", idx), ("v", ver), ("untrusted", "<script>")];
+            let props = [("index", idx), ("v", ver), ("os", "<script>")];
             let info = ServiceInfo::new(
                 SERVICE,
                 "demo",
@@ -399,6 +406,7 @@ mod code_tests {
         ] {
             let props = [
                 ("v", "2"),
+                ("os", "linux"),
                 ("id", identity),
                 ("password", pass),
                 ("trusted", trust),
@@ -418,6 +426,7 @@ mod code_tests {
             if ok {
                 assert_eq!(devices[0].id.as_deref(), Some(identity));
                 assert!(devices[0].index.is_empty());
+                assert_eq!(devices[0].os.as_deref(), Some("linux"));
             }
         }
     }

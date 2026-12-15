@@ -14,52 +14,16 @@ import autostart
 import updates
 import gi
 gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
 gi.require_version('AyatanaAppIndicator3', '0.1')
+import appearance
 import access_settings
 import remote_view
 import session_bar
 from gi.repository import Gtk, GLib, Gdk, Gio, GdkPixbuf, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
 
-CSS = b"""
-window { background:#f3f6fb; color:#1c2e47; }
-#main { background:#f5f7fb; color:#172b48; font-size:14px; }
-#title { font-size:20px; font-weight:bold; }
-#rail { background:white; border-right:1px solid #dce2eb; padding:18px 8px; }
-#rail button { min-width:62px; min-height:64px; padding:0; background:white; color:#546984; border:0; border-radius:9px; }
-#rail button:hover { background:#f3f6fb; }
-#rail button:checked { color:#205ad8; font-weight:bold; background:#e7efff; box-shadow:inset 3px 0 #225de9; }
-#rail button label, #caption label, #bottom label { color:inherit; }
-#bottom { background:white; border-top:1px solid #dce2eb; padding:0 16px; min-height:42px; color:#546984; }
-#main #link { background:transparent; border:0; color:#205ad8; padding:4px 6px; }
-#main #link:hover { background:#e7efff; }
-#main #peers { background:white; border:1px solid #dce2eb; border-radius:10px; padding:12px; }
-#main #peer { padding:10px 0; color:#192e4b; }
-#main #peer + #peer { border-top:1px solid #dce2eb; }
-#status, #detail, #hint, #address label, #startup { color:#50617a; font-size:13px; }
-#status.waiting { color:#164cbe; }
-#status.live { color:#097254; }
-#hint.live { color:#b33242; }
-#address, #info { background:white; border:1px solid #dce2eb; border-radius:10px; }
-#address { padding:0 12px; border-radius:7px; min-height:38px; }
-#address #local { color:#172b48; }
-#address button { background:none; border:0; box-shadow:none; padding:0; }
-#info.invite { background:#e6efff; color:#164cbe; border-color:transparent; }
-#code { font-size:20px; font-weight:bold; }
-#info.invite #code { font:bold 30px monospace; }
-#info.peer #code { font:bold 26px monospace; }
-#main button { text-shadow:none; box-shadow:none; }
-#main #action, #main #stop, #main #cancel { min-height:42px; padding:0; border-radius:7px; font-weight:bold; }
-#main #cancel { color:#b43141; background:white; border:0; box-shadow:inset 0 0 0 1px #dce2eb; }
-#action { background:#235fe4; color:white; padding:10px; border:0; }
-#stop { background:#b23545; color:white; padding:10px; border:0; }
-#main #action:hover { background:#164cbe; }
-#main #stop:hover { background:#9d2434; }
-#main #cancel:hover { background:#fff2f4; }
-#main #stop:disabled, #main #cancel:disabled { background:#e6ebf3; color:#50617a; }
-#caption { background:white; color:#172b48; border-bottom:1px solid #dce2eb; min-height:42px; padding:0 8px; }
-#caption button { min-width:26px; min-height:26px; padding:2px; margin:3px 0; }
-""" + session_bar.CSS
+
 def interfaces():
     result = {}
     data = subprocess.check_output(['/usr/sbin/ip','-j','-4','addr','show','up'])
@@ -116,24 +80,35 @@ class Pairing(Gtk.Application):
         self.window.present()
 
     def update_ips(self):
+        if self.child:
+            return
         old = self.addr.get_active_id()
+        try:
+            addresses = self.interfaces()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            addresses = {}
+        if not addresses:
+            self.hint.set_text('未找到局域网地址，请检查网络。')
+        elif self.hint.get_text() in ('未找到局域网地址，请检查网络。', '请使用与对方在同一局域网的地址。', ''):
+            self.hint.set_text('请使用与对方在同一局域网的地址。' if len(addresses) > 1 else '')
         self.addr.remove_all()
-        for ip in self.interfaces():
+        for ip in addresses:
             self.addr.append(ip, ip)
         if not old or not self.addr.set_active_id(old):
             self.addr.set_active(0)
+        self.update_address()
 
     def prepare(self):
         if self.window is not None:
             return
         provider = Gtk.CssProvider()
-        provider.load_from_data(CSS)
+        provider.load_from_data(session_bar.CSS)
+        self.appearance = appearance.Appearance()
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, 600)
         self.window = Gtk.ApplicationWindow(application=self,title='mini-remote',name='main')
-        self.window.set_default_size(570, -1)
+        self.window.set_default_size(760, 550)
         self.window.set_icon_name('mini-remote')
         self.window.set_position(Gtk.WindowPosition.CENTER)
-        self.window.set_resizable(False)
         self.window.connect('delete-event', self.close)
         self.make_caption()
         self.make_content()
@@ -170,75 +145,189 @@ class Pairing(Gtk.Application):
         self.window.add(root)
         layout = Gtk.Box()
         root.pack_start(layout, True, True, 0)
-        rail = Gtk.Box(name='rail', orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        rail = Gtk.Box(name='rail', orientation=Gtk.Orientation.VERTICAL, spacing=9)
         layout.pack_start(rail, False, False, 0)
-        self.pages = Gtk.Stack()
+        self.pages = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
+                               transition_duration=140)
         layout.pack_start(self.pages, True, True, 0)
         self.remote_tab = self.make_tab(rail, '远控', 'controller', None)
         self.host_tab = self.make_tab(rail, '被控', 'host', self.remote_tab)
+        self.make_preferences(rail)
         self.make_discovery()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        box.set_border_width(20)
-        self.pages.add_named(box, 'host')
-        heading = Gtk.Box(spacing=8)
-        heading.pack_start(Gtk.Label(label='允许控制本机', name='title'), False, False, 0)
-        heading.pack_end(Gtk.Label(label=socket.gethostname(), name='detail',
-                                   max_width_chars=22, ellipsize=Pango.EllipsizeMode.END), False, False, 0)
+        self.make_host()
         bottom = Gtk.Box(name='bottom', spacing=10)
         root.pack_end(bottom, False, False, 0)
         self.status = Gtk.Label(name='status')
         bottom.pack_start(self.status, False, False, 0)
-        self.session_action = Gtk.Button(name='link', no_show_all=True)
+        self.session_action = Gtk.Button(name='danger', no_show_all=True)
         self.session_action.connect('clicked', self.end_session)
         bottom.pack_end(self.session_action, False, False, 0)
-        self.session_info = Gtk.Label(name='detail')
-        bottom.pack_end(self.session_info, False, False, 0)
-
-        address = Gtk.Box(name='address', spacing=8)
-        address.pack_start(Gtk.Label(label='本机 IP'), False, False, 0)
-        self.addr = Gtk.ComboBoxText()
-        self.addr.get_accessible().set_name('本机 IP')
-        self.local_ip = Gtk.Label(name='local', xalign=1)
-        self.address_view = Gtk.Stack()
-        self.address_view.add_named(self.addr, 'choose')
-        self.address_view.add_named(self.local_ip, 'active')
-        self.address_view.show_all()
-        address.pack_end(self.address_view, False, False, 0)
-
-        self.info = Gtk.Box(name='info', orientation=Gtk.Orientation.VERTICAL)
-        self.info.set_size_request(-1, 136)
-        self.info_label = Gtk.Label()
-        self.code = Gtk.Label(name='code')
-        self.detail = Gtk.Label(name='detail')
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
-        for item in (self.info_label, self.code, self.detail):
-            content.pack_start(item, False, False, 0)
-        self.info.pack_start(content, True, False, 0)
-        self.hint = Gtk.Label(name='hint', label='配对后对方可查看并操作本机的所有显示器')
-        self.hint.set_line_wrap(True)
-        self.hint.set_max_width_chars(36)
-        self.hint.set_justify(Gtk.Justification.CENTER)
-        self.action = Gtk.Button(label='生成一次性配对码', name='action')
-        self.action.connect('clicked', self.toggle)
-        actions = Gtk.Box(spacing=10, homogeneous=True)
-        self.add_peer = Gtk.Button(label='邀请更多人', name='action', no_show_all=True)
-        self.add_peer.connect('clicked', self.invite_again)
-        actions.pack_start(self.add_peer, True, True, 0)
-        actions.pack_start(self.action, True, True, 0)
-
-        footer = Gtk.Box(spacing=6)
-        self.autostart = Gtk.CheckButton(label='开机自启动（登录后驻留托盘）', name='startup')
-        footer.pack_start(self.autostart, False, False, 0)
-        settings = Gtk.Button(label='远程访问设置', name='link')
-        settings.set_relief(Gtk.ReliefStyle.NONE)
-        settings.set_tooltip_text('远程访问设置')
-        settings.get_accessible().set_name('远程访问设置')
-        settings.connect('clicked', self.configure)
-        footer.pack_end(settings, False, False, 0)
-        for item in (heading, address, self.info, self.hint, actions, footer):
-            box.pack_start(item, False, False, 0)
+        self.session_info = Gtk.Label(name='detail', xalign=1, ellipsize=Pango.EllipsizeMode.END)
+        bottom.pack_end(self.session_info, True, True, 0)
         self.pages.show_all()
         self.host_tab.set_active(True)
+
+    def make_preferences(self, rail):
+        button = Gtk.MenuButton()
+        button.get_accessible().set_name('设置')
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
+        content.add(appearance.symbol('emblem-system', 22))
+        content.add(Gtk.Label(label='设置'))
+        button.add(content)
+        rail.pack_end(button, False, False, 0)
+        self.preferences = Gtk.Popover.new(button)
+        self.preferences.set_position(Gtk.PositionType.RIGHT)
+        button.set_popover(self.preferences)
+        box = Gtk.Box(name='preferences', orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.preferences.add(box)
+        box.add(Gtk.Label(label='设置', xalign=0, name='heading'))
+        theme_row = Gtk.Box(spacing=24)
+        theme_row.add(Gtk.Label(label='主界面外观'))
+        self.theme = Gtk.ComboBoxText()
+        for key, title in [('system', '跟随系统'), ('light', '浅色'), ('dark', '深色')]:
+            self.theme.append(key, title)
+        self.theme.set_active_id(self.appearance.mode)
+        self.theme.connect('changed', self.change_theme)
+        theme_row.pack_end(self.theme, False, False, 0)
+        box.add(theme_row)
+        self.autostart = Gtk.CheckButton(label='开机自启动（登录后驻留托盘）')
+        box.add(self.autostart)
+        update = Gtk.Button(label='检查更新')
+        update.set_tooltip_text(f'当前版本 {updates.CURRENT}，从 GitHub 检查新版本期间暂停常驻访问')
+        update.connect('clicked', lambda _: self.preferences.popdown())
+        update.connect('clicked', self.check_update)
+        box.add(update)
+        box.show_all()
+
+    def change_theme(self, combo):
+        if combo.get_active_id() == self.appearance.mode:
+            return
+        try:
+            self.appearance.select(combo.get_active_id())
+        except (OSError, GLib.Error):
+            combo.set_active_id(self.appearance.mode)
+            self.update_notice('无法保存外观设置', '请检查配置目录权限。')
+
+    def copy_button(self, label, read, optional=False):
+        button = Gtk.Button(tooltip_text=label, no_show_all=optional, valign=Gtk.Align.CENTER)
+        button.get_accessible().set_name(label)
+        icon = appearance.symbol('edit-copy')
+        button.add(icon)
+        icon.show()
+        timer = None
+
+        def restore():
+            nonlocal timer
+            timer = None
+            icon.set_from_icon_name('edit-copy-symbolic', Gtk.IconSize.BUTTON)
+            return False
+
+        def copy(_):
+            nonlocal timer
+            text = read()
+            if text:
+                Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text, -1)
+                icon.set_from_icon_name('object-select-symbolic', Gtk.IconSize.BUTTON)
+                if timer:
+                    GLib.source_remove(timer)
+                timer = GLib.timeout_add(1400, restore)
+
+        button.connect('clicked', copy)
+        return button
+
+    def make_host(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                      margin_top=22, margin_bottom=22, margin_start=30, margin_end=30)
+        self.pages.add_named(box, 'host')
+        heading = Gtk.Box(spacing=8)
+        heading.add(Gtk.Label(label='允许控制本机', name='title'))
+        self.local_refresh = Gtk.Button(label='刷新')
+        self.local_refresh.connect('clicked', lambda _: self.update_ips())
+        heading.pack_end(self.local_refresh, False, False, 0)
+        box.add(heading)
+        self.info = appearance.card('info', 10)
+        address = Gtk.Box(spacing=8)
+        address.add(Gtk.Label(label='●', name='symbol'))
+        address.pack_start(Gtk.Label(label=socket.gethostname(), name='machine', xalign=0,
+                                     ellipsize=Pango.EllipsizeMode.END), True, True, 0)
+        address.add(Gtk.Label(label='本机 IP', name='detail'))
+        self.addr = Gtk.ComboBoxText()
+        self.addr.get_accessible().set_name('本机 IP')
+        self.local_ip = Gtk.Label(name='local', xalign=1, selectable=True)
+        self.address_view = Gtk.Stack(homogeneous=False)
+        self.address_view.add_named(self.addr, 'choose')
+        self.address_view.add_named(self.local_ip, 'active')
+        address.add(self.address_view)
+        self.copy_ip = self.copy_button('复制本机 IP', lambda: self.listen_ip if self.child else self.addr.get_active_id())
+        address.add(self.copy_ip)
+        self.info.add(address)
+        self.info.add(Gtk.Separator())
+
+        self.info_label = Gtk.Label(name='detail', xalign=0)
+        self.code = Gtk.Label(name='code', xalign=0, selectable=True)
+        self.detail = Gtk.Label(name='detail', xalign=0, wrap=True)
+        self.copy_code = self.copy_button('复制配对码', self.current_code, optional=True)
+        digits = Gtk.Box(spacing=10, height_request=46)
+        digits.add(self.code)
+        digits.add(self.copy_code)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        content.add(self.info_label)
+        content.add(digits)
+        self.action = Gtk.Button(label='生成一次性配对码', name='action', no_show_all=True, valign=Gtk.Align.CENTER)
+        self.action.connect('clicked', self.toggle)
+        self.add_peer = Gtk.Button(label='邀请更多人', name='action', no_show_all=True, valign=Gtk.Align.CENTER)
+        self.add_peer.connect('clicked', self.invite_again)
+        actions = Gtk.Box(spacing=8)
+        actions.pack_start(content, True, True, 0)
+        actions.add(self.add_peer)
+        actions.add(self.action)
+        self.info.add(actions)
+        self.info.add(self.detail)
+        self.progress = Gtk.ProgressBar(no_show_all=True)
+        self.info.add(self.progress)
+        box.add(self.info)
+
+        self.details = Gtk.Stack()
+        box.add(self.details)
+        help_box = appearance.card('help')
+        help_box.add(Gtk.Label(label='授权说明', name='heading', xalign=0))
+        for icon, text in [('alarm', '配对码 120 秒内有效，仅能使用一次。'),
+                           ('changes-prevent', '请只发给信任的人。长期访问权限可在「远程访问设置」中管理。'),
+                           ('system-users', '最多 16 人同时控制，共用键鼠，可查看所有显示器。')]:
+            line = Gtk.Box(spacing=12)
+            line.add(appearance.symbol(icon))
+            line.add(Gtk.Label(label=text, name='explanation', xalign=0, wrap=True))
+            help_box.add(line)
+        self.details.add_named(help_box, 'help')
+        clients = appearance.card('clients', 6)
+        clients.add(Gtk.Label(label='当前连接', name='heading', xalign=0))
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.connections = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.member_rows = {}
+        scroll.add(self.connections)
+        clients.pack_start(scroll, True, True, 0)
+        self.details.add_named(clients, 'clients')
+        footer = Gtk.Box(spacing=8)
+        self.hint = Gtk.Label(name='hint', xalign=0, wrap=True, label='请使用与对方在同一局域网的地址。')
+        footer.pack_start(self.hint, True, True, 0)
+        settings = Gtk.Button(label='远程访问设置')
+        settings.set_tooltip_text('编辑访问权限会结束当前邀请或连接')
+        settings.connect('clicked', self.configure)
+        footer.pack_end(settings, False, False, 0)
+        box.add(footer)
+
+    def current_code(self):
+        if self.until and self.until > time.monotonic() and not self.stopping:
+            return self.code.get_text().replace('-', '')
+        return None
+
+    def update_address(self):
+        ip = self.listen_ip if self.child else self.addr.get_active_id()
+        self.copy_ip.set_sensitive(bool(ip))
+        self.local_refresh.set_sensitive(not self.child)
+        single = self.child or len(self.addr.get_model()) <= 1
+        self.local_ip.set_text((ip or '暂无地址') if single else '')
+        self.address_view.set_visible_child_name('active' if single else 'choose')
 
     def make_tab(self, rail, label, page, group):
         button = Gtk.RadioButton.new_from_widget(group)
@@ -248,7 +337,7 @@ class Pairing(Gtk.Application):
         arrow = 'M12 13V7m-3 3 3-3 3 3' if page == 'controller' else 'M12 7v6m-3-3 3 3 3-3'
         icon = Gtk.Image()
         def draw(active):
-            color = '#205ad8' if active else '#546984'
+            color = self.appearance.color('accent' if active else 'subtle')
             svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
                 fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="2" y="3" width="20" height="14" rx="2"/>
@@ -269,6 +358,7 @@ class Pairing(Gtk.Application):
                     self.discover()
                 else:
                     self.secret.set_text('')
+        self.appearance.icon_updates.append(lambda: draw(button.get_active()))
         draw(button.get_active())
         content.pack_start(icon, False, False, 0)
         content.pack_start(Gtk.Label(label=label), False, False, 0)
@@ -278,51 +368,109 @@ class Pairing(Gtk.Application):
         return button
 
     def make_discovery(self):
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=20)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                       margin_top=22, margin_start=30, margin_end=30, margin_bottom=22)
         self.pages.add_named(page, 'controller')
-        heading = Gtk.Box()
-        heading.pack_start(Gtk.Label(label='控制其他设备', name='title'), False, False, 0)
-        self.refresh = Gtk.Button(label='刷新', name='link')
-        self.refresh.connect('clicked', self.discover)
-        heading.pack_end(self.refresh, False, False, 0)
-        page.pack_start(heading, False, False, 0)
-        address = Gtk.Box(spacing=8)
-        self.target_ip = Gtk.Entry(placeholder_text='设备 IP（配对码可自动查找）',max_length=15)
-        self.auth = Gtk.ComboBoxText()
-        self.auth.append('code','一次性配对码')
-        self.auth.append('password','长期密码')
-        self.auth.set_active(0)
-        self.auth.connect('changed', self.auth_changed)
-        address.pack_start(self.target_ip, True, True, 0)
-        address.pack_start(self.auth, False, False, 0)
-        page.pack_start(address, False, False, 0)
-        entry = Gtk.Box(spacing=8)
-        self.secret = Gtk.Entry(placeholder_text='输入 8 位配对码',max_length=128)
+        page.add(Gtk.Label(label='控制其他设备', name='title', xalign=0))
+        form = appearance.card('form', 9)
+        entry = Gtk.Box(spacing=10)
+        self.secret = Gtk.Entry(max_length=128, width_chars=14)
+        self.secret.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, 'dialog-password-symbolic')
         self.secret.connect('activate', self.connect_remote)
-        self.start_remote = Gtk.Button(label='连接', name='action', width_request=98)
+        self.secret.connect('changed', self.entry_changed)
+        self.target_ip = Gtk.Entry(placeholder_text='设备 IPv4 地址', max_length=15,
+                                   width_chars=15, no_show_all=True)
+        self.target_ip.connect('activate', lambda _: self.secret.grab_focus())
+        self.target_ip.connect('changed', lambda _: self.entry_changed())
+        self.start_remote = Gtk.Button(label='连接', name='action', width_request=102)
         self.start_remote.connect('clicked', self.connect_remote)
         entry.pack_start(self.secret, True, True, 0)
-        entry.pack_start(self.start_remote, False, False, 0)
-        page.pack_start(entry, False, False, 0)
-        self.remote_hint = Gtk.Label(label='局域网设备', name='detail', xalign=0,
-                                     wrap=True, max_width_chars=38)
-        page.pack_start(self.remote_hint, False, False, 0)
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.peers = Gtk.Box(name='peers', orientation=Gtk.Orientation.VERTICAL)
+        entry.add(self.target_ip)
+        entry.add(self.start_remote)
+        form.add(entry)
+        options = Gtk.Box(spacing=6)
+        self.remote_hint = Gtk.Label(label='选择设备或输入配对码', name='detail', xalign=0, wrap=True)
+        options.pack_start(self.remote_hint, True, True, 0)
+        self.manual = Gtk.Button(label='指定 IP', no_show_all=True)
+        self.manual.connect('clicked', self.toggle_address)
+        options.add(self.manual)
+        self.password_mode = False
+        self.auth = Gtk.Button(label='使用长期密码')
+        self.auth.connect('clicked', lambda _: self.set_auth(not self.password_mode))
+        options.add(self.auth)
+        form.add(options)
+        self.set_auth(False)
+        page.add(form)
+        heading = Gtk.Box(spacing=8)
+        heading.add(Gtk.Label(label='局域网设备', name='heading'))
+        self.count = Gtk.Label(name='count', no_show_all=True, valign=Gtk.Align.CENTER)
+        heading.add(self.count)
+        self.refresh = Gtk.Button(label='刷新')
+        self.refresh.connect('clicked', self.discover)
+        heading.pack_end(self.refresh, False, False, 0)
+        page.add(heading)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=90)
+        self.peers = appearance.card('peers', 0)
+        self.peers.set_valign(Gtk.Align.START)
         scroll.add(self.peers)
         page.pack_start(scroll, True, True, 0)
 
-    def auth_changed(self, *_):
-        code = self.auth.get_active_id() == 'code'
+    def address_entry(self):
+        return not self.password_mode and not self.target_ip.get_visible() and '.' in self.secret.get_text()
+
+    def entry_changed(self, *_):
+        if not self.viewer:
+            self.start_remote.set_label('下一步' if self.address_entry() else '连接')
+
+    def set_auth(self, password):
+        if password and self.address_entry():
+            self.target_ip.set_text(self.secret.get_text().strip())
         self.secret.set_text('')
-        self.secret.set_visibility(code)
-        self.secret.set_placeholder_text('输入 8 位配对码' if code else '输入长期密码（不保存）')
+        self.password_mode = password
+        self.secret.set_visibility(not password)
+        self.auth.set_label('使用配对码' if password else '使用长期密码')
+        self.manual.set_visible(not password)
+        self.show_address(password or bool(self.target_ip.get_text()))
+        self.remote_hint.set_text('密码仅用于本次连接' if password else '选择设备或输入配对码')
+        self.secret.grab_focus()
+
+    def show_address(self, visible):
+        self.target_ip.set_visible(visible)
+        self.manual.set_label('自动查找' if visible else '指定 IP')
+        if self.password_mode:
+            self.secret.set_placeholder_text('输入长期密码')
+        else:
+            self.secret.set_placeholder_text('输入 8 位配对码' if visible else '输入 8 位配对码或设备 IP')
+        self.entry_changed()
+
+    def toggle_address(self, *_):
+        if self.target_ip.get_visible():
+            self.target_ip.set_text('')
+            self.show_address(False)
+            self.remote_hint.set_text('选择设备或输入配对码')
+            self.secret.grab_focus()
+        elif self.address_entry():
+            self.enter_address()
+        else:
+            self.show_address(True)
+            self.target_ip.grab_focus()
+
+    def enter_address(self):
+        try:
+            ip = ipaddress.IPv4Address(self.secret.get_text().strip())
+        except ValueError:
+            self.remote_hint.set_text('请输入有效的 IPv4 地址')
+            return
+        self.secret.set_text('')
+        self.target_ip.set_text(str(ip))
+        self.show_address(True)
+        self.remote_hint.set_text('请填写配对码或选择长期密码')
+        self.secret.grab_focus()
 
     def choose_peer(self, _, device):
-        self.target_ip.set_text(device['ip'])
         self.secret.set_text('')
-        self.auth.set_active_id('password' if device.get('password') else 'code')
-        self.secret.grab_focus()
+        self.target_ip.set_text(device['ip'])
+        self.set_auth(bool(device.get('password')))
         self.remote_hint.set_text('请输入对方的长期密码' if device.get('password') else
                                   '配对码前缀 ' + device['index'] if device.get('index') else
                                   '请先在对方的「被控」页生成一次性配对码')
@@ -343,7 +491,17 @@ class Pairing(Gtk.Application):
                 self.child and not self.standby):
             self.remote_hint.set_text('请先解锁并结束当前配对或被控会话')
             return
-        ip, mode = self.target_ip.get_text().strip(), self.auth.get_active_id()
+        if self.address_entry():
+            self.enter_address()
+            return
+        ip = self.target_ip.get_text().strip()
+        mode = 'password' if self.password_mode else 'code'
+        if ip:
+            try:
+                ipaddress.IPv4Address(ip)
+            except ValueError:
+                self.remote_hint.set_text('请输入有效的 IPv4 地址')
+                return
         value = self.secret.get_text()
         if mode == 'code':
             value = value.replace('-', '').replace(' ', '')
@@ -407,21 +565,47 @@ class Pairing(Gtk.Application):
     def show_peers(self, devices, message):
         for child in self.peers.get_children():
             child.destroy()
+        self.count.set_text(str(len(devices)))
+        self.count.set_visible(bool(devices))
         if not devices:
-            self.peers.pack_start(Gtk.Label(label=message, name='detail'), True, False, 0)
+            self.peers.add(Gtk.Label(label=message, name='detail', height_request=90))
         for device in devices:
             row = Gtk.Box(name='peer', spacing=10)
-            label = Gtk.Label(label=device.get('name') or '远程电脑', xalign=0,
-                              max_width_chars=18, ellipsize=Pango.EllipsizeMode.END)
-            row.pack_start(label, True, True, 0)
-            row.pack_start(Gtk.Label(label=device['ip'], selectable=True), False, False, 0)
-            choose = Gtk.Button(label='选择',name='link')
+            row.add(appearance.device_icon(device.get('os')))
+            identity = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.CENTER)
+            name = device.get('name') or '远程电脑'
+            identity.add(Gtk.Label(label=name, name='heading', xalign=0, tooltip_text=name,
+                                   ellipsize=Pango.EllipsizeMode.END))
+            prefix = device.get('index')
+            address = device['ip'] + (' · 配对码前缀 ' + prefix if prefix else '')
+            identity.add(Gtk.Label(label=address, name='detail', xalign=0, selectable=True))
+            row.pack_start(identity, True, True, 0)
+            kind = '待配对' if prefix else '长期密码' if device.get('password') else '仅限可信设备'
+            row.add(Gtk.Label(label='●  ' + kind, name='pending' if prefix else 'online', width_chars=12, xalign=0))
+            choose = Gtk.Button(label='配对' if prefix else '选择', name='quick', valign=Gtk.Align.CENTER)
             choose.connect('clicked', self.choose_peer, device)
-            row.pack_end(choose, False, False, 0)
-            kind = '待配对' if device.get('index') else '长期密码' if device.get('password') else '仅限可信设备'
-            row.pack_end(Gtk.Label(label=kind, name='detail'), False, False, 0)
-            self.peers.pack_start(row, False, False, 0)
+            row.add(choose)
+            row.add(self.copy_button('复制 IP', lambda ip=device['ip']: ip))
+            self.peers.add(row)
         self.peers.show_all()
+
+    def refresh_members(self):
+        self.details.set_visible_child_name('clients' if self.members else 'help')
+        for sid in self.member_rows.keys() - self.members.keys():
+            self.member_rows.pop(sid)[0].destroy()
+        for sid, (ip, _, start) in self.members.items():
+            if sid not in self.member_rows:
+                row = Gtk.Box(name='member', spacing=16)
+                row.pack_start(Gtk.Label(label='●  ' + ip, name='online', xalign=0), True, True, 0)
+                elapsed = Gtk.Label(name='elapsed')
+                row.add(elapsed)
+                stop = Gtk.Button(label='断开', name='danger')
+                stop.connect('clicked', self.disconnect_peer, sid)
+                row.add(stop)
+                self.connections.add(row)
+                row.show_all()
+                self.member_rows[sid] = row, elapsed, stop
+            self.member_rows[sid][1].set_text(session_bar.duration(start) if start else '连接中')
 
     def show_info(self, label, value, detail='', mode=None):
         style = self.info.get_style_context()
@@ -429,6 +613,10 @@ class Pairing(Gtk.Application):
         style.remove_class('peer')
         if mode:
             style.add_class(mode)
+        self.copy_code.set_visible(mode == 'invite')
+        self.progress.set_visible(mode == 'invite')
+        if mode == 'invite':
+            self.progress.set_fraction(1)
         self.info_label.set_text(label)
         self.code.set_text(value)
         self.detail.set_text(detail)
@@ -444,19 +632,17 @@ class Pairing(Gtk.Application):
             except GLib.Error:
                 icon.set_from_icon_name('computer-symbolic', Gtk.IconSize.LARGE_TOOLBAR)
         bar.pack_start(icon)
-        bar.pack_start(Gtk.Label(label='mini-remote'))
-        update = Gtk.Button(label='检查更新', name='link')
-        update.set_tooltip_text(f'当前版本 {updates.CURRENT}，从 GitHub 检查新版本期间暂停常驻访问')
-        update.connect('clicked', self.check_update)
-        bar.pack_start(update)
+        bar.pack_start(Gtk.Label(label='mini-remote', name='brand'))
+        bar.pack_start(Gtk.Label(label='v' + updates.CURRENT, name='version', valign=Gtk.Align.CENTER))
         for icon, label, action in (
             ('window-close-symbolic', '关闭窗口，取消等待中的配对', self.close),
+            ('window-maximize-symbolic', '最大化或还原', self.toggle_maximize),
             ('window-minimize-symbolic', '最小化到托盘，保留配对码或当前连接', self.hide_to_tray),
         ):
             if Gtk.IconTheme.get_default().has_icon(icon):
                 button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
             else:
-                button = Gtk.Button(label='×' if 'close' in icon else '−')
+                button = Gtk.Button(label='×' if 'close' in icon else '□' if 'maximize' in icon else '−')
             button.set_relief(Gtk.ReliefStyle.NONE)
             button.get_accessible().set_name(label)
             button.set_tooltip_text(label)
@@ -464,7 +650,14 @@ class Pairing(Gtk.Application):
             if 'minimize' in icon:
                 self.minimize_button = button
             bar.pack_end(button)
+        bar.pack_end(Gtk.Label(label='局域网直连', name='network', margin_end=12))
         self.window.set_titlebar(bar)
+
+    def toggle_maximize(self, *_):
+        if self.window.is_maximized():
+            self.window.unmaximize()
+        else:
+            self.window.maximize()
 
     def check_update(self, *_):
         if self.editing or self.exiting:
@@ -646,6 +839,7 @@ class Pairing(Gtk.Application):
 
     def tray_state(self, text):
         if self.viewer:
+            self.session_info.set_text('')
             self.status.set_text('●  正在远控')
             self.session_action.set_label('断开连接')
             self.session_action.set_sensitive(True)
@@ -657,7 +851,9 @@ class Pairing(Gtk.Application):
         live = self.peer_ip is not None
         self.status.set_text('●  被控 · ' + text)
         self.session_info.set_text(f'{len(self.members)} 台设备' if len(self.members) > 1 else self.peer_ip or '')
-        self.session_action.set_visible(bool(self.child) and (live or not self.standby))
+        active = bool(self.child) and (live or not self.standby)
+        self.action.set_visible(not active)
+        self.session_action.set_visible(active)
         self.session_action.set_sensitive(not self.stopping)
         end = '断开全部' if len(self.members) > 1 else '断开连接'
         self.end_item.set_label(end)
@@ -669,13 +865,7 @@ class Pairing(Gtk.Application):
         status_style.remove_class('live')
         if self.child and not self.stopping:
             status_style.add_class('live' if self.connected_at is not None else 'waiting')
-        hint_style = self.hint.get_style_context()
-        if live:
-            hint_style.add_class('live')
-        else:
-            hint_style.remove_class('live')
-        self.local_ip.set_text(self.listen_ip if self.child else '')
-        self.address_view.set_visible_child_name('active' if self.child else 'choose')
+        self.update_address()
         self.update_clients(text)
         self.item.set_label('mini-remote · '+text)
         self.show_item.set_label('查看当前连接' if live else '打开配对窗口')
@@ -748,7 +938,7 @@ class Pairing(Gtk.Application):
             self.action.set_label('恢复远控')
         elif not self.child:
             self.action.set_label('生成一次性配对码')
-            self.show_info('远程访问', '未开启', '暂无连接的客户端')
+            self.show_info('一次性配对码', '未生成', '生成配对码后，将它发给同一局域网内的对方。')
             self.tray_state('未开启')
             if self.settings.error:
                 self.hint.set_text('读取访问设置失败，常驻访问已关闭。')
@@ -821,6 +1011,7 @@ class Pairing(Gtk.Application):
     def request_access(self, child, fields):
         kind, ip, key, *names, request = fields
         self.until = None
+        self.preferences.popdown()
         self.add_peer.hide()
         if self.peer_ip:
             self.show_info('本机确认', '等待确认', ip)
@@ -878,8 +1069,10 @@ class Pairing(Gtk.Application):
         self.pause_trusted([self.members[session]])
         try:
             self.child.stdin.write(f'DISCONNECT {session}\n'.encode())
-            button.set_sensitive(False)
-            button.set_label('正在断开')
+            for rows in (self.member_rows, self.bar.rows):
+                if session in rows:
+                    rows[session][2].set_sensitive(False)
+                    rows[session][2].set_label('正在断开')
         except OSError:
             self.bar.status.set_text('断开失败，请重试')
 
@@ -910,6 +1103,9 @@ class Pairing(Gtk.Application):
         GLib.timeout_add(1500, self.force_stop, self.child)
         self.action.set_sensitive(False)
         self.bar.set_sensitive(False)
+        self.connections.set_sensitive(False)
+        self.copy_code.hide()
+        self.progress.hide()
         if self.peer_ip:
             self.bar.status.set_text('正在断开连接…')
             self.detail.set_text('正在断开连接…')
@@ -924,6 +1120,7 @@ class Pairing(Gtk.Application):
         return False
 
     def close(self,*_):
+        self.preferences.popdown()
         self.secret.set_text('')
         # A close cancels the pending invitation. Existing sessions may be
         # managed via the tray while the window is hidden.
@@ -945,10 +1142,7 @@ class Pairing(Gtk.Application):
         self.quit()
 
     def toggle(self, *_):
-        if self.viewer or self.editing:
-            return
-        if self.peer_ip:
-            self.disconnect()
+        if self.viewer or self.editing or self.stopping or self.peer_ip or self.prompt:
             return
         if self.settings.data.get('paused'):
             self.pause_access()
@@ -956,7 +1150,7 @@ class Pairing(Gtk.Application):
         if self.child:
             if self.standby:
                 self.after_stop = self.toggle
-            self.stop()
+                self.stop()
             return
         ip = self.addr.get_active_id()
         if not ip:
@@ -991,8 +1185,6 @@ class Pairing(Gtk.Application):
             self.addr.set_sensitive(True)
             self.hint.set_text('无法启动远控，请检查安装和配置权限。')
             return
-        self.action.set_name('action' if standby else 'cancel')
-        self.action.set_label('生成一次性配对码' if standby else '停止配对')
         self.show_info('远程访问', '正在启动')
         self.hint.set_text('正在启动远控…')
         self.tray_state('正在启动')
@@ -1012,16 +1204,14 @@ class Pairing(Gtk.Application):
         self.peer_ip = '、'.join(ip for ip, _, _ in self.members.values())
         self.method = next(iter(self.members.values()))[1]
         self.connected_at = min((t for _, _, t in self.members.values() if t), default=None)
-        multiple = len(self.members) > 1
-        label = f'{len(self.members)} 台设备' if multiple else self.peer_ip
+        self.refresh_members()
+        label = f'{len(self.members)} 台设备'
         pending = any(not t for _, _, t in self.members.values())
         state = '正在连接' if pending else '远程控制中'
         if not self.until and not self.prompt:
-            self.show_info('共享桌面' if multiple else '当前客户端 IP', label,
+            self.show_info('共享桌面', label,
                            '正在建立连接…' if pending else '', 'peer')
-            self.hint.set_text(self.peer_ip if multiple else '对方可查看并操作本机的所有显示器')
-        self.action.set_name('stop')
-        self.action.set_label('断开全部' if multiple else '断开连接')
+            self.hint.set_text('关闭主窗口后仍会保持连接。')
         if not self.bar.is_visible():
             self.window.hide()
         self.bar.update(self.members)
@@ -1079,6 +1269,9 @@ class Pairing(Gtk.Application):
     def update_elapsed(self):
         duration = session_bar.duration(self.connected_at)
         self.bar.update_elapsed(self.members)
+        for sid, (_, _, start) in self.members.items():
+            if start:
+                self.member_rows[sid][1].set_text(session_bar.duration(start))
         if not self.until and not self.prompt:
             status = '正在连接' if any(not t for _, _, t in self.members.values()) else '远程控制中'
             self.client_status.set_label(f'{status} · {duration}')
@@ -1098,12 +1291,13 @@ class Pairing(Gtk.Application):
             self.standby=False
             self.bar.clear()
             self.members.clear()
+            self.refresh_members()
+            self.connections.set_sensitive(True)
             self.peer_ip=None
             self.connected_at=None
             self.until=None
             self.addr.set_sensitive(True)
             self.action.set_sensitive(True)
-            self.action.set_name('action')
             self.hint.set_text('连接失败，请检查日志。' if failed else '远程控制已结束。')
             self.stopping=False
             self.sync_access()
@@ -1119,8 +1313,12 @@ class Pairing(Gtk.Application):
             self.update_elapsed()
         if self.until:
             left=max(0,int(self.until-time.monotonic()+0.99))
+            self.progress.set_fraction(min(1, left / 120))
+            if not left:
+                self.copy_code.hide()
+                self.code.set_text('已过期')
             self.detail.set_text(f'剩余 {left//60:02d}:{left%60:02d}')
-            self.session_info.set_text(self.detail.get_text())
+            self.session_info.set_text('请核对对方身份' if self.host_tab.get_active() else self.detail.get_text())
             if not left and not self.members:
                 self.stop()
         return True

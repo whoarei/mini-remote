@@ -77,7 +77,8 @@ try:
     wait(lambda: app.connected_at is not None,15)
     assert not app.window.is_visible() and app.bar.is_visible()
     assert app.peer_ip and len(app.bar.rows)==1
-    assert app.peer_ip in app.client_address.get_label() and app.code.get_text()==app.peer_ip
+    assert app.peer_ip in app.client_address.get_label() and len(app.member_rows)==1
+    assert app.peer_ip in next(iter(app.member_rows.values()))[0].get_children()[0].get_text()
     assert app.end_item in app.clients_item.get_submenu().get_children()
     assert app.end_item.get_visible() and app.end_item.get_sensitive()
     assert app.bar.get_sensitive()

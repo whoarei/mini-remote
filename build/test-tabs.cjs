@@ -11,10 +11,11 @@ async function run() {
     page.setDefaultTimeout(4000);
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
-    await page.addInitScript(() => {
+    await page.addInitScript(version => {
+      Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text => { window.copied = text; }}});
       const rows = [
-        {name:'RK3588-01', ip:'192.168.1.36', saved:true, trusted:true, id:'id1'},
-        {name:'Office-PC', ip:'192.168.1.52', index:'36'},
+        {name:'RK3588-01', os:'linux', ip:'192.168.1.36', saved:true, trusted:true, id:'id1'},
+        {name:'Office-PC', os:'windows', ip:'192.168.1.52', index:'36'},
         {name:'RK3588-02', ip:'192.168.1.38', saved:true, trusted:true, offline:true, id:'id2'}
       ];
       window.requests = [];
@@ -23,6 +24,7 @@ async function run() {
       window.checks = 0;
       window.installs = [];
       window.__TAURI__ = {
+        app: {getVersion: async () => version},
         window: {getCurrentWindow: () => ({isMaximized: async () => false, isVisible: async () => !window.inTray})},
         core: {
           Channel: class {},
@@ -62,8 +64,13 @@ async function run() {
               window.requests.push({...args.request});
               return new Promise(resolve => {
                 window.finish = resolve;
-                args.status.onmessage();
+                args.status.onmessage('CONNECTED');
+              args.status.onmessage('STATS 58 7');
               });
+            }
+            if (cmd === 'disconnect_peer') {
+              window.stopped = args.id;
+              return window.eventFromWorker('LEFT ' + args.id);
             }
             if (cmd === 'disconnect') return window.finish('closed');
             if (cmd === 'forget') return rows.splice(rows.findIndex(d => d.id === args.id), 1);
@@ -71,13 +78,15 @@ async function run() {
           }
         }
       };
-    });
+    }, require('../client/tauri.conf.json').version);
     await page.goto(pathToFileURL(path.resolve(__dirname, '../client/ui/index.html')).href);
     const get = s => page.locator(s);
     const click = s => get(s).click();
     const latest = () => page.evaluate(() => window.requests.at(-1));
     const shot = async name => {
-      if (process.env.MINI_UI_PREVIEW) await page.screenshot({path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
+      if (!process.env.MINI_UI_PREVIEW) return;
+      await page.mouse.move(1,1);
+      await page.screenshot({animations:'disabled', path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
     };
     assert.equal(await page.evaluate(() => window.scans), 0);
     await page.evaluate(() => {
@@ -87,19 +96,43 @@ async function run() {
     await get('.quick').first().waitFor();
     assert.equal(await page.evaluate(() => window.checks),0);
     await shot('windows');
+    await click('#settings');
+    await get('#theme').selectOption('dark');
+    await click('#done');
+    await shot('windows-dark');
+    await click('#settings');
+    await get('#theme').selectOption('light');
+    await click('#done');
+    await click('#offline-toggle');
+    assert(await get('.offline.device').isHidden());
+    await click('#offline-toggle');
+    await get('.device').first().click({button:'right'});
+    await click('#edit-alias');
+    await get('#alias').fill('工作电脑');
+    await click('#save-rename');
+    assert.equal(await get('.identity strong').first().textContent(),'工作电脑');
+    await get('.more').first().click();
+    await click('#edit-alias');
+    await get('#alias').fill('');
+    await click('#save-rename');
+    assert.equal(await get('.identity strong').first().textContent(),'RK3588-01');
+    await click('#settings');
     await click('#check-update');
     assert.match(await get('#update-message').textContent(),/无法连接到 GitHub/);
     assert(await get('#install-update').isHidden());
     await click('#dismiss-update');
+    await click('#settings');
     await click('#check-update');
     assert.match(await get('#update-message').textContent(),/0\.6\.0 已是最新/);
     assert(await get('#install-update').isHidden());
     await page.keyboard.press('Escape');
+    await click('#settings');
     await click('#check-update');
     assert.match(await get('#update-message').textContent(),/0\.6\.0.*0\.6\.1/);
     await shot('windows-update');
     await click('#dismiss-update');
     assert.deepEqual(await page.evaluate(() => window.installs),[]);
+    await click('#settings');
     await click('#check-update');
     await click('#install-update');
     assert.match(await get('#update-message').textContent(),/校验失败/);
@@ -111,29 +144,45 @@ async function run() {
     await click('#in');
     assert.equal(await get('#hostname').textContent(),'Studio-PC');
     assert.match(await get('#info').textContent(),/RK3588-01/);
+    assert.equal(await get('#stats').textContent(),'58 FPS · 7 ms');
     await shot('windows-local');
     await click('#disconnect');
     await get('#disconnect').waitFor({state:'hidden'});
+    assert(await get('#stats').isHidden());
+    await click('#out');
+    await click('#in');
+    await shot('windows-idle');
+    await click('#copy-ip');
+    assert.equal(await page.evaluate(() => window.copied),'192.168.1.102');
+    if (process.env.MINI_UI_PREVIEW) await get('#toast').waitFor({state:'hidden'});
     await click('#share');
     assert(await get('#check-update').isDisabled());
     assert.equal(await get('#invite-code').textContent(),'01-234567');
     await shot('windows-share');
+    await click('#copy-code');
+    assert.equal(await page.evaluate(() => window.copied),'01234567');
+    assert(await get('#remaining').isVisible());
     await click('#out');
     assert(await get('#connect').isDisabled());
+    await click('#settings');
     await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code 1'));
+    assert(await get('#preferences').isHidden());
     assert(await get('#approval').isVisible());
+    assert(await get('#copy-code').isHidden());
+    assert.equal(await get('#invite-code').textContent(),'等待确认');
+    await shot('windows-approval');
     await click('#deny');
     await click('#share');
     await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code 1'));
     await click('#allow');
     assert.equal(await get('#sharing').textContent(),'正在被控');
-    assert.equal(await get('#invite-code').textContent(),'192.168.1.36');
+    assert.equal(await get('#peer-list .state').textContent(),'192.168.1.36');
     assert.equal(await get('#share').textContent(),'邀请更多人');
     await click('#share');
     assert.equal(await get('#invite-code').textContent(),'76-543210');
     await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.37 code 2'));
     await click('#deny');
-    assert.equal(await get('#invite-code').textContent(),'192.168.1.36');
+    assert.equal(await get('#peer-list .state').textContent(),'192.168.1.36');
     await click('#share');
     await page.evaluate(() => window.eventFromWorker('EXPIRED'));
     assert.equal(await get('#sharing').textContent(),'正在被控');
@@ -142,12 +191,21 @@ async function run() {
     await click('#allow');
     assert.equal(await get('#end-share').textContent(),'断开全部');
     assert(await get('#share').isVisible());
-    assert.match(await get('#invite-message').textContent(),/192.168.1.36、192.168.1.37/);
-    await page.evaluate(() => window.eventFromWorker('LEFT 1'));
-    assert.equal(await get('#invite-code').textContent(),'192.168.1.37');
+    assert.deepEqual(await get('#peer-list .state').allTextContents(),['192.168.1.36','192.168.1.37']);
+    await page.waitForFunction(() => document.querySelector('#peer-list time').textContent !== '00:00:00');
+    await shot('windows-peers');
+    await get('#peer-list button').first().click();
+    assert.equal(await page.evaluate(() => window.stopped),1);
+    assert.equal(await get('#peer-list .state').textContent(),'192.168.1.37');
     assert(await get('#share').isVisible());
     await click('#end-share');
     await get('#in').press('ArrowUp');
+    await click('#use-code');
+    await click('#manual');
+    await get('#code').fill('192.168.1.52');
+    assert.equal(await get('#connect span').textContent(),'下一步');
+    await click('#use-password');
+    assert.equal(await get('#ip').inputValue(),'192.168.1.52');
     await click('#use-code');
     await click('#manual');
     await get('#code').fill('192.168.1.52');
@@ -178,15 +236,18 @@ async function run() {
     await click('#disconnect');
     await click('.device:last-child .quick');
     assert.equal(await page.evaluate(() => window.requests.length),3);
-    await click('#forget');
+    await get('.more').last().click();
+    await click('#menu-forget');
     await click('#remove');
     await get('.device:nth-child(3)').waitFor({state:'detached'});
     await page.setViewportSize({width:430,height:440});
     for (const tab of ['#out','#in']) {
       await click(tab);
+      await shot('narrow-' + tab.slice(1));
       assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth &&
         document.querySelector('main').scrollWidth <= document.querySelector('main').clientWidth));
     }
+    await click('#settings');
     await click('#check-update');
     await shot('windows-update-narrow');
     await click('#install-update');

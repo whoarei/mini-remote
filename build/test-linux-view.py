@@ -56,6 +56,8 @@ try:
     second = join()
     wait(lambda: second.enabled)
     assert second.received and second.frame.get_width() == 640 and v.enabled
+    wait(lambda: ' FPS · ' in app.session_info.get_text(), 4)
+    assert app.session_info.get_text().endswith(' ms')
     print('Two separately paired viewers are receiving video', flush=True)
     with socket.socket() as probe:
         probe.settimeout(1)

@@ -340,6 +340,10 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             fps = (presented as f64 / seconds).round() as i32;
             kbps = (video_bytes as f64 * 0.008 / seconds).round() as u32;
             unsafe { viewer_status(selected as i32, fps, rtt, enabled as i32, kbps) };
+            if !smoke {
+                // The viewer may outlive the launcher and its status pipe.
+                let _ = writeln!(std::io::stdout(), "STATS {fps} {rtt}");
+            }
             log(
                 "render_stats",
                 json!({"epoch":epoch,"fps":fps,"kbps":kbps,"quality":quality,"rtt_ms":rtt,"received":received,"discarded":dropped,"dxgi":mode==2,"cursor_seen":last_cursor.is_some()}),
@@ -696,6 +700,16 @@ fn approve_share(request: u64, allow: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn disconnect_peer(id: u64) -> Result<(), String> {
+    let mut session = SESSION.try_lock().map_err(|_| "会话繁忙，请重试")?;
+    let host = session
+        .as_mut()
+        .filter(|s| s.activity == Activity::Hosting)
+        .ok_or("被控会话已结束")?;
+    writeln!(host.pipe, "DISCONNECT {id}").map_err(|_| "无法断开此连接".into())
+}
+
+#[tauri::command]
 fn disconnect() -> Result<(), String> {
     let mut session = SESSION.try_lock().map_err(|_| "正在启动或更新")?;
     let active = session.as_mut().ok_or("会话已结束")?;
@@ -711,7 +725,7 @@ fn cancel_retry() {
 async fn connect(
     app: tauri::AppHandle,
     request: Request,
-    status: tauri::ipc::Channel<()>,
+    status: tauri::ipc::Channel<String>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         run_worker(app, request, status).map_err(|e| e.to_string())
@@ -723,7 +737,7 @@ async fn connect(
 fn run_worker(
     app: tauri::AppHandle,
     request: Request,
-    status: tauri::ipc::Channel<()>,
+    status: tauri::ipc::Channel<String>,
 ) -> Result<String> {
     use std::io::{BufRead, BufReader};
     let mut session = SESSION
@@ -756,7 +770,9 @@ fn run_worker(
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if line == "CONNECTED" {
                 let _ = tx.send(());
-                let _ = status.send(());
+                let _ = status.send(line);
+            } else if line.starts_with("STATS ") {
+                let _ = status.send(line);
             } else {
                 error = line;
             }
@@ -857,6 +873,7 @@ fn main() {
             share,
             approve_share,
             invite_again,
+            disconnect_peer,
             disconnect,
             connect,
             list_devices,

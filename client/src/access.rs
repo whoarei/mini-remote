@@ -131,6 +131,7 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
                     index: String::new(),
                     id: Some(b.id),
                     name: Some(b.name),
+                    os: None,
                     trusted: true,
                     password: false,
                 },

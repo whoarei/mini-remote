@@ -137,12 +137,14 @@ fn connect() -> Result<()> {
             match &m {
                 Msg::Stop => return Ok(()),
                 Msg::Pong { ms } => {
+                    let rtt_ms = (start.elapsed().as_millis() as u64)
+                        .saturating_sub(*ms)
+                        .min(10000) as u32;
                     peer.send(&Msg::Feedback {
-                        rtt_ms: (start.elapsed().as_millis() as u64)
-                            .saturating_sub(*ms)
-                            .min(10000) as u32,
+                        rtt_ms,
                         drops: peer.video_drops(),
                     })?;
+                    packet(b'R', &rtt_ms.to_le_bytes())?;
                     pong = Instant::now();
                     continue;
                 }

@@ -41,6 +41,9 @@ class Viewer:
         self.pipeline = self.frame = self.layout = self.pointer = None
         self.epoch = self.sequence = self.target = self.view = 0
         self.last = time.monotonic()
+        self.sample_start = self.last
+        self.frames = 0
+        self.rtt = None
         self.received = False
         self.input = queue.Queue(128)
         self.output = queue.Queue(8)
@@ -334,6 +337,8 @@ class Viewer:
                     return False
                 if tag == b'I':
                     self.window.set_title('mini-remote · '+data.decode())
+                elif tag == b'R':
+                    self.rtt = int.from_bytes(data, 'little')
                 elif tag == b'J':
                     self.event(json.loads(data))
                 elif tag == b'V' and self.pipeline:
@@ -359,6 +364,7 @@ class Viewer:
                     self.frame = GdkPixbuf.Pixbuf.new_from_bytes(pixels,GdkPixbuf.Colorspace.RGB,
                                                                 False,8,self.w,self.h,size//self.h)
                     self.paint()
+                    self.frames += 1
                     self.last = time.monotonic()
                     if not self.received:
                         self.received = True
@@ -367,6 +373,13 @@ class Viewer:
                     raise RuntimeError()
             elif time.monotonic()-self.last > (8 if self.busy else 90):
                 raise TimeoutError()
+            now = time.monotonic()
+            elapsed = now - self.sample_start
+            if elapsed >= 1:
+                if self.app.viewer is self and self.rtt is not None:
+                    self.app.session_info.set_text(f'{self.frames / elapsed:.0f} FPS · {self.rtt} ms')
+                self.frames = 0
+                self.sample_start = now
         except (GLib.Error,RuntimeError,ValueError,KeyError,TypeError,TimeoutError):
             if self.hevc:
                 self.hevc = self.enabled = self.received = False

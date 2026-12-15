@@ -21,7 +21,7 @@ const modes = ['code', 'password', 'trusted'];
 const key = d => d.id || (d.ip + '/' + d.index);
 let mode = 'code', selected, scanning = false, connecting = false, cancelled = false;
 let scheduled, lastSnapshot;
-const tabs = [...document.querySelectorAll('nav button')];
+const tabs = [...document.querySelectorAll('nav [role=tab]')];
 const disconnect = $('#disconnect'), manual = $('#manual');
 let sharing = false;
 const addresses = $('#addresses'), share = $('#share'), endShare = $('#end-share');
@@ -30,10 +30,43 @@ const checkUpdate = $('#check-update'), updateDialog = $('#update');
 const dismissUpdate = $('#dismiss-update'), installUpdate = $('#install-update');
 const updateMessage = $('#update-message'), progress = $('#update progress');
 let checking = false;
+const settings = $('#preferences'), theme = $('#theme');
+window.__TAURI__.app.getVersion().then(v => { $('#version').textContent = 'v' + v; });
+$('#settings').onclick = () => settings.showModal();
+$('#done').onclick = () => settings.close();
+theme.value = localStorage.getItem('theme') || 'system';
+function applyTheme() {
+  document.documentElement.style.colorScheme = theme.value === 'system' ? 'light dark' : theme.value;
+}
+theme.onchange = () => {
+  applyTheme();
+  localStorage.setItem('theme', theme.value);
+};
+applyTheme();
+
+let toastTimer;
+async function copyText(text, label) {
+  if (!text) return;
+  const toast = $('#toast');
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.textContent = label + '已复制';
+  } catch {
+    toast.textContent = '无法访问剪贴板，请手动复制';
+  }
+  clearTimeout(toastTimer);
+  toast.hidden = false;
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 1700);
+}
+$('#copy-ip').onclick = () => copyText(addresses.value, 'IP 地址');
+const remaining = $('#remaining'), copyCode = $('#copy-code');
+copyCode.onclick = () => copyText($('#invite-code').textContent.replace(/-/g, ''), '配对码');
+
 dismissUpdate.onclick = () => updateDialog.close();
 updateDialog.oncancel = e => { if (dismissUpdate.disabled) e.preventDefault(); };
 checkUpdate.onclick = async () => {
   if (checking || connecting || sharing) return;
+  settings.close();
   checking = checkUpdate.disabled = true;
   installUpdate.hidden = true;
   progress.hidden = false;
@@ -83,8 +116,11 @@ async function localInfo() {
     const previous = addresses.value;
     addresses.replaceChildren(...local.addresses.map(ip => new Option(ip,ip)));
     if (local.addresses.includes(previous)) addresses.value = previous;
+    addresses.classList.toggle('single', local.addresses.length === 1);
+    $('#copy-ip').disabled = !addresses.value;
     share.disabled = connecting || !addresses.value;
-    invite.textContent = connecting ? '请先结束当前远控会话' : !addresses.value ? '未找到局域网地址' : '选择与对方在同一局域网的网卡地址';
+    invite.textContent = connecting ? '请先结束当前远控会话' : !addresses.value ? '未找到局域网地址' :
+      local.addresses.length > 1 ? '选择与对方在同一局域网的网卡地址' : '生成配对码后，将它发给同一局域网内的对方。';
   } catch {
     share.disabled = true;
     invite.textContent = '读取失败，请刷新';
@@ -99,6 +135,7 @@ function activate(tab) {
   }
   $('main').scrollTop = 0;
   tab.focus();
+  if (!sharing && !connecting) info.textContent = tab === $('#in') ? '' : '选择设备或输入配对码';
   if (tab === $('#in')) {
     clearTimeout(scheduled);
     localInfo();
@@ -124,13 +161,19 @@ function hostStatus(label, message) {
   invite.textContent = message;
   info.textContent = message;
 }
+function clearCode() {
+  remaining.hidden = copyCode.hidden = true;
+  $('#invite-code').classList.remove('live');
+  $('#invite-code').textContent = '未生成';
+}
+
 let closingShare = false;
 endShare.onclick = async () => {
   closingShare = true;
   share.hidden = true;
   approval.hidden = true;
   endShare.disabled = true;
-  $('#invite-code').textContent = '••-••••••';
+  clearCode();
   hostStatus('正在停止','正在结束被控会话…');
   try { await invoke('disconnect'); }
   catch (e) { if (sharing) { endShare.disabled = false; info.textContent = String(e); } }
@@ -139,6 +182,7 @@ let requestId;
 async function decide(allow) {
   if (approval.hidden || !sharing || closingShare) return;
   approval.hidden = true;
+  $('#invite-code').textContent = allow ? '正在连接' : '已拒绝';
   hostStatus(allow ? '正在连接' : '已拒绝',allow ? '正在建立连接…' : '已拒绝本次请求');
   try { await invoke('approve_share', {request:requestId, allow}); }
   catch (e) { info.textContent = String(e); }
@@ -168,53 +212,101 @@ share.onclick = async () => {
   let timer, done = false, summary = '被控会话已结束';
   const peers = new Map();
   const title = $('#invite-title'), value = $('#invite-code');
+  const peerList = $('#peer-list');
+  function updateDurations() {
+    for (const p of peers.values()) {
+      if (p.start === undefined) continue;
+      const seconds = Math.floor((performance.now() - p.start) / 1000);
+      p.duration.textContent = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+        .map(n => String(n).padStart(2,'0')).join(':');
+    }
+  }
+  const clock = setInterval(updateDurations, 1000);
+  function addPeer(id, address) {
+    const row = document.createElement('div'), name = document.createElement('span');
+    const duration = document.createElement('time'), stop = document.createElement('button');
+    name.textContent = address;
+    name.className = 'state';
+    duration.textContent = '连接中';
+    stop.textContent = '断开';
+    stop.setAttribute('aria-label', '断开 ' + address + ' 连接 ' + id);
+    stop.onclick = async () => {
+      stop.disabled = true;
+      try { await invoke('disconnect_peer', {id:Number(id)}); }
+      catch (e) { stop.disabled = false; info.textContent = String(e); }
+    };
+    row.append(name, duration, stop);
+    peerList.append(row);
+    peers.set(id, {row, duration});
+  }
   function showPeers() {
+    $('#peers').hidden = !peers.size;
+    $('#instructions').hidden = !!peers.size;
     if (!peers.size || !approval.hidden || timer) return;
     const multiple = peers.size > 1;
-    const ips = [...peers.values()].map(p => p.ip).join('、');
     const pending = [...peers.values()].some(p => !p.connected);
     share.hidden = peers.size >= 16 || pending;
     share.textContent = '邀请更多人';
     endShare.textContent = multiple ? '断开全部' : '断开连接';
-    title.textContent = multiple ? '共享桌面' : '对方 IP';
-    value.textContent = multiple ? peers.size + ' 台设备' : ips;
-    hostStatus(pending ? '正在连接' : '正在被控', multiple ? peers.size + ' 台设备共享桌面' : pending ? '正在协商视频连接…' : '对方可操作本机所有显示器');
-    if (multiple) invite.textContent = ips;
+    title.textContent = '共享桌面';
+    value.textContent = peers.size + ' 台设备';
+    hostStatus(pending ? '正在连接' : '正在被控', pending ? '正在协商视频连接…' : '对方可操作本机所有显示器');
+    if (!pending) info.textContent = '关闭主窗口后仍会保持连接';
   }
   status.onmessage = line => {
     if (done || closingShare) return;
     const fields = line.split(' ');
     if (fields[0] === 'CONNECTED') {
       const peer = peers.get(fields[1]);
-      if (peer) peer.connected = true;
+      if (peer) {
+        peer.connected = true;
+        peer.start = performance.now();
+        updateDurations();
+      }
       showPeers();
       return;
     }
     if (fields[0] === 'LEFT') {
+      peers.get(fields[1])?.row.remove();
       peers.delete(fields[1]);
       showPeers();
       return;
     }
     clearInterval(timer);
     timer = null;
-    value.textContent = '••-••••••';
+    clearCode();
     share.hidden = true;
     if (fields[0] === 'PAIR') {
       title.textContent = peers.size ? '追加一次性配对码' : '一次性配对码';
       value.textContent = fields[1].slice(0,2) + '-' + fields[1].slice(2);
+      value.classList.add('live');
+      remaining.hidden = copyCode.hidden = false;
       const deadline = Date.now() + 120000;
-      const tick = () => hostStatus(peers.size ? '正在被控' : '等待配对','配对码剩余 ' + Math.max(0,Math.ceil((deadline-Date.now())/1000)) + ' 秒');
+      const tick = () => {
+        if (closingShare) return;
+        remaining.value = Math.max(0, Math.ceil((deadline-Date.now())/1000));
+        if (!remaining.value) clearCode();
+        localStatus.textContent = peers.size ? '正在被控' : '等待配对';
+        invite.textContent = remaining.value ? '配对码剩余 ' + remaining.value + ' 秒' : '配对码已过期';
+      };
+      info.textContent = '请核对连接请求后再允许控制';
       tick();
       timer = setInterval(tick, 1000);
     } else if (fields[0] === 'APPROVE') {
+      settings.close();
+      $('#toast').hidden = true;
+      title.textContent = '连接请求';
+      value.textContent = '等待确认';
       activate($('#in'));
       requestId = Number(fields.at(-1));
       $('#question').textContent = '允许 ' + fields[2] + (peers.size ? ' 加入并共同控制这台电脑吗？' : ' 控制这台电脑吗？');
       approval.hidden = false;
+      hostStatus('待确认','允许后，对方可查看所有显示器并操作键鼠。');
+      info.textContent = '请在 45 秒内核对来源地址并确认';
       $('#deny').focus();
-      hostStatus('待确认','请在 45 秒内核对来源地址并确认');
+      approval.scrollIntoView({block:'nearest'});
     } else if (fields[0] === 'PAIRED') {
-      peers.set(fields[2], {ip:fields[1], connected:false});
+      addPeer(fields[2], fields[1]);
       showPeers();
     } else if (['EXPIRED','REJECTED','INVITE_FAILED'].includes(fields[0])) {
       approval.hidden = true;
@@ -227,12 +319,16 @@ share.onclick = async () => {
   catch (e) { if (!closingShare) summary = String(e); }
   finally {
     done = true;
+    clearInterval(clock);
+    peerList.replaceChildren();
+    $('#peers').hidden = true;
+    $('#instructions').hidden = false;
     clearInterval(timer);
     sharing = false;
     localStatus.classList.add('offline');
     $('#in').classList.remove('active');
     hostStatus('被控未开启', summary);
-    $('#invite-code').textContent = '••-••••••';
+    clearCode();
     $('#invite-title').textContent = '一次性配对码';
     endShare.hidden = approval.hidden = true;
     share.textContent = '生成配对码';
@@ -241,8 +337,21 @@ share.onclick = async () => {
     scan();
   }
 };
+function addressEntry() {
+  return mode === 'code' && $('#address').hidden && code.value.includes('.');
+}
+function updateEntry() {
+  $('#connect span').textContent = addressEntry() ? '下一步' : '连接';
+  $('#pair').classList.toggle('ipv4', addressEntry());
+}
+code.oninput = updateEntry;
 function showAddress(visible) {
+  if (visible && addressEntry() && !selected) {
+    ip.value = code.value.trim();
+    code.value = '';
+  }
   $('#address').hidden = !visible;
+  updateEntry();
   manual.textContent = visible ? '自动查找' : '指定 IP';
   manual.setAttribute('aria-expanded', String(visible));
   code.placeholder = visible ? '输入 8 位配对码' : '输入 8 位配对码或设备 IP';
@@ -261,6 +370,7 @@ manual.onclick = () => {
 
 function choose(next) {
   if (connecting) return;
+  if (next === 'password' && addressEntry() && !selected) ip.value = code.value.trim();
   mode = next;
   $('#confirm-forget').hidden = true;
   $('#forget').hidden = !selected?.saved;
@@ -282,10 +392,63 @@ function choose(next) {
 }
 for (const name of modes) $('#use-' + name).onclick = () => choose(name);
 
+const menu = $('#menu'), rename = $('#rename'), offlineToggle = $('#offline-toggle');
+let collapsed = localStorage.getItem('collapseOffline') === 'true';
+function showOffline() {
+  const rows = list.querySelectorAll('.offline');
+  offlineToggle.hidden = !rows.length;
+  offlineToggle.textContent = (collapsed ? '显示离线' : '隐藏离线') + ' (' + rows.length + ')';
+  offlineToggle.setAttribute('aria-expanded', String(!collapsed));
+  for (const row of rows) row.hidden = collapsed;
+  $('.list').hidden = collapsed && rows.length > 0 && rows.length === list.childElementCount;
+}
+offlineToggle.onclick = () => {
+  collapsed = !collapsed;
+  localStorage.setItem('collapseOffline', String(collapsed));
+  showOffline();
+};
+const aliasKey = d => 'alias:' + d.id;
+const alias = d => d.saved ? localStorage.getItem(aliasKey(d)) : '';
+function showName(row, device) {
+  const label = row.querySelector('strong');
+  label.textContent = alias(device) || device.name || '远程电脑';
+  label.title = [device.name, device.os].filter(Boolean).join(' · ');
+}
+$('#cancel-rename').onclick = () => rename.close();
+function openMenu(device, row, x, y) {
+  if (connecting || sharing) return;
+  $('#menu-forget').hidden = $('#edit-alias').hidden = !device.saved;
+  $('#copy-device').onclick = () => copyText(device.ip, 'IP 地址');
+  $('#menu-forget').onclick = () => {
+    if (!row.isConnected || connecting || sharing) return;
+    row.querySelector('.select').click();
+    $('#forget').click();
+    $('#keep').focus();
+  };
+  $('#edit-alias').onclick = () => {
+    const input = $('#alias');
+    input.value = alias(device) || '';
+    rename.querySelector('form').onsubmit = () => {
+      const text = input.value.trim();
+      if (text) localStorage.setItem(aliasKey(device), text);
+      else localStorage.removeItem(aliasKey(device));
+      for (const item of list.children) {
+        if (item.dataset.key === key(device)) showName(item, device);
+      }
+    };
+    rename.showModal();
+    input.select();
+  };
+  menu.showPopover();
+  menu.style.left = Math.max(6, Math.min(x, innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 8)) + 'px';
+}
+menu.onclick = () => menu.hidePopover();
 function render(devices) {
   const snapshot = JSON.stringify(devices);
   if (snapshot === lastSnapshot) return;
   lastSnapshot = snapshot;
+  menu.hidePopover();
   const fragment = document.createDocumentFragment();
   if (selected) {
     const match = devices.find(d => key(d) === key(selected));
@@ -309,7 +472,20 @@ function render(devices) {
     row.classList.toggle('offline', Boolean(device.offline));
     const select = row.querySelector('.select'), quick = row.querySelector('.quick');
     select.setAttribute('aria-pressed', String(Boolean(selected && key(selected) === key(device))));
-    row.querySelector('strong').textContent = device.name || '远程电脑';
+    showName(row, device);
+    if (['windows','linux'].includes(device.os)) {
+      row.querySelector('use').setAttribute('href', '#' + device.os + '-icon');
+      row.querySelector('svg').classList.add(device.os);
+    }
+    row.classList.toggle('waiting', !!device.index);
+    row.oncontextmenu = e => {
+      e.preventDefault();
+      openMenu(device, row, e.clientX, e.clientY);
+    };
+    row.querySelector('.more').onclick = e => {
+      const box = e.currentTarget.getBoundingClientRect();
+      openMenu(device, row, box.left, box.bottom);
+    };
     row.querySelector('.detail').textContent = device.ip + (device.index ? ' · 配对码前缀 ' + device.index : device.offline ? ' · 上次地址' : '');
     row.querySelector('.state').textContent = device.offline ? '已绑定 · 离线' : trusted ? '已绑定 · 在线' :
       device.index ? '待配对' : device.password ? '长期密码' : '仅限可信设备';
@@ -338,6 +514,7 @@ function render(devices) {
     fragment.append(row);
   }
   list.replaceChildren(fragment);
+  showOffline();
   $('#count').textContent = String(devices.length);
   empty.hidden = devices.length > 0;
   empty.textContent = '未发现设备，请在对方「被控」页生成配对码，或手动指定 IP';
@@ -357,7 +534,9 @@ async function scan() {
     if (!sharing && !connecting && !$('#controller').hidden) {
       info.textContent = '查找失败，请刷新或手动输入 IP';
       lastSnapshot = undefined;
+      menu.hidePopover();
       list.replaceChildren();
+      showOffline();
       $('#count').textContent = '';
       empty.hidden = false;
       empty.textContent = '未能获取局域网设备';
@@ -389,7 +568,9 @@ $('#forget').onclick = () => { $('#confirm-forget').hidden = false; };
 $('#keep').onclick = () => { $('#confirm-forget').hidden = true; };
 $('#remove').onclick = async () => {
   try {
-    await invoke('forget', {id:selected.id});
+    const device = selected;
+    await invoke('forget', {id:device.id});
+    localStorage.removeItem(aliasKey(device));
     selected = undefined;
     ip.value = '';
     choose('code');
@@ -414,8 +595,15 @@ disconnect.onclick = async () => {
 async function attempt(request) {
   const status = new window.__TAURI__.core.Channel();
   let active = true;
-  status.onmessage = () => {
+  status.onmessage = line => {
     if (!active) return;
+    if (line.startsWith('STATS ')) {
+      const [,fps,rtt] = line.split(' ');
+      $('#stats').hidden = false;
+      $('#stats').textContent = fps + ' FPS · ' + rtt + ' ms';
+      return;
+    }
+    if (line !== 'CONNECTED') return;
     info.textContent = '正在远控 · ' + (request.name || request.ip || '远程设备');
     $('#out').classList.add('active');
     disconnect.hidden = disconnect.disabled = false;
@@ -424,6 +612,7 @@ async function attempt(request) {
   try { return await invoke('connect', {request, status}); }
   finally {
     active = false;
+    $('#stats').hidden = true;
     disconnect.hidden = true;
     $('#out').classList.remove('active');
   }
@@ -450,7 +639,7 @@ async function run(request) {
 $('form').onsubmit = async e => {
   e.preventDefault();
   if (connecting || sharing) return;
-  if (mode === 'code' && $('#address').hidden && code.value.includes('.')) {
+  if (addressEntry()) {
     const address = code.value.trim();
     const parts = address.split('.');
     if (parts.length !== 4 || !parts.every(n => /^(0|[1-9]\d{0,2})$/.test(n) && Number(n) < 256)) {
