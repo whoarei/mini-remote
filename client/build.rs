@@ -20,6 +20,7 @@ fn main() {
         "wmcodecdspuuid",
         "ole32",
         "d3d11",
+        "d3dcompiler",
         "dxgi",
         "gdi32",
         "gdiplus",

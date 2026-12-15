@@ -22,6 +22,7 @@
 #include <thread>
 #include <gdiplus.h>
 #include <cmath>
+#include "desktop_scaler.hpp"
 using Microsoft::WRL::ComPtr;
 namespace {
 void check(HRESULT hr) {
@@ -66,6 +67,7 @@ struct Decoder {
     ComPtr<ID3D11VideoProcessorEnumerator> enumerator;
     ComPtr<ID3D11VideoProcessor> processor;
     ComPtr<ID3D11VideoProcessorOutputView> target;
+    desktop::Scaler scaler;
     ComPtr<ID3D11Texture2D> upload;
     bool dxva = false;
     UINT ow = 0, oh = 0;
@@ -116,9 +118,9 @@ struct Decoder {
         check(vd->CreateVideoProcessor(enumerator.Get(), 0, &processor));
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC out{};
         out.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-        ComPtr<ID3D11Texture2D> back;
-        check(swap->GetBuffer(0, IID_PPV_ARGS(&back)));
-        check(vd->CreateVideoProcessorOutputView(back.Get(), enumerator.Get(), &out, &target));
+        auto rgb = scaler.setup(device.Get(), w, h);
+        check(vd->CreateVideoProcessorOutputView(rgb, enumerator.Get(), &out, &target));
+        vc->VideoProcessorSetStreamAutoProcessingMode(processor.Get(), 0, FALSE);
         check(
             CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mft)));
         ComPtr<IMFAttributes> attr;
@@ -189,18 +191,22 @@ struct Decoder {
         check(vd->CreateVideoProcessorInputView(tex.Get(), enumerator.Get(), &desc, &view));
         RECT src{0, 0, w, h};
         vc->VideoProcessorSetStreamSourceRect(processor.Get(), 0, TRUE, &src);
+        vc->VideoProcessorSetStreamDestRect(processor.Get(), 0, TRUE, &src);
+        vc->VideoProcessorSetOutputTargetRect(processor.Get(), TRUE, &src);
         vc->VideoProcessorSetStreamFrameFormat(processor.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
         D3D11_VIDEO_PROCESSOR_STREAM stream{};
         stream.Enable = TRUE;
         stream.pInputSurface = view.Get();
         check(vc->VideoProcessorBlt(processor.Get(), target.Get(), 0, 1, &stream));
+        RECT bounds{};
+        if (!GetClientRect(canvas, &bounds) || bounds.right <= 0 || bounds.bottom <= 0)
+            return;
+        scaler.render(device.Get(), context.Get(), swap.Get(), bounds.right, bounds.bottom);
         check(swap->Present(0, 0));
         if (!hidden && cursorX >= 0) {
             POINT pos{};
             GetCursorPos(&pos);
             ScreenToClient(canvas, &pos);
-            RECT bounds{};
-            GetClientRect(canvas, &bounds);
             int x = MulDiv(cursorX, bounds.right - 1, 65535);
             int y = MulDiv(cursorY, bounds.bottom - 1, 65535);
             if (abs(pos.x - x) > 14 || abs(pos.y - y) > 14) {
@@ -352,6 +358,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         allow = false;
         menu = 0;
         layout();
+        emit({8, pixelPerfect(), shownWidth, shownHeight});
         return 0;
     }
     if (m == UpdateStatus) {
@@ -369,6 +376,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     }
     if (m == WM_EXITSIZEMOVE && dragStart) {
         emit({6, int(GetTickCount64() - dragStart)});
+        emit({8, pixelPerfect(), shownWidth, shownHeight});
         dragStart = 0;
     }
     if (m == WM_CLOSE) {
@@ -490,8 +498,8 @@ int createWindow(int displays, int isDual) {
         RegisterClassW(&wc);
         RECT room;
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &room, 0);
-        int ww = std::min<int>(px(1200), room.right - room.left - px(24));
-        int hh = std::min<int>(px(730), room.bottom - room.top - px(24));
+        int ww = std::min<int>(std::max(px(1200), 1920), room.right - room.left - px(24));
+        int hh = std::min<int>(std::max(px(730), 1080 + top()), room.bottom - room.top - px(24));
         window = CreateWindowW(
             L"MiniRemoteNative", L"mini-remote · 远程桌面", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             room.left + (room.right - room.left - ww) / 2, room.top + (room.bottom - room.top - hh) / 2,
@@ -557,6 +565,7 @@ extern "C" int viewer_init(int count, int dual, int headless) {
     std::promise<int> ready;
     auto result = ready.get_future();
     try {
+        desktop::Scaler::prepare();
         uiThread = std::thread(runUi, count, dual, std::move(ready));
         hr = result.get();
     } catch (...) {

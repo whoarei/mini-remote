@@ -33,6 +33,9 @@ int count = 0, view = 1, quality = 2, selected = 0, hover = 0, titleHover = 0, m
 int fps = 0, rtt = 0, panX = 0, panY = 0;
 uint32_t bitrate = 0;
 bool dual = false, pinned = false, collapsed = false, actual = false, busy = false;
+bool autoScale = true;
+int shownWidth = 0, shownHeight = 0;
+bool pixelPerfect() { return shownWidth == layoutWidth && shownHeight == layoutHeight; }
 ULONGLONG lastTouch = 0;
 int dpi = 96;
 int px(int value) { return MulDiv(value, dpi, 96); }
@@ -82,7 +85,7 @@ void glyph(Graphics &g, int id, int x, int y, DWORD color) {
             g.DrawEllipse(&p, -7, -7, 11, 11);
             l(3, 3, 8, 8);
             l(-4, -1, 1, -1);
-            if (!actual)
+            if (!pixelPerfect())
                 l(-1, -4, -1, 1);
             break;
         case Preset:
@@ -158,11 +161,17 @@ void title(Graphics &g, int width) {
     g.FillEllipse(&dot, 158, 17, 7, 7);
     auto target = allow ? (L"显示器 " + std::to_wstring(selected)) : std::wstring(L"连接中");
     label(g, target, 171, 0, 95, 40, Muted);
-    wchar_t stats[120];
-    swprintf_s(stats, L"%d × %d%s    %d fps    %.2f Mbps    %d ms", layoutWidth, layoutHeight,
-               actual ? L"  (1:1)" : L"", fps, bitrate / 1000., rtt);
-    if (width >= 730)
-        label(g, stats, width - 475, 0, 329, 40, Muted, 12, false, true);
+    wchar_t stats[144], scale[32];
+    if (pixelPerfect())
+        wcscpy_s(scale, L"100% · 1:1");
+    else
+        swprintf_s(scale, L"%.1f%%", 100. * shownWidth / layoutWidth);
+    swprintf_s(stats, L"%d × %d   %s    %d fps    %.2f Mbps    %d ms", layoutWidth, layoutHeight, scale,
+               fps, bitrate / 1000., rtt);
+    if (width >= 800)
+        label(g, stats, width - 549, 0, 410, 40, Muted, 12, false, true);
+    else
+        label(g, scale, width - 261, 0, 115, 40, Muted, 12, false, true);
     for (int i = 0; i < 3; i++) {
         int id = Minimize + i, x = width - 132 + i * 44;
         if (titleHover == id) {
@@ -222,7 +231,7 @@ void drawDock(Graphics &g, int width) {
             g.DrawLine(&pen, t.x - 8, 13, t.x - 8, 37);
         }
         bool current = t.id == Monitor + view || t.id == More || t.id == menu;
-        bool enabled = (t.id == Zoom && actual) || (t.id == Pin && pinned);
+        bool enabled = (t.id == Zoom && pixelPerfect()) || (t.id == Pin && pinned);
         if (current || hover == t.id || enabled)
             roundRect(g, current ? Accent : (enabled ? 0xff254577 : Hover), t.x, 7, t.width, 36, 8);
         DWORD color = t.id == Disconnect ? Red : (enabled ? 0xff9dccff : Light);
@@ -273,7 +282,7 @@ void positionDock() {
         add(More, 128, displayName(view));
     x += 14;
     add(Preset, 90, names[quality]);
-    add(Zoom, compact ? 82 : 98, actual ? L"适应" : L"100%");
+    add(Zoom, compact ? 82 : 98, (actual || (autoScale && pixelPerfect())) ? L"适应" : L"原大");
     add(Expand, compact ? 38 : 76, compact ? L"" : full ? L"还原" : L"全屏");
     x += 14;
     add(Pin, 38);
@@ -366,7 +375,11 @@ void layout() {
     GetClientRect(viewport, &v);
     int vw = std::max(1L, v.right), vh = std::max(1L, v.bottom);
     double factor = actual ? 1. : std::min(double(vw) / layoutWidth, double(vh) / layoutHeight);
+    if (autoScale)
+        factor = std::min(1., factor);
     int width = std::max(1, int(layoutWidth * factor)), height = std::max(1, int(layoutHeight * factor));
+    shownWidth = width;
+    shownHeight = height;
     auto scroll = [&](int axis, int size, int page, int &pos) {
         pos = std::clamp(pos, 0, std::max(0, size - page));
         SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS, 0, size - 1, UINT(page), pos};
@@ -419,11 +432,12 @@ void action(int id) {
     if (id >= Profile && id < Profile + 4 && allow && id - Profile != quality)
         emit({7, id - Profile});
     if (id == Zoom) {
-        actual = !actual;
+        actual = !(actual || (autoScale && pixelPerfect()));
+        autoScale = false;
         panX = actual && view == 0 && selected == 2 ? layoutWidth / 2 : 0;
         panY = 0;
         layout();
-        emit({8, actual, area.right - area.left, area.bottom - area.top});
+        emit({8, pixelPerfect(), shownWidth, shownHeight});
     }
     if (id == Expand)
         fullscreen();

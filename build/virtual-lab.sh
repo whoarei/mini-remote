@@ -7,7 +7,18 @@ if [ "$2" = dock ]; then size=1920x1080; fi
 xrandr --listmonitors | grep -q "${size%x*}/.*x${size#*x}/.*screen" || exit 3
 work=$(mktemp -d)
 export MINI_CAPTURE_SOCKET="$work/inert.sock"
-trap 'kill "${events:-}" "${mock:-}" 2>/dev/null || true; rm -f "$work/inert.sock" "$work/test.h264" "$work/events"; rmdir "$work"' EXIT
+cleanup() {
+    kill "${events:-}" "${mock:-}" 2>/dev/null || true
+    rm -f "$work/inert.sock" "$work/test.h264" "$work/events"
+    # The tray initializes access settings inside this test's XDG_CONFIG_HOME.
+    if [ -d "$work/config" ]; then
+        rm -f "$work/config/mini-remote/access.json"
+        if [ -d "$work/config/mini-remote" ]; then rmdir "$work/config/mini-remote"; fi
+        rmdir "$work/config"
+    fi
+    rmdir "$work"
+}
+trap cleanup EXIT
 /usr/local/ans/bin/ffmpeg -loglevel error -f lavfi -i "color=c=0x345a8a:s=$size:r=30" -frames:v 1 -c:v libx264 -preset ultrafast -threads 1 -f h264 "$work/test.h264"
 stdbuf -oL xev -root -event mouse -event keyboard >"$work/events" 2>/dev/null &
 events=$!
