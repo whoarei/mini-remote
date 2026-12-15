@@ -149,6 +149,27 @@ with TemporaryDirectory() as config:
         assert not app.secret.get_text() and not app.viewer
         app.manual.clicked()
         assert not app.target_ip.get_visible() and not app.target_ip.get_text()
+        app.choose_peer(None, devices[0])
+        assert app.code_prefix.get_visible() and app.code_prefix.get_text() == '63-'
+        assert '后 6 位' in app.secret.get_placeholder_text()
+        screenshot('pair')
+        with patch.object(module['remote_view'], 'Viewer', side_effect=RuntimeError) as viewer:
+            app.secret.set_text('99001234')
+            app.start_remote.clicked()
+            assert '不符' in app.remote_hint.get_text()
+            viewer.assert_not_called()
+            for code in ('001234', '63001234', '63-001234'):
+                app.secret.set_text(code)
+                assert app.code_prefix.get_visible() == (len(code) == 6)
+                app.start_remote.clicked()
+                viewer.assert_called_once_with(app, dict(ip=ip, mode='code', code='63001234'))
+                viewer.reset_mock()
+            app.target_ip.set_text('192.168.1.31')
+            assert not app.code_prefix.get_visible()
+            app.secret.set_text('001234')
+            app.start_remote.clicked()
+            assert '8 位' in app.remote_hint.get_text()
+            viewer.assert_not_called()
         password_row = app.peers.get_children()[1]
         password_row.get_children()[-1].clicked()
         assert clipboard.wait_for_text() == devices[1]['ip']

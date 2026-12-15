@@ -338,7 +338,14 @@ share.onclick = async () => {
 function addressEntry() {
   return mode === 'code' && $('#address').hidden && code.value.includes('.');
 }
+const codeDigits = () => code.value.replace(/[- ]/g, '');
 function updateEntry() {
+  const index = mode === 'code' && selected?.index;
+  const prefix = $('#code-prefix');
+  prefix.textContent = index ? index + '-' : '';
+  prefix.hidden = !index || codeDigits().length > 6;
+  code.placeholder = index ? '输入后 6 位' : $('#address').hidden ? '输入 8 位配对码或设备 IP' : '输入 8 位配对码';
+  code.setAttribute('aria-label', index ? '配对码前两位为 ' + index + '，输入后 6 位或完整 8 位' : code.placeholder);
   $('#connect span').textContent = addressEntry() ? '下一步' : '连接';
   manual.hidden = mode !== 'code' || ($('#address').hidden && (!code.value.trim() || addressEntry()));
   $('#pair').classList.toggle('ipv4', addressEntry());
@@ -357,7 +364,6 @@ function showAddress(visible) {
   updateEntry();
   manual.textContent = visible ? '自动查找' : '指定 IP';
   manual.setAttribute('aria-expanded', String(visible));
-  code.placeholder = visible ? '输入 8 位配对码' : '输入 8 位配对码或设备 IP';
 }
 manual.onclick = () => {
   if ($('#address').hidden) {
@@ -462,7 +468,9 @@ function render(devices) {
       info.textContent = '设备已离开，请重新选择';
     } else {
       if (ip.value === selected.ip) ip.value = match.ip;
+      if (selected.index !== match.index) code.value = '';
       selected = match;
+      updateEntry();
     }
   }
   for (const device of devices) {
@@ -557,6 +565,7 @@ ip.oninput = () => {
   if (!sharing && !connecting) info.textContent = '';
   if (mode !== 'trusted' && selected) {
     selected = undefined;
+    updateEntry();
     $('.remember').hidden = mode !== 'code';
     $('#use-password').hidden = mode === 'password';
     $('#use-trusted').hidden = $('#confirm-forget').hidden = true;
@@ -668,9 +677,10 @@ $('form').onsubmit = async e => {
     info.textContent = '';
     return;
   }
-  const digits = code.value.replace(/[- ]/g, '');
+  let digits = codeDigits();
+  if (mode === 'code' && selected?.index && digits.length === 6) digits = selected.index + digits;
   if (mode === 'code' && !/^\d{8}$/.test(digits)) {
-    info.textContent = '请输入 8 位数字配对码';
+    info.textContent = selected?.index ? '请输入配对码后 6 位或完整 8 位' : '请输入 8 位数字配对码';
     return;
   }
   if (mode === 'code' && selected?.index && selected.index !== digits.slice(0,2)) {

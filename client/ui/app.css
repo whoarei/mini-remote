@@ -56,6 +56,9 @@ h2{font-size:15px}
 .entry{gap:10px;flex-wrap:wrap}
 .entry>*{min-width:0;flex:1 1 150px}
 .entry input{width:100%;min-width:0;height:46px;padding:0 14px;border-radius:9px;border:1px solid transparent;color:inherit;font:inherit;background:var(--bg)}
+#pair{position:relative}
+#code-prefix{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--sub);font:600 18px Consolas;letter-spacing:2px;pointer-events:none;user-select:none}
+#code-prefix:not([hidden])+#code{padding-left:50px}
 #code:not(:placeholder-shown){font:600 18px Consolas;color:var(--blue)}
 #connect{flex:0 0 106px;min-height:46px;background:#225de9;font-size:14px;color:white}
 #connect:hover:enabled{background:#194fc9}

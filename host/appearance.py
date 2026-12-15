@@ -66,6 +66,8 @@ CSS = """
     min-height:40px; border:1px solid @line; border-radius:8px; background:@paper;
     color:@ink; padding:0 12px; box-shadow:none; }
 #main #form entry { background:@canvas; border-color:transparent; min-height:44px; }
+#main #form entry.prefixed { padding-left:44px; }
+#main #code-prefix { color:@subtle; font:bold 16px monospace; }
 #main #form entry:focus, #main entry:focus { background:@paper; border-color:#427aff; box-shadow:0 0 0 3px alpha(#427aff,0.14); }
 #main entry image, #main entry placeholder { color:@subtle; }
 #main combobox button { min-height:32px; padding:0 8px; }

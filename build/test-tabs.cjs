@@ -255,10 +255,16 @@ async function run() {
     await click('#connect');
     assert.equal(await get('#ip').inputValue(),'192.168.1.52');
     await click('.device:nth-child(2) .quick');
+    assert(await get('#code-prefix').isVisible());
+    assert.equal(await get('#code-prefix').textContent(),'36-');
+    assert.match(await get('#code').getAttribute('placeholder'),/后 6 位/);
+    await shot('windows-pair');
     await get('#code').fill('99123456');
+    assert(await get('#code-prefix').isHidden());
     await click('#connect');
     assert.match(await get('#info').textContent(),/不符/);
     await get('#code').fill('36-123456');
+    assert(await get('#code-prefix').isHidden());
     await get('#remember').check();
     await click('#in');
     await click('#out');
@@ -293,6 +299,19 @@ async function run() {
     await click('#remove');
     assert.equal(await page.evaluate(() => window.requests.length),3);
     await get('.device:nth-child(3)').waitFor({state:'detached'});
+    await click('.device:nth-child(2) .select');
+    await get('#code').fill('001234');
+    assert(await get('#code-prefix').isVisible());
+    await click('#connect');
+    assert.equal((await latest()).code,'36001234');
+    assert.equal((await latest()).ip,'192.168.1.52');
+    await click('#disconnect');
+    await get('#ip').fill('192.168.1.53');
+    assert(await get('#code-prefix').isHidden());
+    await get('#code').fill('001234');
+    await click('#connect');
+    assert.match(await get('#info').textContent(),/8 位/);
+    await get('#code').press('Escape');
     await page.setViewportSize({width:430,height:440});
     for (const tab of ['#out','#in','#settings']) {
       await click(tab);

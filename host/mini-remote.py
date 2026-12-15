@@ -387,8 +387,13 @@ class Pairing(Gtk.Application):
         page.add(Gtk.Label(label='控制其他设备', name='title', xalign=0))
         form = appearance.card('form', 9)
         entry = Gtk.Box(spacing=10)
+        self.pair_index = ''
+        pair = Gtk.Overlay()
         self.secret = Gtk.Entry(max_length=128, width_chars=14)
-        self.secret.get_accessible().set_name('配对码或设备 IP')
+        pair.add(self.secret)
+        self.code_prefix = Gtk.Label(name='code-prefix', no_show_all=True, halign=Gtk.Align.START, margin_start=12)
+        pair.add_overlay(self.code_prefix)
+        pair.set_overlay_pass_through(self.code_prefix, True)
         self.secret.connect('key-press-event', self.clear_entry)
         self.secret.connect('activate', self.connect_remote)
         self.secret.connect('changed', self.entry_changed)
@@ -399,7 +404,7 @@ class Pairing(Gtk.Application):
         self.target_ip.connect('changed', self.entry_changed)
         self.start_remote = Gtk.Button(label='连接', name='action', width_request=102)
         self.start_remote.connect('clicked', self.connect_remote)
-        entry.pack_start(self.secret, True, True, 0)
+        entry.pack_start(pair, True, True, 0)
         entry.add(self.target_ip)
         entry.add(self.start_remote)
         form.add(entry)
@@ -441,7 +446,20 @@ class Pairing(Gtk.Application):
         self.set_auth(False)
         return True
 
+    def code_digits(self):
+        return self.secret.get_text().replace('-', '').replace(' ', '')
+
     def entry_changed(self, field=None):
+        if field is self.target_ip and self.pair_index:
+            self.pair_index = ''
+            self.update_secret_hint()
+        show_prefix = bool(self.pair_index) and not self.password_mode and len(self.code_digits()) <= 6
+        self.code_prefix.set_visible(show_prefix)
+        style = self.secret.get_style_context()
+        if show_prefix:
+            style.add_class('prefixed')
+        else:
+            style.remove_class('prefixed')
         if field is not None and not self.viewer:
             self.remote_hint.set_text('')
         self.manual.set_visible(not self.password_mode and (
@@ -456,19 +474,29 @@ class Pairing(Gtk.Application):
         self.password_mode = password
         self.secret.set_visibility(not password)
         self.auth.set_label('配对码' if password else '长期密码')
-        self.secret.get_accessible().set_name('长期密码' if password else '配对码或设备 IP')
         self.show_address(password or bool(self.target_ip.get_text()))
-        self.remote_hint.set_text('密码仅用于本次连接' if password else '')
+        hint = '输入后 6 位或完整 8 位配对码' if self.pair_index else ''
+        self.remote_hint.set_text('密码仅用于本次连接' if password else hint)
         self.secret.grab_focus()
 
     def show_address(self, visible):
         self.target_ip.set_visible(visible)
         self.manual.set_label('自动查找' if visible else '指定 IP')
-        if self.password_mode:
-            self.secret.set_placeholder_text('输入长期密码')
-        else:
-            self.secret.set_placeholder_text('输入 8 位配对码' if visible else '输入 8 位配对码或设备 IP')
+        self.update_secret_hint()
         self.entry_changed()
+
+    def update_secret_hint(self):
+        if self.password_mode:
+            hint = '输入长期密码'
+        elif self.pair_index:
+            hint = '输入后 6 位'
+            self.code_prefix.set_text(self.pair_index + '-')
+        else:
+            hint = '输入 8 位配对码' if self.target_ip.get_visible() else '输入 8 位配对码或设备 IP'
+        self.secret.set_placeholder_text(hint)
+        self.secret.get_accessible().set_name(
+            f'配对码前两位为 {self.pair_index}，输入后 6 位或完整 8 位'
+            if self.pair_index and not self.password_mode else hint)
 
     def toggle_address(self, *_):
         if self.target_ip.get_visible():
@@ -497,10 +525,10 @@ class Pairing(Gtk.Application):
     def choose_peer(self, _, device):
         self.secret.set_text('')
         self.target_ip.set_text(device['ip'])
+        self.pair_index = device.get('index') or ''
         self.set_auth(bool(device.get('password')))
-        self.remote_hint.set_text('密码仅用于本次连接' if device.get('password') else
-                                  '配对码前缀 ' + device['index'] if device.get('index') else
-                                  '请先在对方的「被控」页生成一次性配对码')
+        if not self.password_mode and not self.pair_index:
+            self.remote_hint.set_text('请先在对方的「被控」页生成一次性配对码')
 
     def end_session(self, *_):
         if self.viewer:
@@ -529,11 +557,15 @@ class Pairing(Gtk.Application):
             except ValueError:
                 self.remote_hint.set_text('请输入有效的 IPv4 地址')
                 return
-        value = self.secret.get_text()
+        value = self.secret.get_text() if self.password_mode else self.code_digits()
         if mode == 'code':
-            value = value.replace('-', '').replace(' ', '')
+            if self.pair_index and len(value) == 6:
+                value = self.pair_index + value
             if len(value) != 8 or not value.isascii() or not value.isdigit():
-                self.remote_hint.set_text('请输入 8 位数字配对码')
+                self.remote_hint.set_text('请输入配对码后 6 位或完整 8 位' if self.pair_index else '请输入 8 位数字配对码')
+                return
+            if self.pair_index and not value.startswith(self.pair_index):
+                self.remote_hint.set_text('配对码前两位与所选设备不符，请核对')
                 return
         elif not ip or not value:
             self.remote_hint.set_text('请输入设备 IP 和长期密码')
