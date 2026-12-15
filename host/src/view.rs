@@ -45,7 +45,7 @@ fn connect() -> Result<()> {
     let r: Request = serde_json::from_str(&line).context("连接参数无效")?;
     let password = r.mode == "password";
     if password {
-        ensure!(valid_password(&r.code), "长期密码长度应为 15 至 128 个字符");
+        ensure!(valid_password(&r.code), "长期密码长度应为 6 至 128 个字符");
     } else {
         ensure!(r.mode == "code" && valid(&r.code), "请输入 8 位配对码");
     }

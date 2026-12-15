@@ -13,9 +13,9 @@
   mini-remote <small>局域网直连</small>
   <button id="check-update" aria-haspopup="dialog" title="从 GitHub 检查新版本">检查更新</button>
   <div class="actions">
-    <button id="minimize" title="最小化" aria-label="最小化"><svg viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button>
+    <button id="minimize" title="最小化到托盘" aria-label="最小化到托盘"><svg viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button>
     <button id="maximize" title="最大化" aria-label="最大化"><svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
-    <button id="close" title="关闭" aria-label="关闭"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3 3 13"/></svg></button>
+    <button id="close" title="关闭到托盘，右键托盘图标可退出" aria-label="关闭到托盘"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3 3 13"/></svg></button>
   </div>
 </header>
 <nav role="tablist" aria-orientation="vertical" aria-label="远程控制">
@@ -32,7 +32,7 @@
     <form class="box">
       <div class="entry">
         <div id="pair"><input id="code" aria-label="一次性配对码或设备 IP" autocomplete="off" placeholder="输入 8 位配对码或设备 IP" autofocus maxlength="15"></div>
-        <input id="password" type="password" aria-label="长期密码" placeholder="输入长期密码（本机不保存）" autocomplete="off" maxlength="256" hidden>
+        <input id="password" type="password" aria-label="长期密码" placeholder="长期密码（6 至 128 个字符）" autocomplete="off" maxlength="256" hidden>
         <div id="address" hidden><input id="ip" aria-label="设备 IP" autocomplete="off" placeholder="设备 IP" maxlength="15"></div>
         <button id="connect">连接 <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>
       </div>

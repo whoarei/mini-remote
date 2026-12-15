@@ -14,6 +14,8 @@ BrandingText "mini-remote ${VERSION}"
 !include "WordFunc.nsh"
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\mini-remote"
+!define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!define SETTINGS_KEY "Software\mini-remote"
 !define LINK "mini-remote (x64).lnk"
 !define MUI_ICON "..\client\icons\icon.ico"
 !define MUI_UNICON "..\client\icons\icon.ico"
@@ -26,7 +28,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "mini-remote contributors"
 
 !define MUI_WELCOMEPAGE_TITLE "安装 mini-remote ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "将为当前用户安装局域网远程控制程序，并添加开始菜单快捷方式。$\r$\n$\r$\n安装位置$\r$\n$INSTDIR$\r$\n$\r$\n请先退出旧版程序。运行需要 WebView2 和 Visual C++ x64 运行库。"
+!define MUI_WELCOMEPAGE_TEXT "将为当前用户安装并添加开始菜单快捷方式。首次安装默认登录后驻留托盘，可在程序中关闭自启动。$\r$\n$\r$\n安装位置$\r$\n$INSTDIR$\r$\n$\r$\n请先退出旧版程序。运行需要 WebView2 和 Visual C++ x64 运行库。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\mini-remote.exe"
@@ -85,7 +87,16 @@ Section
   SetOutPath "$INSTDIR"
   File "${SOURCE}\mini-remote.exe"
   File "${SOURCE}\datachannel.dll"
+  ; An explicit opt-out survives repair, upgrade and reinstall.
   ClearErrors
+  ReadRegDWORD $0 HKCU "${SETTINGS_KEY}" "AutoStart"
+  ${If} ${Errors}
+    StrCpy $0 1
+  ${EndIf}
+  ClearErrors
+  ${If} $0 == 1
+    WriteRegStr HKCU "${RUN_KEY}" "mini-remote" '"$INSTDIR\mini-remote.exe" --tray'
+  ${EndIf}
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${LINK}" "$INSTDIR\mini-remote.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "mini-remote"
@@ -110,6 +121,10 @@ Section "Uninstall"
   ${EndIf}
   !insertmacro CheckUnlocked "mini-remote.exe"
   !insertmacro CheckUnlocked "datachannel.dll"
+  ReadRegStr $0 HKCU "${RUN_KEY}" "mini-remote"
+  ${If} $0 == '"$INSTDIR\mini-remote.exe" --tray'
+    DeleteRegValue HKCU "${RUN_KEY}" "mini-remote"
+  ${EndIf}
   Delete "$INSTDIR\mini-remote.exe"
   Delete "$INSTDIR\datachannel.dll"
   Delete "$INSTDIR\licenses\libdatachannel.txt"

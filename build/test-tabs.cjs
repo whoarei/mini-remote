@@ -18,10 +18,12 @@ async function run() {
         {name:'RK3588-02', ip:'192.168.1.38', saved:true, trusted:true, offline:true, id:'id2'}
       ];
       window.requests = [];
+      window.inTray = true;
+      window.scans = 0;
       window.checks = 0;
       window.installs = [];
       window.__TAURI__ = {
-        window: {getCurrentWindow: () => ({isMaximized: async () => false})},
+        window: {getCurrentWindow: () => ({isMaximized: async () => false, isVisible: async () => !window.inTray})},
         core: {
           Channel: class {},
           invoke: async (cmd, args) => {
@@ -36,7 +38,7 @@ async function run() {
               if (window.installs.length === 1) throw '校验失败';
               return new Promise(resolve => { window.restart = resolve; });
             }
-            if (cmd === 'list_devices') return rows;
+            if (cmd === 'list_devices') { window.scans++; return rows; }
             if (cmd === 'local_desktop') return {name:'Studio-PC', addresses:['192.168.1.102']};
             if (cmd === 'share') return new Promise(resolve => {
               window.finish = resolve;
@@ -77,6 +79,11 @@ async function run() {
     const shot = async name => {
       if (process.env.MINI_UI_PREVIEW) await page.screenshot({path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
     };
+    assert.equal(await page.evaluate(() => window.scans), 0);
+    await page.evaluate(() => {
+      window.inTray = false;
+      window.dispatchEvent(new Event('focus'));
+    });
     await get('.quick').first().waitFor();
     assert.equal(await page.evaluate(() => window.checks),0);
     await shot('windows');
@@ -163,9 +170,10 @@ async function run() {
     await click('#in');
     await click('#out');
     assert.equal(await get('#password').inputValue(),'');
-    await get('#password').fill('sample-test-only');
+    await get('#password').fill('测试1234');
     await click('#connect');
     assert.equal((await latest()).mode,'password');
+    assert.equal((await latest()).code,'测试1234');
     assert.equal(await get('#password').inputValue(),'');
     await click('#disconnect');
     await click('.device:last-child .quick');

@@ -159,7 +159,7 @@ impl Request {
             "code" | "enroll" => ensure!(valid(&self.code), "配对码格式错误"),
             "password" => ensure!(
                 valid_password(&self.code),
-                "请输入 15 至 128 个字符的长期密码"
+                "请输入 6 至 128 个字符的长期密码"
             ),
             "trusted" => ensure!(valid_key(&self.id), "请选择已绑定的设备"),
             _ => anyhow::bail!("未知连接方式"),

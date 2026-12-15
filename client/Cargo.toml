@@ -7,13 +7,15 @@ mini-core.workspace = true
 mini-host = { path = "../host" }
 anyhow.workspace = true
 serde_json.workspace = true
-tauri = {version="2", features=[]}
+tauri = {version="2", features=["tray-icon"]}
+tauri-plugin-single-instance = "2.5.5"
 [build-dependencies]
 cc = "1"
 tauri-build = "2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = {version="0.61",features=["Win32_Security_Cryptography","Win32_Foundation"]}
+windows-sys = {version="0.61",features=["Win32_Security_Cryptography","Win32_Foundation","Win32_UI_WindowsAndMessaging"]}
+winreg = "0.56"
 serde.workspace = true
 semver = "1"
 sha2 = "0.10"

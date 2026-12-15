@@ -345,6 +345,8 @@ function render(devices) {
 
 async function scan() {
   if (scanning || sharing || connecting || document.hidden || $('#controller').hidden) return;
+  // A hidden WebView can still report document.visibilityState === 'visible'.
+  if (!await appWindow.isVisible() || scanning || sharing || connecting || $('#controller').hidden) return;
   clearTimeout(scheduled);
   scanning = refresh.disabled = true;
   refresh.setAttribute('aria-busy','true');
@@ -378,7 +380,11 @@ ip.oninput = () => {
   }
 };
 refresh.onclick = scan;
-document.addEventListener('visibilitychange', scan);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) password.value = '';
+  else scan();
+});
+window.addEventListener('focus', scan);
 $('#forget').onclick = () => { $('#confirm-forget').hidden = false; };
 $('#keep').onclick = () => { $('#confirm-forget').hidden = true; };
 $('#remove').onclick = async () => {

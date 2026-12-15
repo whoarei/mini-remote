@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 mod access;
+mod autostart;
 mod display;
+mod tray;
 mod update;
 use access::{Request, Unavailable};
 use anyhow::{ensure, Context, Result};
@@ -21,6 +23,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use tauri::Manager;
 
 extern "C" {
     fn viewer_init(count: i32, dual: i32, hidden: i32, prefs: *const Preferences) -> i32;
@@ -575,13 +578,31 @@ fn forget(id: String) -> Result<(), String> {
 
 static CANCEL: AtomicBool = AtomicBool::new(false);
 static STOP_VIEWER: AtomicBool = AtomicBool::new(false);
-static SESSION: Mutex<Option<std::process::ChildStdin>> = Mutex::new(None);
+static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static EXITING: AtomicBool = AtomicBool::new(false);
 
-struct ClearSession;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Activity {
+    Inviting,
+    Hosting,
+    Viewing,
+}
+
+struct Session {
+    pipe: std::process::ChildStdin,
+    activity: Activity,
+}
+
+struct ClearSession(tauri::AppHandle);
 impl Drop for ClearSession {
     fn drop(&mut self) {
         if let Ok(mut session) = SESSION.lock() {
             *session = None;
+        }
+        if EXITING.load(Ordering::SeqCst) {
+            self.0.exit(0);
+        } else {
+            tray::activity(&self.0, None);
         }
     }
 }
@@ -613,27 +634,36 @@ fn share_worker(
         .try_lock()
         .map_err(|_| anyhow::anyhow!("正在更新或启动会话，请稍后再试"))?;
     ensure!(session.is_none(), "请先结束当前会话");
+    ensure!(!EXITING.load(Ordering::SeqCst), "正在退出");
     let mut worker = Command::new(std::env::current_exe()?)
         .arg("--host")
         .arg(ip.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    *session = worker.stdin.take();
+    *session = Some(Session {
+        pipe: worker.stdin.take().unwrap(),
+        activity: Activity::Inviting,
+    });
     drop(session);
-    let _clear = ClearSession;
+    let _clear = ClearSession(window.app_handle().clone());
+    tray::activity(window.app_handle(), Some(Activity::Inviting));
     for line in BufReader::new(worker.stdout.take().unwrap())
         .lines()
         .map_while(Result::ok)
     {
         if line.starts_with("APPROVE ") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
+            tray::show(window.app_handle());
+        } else if line.starts_with("PAIRED ") {
+            if let Some(active) = SESSION.lock().unwrap().as_mut() {
+                active.activity = Activity::Hosting;
+            }
+            tray::activity(window.app_handle(), Some(Activity::Hosting));
         }
         if status.send(line).is_err() {
             if let Ok(mut guard) = SESSION.lock() {
-                if let Some(pipe) = guard.as_mut() {
-                    let _ = writeln!(pipe, "STOP");
+                if let Some(active) = guard.as_mut() {
+                    let _ = writeln!(active.pipe, "STOP");
                 }
             }
             break;
@@ -649,23 +679,28 @@ fn share_worker(
 #[tauri::command]
 fn invite_again() -> Result<(), String> {
     let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
-    let pipe = session.as_mut().ok_or("会话已结束")?;
-    writeln!(pipe, "INVITE").map_err(|_| "无法发出邀请".into())
+    let active = session.as_mut().ok_or("会话已结束")?;
+    writeln!(active.pipe, "INVITE").map_err(|_| "无法发出邀请".into())
 }
 
 #[tauri::command]
 fn approve_share(request: u64, allow: bool) -> Result<(), String> {
     let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
-    let pipe = session.as_mut().ok_or("请求已结束")?;
-    writeln!(pipe, "{} {request}", if allow { "YES" } else { "NO" })
-        .map_err(|_| "请求已结束".into())
+    let active = session.as_mut().ok_or("请求已结束")?;
+    writeln!(
+        active.pipe,
+        "{} {request}",
+        if allow { "YES" } else { "NO" }
+    )
+    .map_err(|_| "请求已结束".into())
 }
 
 #[tauri::command]
 fn disconnect() -> Result<(), String> {
-    let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
-    let pipe = session.as_mut().ok_or("会话已结束")?;
-    writeln!(pipe, "STOP").map_err(|_| "无法通知会话进程，请从远控窗口断开".into())
+    let mut session = SESSION.try_lock().map_err(|_| "正在启动或更新")?;
+    let active = session.as_mut().ok_or("会话已结束")?;
+    CANCEL.store(true, Ordering::SeqCst);
+    writeln!(active.pipe, "STOP").map_err(|_| "无法通知会话进程，请从远控窗口断开".into())
 }
 #[tauri::command]
 fn cancel_retry() {
@@ -673,20 +708,29 @@ fn cancel_retry() {
 }
 
 #[tauri::command]
-async fn connect(request: Request, status: tauri::ipc::Channel<()>) -> Result<String, String> {
+async fn connect(
+    app: tauri::AppHandle,
+    request: Request,
+    status: tauri::ipc::Channel<()>,
+) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        run_worker(request, status).map_err(|e| e.to_string())
+        run_worker(app, request, status).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-fn run_worker(request: Request, status: tauri::ipc::Channel<()>) -> Result<String> {
+fn run_worker(
+    app: tauri::AppHandle,
+    request: Request,
+    status: tauri::ipc::Channel<()>,
+) -> Result<String> {
     use std::io::{BufRead, BufReader};
     let mut session = SESSION
         .try_lock()
         .map_err(|_| anyhow::anyhow!("正在更新或启动会话，请稍后再试"))?;
     ensure!(session.is_none(), "已有远控会话");
+    ensure!(!EXITING.load(Ordering::SeqCst), "正在退出");
     CANCEL.store(false, Ordering::SeqCst);
     let mut worker = Command::new(std::env::current_exe()?)
         .arg("--worker")
@@ -698,9 +742,13 @@ fn run_worker(request: Request, status: tauri::ipc::Channel<()>) -> Result<Strin
         "{}",
         serde_json::to_string(&request)?
     )?;
-    *session = worker.stdin.take();
+    *session = Some(Session {
+        pipe: worker.stdin.take().unwrap(),
+        activity: Activity::Viewing,
+    });
     drop(session);
-    let _clear = ClearSession;
+    let _clear = ClearSession(app.clone());
+    tray::activity(&app, Some(Activity::Viewing));
     let stdout = worker.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
@@ -715,23 +763,27 @@ fn run_worker(request: Request, status: tauri::ipc::Channel<()>) -> Result<Strin
         }
         error
     });
-    if request.retry_ms > 0 {
+    {
         let start = Instant::now();
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
             rx.recv_timeout(Duration::from_millis(100))
         {
             if CANCEL.load(Ordering::SeqCst)
-                || start.elapsed().as_millis() >= u128::from(request.retry_ms.min(30000))
+                || (request.retry_ms > 0
+                    && start.elapsed().as_millis() >= u128::from(request.retry_ms.min(30000)))
             {
                 let _ = worker.kill();
                 let _ = worker.wait();
                 let _ = reader.join();
-                anyhow::bail!("重连已停止");
+                anyhow::bail!("连接已停止");
             }
         }
     }
     let status = worker.wait()?;
     let message = reader.join().unwrap_or_default();
+    if CANCEL.load(Ordering::SeqCst) {
+        return Ok("closed".into());
+    }
     match status.code() {
         Some(0) => Ok("closed".into()),
         Some(2) if request.mode == "trusted" => Ok("lost".into()),
@@ -794,6 +846,12 @@ fn main() {
     }
     init_version("discovery", env!("CARGO_PKG_VERSION"));
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if args.get(1).map(String::as_str) != Some("--tray") {
+                tray::show(app);
+            }
+        }))
+        .setup(move |app| tray::setup(app, cmd == "--tray"))
         .invoke_handler(tauri::generate_handler![
             local_desktop,
             share,

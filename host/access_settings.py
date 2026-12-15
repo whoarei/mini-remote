@@ -93,7 +93,7 @@ def edit(app):
     confirm.set_active(bool(cfg.get('confirm')))
     entry = Gtk.Entry(visibility=False, max_length=128)
     entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
-    entry.set_placeholder_text('留空保留原密码' if cfg.get('password') else '至少 15 个字符')
+    entry.set_placeholder_text('留空保留原密码' if cfg.get('password') else '至少 6 个字符')
     row = Gtk.Box(spacing=6)
     row.pack_start(entry, True, True, 0)
     generate = Gtk.Button(label='生成密码')
@@ -168,8 +168,8 @@ def edit(app):
             if password.get_active():
                 value = entry.get_text()
                 if value or not cfg.get('password'):
-                    if len(value) < 15 or not value.strip():
-                        warning.set_text('密码至少需要 15 个字符，不能全为空格。')
+                    if len(value) < 6 or not value.strip():
+                        warning.set_text('密码至少需要 6 个字符，不能全为空格。')
                         continue
                     cfg['password'] = helper('--password', value)
             else:

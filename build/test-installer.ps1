@@ -7,13 +7,21 @@ $package = "$PSScriptRoot/../$out/mini-remote_${version}_windows-x64"
 $setup = (Resolve-Path -LiteralPath "$package-setup.exe").Path
 $root = Join-Path $env:LOCALAPPDATA 'Programs\mini-remote'
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\mini-remote'
+$settings = 'HKCU:\Software\mini-remote'
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$command = '"' + $root + '\mini-remote.exe" --tray'
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'mini-remote (x64).lnk'
 $uninstaller = "$root\uninstall.exe"
 
 # Exercise the actual release binary only on a clean user profile.
-foreach ($path in $root,$key,$link) {
-    if (Test-Path -LiteralPath $path) { throw "Existing installation or shortcut at $path" }
+foreach ($path in $root,$key,$link,$settings) {
+    if (Test-Path -LiteralPath $path) { throw "Existing installation, shortcut or preferences at $path" }
 }
+
+function Get-LoginCommand {
+    if (Test-Path -LiteralPath $run) { (Get-Item -LiteralPath $run).GetValue('mini-remote') }
+}
+if ($null -ne (Get-LoginCommand)) { throw 'Existing mini-remote login command' }
 
 function Invoke-Setup([string]$File, [switch]$ExpectFailure) {
     $process = Start-Process -FilePath $File -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
@@ -46,6 +54,7 @@ function Test-InstalledFiles {
 try {
     Invoke-Setup $setup
     Test-InstalledFiles
+    if ((Get-LoginCommand) -ne $command) { throw 'Missing default login command' }
     $lock = [IO.File]::OpenRead("$root\datachannel.dll")
     try {
         Invoke-Setup $setup -ExpectFailure
@@ -57,8 +66,10 @@ try {
     Remove-Item -LiteralPath "$root\datachannel.dll"
     Invoke-Setup $setup
     Test-InstalledFiles
+    if ((Get-LoginCommand) -ne $command) { throw 'Repair changed login command' }
     Set-Content -LiteralPath "$root\licenses\keep.txt" -Value 'user data'
     Invoke-Setup $uninstaller
+    if ($null -ne (Get-LoginCommand)) { throw 'Uninstall left login command' }
     if ((Get-Content -LiteralPath "$root\licenses\keep.txt") -ne 'user data') { throw 'Unrelated file removed' }
     Remove-Item -LiteralPath "$root\licenses\keep.txt"
     foreach ($path in $key,$link) {
@@ -67,6 +78,21 @@ try {
     if (Get-ChildItem -LiteralPath $root -File -Recurse -Force) { throw 'Uninstall left files' }
     [IO.Directory]::Delete("$root\licenses")
     [IO.Directory]::Delete($root)
+
+    # Simulate a previous explicit opt-out. Both install and repair should honor it.
+    New-Item -Path $settings | Out-Null
+    New-ItemProperty -LiteralPath $settings -Name AutoStart -PropertyType DWord -Value 0 | Out-Null
+    Invoke-Setup $setup
+    if ($null -ne (Get-LoginCommand)) { throw 'Reinstall ignored login opt-out' }
+    Invoke-Setup $setup
+    if ($null -ne (Get-LoginCommand)) { throw 'Repair ignored login opt-out' }
+    Invoke-Setup $uninstaller
+    if ((Get-ItemPropertyValue -LiteralPath $settings -Name AutoStart) -ne 0) { throw 'Lost opt-out' }
 } finally {
     if (Test-Path -LiteralPath $uninstaller) { Invoke-Setup $uninstaller }
+    if (Test-Path -LiteralPath $settings) {
+        Remove-ItemProperty -LiteralPath $settings -Name AutoStart -ErrorAction SilentlyContinue
+        $remaining = Get-Item -LiteralPath $settings
+        if (!$remaining.ValueCount -and !$remaining.SubKeyCount) { Remove-Item -LiteralPath $settings }
+    }
 }

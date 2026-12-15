@@ -47,13 +47,13 @@ pub struct PasswordFile {
     record: String,
 }
 pub fn valid_password(password: &str) -> bool {
-    (15..=128).contains(&password.chars().count())
+    (6..=128).contains(&password.chars().count())
         && !password.trim().is_empty()
         && !password.chars().any(char::is_control)
 }
 impl PasswordFile {
     pub fn register(password: &str) -> Result<Self> {
-        ensure!(valid_password(password), "密码需要 15 至 128 个字符");
+        ensure!(valid_password(password), "密码需要 6 至 128 个字符");
         let pass = password.as_bytes();
         let setup = ServerSetup::<Suite>::new(&mut OsRng);
         let client = ClientRegistration::<Suite>::start(&mut OsRng, pass)?;
@@ -89,7 +89,7 @@ impl PasswordFile {
     }
 }
 pub fn password_login(mut s: TcpStream, password: &str) -> Result<Signal> {
-    ensure!(valid_password(password), "密码需要 15 至 128 个字符");
+    ensure!(valid_password(password), "密码需要 6 至 128 个字符");
     code_timeout(&s)?;
     s.write_all(&[PASSWORD])?;
     let login = ClientLogin::<Suite>::start(&mut OsRng, password.as_bytes())?;
@@ -238,10 +238,17 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn password_limits_count_unicode_characters() {
+        assert!(!valid_password("密码abc"));
+        assert!(valid_password("123456"));
+        assert!(valid_password(&"字".repeat(128)));
+        assert!(!valid_password(&"字".repeat(129)));
+        assert!(!valid_password("      "));
+        assert!(!valid_password("abc\tde"));
+    }
+    #[test]
     fn password_change_and_wrong_password() -> Result<()> {
-        let pass = " 密码-test-1234567890 ";
-        assert!(!valid_password("12345678"));
-        assert!(!valid_password(&" ".repeat(16)));
+        let pass = " 密码12 ";
         let saved = serde_json::to_string(&PasswordFile::register(pass)?)?;
         assert!(!saved.contains(pass));
         for (record, expected) in [
