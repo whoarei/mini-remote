@@ -59,9 +59,10 @@
 | [client](client) | Tauri 2 本地连接表单及独立的 Windows 会话进程 |
 | [native](native) | WebRTC C 接口封装、DRM/RGA/MPP 采集、Media Foundation/D3D11 窗口 |
 | [build](build) | Docker 交叉编译、DEB、Windows 分发、回归测试和日志摘要 |
+| [安全设计](docs/security-design.md) | 两端认证、凭据存储、传输保护、采集权限、撤销与安全验收 |
 | [运行与验收](docs/operations.md) | 可观测性、测试数据、故障定位与已知限制 |
 | [构建](docs/linux-arm64-build.md) | SDK 准备、构建命令及发布边界 |
-| [设计草案](docs/mini-remote-lan.md) | 一期目标和后续扩展。实际支持范围以运行与验收记录为准 |
+| [局域网方案](docs/mini-remote-lan.md) | 当前架构、早期选型和后续扩展 |
 
 ## 连接与权限
 

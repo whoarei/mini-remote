@@ -1,4 +1,4 @@
-# mini-remote 0.1.0 构建与发布
+# mini-remote 构建与发布
 
 Windows x64 使用 Rust MSVC 构建客户端和 ARM64 Rust 静态库。Docker Desktop 使用本地 Linux 构建器，在 Debian 12 x64 容器里用 aarch64-linux-gnu-g++ 交叉编译 libdatachannel、DRM/RGA/MPP 采集服务，链接静态库后用 dpkg-deb 打包。目标板无需 Docker 或编译工具。设备端窗口使用系统 GTK 3 / Python GI，Windows 表单随 Tauri 打包。
 
@@ -87,7 +87,7 @@ docker buildx build --platform linux/arm64 --build-context "rksdk=$sdk" --target
 
 ## 一期只发布独立 DEB
 
-控制界面以普通桌面用户运行。当前 KMS 采集要求 DRM master 或较高权限，见 [FFmpeg KMS 说明](https://ffmpeg.org/ffmpeg-devices.html#kmsgrab)。计划将采集服务作为独立的系统组件安装，通过受限本机接口提供经授权的采集功能。安装包与服务交换协议版本，缺失或不兼容时显示原因并停止远控。保持桌面程序和网络进程无特权。
+桌面程序和网络进程以普通用户运行。DEB 安装独立的 `mini-capture`，通过 systemd 本机 Unix 套接字按需启动。调用者须具有套接字访问权限，服务另行校验 seat0 活动用户与锁定状态。当前接口传递固定格式的采集参数和带长度的 H.264 帧，未协商协议版本。主机程序与采集服务应配套升级。详见[安全设计](security-design.md)。
 
 安装包独立管理桌面程序、应用入口和本机采集服务，不要求安装 AVS Studio 或 Docker。系统库通过包依赖解析，Rockchip 驱动与板级运行库由设备系统提供，安装和卸载均不得替换这些共享组件。升级前停止远控会话并释放编码设备，卸载时仅移除本包管理的组件。
 
