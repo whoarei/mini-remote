@@ -89,9 +89,6 @@ with TemporaryDirectory() as config:
         assert app.pages.get_visible_child_name() == 'host'
         app.theme.set_active_id('light')
         screenshot('idle')
-        app.preferences.popup()
-        wait(lambda: app.preferences.get_visible())
-        app.preferences.popdown()
         app.copy_ip.clicked()
         clipboard = module['Gtk'].Clipboard.get(module['Gdk'].SELECTION_CLIPBOARD)
         assert clipboard.wait_for_text() == '192.168.1.2'
@@ -143,6 +140,11 @@ with TemporaryDirectory() as config:
         worker = start('PAIR 12345678 1')
         wait(lambda: app.until is not None)
         deadline = app.until
+        app.preferences.popup()
+        wait(lambda: app.preferences.get_visible())
+        screenshot('settings')
+        app.preferences.popdown()
+        assert app.child is worker and app.until == deadline and not app.stopping
         with patch.object(module['access_settings'], 'helper', return_value=[
                 {'name': 'Test-PC', 'ip': ip, 'index': '63'}]):
             app.remote_tab.clicked()

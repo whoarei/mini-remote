@@ -192,6 +192,11 @@ class Pairing(Gtk.Application):
         box.add(theme_row)
         self.autostart = Gtk.CheckButton(label='开机自启动（登录后驻留托盘）')
         box.add(self.autostart)
+        access = Gtk.Button(label='远程访问设置')
+        access.set_tooltip_text('编辑访问权限会结束当前邀请或连接')
+        access.connect('clicked', lambda _: self.preferences.popdown())
+        access.connect('clicked', self.configure)
+        box.add(access)
         update = Gtk.Button(label='检查更新')
         update.set_tooltip_text(f'当前版本 {updates.CURRENT}，从 GitHub 检查新版本期间暂停常驻访问')
         update.connect('clicked', lambda _: self.preferences.popdown())
@@ -292,7 +297,7 @@ class Pairing(Gtk.Application):
         help_box = appearance.card('help')
         help_box.add(Gtk.Label(label='授权说明', name='heading', xalign=0))
         for icon, text in [('alarm', '配对码 120 秒内有效，仅能使用一次。'),
-                           ('changes-prevent', '请只发给信任的人。长期访问权限可在「远程访问设置」中管理。'),
+                           ('changes-prevent', '请只发给信任的人。长期访问权限可在左下角「设置」中管理。'),
                            ('system-users', '最多 16 人同时控制，共用键鼠，可查看所有显示器。')]:
             line = Gtk.Box(spacing=12)
             line.add(appearance.symbol(icon))
@@ -307,14 +312,8 @@ class Pairing(Gtk.Application):
         scroll.add(self.connections)
         clients.pack_start(scroll, True, True, 0)
         self.details.add_named(clients, 'clients')
-        footer = Gtk.Box(spacing=8)
         self.hint = Gtk.Label(name='hint', xalign=0, wrap=True, label='请使用与对方在同一局域网的地址。')
-        footer.pack_start(self.hint, True, True, 0)
-        settings = Gtk.Button(label='远程访问设置')
-        settings.set_tooltip_text('编辑访问权限会结束当前邀请或连接')
-        settings.connect('clicked', self.configure)
-        footer.pack_end(settings, False, False, 0)
-        box.add(footer)
+        box.add(self.hint)
 
     def current_code(self):
         if self.until and self.until > time.monotonic() and not self.stopping:
@@ -650,7 +649,6 @@ class Pairing(Gtk.Application):
             if 'minimize' in icon:
                 self.minimize_button = button
             bar.pack_end(button)
-        bar.pack_end(Gtk.Label(label='局域网直连', name='network', margin_end=12))
         self.window.set_titlebar(bar)
 
     def toggle_maximize(self, *_):
@@ -943,7 +941,7 @@ class Pairing(Gtk.Application):
             if self.settings.error:
                 self.hint.set_text('读取访问设置失败，常驻访问已关闭。')
             elif self.settings.data.get('blocked'):
-                self.hint.set_text('已暂停的可信设备可在「远程访问设置」中恢复。')
+                self.hint.set_text('可在「设置 → 远程访问设置」中恢复已暂停的可信设备。')
 
     def pause_access(self, *_):
         cfg = self.settings.data
@@ -1229,7 +1227,7 @@ class Pairing(Gtk.Application):
             self.show_info('常驻访问', '等待连接', '暂无连接的客户端')
             text = '已启用常驻访问，关闭窗口仍可连接。'
             if self.settings.data.get('blocked'):
-                text = '部分设备已暂停，可在远程访问设置中恢复。'
+                text = '部分设备已暂停，可在「设置 → 远程访问设置」中恢复。'
             self.hint.set_text(text)
             self.tray_state('等待连接')
         elif line[0] == 'APPROVE':

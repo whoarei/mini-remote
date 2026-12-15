@@ -57,8 +57,11 @@ def set_password():
 client = subprocess.Popen([root/'check'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 try:
     assert not app.child
+    app.preferences.popup()
+    access = next(w for w in controls(app.preferences)
+                  if isinstance(w, gtk.Button) and w.get_label() == '远程访问设置')
     glib.timeout_add(100, set_password)
-    app.configure()
+    access.clicked()
     ready()
     listener = app.child
     app.remote_tab.clicked()

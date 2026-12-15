@@ -26,7 +26,7 @@ CSS = """
 #caption #version, #main #count { color:@subtle; background:@canvas; padding:3px 7px;
     border-radius:6px; font-size:12px; font-weight:bold; }
 #main #count { background:@line; }
-#caption #network, #main #detail, #main #hint, #main #local, #main #elapsed,
+#main #detail, #main #hint, #main #local, #main #elapsed,
 #main #status, #main #explanation { color:@subtle; font-size:13px; }
 #main #title { font-size:22px; font-weight:bold; }
 #main #heading { font-size:15px; font-weight:bold; }
