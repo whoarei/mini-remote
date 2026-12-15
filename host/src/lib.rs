@@ -1,8 +1,18 @@
 mod access;
+#[cfg(unix)]
 mod capture;
+#[cfg(unix)]
 mod desktop;
-use anyhow::{bail, ensure, Context, Result};
-use capture::{Rockchip, VideoBackend};
+#[cfg(unix)]
+mod view;
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::{bail, ensure, Result};
+#[cfg(unix)]
+use capture::{Rockchip as Backend, VideoBackend};
+#[cfg(unix)]
 use desktop::Desktop;
 use mini_core::{
     pairing::*,
@@ -20,13 +30,21 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
+use windows::{Backend, Desktop, VideoBackend};
 static STOP: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
 extern "C" fn stop(_: i32) {
     STOP.store(true, Ordering::Relaxed);
 }
 fn active() -> bool {
+    #[cfg(windows)]
+    if !windows::available() {
+        return false;
+    }
     !STOP.load(Ordering::Relaxed)
 }
+#[cfg(unix)]
 fn run() -> Result<()> {
     unsafe {
         libc::signal(libc::SIGTERM, stop as *const () as usize);
@@ -34,13 +52,28 @@ fn run() -> Result<()> {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
     if let Some(action) = std::env::args().nth(1).filter(|a| a.starts_with("--")) {
+        if action == "--view" {
+            return view::run();
+        }
         return access::configure(&action);
     }
     let ip = std::env::args()
         .nth(1)
         .context("provide local LAN IP")?
         .parse::<Ipv4Addr>()?;
-    ensure!(local_peer(ip), "LAN interface required");
+    serve(ip)
+}
+#[cfg(windows)]
+pub fn windows_host(ip: Ipv4Addr) -> Result<()> {
+    init("host");
+    windows::watch();
+    serve(ip)
+}
+fn serve(ip: Ipv4Addr) -> Result<()> {
+    ensure!(
+        local_peer(ip) && active(),
+        "LAN interface or desktop unavailable"
+    );
     let d = Desktop::open()?;
     let Some((link, remote)) = access::listen(ip, d.list.len())? else {
         return Ok(());
@@ -53,8 +86,10 @@ fn run() -> Result<()> {
         active() && d.monitors()? == d.list,
         "pairing stopped or display list changed"
     );
+    #[cfg(windows)]
+    windows::show_bar(remote)?;
     println!("CONNECTED");
-    stream(&peer, d, &Rockchip)
+    stream(&peer, d, &Backend)
 }
 fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()> {
     let dual = d.dual();
@@ -251,13 +286,18 @@ fn stream(peer: &Peer, mut d: Desktop, backend: &dyn VideoBackend) -> Result<()>
     let _ = peer.send(&Msg::Stop);
     Ok(())
 }
+#[cfg(unix)]
 #[no_mangle]
 pub extern "C" fn mini_host() -> i32 {
     // A closed desktop application must not leave a live controller behind.
     unsafe {
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
     }
-    init("host");
+    init(if std::env::args().nth(1).as_deref() == Some("--view") {
+        "viewer"
+    } else {
+        "host"
+    });
     match run() {
         Ok(()) => {
             log("closed", json!({}));

@@ -127,6 +127,7 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
             result.push(Row {
                 device: Device {
                     ip: b.ip,
+                    temporary_only: false,
                     index: String::new(),
                     id: Some(b.id),
                     name: Some(b.name),
@@ -171,6 +172,10 @@ impl Request {
                 .context("请选择设备或输入 IPv4 地址")?
         };
         ensure!(local_peer(remote), "设备必须在同一局域网");
+        ensure!(
+            !mini_core::desktop::local().addresses.contains(&remote),
+            "不能连接本机"
+        );
         let sock = TcpStream::connect_timeout(
             &SocketAddr::from((remote, 47321)),
             Duration::from_secs(if self.retry_ms > 0 { 2 } else { 5 }),
@@ -208,7 +213,7 @@ impl Request {
                         &self.code,
                         if label.is_empty() { "Windows" } else { &label },
                     )
-                    .context("设备绑定失败，请核对配对码并在被控端确认")?;
+                    .context("绑定失败。Windows 被控仅支持临时连接，请取消勾选记住此设备再配对")?;
                 let name = if self.name.is_empty() {
                     format!("电脑 · {}", &id[..8])
                 } else {

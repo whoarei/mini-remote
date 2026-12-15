@@ -25,6 +25,16 @@ async function run() {
           invoke: async (cmd, args) => {
             if (cmd === 'list_devices') return rows;
             if (cmd === 'local_desktop') return {name:'Studio-PC', addresses:['192.168.1.102']};
+            if (cmd === 'share') return new Promise(resolve => {
+              window.finish = resolve;
+              window.eventFromWorker = args.status.onmessage;
+              window.eventFromWorker('PAIR 01234567 1');
+            });
+            if (cmd === 'approve_share') {
+              window.eventFromWorker('PAIRED 192.168.1.36');
+              window.eventFromWorker('CONNECTED');
+              return;
+            }
             if (cmd === 'connect') {
               window.requests.push({...args.request});
               return new Promise(resolve => {
@@ -56,6 +66,20 @@ async function run() {
     await shot('windows-local');
     await click('#disconnect');
     await get('#disconnect').waitFor({state:'hidden'});
+    await click('#share');
+    assert.equal(await get('#invite-code').textContent(),'01-234567');
+    await shot('windows-share');
+    await click('#out');
+    assert(await get('#connect').isDisabled());
+    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code'));
+    assert(await get('#approval').isVisible());
+    await click('#deny');
+    await click('#share');
+    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code'));
+    await click('#allow');
+    assert.equal(await get('#sharing').textContent(),'正在被控');
+    assert.equal(await get('#invite-code').textContent(),'192.168.1.36');
+    await click('#end-share');
     await get('#in').press('ArrowUp');
     await click('#use-code');
     await click('#manual');
@@ -69,7 +93,7 @@ async function run() {
     await get('#code').fill('36-123456');
     await get('#remember').check();
     await click('#in');
-    await click('#back');
+    await click('#out');
     await click('#connect');
     assert.equal((await latest()).mode,'enroll');
     assert.equal((await latest()).code,'36123456');
@@ -77,7 +101,7 @@ async function run() {
     await click('#use-password');
     await get('#password').fill('do-not-keep');
     await click('#in');
-    await click('#back');
+    await click('#out');
     assert.equal(await get('#password').inputValue(),'');
     await get('#password').fill('sample-test-only');
     await click('#connect');

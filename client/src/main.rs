@@ -537,6 +537,82 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 static STOP_VIEWER: AtomicBool = AtomicBool::new(false);
 static SESSION: Mutex<Option<std::process::ChildStdin>> = Mutex::new(None);
 
+struct ClearSession;
+impl Drop for ClearSession {
+    fn drop(&mut self) {
+        if let Ok(mut session) = SESSION.lock() {
+            *session = None;
+        }
+    }
+}
+
+#[tauri::command]
+async fn share(
+    window: tauri::Window,
+    ip: std::net::Ipv4Addr,
+    status: tauri::ipc::Channel<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        share_worker(window, ip, status).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn share_worker(
+    window: tauri::Window,
+    ip: std::net::Ipv4Addr,
+    status: tauri::ipc::Channel<String>,
+) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    ensure!(
+        desktop::local().addresses.contains(&ip),
+        "请重新选择本机局域网地址"
+    );
+    let mut session = SESSION
+        .lock()
+        .map_err(|_| anyhow::anyhow!("无法读取会话状态"))?;
+    ensure!(session.is_none(), "请先结束当前会话");
+    let mut worker = Command::new(std::env::current_exe()?)
+        .arg("--host")
+        .arg(ip.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    *session = worker.stdin.take();
+    drop(session);
+    let _clear = ClearSession;
+    for line in BufReader::new(worker.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+    {
+        if line.starts_with("APPROVE ") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+        if status.send(line).is_err() {
+            if let Ok(mut guard) = SESSION.lock() {
+                if let Some(pipe) = guard.as_mut() {
+                    let _ = writeln!(pipe, "STOP");
+                }
+            }
+            break;
+        }
+    }
+    ensure!(
+        worker.wait()?.success(),
+        "被控会话已停止，请检查网卡、端口及系统视频编码支持"
+    );
+    Ok(())
+}
+
+#[tauri::command]
+fn approve_share() -> Result<(), String> {
+    let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
+    let pipe = session.as_mut().ok_or("请求已结束")?;
+    writeln!(pipe, "YES").map_err(|_| "请求已结束".into())
+}
+
 #[tauri::command]
 fn disconnect() -> Result<(), String> {
     let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
@@ -576,14 +652,6 @@ fn run_worker(request: Request, status: tauri::ipc::Channel<()>) -> Result<Strin
     )?;
     *session = worker.stdin.take();
     drop(session);
-    struct ClearSession;
-    impl Drop for ClearSession {
-        fn drop(&mut self) {
-            if let Ok(mut session) = SESSION.lock() {
-                *session = None;
-            }
-        }
-    }
     let _clear = ClearSession;
     let stdout = worker.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -632,6 +700,16 @@ fn run_worker(request: Request, status: tauri::ipc::Channel<()>) -> Result<Strin
 }
 fn main() {
     let cmd = std::env::args().nth(1).unwrap_or_default();
+    if cmd == "--host" {
+        let Some(ip) = std::env::args().nth(2).and_then(|s| s.parse().ok()) else {
+            std::process::exit(1)
+        };
+        if let Err(e) = mini_host::windows_host(ip) {
+            log("failure", json!({"error":format!("{e:#}")}));
+            std::process::exit(1);
+        }
+        return;
+    }
     if matches!(cmd.as_str(), "--worker" | "--smoke") {
         init_version("client", env!("CARGO_PKG_VERSION"));
         let mut line = String::new();
@@ -670,6 +748,8 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             local_desktop,
+            share,
+            approve_share,
             disconnect,
             connect,
             list_devices,

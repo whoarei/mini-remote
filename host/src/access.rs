@@ -22,6 +22,7 @@ struct Policy {
     retry: Option<String>,
 }
 
+#[cfg(unix)]
 fn input() -> Result<String> {
     let mut line = String::new();
     ensure!(io::stdin().read_line(&mut line)? > 0);
@@ -30,6 +31,7 @@ fn input() -> Result<String> {
 
 // These helpers are invoked by GTK over anonymous pipes, never with
 // registration material on the command line or in diagnostic messages.
+#[cfg(unix)]
 pub fn configure(action: &str) -> Result<()> {
     match action {
         "--nearby" => println!("{}", serde_json::to_string(&mini_core::desktop::nearby()?)?),
@@ -47,6 +49,9 @@ pub fn configure(action: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+use super::windows::approve;
+#[cfg(unix)]
 fn approve(request: &str) -> Result<()> {
     println!("APPROVE {request}");
     ensure!(input()?.trim() == "YES" && active(), "未授权");
@@ -128,14 +133,25 @@ impl Policy {
 }
 
 pub fn listen(ip: Ipv4Addr, displays: usize) -> Result<Option<(Signal, Ipv4Addr)>> {
+    #[cfg(unix)]
     let mode = std::env::args().nth(2);
+    #[cfg(unix)]
     let standby = mode.as_deref() == Some("--access");
+    #[cfg(unix)]
     let policy = if mode.is_some() {
         serde_json::from_str::<Policy>(&input()?)
             .map_err(|_| anyhow::anyhow!("invalid access policy"))?
     } else {
         Policy::default()
     };
+    #[cfg(windows)]
+    let (standby, policy) = (
+        false,
+        Policy {
+            confirm: true,
+            ..Policy::default()
+        },
+    );
     let listener = TcpListener::bind((ip, 47321))?;
     listener.set_nonblocking(true)?;
     let code = new_code();
@@ -178,6 +194,13 @@ pub fn listen(ip: Ipv4Addr, displays: usize) -> Result<Option<(Signal, Ipv4Addr)
         if !local_peer(remote) {
             continue;
         }
+        #[cfg(windows)]
+        if mini_core::desktop::local().addresses.contains(&remote) {
+            continue;
+        }
+        // Winsock inherits the listener's nonblocking mode. The authenticated
+        // handshake uses blocking reads with per-step timeouts on both OSes.
+        s.set_nonblocking(false)?;
         let result = if standby {
             policy.authenticate(s, remote, &mut limits, start.elapsed())
         } else {

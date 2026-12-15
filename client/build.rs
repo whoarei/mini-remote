@@ -6,7 +6,11 @@ fn main() {
         .flag("/std:c++20")
         .flag("/utf-8")
         .include(lib.join("include"))
-        .files(["../native/transport.cpp", "../native/viewer.cpp"])
+        .files([
+            "../native/transport.cpp",
+            "../native/viewer.cpp",
+            "../native/windows_host.cpp",
+        ])
         .compile("mininative");
     println!(
         "cargo:rustc-link-search=native={}",

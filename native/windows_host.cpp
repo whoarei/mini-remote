@@ -1,0 +1,325 @@
+// Windows desktop backend. The worker creates an encoder only after consent.
+#define NOMINMAX
+#include <windows.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mferror.h>
+#include <wmcodecdsp.h>
+#include <codecapi.h>
+#include <wrl/client.h>
+#include <atomic>
+#include <algorithm>
+#include <thread>
+#include <string>
+#include <memory>
+#include <cstdio>
+using Microsoft::WRL::ComPtr;
+namespace {
+std::atomic<bool> stopped{false};
+struct Screens {
+    int (*out)[5];
+    int count, capacity;
+};
+BOOL CALLBACK addScreen(HMONITOR m, HDC, LPRECT, LPARAM arg) {
+    auto &s = *reinterpret_cast<Screens *>(arg);
+    MONITORINFO info{sizeof(info)};
+    if (s.count >= s.capacity || !GetMonitorInfoW(m, &info))
+        return FALSE;
+    auto r = info.rcMonitor;
+    int *v = s.out[s.count++];
+    v[0] = r.left;
+    v[1] = r.top;
+    v[2] = r.right - r.left;
+    v[3] = r.bottom - r.top;
+    v[4] = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    return TRUE;
+}
+LRESULT CALLBACK barProc(HWND win, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_LBUTTONDOWN || msg == WM_CLOSE) {
+        stopped = true;
+        DestroyWindow(win);
+        return 0;
+    }
+    if (msg == WM_DESTROY) {
+        PostQuitMessage(0);
+        return 0;
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT p{};
+        HDC dc = BeginPaint(win, &p);
+        RECT r;
+        GetClientRect(win, &r);
+        HBRUSH bg = CreateSolidBrush(RGB(165, 36, 57));
+        FillRect(dc, &r, bg);
+        DeleteObject(bg);
+        SetTextColor(dc, RGB(255, 255, 255));
+        SetBkMode(dc, TRANSPARENT);
+        SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+        wchar_t label[128];
+        GetWindowTextW(win, label, 128);
+        DrawTextW(dc, label, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        EndPaint(win, &p);
+        return 0;
+    }
+    return DefWindowProcW(win, msg, wp, lp);
+}
+} // namespace
+extern "C" bool win_available() {
+    if (stopped)
+        return false;
+    HDESK d = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    wchar_t name[128]{};
+    DWORD n = 0;
+    bool ok = d && GetUserObjectInformationW(d, UOI_NAME, name, sizeof(name), &n) &&
+              !_wcsicmp(name, L"Default");
+    if (d)
+        CloseDesktop(d);
+    if (!ok)
+        stopped = true;
+    return ok;
+}
+extern "C" bool win_bar(const wchar_t *text) {
+    HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ready)
+        return false;
+    std::thread([label = std::wstring(text), ready] {
+        WNDCLASSW wc{};
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"MiniRemoteLive";
+        wc.lpfnWndProc = barProc;
+        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));
+        RegisterClassW(&wc);
+        auto win = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName,
+                                   label.c_str(), WS_POPUP | WS_VISIBLE,
+                                   (GetSystemMetrics(SM_CXSCREEN) - 340) / 2, 8, 340, 36, nullptr,
+                                   nullptr, wc.hInstance, nullptr);
+        if (!win)
+            stopped = true;
+        SetEvent(ready);
+        MSG msg{};
+        while (win && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        stopped = true;
+    }).detach();
+    WaitForSingleObject(ready, INFINITE);
+    CloseHandle(ready);
+    return !stopped;
+}
+extern "C" int win_monitors(int (*out)[5], int count) {
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    Screens s{out, 0, count};
+    return EnumDisplayMonitors(nullptr, nullptr, addScreen, (LPARAM)&s) ? s.count : -1;
+}
+extern "C" bool win_cursor(int *x, int *y) {
+    POINT p{};
+    if (!GetCursorPos(&p))
+        return false;
+    *x = p.x;
+    *y = p.y;
+    return true;
+}
+extern "C" bool win_inject(int kind, unsigned short code, bool down, int x, int y) {
+    if (!win_available() && !(!down && (kind == 1 || kind == 2)))
+        return false;
+    if (kind == 0)
+        return SetCursorPos(x, y) != 0;
+    INPUT e{};
+    if (kind == 1) {
+        e.type = INPUT_KEYBOARD;
+        e.ki.wScan = code & 255;
+        e.ki.dwFlags = KEYEVENTF_SCANCODE | ((code & 256) ? KEYEVENTF_EXTENDEDKEY : 0) |
+                       (down ? 0 : KEYEVENTF_KEYUP);
+    } else if (kind == 2 && code >= 1 && code <= 3) {
+        DWORD flags[] = {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_RIGHTDOWN};
+        e.mi.dwFlags = flags[code - 1] << (down ? 0 : 1);
+    } else if (kind == 3 && code >= 4 && code <= 7) {
+        e.mi.dwFlags = code < 6 ? MOUSEEVENTF_WHEEL : MOUSEEVENTF_HWHEEL;
+        e.mi.mouseData = (code == 4 || code == 7) ? WHEEL_DELTA : -WHEEL_DELTA;
+    } else
+        return false;
+    return SendInput(1, &e, sizeof(e)) == 1;
+}
+
+namespace {
+#define CHECK(call)                                                                                      \
+    do {                                                                                                 \
+        HRESULT hr_ = (call);                                                                            \
+        if (FAILED(hr_)) {                                                                               \
+            fprintf(stderr, "encoder line %d: %08lx\n", __LINE__, hr_);                                  \
+            return false;                                                                                \
+        }                                                                                                \
+    } while (0)
+struct Encoder {
+    ComPtr<IMFTransform> codec;
+    HDC screen = nullptr, mem = nullptr;
+    HBITMAP bmp = nullptr;
+    HGDIOBJ old = nullptr;
+    BYTE *pixels = nullptr;
+    int x, y, sw, sh, w, h;
+    unsigned fps;
+    LONGLONG frame = 0;
+    bool com = false, mf = false;
+    ~Encoder() {
+        if (old)
+            SelectObject(mem, old);
+        if (bmp)
+            DeleteObject(bmp);
+        if (mem)
+            DeleteDC(mem);
+        if (screen)
+            ReleaseDC(nullptr, screen);
+        codec.Reset();
+        if (mf)
+            MFShutdown();
+        if (com)
+            CoUninitialize();
+    }
+    void option(const GUID &key, ULONG value, bool flag = false) {
+        ComPtr<ICodecAPI> api;
+        if (FAILED(codec.As(&api)))
+            return;
+        VARIANT v{};
+        v.vt = flag ? VT_BOOL : VT_UI4;
+        if (flag)
+            v.boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
+        else
+            v.ulVal = value;
+        api->SetValue(&key, &v);
+    }
+    bool start(const int *r, unsigned rate, unsigned mbps) {
+        x = r[0];
+        y = r[1];
+        sw = r[2];
+        sh = r[3];
+        w = r[4];
+        h = r[5];
+        fps = rate;
+        CHECK(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+        com = true;
+        CHECK(MFStartup(MF_VERSION));
+        mf = true;
+        CHECK(CoCreateInstance(CLSID_CMSH264EncoderMFT, nullptr, CLSCTX_INPROC_SERVER,
+                               IID_PPV_ARGS(&codec)));
+        option(CODECAPI_AVLowLatencyMode, 1, true);
+        option(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+        option(CODECAPI_AVEncMPVGOPSize, rate);
+        for (bool output : {true, false}) {
+            ComPtr<IMFMediaType> type;
+            CHECK(MFCreateMediaType(&type));
+            CHECK(type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
+            CHECK(type->SetGUID(MF_MT_SUBTYPE, output ? MFVideoFormat_H264 : MFVideoFormat_NV12));
+            CHECK(MFSetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, w, h));
+            CHECK(MFSetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, rate, 1));
+            CHECK(MFSetAttributeRatio(type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1));
+            CHECK(type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
+            if (output) {
+                CHECK(type->SetUINT32(MF_MT_AVG_BITRATE, mbps * 1000000));
+                CHECK(type->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High));
+                CHECK(codec->SetOutputType(0, type.Get(), 0));
+            } else {
+                CHECK(type->SetUINT32(MF_MT_DEFAULT_STRIDE, w));
+                CHECK(codec->SetInputType(0, type.Get(), 0));
+            }
+        }
+        CHECK(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
+        CHECK(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        screen = GetDC(nullptr);
+        mem = CreateCompatibleDC(screen);
+        BITMAPINFO bi{};
+        auto &a = bi.bmiHeader;
+        a.biSize = sizeof(a);
+        a.biWidth = w;
+        a.biHeight = -h;
+        a.biPlanes = 1;
+        a.biBitCount = 32;
+        a.biCompression = BI_RGB;
+        bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, reinterpret_cast<void **>(&pixels), nullptr, 0);
+        if (!screen || !mem || !bmp || !pixels)
+            return false;
+        old = SelectObject(mem, bmp);
+        SetStretchBltMode(mem, COLORONCOLOR);
+        return old != nullptr;
+    }
+    void nv12(BYTE *dst) {
+        auto uv = dst + w * h;
+        for (int j = 0; j < h; j++) {
+            const auto src = pixels + j * w * 4;
+            for (int i = 0; i < w; i++) {
+                int b = src[i * 4], g = src[i * 4 + 1], r = src[i * 4 + 2];
+                *dst++ = BYTE(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
+                if (((i | j) & 1) == 0) {
+                    *uv++ = BYTE(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+                    *uv++ = BYTE(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+                }
+            }
+        }
+    }
+    bool encode(BYTE *dest, int capacity, int &len) {
+        const DWORD size = w * h * 3 / 2;
+        ComPtr<IMFSample> in;
+        ComPtr<IMFMediaBuffer> buf;
+        CHECK(MFCreateSample(&in));
+        CHECK(MFCreateMemoryBuffer(size, &buf));
+        BYTE *p;
+        CHECK(buf->Lock(&p, nullptr, nullptr));
+        nv12(p);
+        CHECK(buf->Unlock());
+        CHECK(buf->SetCurrentLength(size));
+        CHECK(in->AddBuffer(buf.Get()));
+        CHECK(in->SetSampleTime(frame * 10000000 / fps));
+        CHECK(in->SetSampleDuration(10000000 / fps));
+        if (frame % fps == 0)
+            option(CODECAPI_AVEncVideoForceKeyFrame, 1);
+        ++frame;
+        CHECK(codec->ProcessInput(0, in.Get(), 0));
+        MFT_OUTPUT_STREAM_INFO info{};
+        CHECK(codec->GetOutputStreamInfo(0, &info));
+        ComPtr<IMFSample> out;
+        ComPtr<IMFMediaBuffer> data;
+        CHECK(MFCreateSample(&out));
+        CHECK(MFCreateMemoryBuffer(std::max<DWORD>(info.cbSize, capacity), &data));
+        CHECK(out->AddBuffer(data.Get()));
+        MFT_OUTPUT_DATA_BUFFER result{};
+        result.pSample = out.Get();
+        DWORD status = 0;
+        HRESULT hr = codec->ProcessOutput(0, 1, &result, &status);
+        if (result.pEvents)
+            result.pEvents->Release();
+        if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
+            len = 0;
+            return true;
+        }
+        CHECK(hr);
+        DWORD bytes = 0;
+        CHECK(data->GetCurrentLength(&bytes));
+        if (bytes > DWORD(capacity))
+            return false;
+        CHECK(data->Lock(&p, nullptr, nullptr));
+        memcpy(dest, p, bytes);
+        CHECK(data->Unlock());
+        len = bytes;
+        return true;
+    }
+};
+thread_local std::unique_ptr<Encoder> video;
+} // namespace
+extern "C" bool win_video_start(const int *rect, unsigned fps, unsigned mbps) {
+    video = std::make_unique<Encoder>();
+    if (video->start(rect, fps, mbps))
+        return true;
+    video.reset();
+    return false;
+}
+extern "C" int win_frame(BYTE *dest, int capacity) {
+    auto &v = *video;
+    if (!win_available() ||
+        !StretchBlt(v.mem, 0, 0, v.w, v.h, v.screen, v.x, v.y, v.sw, v.sh, SRCCOPY | CAPTUREBLT))
+        return -1;
+    GdiFlush();
+    int len = 0;
+    return v.encode(dest, capacity, len) ? len : -1;
+}
+extern "C" void win_video_stop() { video.reset(); }

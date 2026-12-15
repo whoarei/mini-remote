@@ -23,13 +23,23 @@ let mode = 'code', selected, scanning = false, connecting = false, cancelled = f
 let scheduled, lastSnapshot;
 const tabs = [...document.querySelectorAll('nav button')];
 const disconnect = $('#disconnect'), manual = $('#manual');
+let sharing = false;
+const addresses = $('#addresses'), share = $('#share'), endShare = $('#end-share');
+const invite = $('#invite-message'), localStatus = $('#sharing'), approval = $('#approval');
 async function localInfo() {
+  if (sharing) return;
   try {
     const local = await invoke('local_desktop');
+    if (sharing) return;
     $('#hostname').textContent = local.name || '本机';
-    $('#addresses').textContent = local.addresses.join('　') || '未找到局域网地址';
+    const previous = addresses.value;
+    addresses.replaceChildren(...local.addresses.map(ip => new Option(ip,ip)));
+    if (local.addresses.includes(previous)) addresses.value = previous;
+    share.disabled = connecting || !addresses.value;
+    invite.textContent = connecting ? '请先结束当前远控会话' : !addresses.value ? '未找到局域网地址' : '选择与对方在同一局域网的网卡地址';
   } catch {
-    $('#addresses').textContent = '读取失败，请刷新';
+    share.disabled = true;
+    invite.textContent = '读取失败，请刷新';
   }
 }
 function activate(tab) {
@@ -55,7 +65,88 @@ for (const tab of tabs) {
   };
 }
 $('#local-refresh').onclick = localInfo;
-$('#back').onclick = () => activate($('#out'));
+function lockControls(locked) {
+  for (const item of document.querySelectorAll('#controller button, #controller input')) item.disabled = locked;
+  refresh.disabled = locked || scanning;
+}
+function hostStatus(label, message) {
+  localStatus.textContent = label;
+  invite.textContent = message;
+  info.textContent = message;
+}
+let closingShare = false;
+endShare.onclick = $('#deny').onclick = async () => {
+  closingShare = true;
+  approval.hidden = true;
+  endShare.disabled = true;
+  $('#invite-code').textContent = '••-••••••';
+  hostStatus('正在停止','正在结束被控会话…');
+  try { await invoke('disconnect'); }
+  catch (e) { if (sharing) { endShare.disabled = false; info.textContent = String(e); } }
+};
+$('#allow').onclick = async () => {
+  if (approval.hidden || !sharing || closingShare) return;
+  approval.hidden = true;
+  hostStatus('正在连接','已允许本次控制，正在建立连接…');
+  try { await invoke('approve_share'); } catch (e) { info.textContent = String(e); }
+};
+share.onclick = async () => {
+  if (!addresses.value || sharing || connecting) return;
+  sharing = true;
+  closingShare = false;
+  clearTimeout(scheduled);
+  lockControls(true);
+  addresses.disabled = $('#local-refresh').disabled = share.hidden = true;
+  endShare.hidden = endShare.disabled = false;
+  endShare.textContent = '停止配对';
+  localStatus.classList.remove('offline');
+  $('#in').classList.add('active');
+  hostStatus('被控','正在生成一次性配对码…');
+  const status = new window.__TAURI__.core.Channel();
+  let timer, done = false, summary = '被控会话已结束';
+  status.onmessage = line => {
+    if (done || closingShare) return;
+    const fields = line.split(' ');
+    clearInterval(timer);
+    if (fields[0] !== 'CONNECTED') $('#invite-code').textContent = '••-••••••';
+    if (fields[0] === 'PAIR') {
+      $('#invite-code').textContent = fields[1].slice(0,2) + '-' + fields[1].slice(2);
+      const deadline = Date.now() + 120000;
+      const tick = () => hostStatus('等待配对','配对码剩余 ' + Math.max(0,Math.ceil((deadline-Date.now())/1000)) + ' 秒');
+      tick();
+      timer = setInterval(tick, 1000);
+    } else if (fields[0] === 'APPROVE') {
+      activate($('#in'));
+      $('#question').textContent = '允许 ' + fields[2] + ' 控制这台电脑吗？';
+      approval.hidden = false;
+      $('#deny').focus();
+      hostStatus('待确认','请在 45 秒内核对来源地址并确认');
+    } else if (fields[0] === 'PAIRED') {
+      endShare.textContent = '断开连接';
+      $('#invite-code').textContent = fields[1];
+      $('#invite-title').textContent = '对方 IP';
+      hostStatus('正在连接','正在协商视频连接…');
+    } else if (fields[0] === 'CONNECTED') {
+      hostStatus('正在被控','对方可操作本机所有显示器');
+    } else if (fields[0] === 'EXPIRED') summary = '配对码过期或尝试次数已用完';
+  };
+  try { await invoke('share',{ip:addresses.value,status}); }
+  catch (e) { if (!closingShare) summary = String(e); }
+  finally {
+    done = true;
+    clearInterval(timer);
+    sharing = false;
+    localStatus.classList.add('offline');
+    $('#in').classList.remove('active');
+    hostStatus('被控未开启', summary);
+    $('#invite-code').textContent = '••-••••••';
+    $('#invite-title').textContent = '一次性配对码';
+    endShare.hidden = approval.hidden = true;
+    addresses.disabled = $('#local-refresh').disabled = share.hidden = false;
+    lockControls(false);
+    scan();
+  }
+};
 function showAddress(visible) {
   $('#address').hidden = !visible;
   manual.textContent = visible ? '自动查找' : '指定 IP';
@@ -81,8 +172,10 @@ function choose(next) {
   $('#forget').hidden = !selected?.saved;
   $('#use-trusted').hidden = !selected?.saved || mode === 'trusted';
   $('#use-code').hidden = mode === 'code';
-  $('#use-password').hidden = mode === 'password';
-  manual.hidden = $('.remember').hidden = mode !== 'code';
+  $('#use-password').hidden = mode === 'password' || !!selected?.temporary_only;
+  manual.hidden = mode !== 'code';
+  $('.remember').hidden = mode !== 'code' || !!selected?.temporary_only;
+  if ($('.remember').hidden) remember.checked = false;
   showAddress(mode !== 'code' || !!ip.value);
   $('#pair').hidden = mode !== 'code';
   password.hidden = mode !== 'password';
@@ -137,6 +230,7 @@ function render(devices) {
       selected = device;
       ip.value = device.ip;
       choose(trusted ? 'trusted' : device.password ? 'password' : 'code');
+      if (device.temporary_only) info.textContent = '一次性连接，配对后还需对方在本机允许';
       if (!device.index && !trusted && !device.password) info.textContent = '请先在被控端生成一次性配对码';
     };
     quick.onclick = () => {
@@ -156,15 +250,15 @@ function render(devices) {
 }
 
 async function scan() {
-  if (scanning || connecting || document.hidden || $('#controller').hidden) return;
+  if (scanning || sharing || connecting || document.hidden || $('#controller').hidden) return;
   clearTimeout(scheduled);
   scanning = refresh.disabled = true;
   refresh.setAttribute('aria-busy','true');
   try {
     const devices = await invoke('list_devices');
-    if (!connecting && !$('#controller').hidden) render(devices);
+    if (!sharing && !connecting && !$('#controller').hidden) render(devices);
   } catch {
-    if (!connecting && !$('#controller').hidden) {
+    if (!sharing && !connecting && !$('#controller').hidden) {
       info.textContent = '查找失败，请刷新或手动输入 IP';
       lastSnapshot = undefined;
       list.replaceChildren();
@@ -174,15 +268,17 @@ async function scan() {
     }
   } finally {
     scanning = false;
-    refresh.disabled = connecting;
+    refresh.disabled = connecting || sharing;
     refresh.setAttribute('aria-busy','false');
-    if (!connecting && !$('#controller').hidden) scheduled = setTimeout(scan, 5000);
+    if (!sharing && !connecting && !$('#controller').hidden) scheduled = setTimeout(scan, 5000);
   }
 }
 
 ip.oninput = () => {
   if (mode !== 'trusted' && selected) {
     selected = undefined;
+    $('.remember').hidden = mode !== 'code';
+    $('#use-password').hidden = mode === 'password';
     $('#forget').hidden = $('#use-trusted').hidden = $('#confirm-forget').hidden = true;
     for (const row of list.querySelectorAll('.select')) row.setAttribute('aria-pressed', 'false');
   }
@@ -253,7 +349,7 @@ async function run(request) {
 
 $('form').onsubmit = async e => {
   e.preventDefault();
-  if (connecting) return;
+  if (connecting || sharing) return;
   if (mode === 'code' && $('#address').hidden && code.value.includes('.')) {
     const address = code.value.trim();
     const parts = address.split('.');
@@ -286,7 +382,7 @@ $('form').onsubmit = async e => {
   connecting = true;
   cancelled = false;
   clearTimeout(scheduled);
-  for (const item of document.querySelectorAll('#controller button, #controller input')) item.disabled = true;
+  lockControls(true);
   info.textContent = request.mode === 'enroll' ? '请在被控端确认绑定这台电脑…' : '正在连接，请留意被控端的确认提示…';
   $('#confirm-forget').hidden = true;
   code.value = password.value = '';
@@ -298,8 +394,8 @@ $('form').onsubmit = async e => {
   } finally {
     cancel.hidden = true;
     connecting = false;
-    for (const item of document.querySelectorAll('#controller button, #controller input')) item.disabled = false;
-    refresh.disabled = scanning;
+    lockControls(false);
+    if (!$('#host').hidden) localInfo();
     lastSnapshot = undefined;
     scan();
   }

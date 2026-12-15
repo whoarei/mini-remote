@@ -1,6 +1,17 @@
 # mini-remote 运行与验收
 
-当前适配范围按 0.3.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+当前适配范围按 0.4.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+
+## 0.4.0 双角色验证
+
+| 方向 | 已验证 | 未覆盖 |
+| --- | --- | --- |
+| Windows → Linux | Windows 原生查看器连接 Xvfb，合成 H.264 经 WebRTC 在 D3D11 出图 | 目标板实机 |
+| Linux → Windows | GTK 查看器连接 Windows 合成桌面后端，本机确认、解码、切换画质和断开。另测候选包拒绝请求 | Windows 真实采集与键鼠 |
+| Linux → Linux | 两个网络命名空间、Xvfb、GStreamer 解码，按键及鼠标按下和释放，切换画质、底栏断开 | 两台 RK3588 |
+| Windows → Windows | 同机两个测试进程，合成帧经 Media Foundation、WebRTC 和原生查看器完成四档画质切换 | 两台 Windows 通过正式界面配对和控制 |
+
+Windows 在 x64 开发环境编译 `build/test-encoder.cpp`，链接库与 `build/test-display.ps1` 相同。用命令提示符将二进制 stdout 重定向到 H.264 文件，可截取首个 IDR 帧作为 Linux 测试素材。编码测试不读取桌面。Linux 原生测试需 Xvfb、xev、GStreamer 及本机架构的 mini-host。设置 LAB_BIN 和 LAB_FRAME 为程序和单帧文件的绝对路径，执行 `unshare -Urn sh build/test-dual.sh`。测试只在独立网络命名空间和虚拟桌面发送输入。
 
 ## 0.3.0 双标签回归
 

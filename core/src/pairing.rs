@@ -19,7 +19,12 @@ pub fn valid(code: &str) -> bool {
 
 pub fn advertise(ip: Ipv4Addr, port: u16, code: &str) -> Result<ServiceDaemon> {
     ensure!(valid(code));
-    publish(ip, port, &[("index", &code[..2]), ("v", "1")])
+    let bind = if cfg!(windows) { "0" } else { "1" };
+    publish(
+        ip,
+        port,
+        &[("index", &code[..2]), ("v", "1"), ("bind", bind)],
+    )
 }
 pub fn advertise_access(
     ip: Ipv4Addr,
@@ -42,7 +47,7 @@ pub fn advertise_access(
 fn publish(ip: Ipv4Addr, port: u16, fields: &[(&str, &str)]) -> Result<ServiceDaemon> {
     let md = ServiceDaemon::new()?;
     let label = format!("mini-{:016x}", rand::random::<u64>());
-    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let hostname = crate::desktop::local().name;
     let mut props = fields.to_vec();
     props.push(("name", hostname.trim()));
     let info = ServiceInfo::new(
@@ -59,6 +64,8 @@ fn publish(ip: Ipv4Addr, port: u16, fields: &[(&str, &str)]) -> Result<ServiceDa
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct Device {
     pub ip: Ipv4Addr,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub temporary_only: bool,
     pub index: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -108,6 +115,7 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
         .filter_map(|addr| match addr {
             IpAddr::V4(ip) => Some(Device {
                 ip: *ip,
+                temporary_only: !index.is_empty() && info.get_property_val_str("bind") == Some("0"),
                 index: index.to_owned(),
                 id: id.clone(),
                 password,

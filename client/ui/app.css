@@ -67,7 +67,13 @@ h2{font-size:15px}
 .offline .quick{color:var(--sub);background:#f4f7fc}
 .local{user-select:text;overflow-wrap:anywhere}
 .interfaces{padding-top:12px;border-top:1px solid var(--border);color:var(--sub)}
-#addresses{display:block;color:#192e4b;margin-top:6px;font-variant-numeric:tabular-nums}
+#addresses{font:inherit;padding:7px;border:1px solid var(--border);border-radius:7px;color:inherit}
+.local .row{flex-wrap:wrap}
+#invite-code{display:block;font:600 25px Consolas;color:#164cbe;letter-spacing:2px}
+#invite-message{font-size:13px;color:var(--sub)}
+#share,#allow{background:#225de9;color:white;min-height:42px;padding:0 16px}
+#end-share,#deny{color:#b23545}
+#approval{border-top:1px solid var(--border);padding-top:12px;color:#b23545}
 .notice{margin-top:16px}
 .notice p{color:var(--sub);line-height:1.8}
 footer{min-height:42px;border-top:1px solid var(--border);padding-block:5px;font-size:13px;color:var(--sub)}

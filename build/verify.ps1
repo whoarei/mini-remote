@@ -15,5 +15,6 @@ try {
   }
   cargo clippy --locked -p mini-core --all-targets -j 2 -- -D warnings
   cargo clippy --locked -p mini-host --target aarch64-unknown-linux-gnu -j 2 -- -D warnings
+  cargo clippy --locked -p mini-host -j 2 -- -D warnings
   cargo clippy --locked -p mini-remote -j 2 -- -D warnings
 } finally {Pop-Location}

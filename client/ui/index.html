@@ -58,17 +58,25 @@
   <section id="host" role="tabpanel" aria-labelledby="in" hidden>
     <div class="row"><h1>允许控制本机</h1><button id="local-refresh">刷新</button></div>
     <div class="box local">
-      <div class="row"><h2 id="hostname">本机</h2><span class="state offline">Windows x64</span></div>
-      <div class="interfaces">局域网 IPv4 <span id="addresses">正在读取…</span></div>
+      <div class="row"><h2 id="hostname">本机</h2><label>本机 IP <select id="addresses" aria-label="本机 IP"></select></label></div>
+      <div class="interfaces row">
+        <div><span id="invite-title">一次性配对码</span><strong id="invite-code">••-••••••</strong></div>
+        <button id="share" disabled>生成配对码</button>
+      </div>
+      <div id="invite-message" role="status">正在读取本机地址…</div>
     </div>
     <div class="box notice">
-      <h2>此版本暂不支持 Windows 被控</h2>
-      <p>这台电脑可以连接其他设备，无法接受远程控制。要控制 Deepin 设备，请在对方的「被控」页生成配对码，再回到本机「远控」页输入。</p>
-      <button id="back">前往远控 →</button>
+      <h2>本机授权</h2>
+      <p>配对码有效期 120 秒，只能使用一次。每次连接都需要你在本机确认。允许后，对方可查看并操作所有显示器。请只向信任的人提供配对码。</p>
+      <div id="approval" hidden>
+        <strong id="question"></strong>
+        <div class="options"><button id="deny">拒绝</button><button id="allow">允许本次控制</button></div>
+      </div>
     </div>
   </section>
 </main>
-<footer><span class="state offline">被控不可用</span><span id="info" role="status">选择设备或输入配对码</span>
+<footer><span class="state offline" id="sharing">被控未开启</span><span id="info" role="status">选择设备或输入配对码</span>
+  <button id="end-share" hidden>停止配对</button>
   <button id="cancel" hidden>停止重连</button><button id="disconnect" hidden>断开</button>
 </footer>
 <template id="device">

@@ -1,0 +1,355 @@
+"""Linux controller. Worker owns authentication and WebRTC, GTK owns playback and input."""
+import json
+import queue
+import struct
+import subprocess
+import threading
+import time
+import gi
+from gi.repository import Gtk, Gdk, GLib, GdkPixbuf
+import access_settings
+
+EXTENDED = dict(zip((96,97,98,99,100,102,103,104,105,106,107,108,109,110,111,125,126,127),
+                    (0x11c,0x11d,0x135,0x137,0x138,0x147,0x148,0x149,0x14b,0x14d,
+                     0x14f,0x150,0x151,0x152,0x153,0x15b,0x15c,0x15d)))
+
+
+def scan_code(hardware):
+    code = hardware - 8
+    return code if 1 <= code <= 83 or 86 <= code <= 88 else EXTENDED.get(code)
+
+
+def decoder():
+    gi.require_version('Gst', '1.0')
+    from gi.repository import Gst
+    Gst.init(None)
+    for element in ('avdec_h264', 'openh264dec'):
+        if Gst.ElementFactory.find(element):
+            return Gst, element
+    raise RuntimeError('缺少 GStreamer H.264 解码器')
+
+
+class Viewer:
+    def __init__(self, app, request):
+        self.app = app
+        self.gst, self.decoder = decoder()
+        self.closed = self.enabled = self.full = self.busy = False
+        self.pipeline = self.frame = self.layout = self.pointer = None
+        self.epoch = self.sequence = self.target = self.view = 0
+        self.last = time.monotonic()
+        self.received = False
+        self.input = queue.Queue(128)
+        self.output = queue.Queue(8)
+        self.window = Gtk.ApplicationWindow(application=app, title='mini-remote · 正在连接')
+        self.window.set_default_size(960, 620)
+        self.window.connect('delete-event', lambda *_: self.close())
+        self.window.connect('focus-out-event', self.release)
+        self.window.connect('key-press-event', self.key, True)
+        self.window.connect('key-release-event', self.key, False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.window.add(box)
+        bar = Gtk.Box(spacing=8, border_width=6)
+        self.screens = Gtk.ComboBoxText()
+        self.quality = Gtk.ComboBoxText()
+        for name, label in [('smooth','流畅'),('standard','标准'),('high','高清'),('ultra','极清')]:
+            self.quality.append(name, label)
+        self.quality.set_active_id('high')
+        for widget in (self.screens, self.quality):
+            widget.set_can_focus(False)
+            widget.connect('changed', self.switch)
+            bar.pack_start(widget, False, False, 0)
+        self.label = Gtk.Label(label='正在连接，请留意对方的授权提示…')
+        bar.pack_start(self.label, True, True, 0)
+        for label, action in [('全屏 F11', self.fullscreen), ('断开', self.close)]:
+            button = Gtk.Button(label=label, can_focus=False)
+            button.connect('clicked', action)
+            bar.pack_start(button, False, False, 0)
+        box.pack_start(bar, False, False, 0)
+        self.area = Gtk.EventBox(can_focus=True)
+        overlay = Gtk.Overlay()
+        overlay.add(Gtk.DrawingArea())
+        self.image = Gtk.Image(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.cursor = Gtk.Image.new_from_icon_name('input-mouse-symbolic', Gtk.IconSize.MENU)
+        self.cursor.set_halign(Gtk.Align.START)
+        self.cursor.set_valign(Gtk.Align.START)
+        for item in (self.image,self.cursor):
+            overlay.add_overlay(item)
+            overlay.set_overlay_pass_through(item, True)
+        self.area.add(overlay)
+        self.area.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK |
+                             Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.SCROLL_MASK)
+        for name in ('motion-notify-event','button-press-event','button-release-event','scroll-event'):
+            self.area.connect(name, self.mouse)
+        self.area.connect('size-allocate', lambda *_: self.paint())
+        box.pack_start(self.area, True, True, 0)
+        self.worker = subprocess.Popen([access_settings.HOST,'--view'],stdin=subprocess.PIPE,
+                                       stdout=subprocess.PIPE)
+        self.input.put(request)
+        threading.Thread(target=self.write, daemon=True).start()
+        threading.Thread(target=self.read, daemon=True).start()
+        self.window.show_all()
+        self.cursor.hide()
+        self.area.grab_focus()
+        GLib.timeout_add(12, self.tick)
+
+    def write(self):
+        try:
+            with self.worker.stdin as pipe:
+                while True:
+                    obj = self.input.get()
+                    pipe.write(json.dumps(obj).encode()+b'\n')
+                    pipe.flush()
+                    if obj.get('t') == 'stop':
+                        return
+        except OSError:
+            pass
+
+    def read(self):
+        try:
+            with self.worker.stdout as pipe:
+                while not self.closed:
+                    header = pipe.read(5)
+                    if len(header) != 5:
+                        break
+                    tag, n = struct.unpack('<cI', header)
+                    if n > 4194304:
+                        break
+                    data = pipe.read(n)
+                    if len(data) != n:
+                        break
+                    self.output.put((tag, data), timeout=2)
+        except (OSError, queue.Full):
+            pass
+        GLib.idle_add(self.finished)
+
+    def finished(self):
+        if not self.closed:
+            self.tick()
+            if not self.closed:
+                self.close(message='远程会话已结束')
+        return False
+
+    def send(self, kind, **data):
+        if not self.closed:
+            try:
+                self.input.put_nowait(dict(t=kind, **data))
+            except queue.Full:
+                self.close(message='输入队列拥堵，会话已停止')
+
+    def release(self, *_):
+        self.send('release')
+        return False
+
+    def close(self, *_, message='远程会话已结束'):
+        if self.closed:
+            return True
+        self.closed = True
+        self.enabled = False
+        while not self.input.empty():
+            try:
+                self.input.get_nowait()
+            except queue.Empty:
+                break
+        self.input.put_nowait(dict(t='stop'))
+        if self.pipeline:
+            self.pipeline.set_state(self.gst.State.NULL)
+        self.window.destroy()
+        def wait():
+            try:
+                self.worker.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.worker.kill()
+                self.worker.wait()
+            GLib.idle_add(self.app.viewer_done, self, message)
+        threading.Thread(target=wait, daemon=True).start()
+        return True
+
+    def fullscreen(self, *_):
+        self.full = not self.full
+        (self.window.fullscreen if self.full else self.window.unfullscreen)()
+
+    def key(self, widget, event, down):
+        if event.keyval == Gdk.KEY_F11:
+            if down:
+                self.fullscreen()
+            return True
+        if event.keyval == Gdk.KEY_F4 and event.state & Gdk.ModifierType.MOD1_MASK:
+            self.close()
+            return True
+        scan = scan_code(event.hardware_keycode)
+        if self.enabled and scan:
+            self.send('key', epoch=self.epoch, id=self.target, scan=scan, down=down)
+        return True
+
+    def mouse(self, widget, event):
+        if not self.enabled or not self.layout:
+            return False
+        left, top, w, h = self.layout
+        x, y = int(event.x)-left, int(event.y)-top
+        down = event.type == Gdk.EventType.BUTTON_PRESS
+        if not (0 <= x < w and 0 <= y < h):
+            if event.type == Gdk.EventType.BUTTON_RELEASE:
+                self.release()
+            return True
+        if not self.view:
+            w //= 2
+            screen = 1 + int(x >= w)
+            if screen != self.target:
+                if down and event.button == 1:
+                    self.enabled = False
+                    self.send('select', epoch=self.epoch, id=screen)
+                elif event.type == Gdk.EventType.BUTTON_RELEASE:
+                    self.release()
+                return True
+            x -= (screen-1)*w
+        if event.type == Gdk.EventType.SCROLL:
+            button = {Gdk.ScrollDirection.UP:4,Gdk.ScrollDirection.DOWN:5,
+                      Gdk.ScrollDirection.LEFT:6,Gdk.ScrollDirection.RIGHT:7}.get(event.direction)
+            if not button:
+                return True
+            down = True
+        elif event.type == Gdk.EventType.MOTION_NOTIFY:
+            button = 0
+        elif event.type in (Gdk.EventType.BUTTON_PRESS,Gdk.EventType.BUTTON_RELEASE) and event.button <= 3:
+            button = event.button
+        else:
+            return True
+        self.sequence += 1
+        self.send('mouse', epoch=self.epoch, id=self.target, button=button, down=down,
+                  x=min(65535,x*65535//max(1,w-1)), y=y*65535//max(1,h-1), seq=self.sequence)
+        return True
+
+    def switch(self, *_):
+        value = self.screens.get_active_id()
+        if value is None or self.busy:
+            return
+        self.release()
+        self.enabled = self.received = False
+        self.busy = True
+        self.screens.set_sensitive(False)
+        self.quality.set_sensitive(False)
+        self.label.set_text('等待画面…')
+        self.view = int(value)
+        self.last = time.monotonic()
+        self.frame = self.layout = None
+        self.image.clear()
+        self.cursor.hide()
+        self.pointer = None
+        if self.pipeline:
+            self.pipeline.set_state(self.gst.State.NULL)
+            self.pipeline = None
+        self.send('view', id=self.view, quality=self.quality.get_active_id())
+
+    def event(self, m):
+        kind = m['t']
+        if kind == 'displays':
+            if self.screens.get_active_id() is not None:
+                raise ValueError()
+            for d in m['list']:
+                self.screens.append(str(d['id']), '屏幕 '+str(d['id'])+(' · 主屏' if d['primary'] else ''))
+            if m['dual'] and len(m['list']) == 2:
+                self.screens.append('0', '双屏并排')
+            primary = next((d for d in m['list'] if d['primary']),m['list'][0])
+            self.screens.set_active_id(str(primary['id']))
+        elif kind == 'ready':
+            if not self.busy or self.pipeline or self.view != m['id']:
+                raise ValueError()
+            self.w, self.h, self.epoch = m['w'], m['h'], m['epoch']
+            self.pipeline = self.gst.parse_launch(
+                'appsrc name=source is-live=true format=time do-timestamp=true block=false '
+                'caps=video/x-h264,stream-format=byte-stream,alignment=au ! h264parse ! ' +
+                self.decoder + ' ! videoconvert ! video/x-raw,format=RGB ! '
+                'appsink name=sink sync=false max-buffers=1 drop=true')
+            self.source = self.pipeline.get_by_name('source')
+            self.sink = self.pipeline.get_by_name('sink')
+            self.pipeline.set_state(self.gst.State.PLAYING)
+        elif kind == 'selected' and self.received and m['epoch'] >= self.epoch:
+            self.target, self.epoch = m['id'], m['epoch']
+            self.busy = False
+            self.enabled = True
+            self.label.set_text(f'{self.w} × {self.h}  ·  控制屏幕 {self.target}')
+            GLib.timeout_add(160, self.unlock_controls)
+        elif kind == 'cursor' and m['epoch'] == self.epoch and self.view in (0,m['id']):
+            self.pointer = (m['id'],m['x'],m['y'])
+            self.move_cursor()
+
+    def unlock_controls(self):
+        if not self.closed and not self.busy:
+            self.screens.set_sensitive(True)
+            self.quality.set_sensitive(True)
+        return False
+
+    def move_cursor(self):
+        if not self.pointer or not self.layout:
+            return
+        screen, x, y = self.pointer
+        left, top, w, h = self.layout
+        if not self.view:
+            x = ((screen-1)*65536 + x)//2
+        self.cursor.set_margin_start(left+min(65535,x)*max(0,w-16)//65535)
+        self.cursor.set_margin_top(top+y*max(0,h-16)//65535)
+        self.cursor.show()
+
+    def paint(self):
+        if not self.frame or self.closed:
+            return
+        aw, ah = self.area.get_allocated_width(), self.area.get_allocated_height()
+        fw, fh = self.frame.get_width(), self.frame.get_height()
+        scale = min(aw/fw, ah/fh)
+        w, h = max(2,int(fw*scale)), max(2,int(fh*scale))
+        self.layout = ((aw-w)//2,(ah-h)//2,w,h)
+        self.image.set_from_pixbuf(self.frame if (w,h)==(fw,fh) else
+                                   self.frame.scale_simple(w,h,GdkPixbuf.InterpType.BILINEAR))
+        self.move_cursor()
+
+    def tick(self):
+        if self.closed:
+            return False
+        try:
+            for _ in range(12):
+                try:
+                    tag,data = self.output.get_nowait()
+                except queue.Empty:
+                    break
+                if tag == b'E':
+                    self.close(message=data.decode()[:120])
+                    return False
+                if tag == b'I':
+                    self.window.set_title('mini-remote · '+data.decode())
+                elif tag == b'J':
+                    self.event(json.loads(data))
+                elif tag == b'V' and self.pipeline:
+                    if self.source.get_property('current-level-bytes') > 8388608:
+                        raise RuntimeError()
+                    buffer = self.gst.Buffer.new_allocate(None,len(data),None)
+                    buffer.fill(0,data)
+                    if self.source.emit('push-buffer',buffer) != self.gst.FlowReturn.OK:
+                        raise RuntimeError()
+            if self.pipeline:
+                if self.pipeline.get_bus().pop_filtered(self.gst.MessageType.ERROR):
+                    raise RuntimeError()
+                sample = self.sink.emit('try-pull-sample',0)
+                if sample:
+                    fmt = sample.get_caps().get_structure(0)
+                    if (fmt.get_value('width'),fmt.get_value('height')) != (self.w,self.h):
+                        raise ValueError()
+                    buf = sample.get_buffer()
+                    size = buf.get_size()
+                    if size < self.w*self.h*3 or size % self.h:
+                        raise ValueError()
+                    pixels = GLib.Bytes.new(buf.extract_dup(0,size))
+                    self.frame = GdkPixbuf.Pixbuf.new_from_bytes(pixels,GdkPixbuf.Colorspace.RGB,
+                                                                False,8,self.w,self.h,size//self.h)
+                    self.paint()
+                    self.last = time.monotonic()
+                    if not self.received:
+                        self.received = True
+                        self.send('ack',epoch=self.epoch)
+                if time.monotonic()-self.last > 5:
+                    raise RuntimeError()
+            elif time.monotonic()-self.last > (8 if self.busy else 90):
+                raise TimeoutError()
+        except (GLib.Error,RuntimeError,ValueError,KeyError,TypeError,TimeoutError):
+            self.close(message='连接超时或无法播放画面，请检查网络和 GStreamer 解码器')
+            return False
+        return True

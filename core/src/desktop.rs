@@ -29,8 +29,8 @@ pub fn local() -> DesktopInfo {
     DesktopInfo {
         name: name.trim().to_owned(),
         addresses,
-        controller: cfg!(windows),
-        host: cfg!(target_os = "linux"),
+        controller: cfg!(any(windows, target_os = "linux")),
+        host: cfg!(any(windows, target_os = "linux")),
     }
 }
 
