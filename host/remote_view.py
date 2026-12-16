@@ -121,6 +121,7 @@ class Viewer:
         request['hevc'] = bool(self.hevc_decoder and self.gst.ElementFactory.find('h265parse'))
         self.closed = self.enabled = self.full = self.busy = False
         self.pipeline = self.frame = self.layout = self.pointer = None
+        self.cursor_after = 0
         self.epoch = self.sequence = self.target = self.view = 0
         self.last = time.monotonic()
         self.sample_start = self.last
@@ -313,6 +314,8 @@ class Viewer:
         else:
             return True
         self.sequence += 1
+        self.hide_cursor()
+        self.cursor_after = time.monotonic() + 0.3
         self.send('mouse', epoch=self.epoch, id=self.target, button=button, down=down,
                   x=min(65535,x*65535//max(1,w-1)), y=y*65535//max(1,h-1), seq=self.sequence)
         return True
@@ -331,8 +334,7 @@ class Viewer:
         self.last = time.monotonic()
         self.frame = self.layout = None
         self.image.clear()
-        self.cursor.hide()
-        self.pointer = None
+        self.hide_cursor()
         if self.pipeline:
             self.pipeline.set_state(self.gst.State.NULL)
             self.pipeline = None
@@ -355,6 +357,8 @@ class Viewer:
         elif kind == 'ready':
             if self.view != m['id'] or m['epoch'] <= self.epoch:
                 return
+            self.hide_cursor()
+            self.cursor_after = 0
             self.release()
             self.enabled = self.received = False
             self.busy = True
@@ -385,9 +389,16 @@ class Viewer:
             target = f'  ·  控制屏幕 {self.target}' if self.view == 0 else ''
             self.label.set_text(f'{self.w} × {self.h}  ·  {codec}{target}')
             GLib.timeout_add(160, self.unlock_controls)
-        elif kind == 'cursor' and m['epoch'] == self.epoch and self.view in (0,m['id']):
+        elif kind == 'cursor' and m['epoch'] == self.epoch:
+            if time.monotonic() < self.cursor_after or self.view not in (0,m['id']):
+                self.hide_cursor()
+                return
             self.pointer = (m['id'],m['x'],m['y'])
             self.move_cursor()
+
+    def hide_cursor(self):
+        self.pointer = None
+        self.cursor.hide()
 
     def unlock_controls(self):
         if not self.closed and not self.busy:

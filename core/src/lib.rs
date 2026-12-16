@@ -10,6 +10,7 @@ pub const CONTROL: i32 = 0;
 pub const POINTER: i32 = 1;
 pub const VIDEO: i32 = 2;
 pub const MAX_VIDEO: usize = 4 * 1024 * 1024;
+pub const CURSOR_ECHO_WINDOW: std::time::Duration = std::time::Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

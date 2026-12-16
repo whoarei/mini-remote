@@ -57,22 +57,11 @@ impl Desktop {
             && self.list[0].h == self.list[1].h
             && self.list[0].x + self.list[0].w as i32 == self.list[1].x
     }
-    pub fn cursor(&self) -> Result<Option<(u32, u16, u16)>> {
+    pub fn cursor(&self) -> Result<Option<(i32, i32)>> {
         let p = self.x.query_pointer(self.root)?.reply()?;
-        for d in &self.list {
-            let x = p.root_x as i32 - d.x;
-            let y = p.root_y as i32 - d.y;
-            if x >= 0 && y >= 0 && x < d.w as i32 && y < d.h as i32 {
-                return Ok(Some((
-                    d.id,
-                    ((x as u32) * 65535 / (d.w - 1).max(1)) as u16,
-                    ((y as u32) * 65535 / (d.h - 1).max(1)) as u16,
-                )));
-            }
-        }
-        Ok(None)
+        Ok(Some((p.root_x.into(), p.root_y.into())))
     }
-    pub fn mouse(&mut self, id: u32, x: u16, y: u16, btn: u8, down: bool) -> Result<()> {
+    pub fn mouse(&mut self, id: u32, x: u16, y: u16, btn: u8, down: bool) -> Result<(i32, i32)> {
         let d = self
             .list
             .iter()
@@ -98,7 +87,7 @@ impl Desktop {
             }
             _ => {}
         }
-        Ok(())
+        Ok((rx, ry))
     }
     pub fn key(&mut self, scan: u16, down: bool) -> Result<()> {
         // PC set 1 scan codes; extended keys have bit 8 set by the Windows client.

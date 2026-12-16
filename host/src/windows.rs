@@ -76,22 +76,9 @@ impl Desktop {
     pub fn dual(&self) -> bool {
         matches!(&self.list[..],[a,b] if a.y==b.y && a.w==b.w && a.h==b.h && a.x+a.w as i32==b.x)
     }
-    pub fn cursor(&self) -> Result<Option<(u32, u16, u16)>> {
+    pub fn cursor(&self) -> Result<Option<(i32, i32)>> {
         let (mut x, mut y) = (0, 0);
-        if !unsafe { win_cursor(&mut x, &mut y) } {
-            return Ok(None);
-        }
-        for d in &self.list {
-            let (rx, ry) = ((x - d.x) as u32, (y - d.y) as u32);
-            if rx < d.w && ry < d.h {
-                return Ok(Some((
-                    d.id,
-                    (rx * 65535 / (d.w - 1).max(1)) as u16,
-                    (ry * 65535 / (d.h - 1).max(1)) as u16,
-                )));
-            }
-        }
-        Ok(None)
+        Ok(unsafe { win_cursor(&mut x, &mut y) }.then_some((x, y)))
     }
     fn toggle(&mut self, kind: i32, code: u16, down: bool) -> Result<()> {
         self.held.toggle((kind == 1, code), down, || {
@@ -108,7 +95,7 @@ impl Desktop {
         }
         Ok(())
     }
-    pub fn mouse(&mut self, id: u32, x: u16, y: u16, button: u8, down: bool) -> Result<()> {
+    pub fn mouse(&mut self, id: u32, x: u16, y: u16, button: u8, down: bool) -> Result<(i32, i32)> {
         let (x, y) = self.list[(id - 1) as usize].map(x, y);
         ensure!(
             unsafe { win_inject(0, 0, false, x, y) },
@@ -122,7 +109,7 @@ impl Desktop {
             ),
             _ => {}
         }
-        Ok(())
+        Ok((x, y))
     }
     pub fn release(&mut self) {
         for (key, code) in self.held.controls() {

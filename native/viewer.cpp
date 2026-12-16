@@ -247,17 +247,12 @@ struct Decoder {
         scaler.render(device.Get(), context.Get(), swap.Get(), bounds.right, bounds.bottom, crop);
         check(swap->Present(0, 0));
         if (!hidden && cursorX >= 0) {
-            POINT pos{};
-            GetCursorPos(&pos);
-            ScreenToClient(canvas, &pos);
             int x = MulDiv(cursorX, crop.width - 1, 65535) - int(crop.left);
             int y = MulDiv(cursorY, crop.height - 1, 65535) - int(crop.top);
-            if (abs(pos.x - x) > 14 || abs(pos.y - y) > 14) {
-                HDC dc = GetDC(canvas);
-                DrawIconEx(dc, x, y, LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)), 22, 22, 0, nullptr,
-                           DI_NORMAL);
-                ReleaseDC(canvas, dc);
-            }
+            HDC dc = GetDC(canvas);
+            DrawIconEx(dc, x, y, LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)), 22, 22, 0, nullptr,
+                       DI_NORMAL);
+            ReleaseDC(canvas, dc);
         }
     }
     int feed(const unsigned char *data, int n) {

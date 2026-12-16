@@ -134,6 +134,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let mut visible = 0;
     let mut last_switch = t;
     let mut last_cursor = None;
+    let mut cursor_after = t;
     let mut recovering = false;
     let mut recovery_count = 0;
     let mut last_loop = t;
@@ -219,6 +220,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         );
                     }
                     epoch = e;
+                    cursor_after = Instant::now();
                     first = f;
                     enabled = false;
                     pending = false;
@@ -267,6 +269,9 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 }
                 Msg::Cursor { epoch: e, id, x, y } if e == epoch => {
                     last_cursor = Some((id, x, y));
+                    if Instant::now() < cursor_after {
+                        continue;
+                    }
                     let cx = if current == 0 {
                         (id as i32 - 1) * 32768 + x as i32 / 2
                     } else if current == id {
@@ -518,6 +523,9 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         button: c as u8,
                         down: d != 0,
                     })?;
+                    // Clear the overlay and discard position packets already in flight.
+                    cursor_after = Instant::now() + mini_core::CURSOR_ECHO_WINDOW;
+                    unsafe { viewer_cursor(-1, 0) }
                 }
                 2 if enabled
                     && !recovering

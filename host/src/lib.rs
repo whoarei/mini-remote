@@ -129,7 +129,7 @@ fn stream(
     let start = Instant::now();
     let mut ping = start;
     let mut layout = start;
-    let mut cursor = start;
+    let mut cursor = input::CursorFeedback::new(start);
     let mut last_frame = start;
     let mut stats = start;
     let mut video: Option<Subscription> = None;
@@ -144,7 +144,6 @@ fn stream(
     let mut seq = 0;
     let mut enabled = false;
     let mut first = None;
-    let mut prev = None;
     let mut count = 0;
     let mut bytes = 0usize;
     let mut total = 0u64;
@@ -282,7 +281,8 @@ fn stream(
                     seq = seq.max(s);
                     let paused = input::PAUSED.lock().unwrap();
                     if !*paused {
-                        d.mouse(id, x, y, button, down)?;
+                        let target = d.mouse(id, x, y, button, down)?;
+                        cursor.injected(Instant::now(), target);
                     }
                 }
                 Msg::Key {
@@ -330,7 +330,7 @@ fn stream(
                     first = Some(ts);
                     last_frame = Instant::now();
                     ack_start = Some(last_frame);
-                    prev = None;
+                    cursor.reset_view();
                     stats = last_frame;
                     count = 0;
                     bytes = 0;
@@ -362,15 +362,10 @@ fn stream(
                 Update::Wait => (),
             }
         }
-        if cursor.elapsed() > Duration::from_millis(65) && enabled {
-            let pos = d.cursor()?;
-            if prev != pos {
-                if let Some((id, x, y)) = pos {
-                    peer.send(&Msg::Cursor { epoch, id, x, y })?;
-                }
-                prev = pos;
+        if enabled && cursor.due(Instant::now()) {
+            if let Some((id, x, y)) = cursor.sample(d.cursor()?, &d.list) {
+                peer.send(&Msg::Cursor { epoch, id, x, y })?;
             }
-            cursor = Instant::now();
         }
         if stats.elapsed() >= Duration::from_secs(5) {
             let s = stats.elapsed().as_secs_f64();

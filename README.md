@@ -1,4 +1,4 @@
-# mini-remote 0.11.1
+# mini-remote 0.11.2
 
 ![Windows 客户端配对示例与 Linux 远控实录。连接成功后，在远端编辑器中拖选、替换文字并保存文件。](docs/demo.gif)
 
@@ -10,8 +10,8 @@ mini-remote 支持 Windows 和 Deepin 电脑在局域网内互相远控，无需
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.11.1_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.11.1_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Windows x64 | 运行 `mini-remote_0.11.2_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.11.2_arm64.deb`。被控时，登录用户需属于 `video` 组 |
 
 系统依赖和旧版升级步骤见[安装与更新说明](docs/usage.md#安装)。
 

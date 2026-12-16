@@ -1,8 +1,10 @@
 //! One physical desktop, with separate ownership of held keys and buttons.
 use anyhow::Result;
+use mini_core::{Display, CURSOR_ECHO_WINDOW};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Mutex,
+    time::{Duration, Instant},
 };
 
 type Control = (bool, u16);
@@ -10,6 +12,64 @@ static OWNERS: Mutex<BTreeMap<Control, usize>> = Mutex::new(BTreeMap::new());
 
 // Block remote clicks/keystrokes while the local user decides on a request.
 pub static PAUSED: Mutex<bool> = Mutex::new(false);
+
+// Each connection has its own baseline. Other viewers still sample the shared
+// desktop while this connection drives the mouse.
+pub struct CursorFeedback {
+    injected: Option<(i32, i32)>,
+    sent: Option<(i32, i32)>,
+    poll_at: Instant,
+}
+impl CursorFeedback {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            injected: None,
+            sent: None,
+            poll_at: now,
+        }
+    }
+    pub fn injected(&mut self, now: Instant, target: (i32, i32)) {
+        // Compare desktop pixels before normalization. When the window expires,
+        // even a single move by somebody else during the pause is observable.
+        self.injected = Some(target);
+        self.sent = None;
+        self.poll_at = now + CURSOR_ECHO_WINDOW;
+    }
+    pub fn reset_view(&mut self) {
+        // Repaint a remote pointer after decoder setup, never our own input.
+        self.sent = None;
+    }
+    pub fn due(&mut self, now: Instant) -> bool {
+        if now < self.poll_at {
+            return false;
+        }
+        self.poll_at = now + Duration::from_millis(65);
+        true
+    }
+    pub fn sample(
+        &mut self,
+        point: Option<(i32, i32)>,
+        displays: &[Display],
+    ) -> Option<(u32, u16, u16)> {
+        let (x, y) = point?;
+        if self.injected == point || self.sent == point {
+            return None;
+        }
+        self.injected = None;
+        self.sent = point;
+        for d in displays {
+            let (rx, ry) = ((x - d.x) as u32, (y - d.y) as u32);
+            if rx < d.w && ry < d.h {
+                return Some((
+                    d.id,
+                    (rx * 65535 / (d.w - 1).max(1)) as u16,
+                    (ry * 65535 / (d.h - 1).max(1)) as u16,
+                ));
+            }
+        }
+        None
+    }
+}
 
 #[derive(Default)]
 pub struct Held(BTreeSet<Control>);
@@ -49,6 +109,46 @@ impl Held {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cursor_feedback_is_per_connection_and_survives_view_reset() {
+        let displays = [Display {
+            id: 1,
+            primary: true,
+            x: -1920,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        }];
+        let start = Instant::now();
+        let mut driver = CursorFeedback::new(start);
+        let mut observer = CursorFeedback::new(start);
+        for frame in 0..30 {
+            let now = start + Duration::from_millis(frame * 1000 / 30);
+            let pos = (-1920 + (frame * 500 / 30) as i32, 540);
+            driver.injected(now, pos);
+            assert!(!driver.due(now));
+            if observer.due(now) {
+                assert!(observer.sample(Some(pos), &displays).is_some());
+            }
+        }
+        let now = start + Duration::from_secs(1);
+        let edge = (-1, 1079);
+        driver.injected(now, edge);
+        driver.reset_view();
+        assert!(!driver.due(now + Duration::from_millis(299)));
+        assert!(driver.due(now + Duration::from_millis(300)));
+        assert_eq!(driver.sample(Some(edge), &displays), None);
+        let other = Some((-1920, 0));
+        assert_eq!(driver.sample(other, &displays), Some((1, 0, 0)));
+        assert_eq!(driver.sample(other, &displays), None);
+        driver.reset_view();
+        assert_eq!(driver.sample(other, &displays), Some((1, 0, 0)));
+        assert_eq!(
+            driver.sample(Some(edge), &displays),
+            Some((1, 65535, 65535))
+        );
+    }
+
     #[test]
     fn release_only_after_last_owner() -> Result<()> {
         let (mut a, mut b) = (Held::default(), Held::default());

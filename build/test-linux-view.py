@@ -71,7 +71,24 @@ try:
         probe.settimeout(1)
         assert probe.connect_ex((os.environ['LAB_IP'], 47321)) != 0, 'invitation listener remained open after pairing'
     # Only the isolated lab harness supplies an Xvfb peer for input.
-    if os.environ.get('LAB_INPUT')=='xvfb' and os.environ['LAB_IP']=='192.168.88.1':
+    test_input = os.environ.get('LAB_INPUT') == 'xvfb' and os.environ['LAB_IP'] == '192.168.88.1'
+    if test_input:
+        def move(viewer, fraction):
+            left, top, w, h = viewer.layout
+            viewer.mouse(None, SimpleNamespace(type=gdk.EventType.MOTION_NOTIFY,
+                                               x=left+w*fraction, y=top+h/2))
+            # Simulate a delayed pointer packet on the unordered channel.
+            viewer.event(dict(t='cursor', epoch=viewer.epoch, id=viewer.target, x=1, y=1))
+            assert viewer.pointer is None and not viewer.cursor.get_visible()
+
+        move(v, .25)
+        wait(lambda: second.pointer and second.pointer[1] < 20000)
+        assert second.cursor.get_visible() and v.pointer is None
+        # One move during the first controller's quiet period must survive it.
+        move(second, .75)
+        wait(lambda: v.pointer and v.pointer[1] > 45000)
+        assert v.cursor.get_visible() and second.pointer is None
+        print('Cursor handoff between two controllers passed', flush=True)
         left,top,w,h=v.layout
         for kind in (gdk.EventType.BUTTON_PRESS,gdk.EventType.BUTTON_RELEASE):
             v.mouse(None,SimpleNamespace(type=kind,button=1,x=left+w/2,y=top+h/2))
@@ -79,9 +96,15 @@ try:
             v.key(None,SimpleNamespace(keyval=gdk.KEY_a,hardware_keycode=38,state=0),down)
     start=time.monotonic()
     wait(lambda: time.monotonic()-start>0.55)
+    if test_input:
+        assert v.pointer is None and not v.cursor.get_visible()
+        assert second.pointer and 30000 < second.pointer[1] < 36000
     epoch = v.epoch
     v.quality.set_active_id('smooth')
     wait(lambda: v.enabled and v.epoch > epoch and second.enabled and second.quality.get_active_id() == 'smooth')
+    if test_input:
+        wait(lambda: second.pointer and 30000 < second.pointer[1] < 36000)
+        assert v.pointer is None
     assert second.hevc == v.hevc == bool(os.getenv('LAB_HEVC'))
     if second.hevc:
         second.send('fallback', epoch=second.epoch)
@@ -92,7 +115,7 @@ try:
     (Path.home() / 'disconnect-first').touch()
     wait(lambda: app.viewer is None and app.action.get_sensitive(), 4)
     assert second.enabled
-    if os.environ.get('LAB_INPUT') == 'xvfb' and os.environ['LAB_IP'] == '192.168.88.1':
+    if test_input:
         left, top, w, h = second.layout
         for kind in (gdk.EventType.BUTTON_PRESS, gdk.EventType.BUTTON_RELEASE):
             second.mouse(None, SimpleNamespace(type=kind, button=3, x=left+w/3, y=top+h/3))
