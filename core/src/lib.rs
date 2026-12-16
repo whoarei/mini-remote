@@ -65,9 +65,38 @@ impl Display {
         )
     }
 }
+// Leave space for JSON escaping and envelope fields in an 8 KiB control packet.
+pub fn valid_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 1536
+        && value
+            .chars()
+            .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextOp {
+    Input,
+    Push,
+    Pull,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Msg {
+    Text {
+        epoch: u32,
+        id: u32,
+        request: u64,
+        op: TextOp,
+        value: String,
+    },
+    TextResult {
+        request: u64,
+        status: String,
+        value: String,
+    },
     AudioSelect {
         mode: String,
         volume: u8,
@@ -162,6 +191,24 @@ pub fn keyframe(bytes: &[u8], hevc: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bounded_text_fits_the_existing_control_channel() {
+        assert!(valid_text("汉字 🌍\ntext"));
+        assert!(!valid_text("a\0b"));
+        assert!(!valid_text(&"汉".repeat(513)));
+        let value = "\\".repeat(1536);
+        assert!(valid_text(&value));
+        let bytes = serde_json::to_vec(&Msg::Text {
+            epoch: u32::MAX,
+            id: 16,
+            request: u64::MAX,
+            op: TextOp::Input,
+            value,
+        })
+        .unwrap();
+        assert!(bytes.len() < 8192);
+        assert!(serde_json::from_slice::<Msg>(&bytes).is_ok());
+    }
     #[test]
     fn random_access_is_codec_specific() {
         assert!(keyframe(&[0, 0, 0, 1, 0x65], false));

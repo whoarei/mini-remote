@@ -1,4 +1,4 @@
-# mrctl 命令行指南 · 0.13.1
+# mrctl 命令行指南 · 0.14.0
 
 [返回首页](../README.md) · [使用指南](usage.md) · [权限说明](security-design.md)
 
@@ -6,7 +6,7 @@
 
 ## 准备
 
-1. 先在当前桌面启动 mini-remote，驻留托盘即可。只有帮助和版本查询能独立运行。
+1. 先在当前桌面启动 mini-remote，驻留托盘即可。帮助、版本查询和 Skill 查看与导出可以独立运行。
 2. 每次启动时「命令行管理」默认开启。当前用户下的程序可发起连接、邀请、拒绝请求、断开会话，也能在已授权的远控会话中截图和操作键鼠。Deepin 还可暂停、恢复已有访问策略，暂停或撤销已绑定设备。CLI 不输出配对码，不能批准控制、添加信任或设置长期密码。
 3. 在「设置」中关闭「命令行管理」后，本次运行期间仍可查询状态和发现设备，已有连接会保留。关闭窗口驻留托盘会保留开关状态，完全退出并重新启动后恢复开启。
 
@@ -137,12 +137,56 @@ mrctl client click 420 280 --frame $shot.frame --after 500 -o after.png --json
 | `move X Y`、`drag X1 Y1 X2 Y2` | 移动与左键拖动 |
 | `scroll -3 [X Y]` | 负数向下、正数向上，最多 24 步。省略位置时使用画面中心 |
 | `key ctrl+shift+s` | 组合键按顺序按下，反序释放。支持字母、数字、常见标点、方向键、功能键和修饰键 |
-| `type "Hello 123"` | 按照美式键盘布局发送 1 至 256 个可打印 ASCII 字符。输入法、键盘布局和大小写锁定会影响结果。暂不支持 Unicode 文本，不要把密码放到命令行 |
+| `type "Hello 123"` | 短 ASCII 文本沿用美式键盘扫描码。输入法、布局和大写锁定可能影响结果 |
+| `type "你好，世界"`、`type --stdin` | 支持 Unicode。标准输入为 UTF-8，去掉末尾一个换行，单次上限 1536 字节 |
+| `clipboard push`、`clipboard pull` | 将本机纯文本复制到被控端，或将被控端纯文本复制到本机。命令不打印正文 |
 | `wait change --timeout 5000 -o changed.png` | 对比画面采样，变化后可选保存截图。默认超时 5 秒，最大 60 秒 |
+| `wait stable --stable-ms 600 --timeout 5000` | 等待画面采样持续不变，默认 600 毫秒，最短 120 毫秒 |
 
 **坐标与截图。** 坐标从左上角的 (0,0) 起算。不带 `--frame` 时使用解码画面原始像素，与本机窗口的缩放比例无关。传入截图返回的 `frame` 后，使用这张图的像素坐标，裁剪偏移和缩放会自动换算。切屏、重连或画面格式切换后，旧编号会返回 `stale_frame`。编号只校验视图和坐标范围，不保证界面内容没变化。双屏并排时，只允许操作 `selected` 所在的半屏。要操作另一侧，请先单独选中该屏并重新截图。
 
 **操作后核对。** 输入命令可附加 `--after 毫秒 -o 文件`，也可用 `--wait-change --timeout 毫秒 -o 文件`。两种等待方式互斥。变化检测约每 120 毫秒采样一次 64×36 网格，小区域变化可能漏检，动画也可能提前触发。超时或保存失败时，若 `accepted` 为 true，输入已发出。长文本返回 `partial` 表示部分按键已发出。先核对画面再决定是否重试。
+
+### 文字输入与剪贴板
+
+新文本传输需要两端均为 0.14.0 或更高版本。`client stats --json` 的 `text_supported` 表示对端支持文本协议，不代表已经共享剪贴板。短 ASCII 输入（最多 256 个可打印字符）仍使用原有按键通道，旧版被控端也可接收。
+
+Windows 被控使用系统 Unicode 键盘事件。Deepin 被控使用剪贴板和 Ctrl+V，需要提前勾选「共享文本剪贴板」。**粘贴会覆盖被控端的剪贴板，不自动恢复。** 目标程序必须支持对应输入方式。终端等程序可能使用不同的粘贴快捷键，需先确认焦点和实际效果。
+
+双向复制都是单次操作，只有被控端启用共享后才能使用。剪贴板限非空纯文本，最多 1536 个 UTF-8 字节，支持换行和制表符。大文本、图片、文件和其他控制字符不会传输。需要保留当前内容时请先自行保存。切勿将口令写在命令行或批处理文件中。
+
+```powershell
+# PowerShell 7，先确认输入焦点
+"你好，世界" | mrctl -s c1 type --stdin --wait-stable --json
+mrctl -s c1 clipboard push --json
+mrctl -s c1 clipboard pull --json
+```
+
+## 批处理与操作记录
+
+将下列内容保存为 UTF-8 文件 `steps.json`。每一步是一个字符串参数数组，不经过命令解释器。示例仅适用于已确认布局的测试窗口。坐标需根据实际画面调整。
+
+```json
+[
+  ["wait", "stable", "--stable-ms", "600"],
+  ["screenshot", "--width", "960", "-o", "before.png"],
+  ["click", "420", "280", "--frame", "@last"],
+  ["type", "你好", "--wait-stable", "-o", "after.png"]
+]
+```
+
+```sh
+mrctl -s c1 run steps.json --record activity.jsonl --json
+```
+
+- `run -` 可从管道读取 JSON。一个批次支持 1 至 64 步，文件不超过 64 KiB。每步使用表中的桌面操作短命令，不加 `client`。不支持嵌套批次、单步读取标准输入、临时改选会话、切换屏幕或改变访问策略。
+- 开始前检查命令格式和截图路径。执行时绑定同一个会话和视图，`--frame @last` 使用此前最近一次成功截图的编号。遇到错误立即停止，`failed_step` 从 1 起算，`completed` 表示已完成的步数。已执行的操作不会自动撤销。不要盲目重跑。
+- 可单独使用 `--wait-stable`，也可以同时指定 `--wait-change --wait-stable`，依次等待变化和稳定，共用 `--timeout` 总时限。固定延时 `--after` 不能与这些选项混用。采样稳定不能保证应用已完成业务处理。
+- 单条桌面操作或批处理可加 `--record 文件`。默认不记录，启用后向本机文件追加 JSON Lines，包含时间戳、步骤号、操作类型、会话、耗时、结果和错误码，不记录输入正文、组合键、截图内容、文件路径或剪贴板正文。记录文件也要妥善保管。
+
+### AI Skill
+
+`mrctl skill` 显示内置指南。`mrctl skill export DIR` 会在指定目录中新建 `mini-remote` 文件夹，包含 `SKILL.md` 和界面元数据，已有同名目录不会覆盖。例如在 PowerShell 中执行 `mrctl skill export "$HOME\.codex\skills"`。也可直接使用仓库中的 [Skill](../skills/mini-remote/SKILL.md)。导出不会授予新的访问权限。
 
 ## 访问管理和诊断
 
@@ -160,7 +204,7 @@ mrctl client click 420 280 --frame $shot.frame --after 500 -o after.png --json
 | `host stats` | 按连接列出发送帧率、码率、编码和心跳年龄。每 5 秒采样一次，首个样本前为 null |
 | `watch`、`client watch`、`host watch` | 先输出状态快照，再逐行输出 JSON 变化事件。按 Ctrl+C 结束 |
 
-`watch` 每 500 毫秒查询一次状态，忽略连接时长和倒计时变化。可观察 `host.approval_required`、`host.connected`、`host.disconnected`、`client.state` 等事件。两次查询之间出现又消失的状态可能漏掉，不适合审计。环境检查仅描述当前状态，无法替代真实的网络和编解码测试。
+从 0.14.0 起，`watch` 通过本机 IPC 订阅主程序推送的状态变化，忽略连接时长和倒计时变化。可观察 `host.approval_required`、`host.connected`、`host.disconnected`、`client.state` 等事件。最多 8 路订阅，慢消费者队列满后会被断开。订阅中断后重新运行命令获取新快照，不提供历史回放。环境检查仅描述当前状态，无法替代真实的网络和编解码测试。
 
 ## 供脚本和 AI 使用
 

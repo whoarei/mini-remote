@@ -6,6 +6,7 @@ import ipaddress
 import json
 import math
 import os
+import queue
 from pathlib import Path
 import socket
 import stat
@@ -16,6 +17,7 @@ from concurrent.futures import Future, TimeoutError
 
 from gi.repository import GLib, Gtk
 import access_settings
+import clipboard_text
 import updates
 
 
@@ -141,7 +143,7 @@ def viewer_command(v, q):
     if cmd == 'client.displays':
         return dict(displays=v.displays, dual=v.dual, view=v.view, selected=v.target, input_ready=ready)
     if cmd == 'client.stats':
-        return dict(view=v.view, selected=v.target, generation=gen, input_ready=ready,
+        return dict(view=v.view, selected=v.target, generation=gen, input_ready=ready, text_supported=v.text_supported,
                     width=getattr(v, 'w', 0), height=getattr(v, 'h', 0), frame_age_ms=age,
                     codec='h265' if v.hevc else 'h264', quality=v.quality.get_active_id(),
                     fps=v.fps, kbps=v.kbps, rtt_ms=v.rtt)
@@ -154,6 +156,8 @@ def viewer_command(v, q):
         return dict(accepted=True, view=display)
     if q.get('generation') != gen:
         return error('stale_frame', '视图已变化，请重新截图')
+    if cmd == 'client.text':
+        return clipboard_text.send(v, q)
     if cmd in ('client.snapshot', 'client.probe'):
         # Keep a reference to the immutable frame. Encode it off the GTK thread.
         return (v.frame, dict(view=v.view, width=v.w, height=v.h, generation=gen))
@@ -208,7 +212,7 @@ def dispatch(app, q):
     if cmd == 'client.route':
         cmd = q.get('operation')
         if (cmd not in ('client.status', 'client.disconnect', 'client.stats', 'client.displays',
-                        'client.select', 'client.snapshot', 'client.probe', 'client.input')
+                        'client.select', 'client.snapshot', 'client.probe', 'client.input', 'client.text')
                 or not isinstance(q.get('target'), str) or not q['target']):
             return INVALID
         q = dict(q, cmd=cmd)
@@ -233,7 +237,7 @@ def dispatch(app, q):
     if cmd == 'host.stats':
         return [dict(id=f's{app.session_prefix}-{sid}', stats=app.stream_stats.get(sid)) for sid in app.members]
     if cmd == 'host.access.status':
-        return dict(temporary_only=False, paused=host['paused'], confirm=bool(cfg.get('confirm')),
+        return dict(temporary_only=False, paused=host['paused'], confirm=bool(cfg.get('confirm')), clipboard=app.clipboard_enabled.get_active(),
                     password=bool(cfg.get('password')), trusted_devices=len(devices),
                     trust_enabled=bool(cfg.get('trust')), policy_readable=not app.settings.error)
     if cmd == 'host.password.status':
@@ -255,7 +259,7 @@ def dispatch(app, q):
         return error('disabled', '请在设置中开启命令行管理')
     if app.installing or app.exiting or app.editing:
         return BUSY
-    if cmd in ('client.select', 'client.snapshot', 'client.probe', 'client.input', 'client.disconnect'):
+    if cmd in ('client.select', 'client.snapshot', 'client.probe', 'client.input', 'client.text', 'client.disconnect'):
         if app.locked and cmd != 'client.disconnect':
             return BUSY
         return route_client(app, q)
@@ -379,6 +383,8 @@ def dispatch(app, q):
 class Server:
     def __init__(self, app):
         self.app = app
+        self.listeners = []
+        app.cli_enabled.connect('notify::active', lambda *_: self.publish())
         directory = Path(os.environ.get('XDG_RUNTIME_DIR', ''))
         info = directory.lstat()
         if (not directory.is_absolute() or not stat.S_ISDIR(info.st_mode)
@@ -394,10 +400,60 @@ class Server:
         self.listener.listen(8)
         threading.Thread(target=self.serve, daemon=True).start()
 
+    def snapshot(self):
+        return (json.dumps(dispatch(self.app, dict(cmd='status')), ensure_ascii=False)+'\n').encode()
+
+    def publish(self):
+        if not self.listeners:
+            return
+        data = self.snapshot()
+        for stream in list(self.listeners):
+            try:
+                stream.put_nowait(data)
+            except queue.Full:
+                self.listeners.remove(stream)
+
+    def subscribe(self, conn):
+        if len(self.listeners) >= 8:
+            try:
+                conn.sendall(b'{"error":"busy","message":"too many subscribers"}\n')
+            except OSError:
+                pass
+            conn.close()
+            return False
+        stream = queue.Queue(64)
+        stream.put_nowait(self.snapshot())
+        self.listeners.append(stream)
+        def remove():
+            if stream in self.listeners:
+                self.listeners.remove(stream)
+            return False
+        def write():
+            try:
+                with conn:
+                    while stream in self.listeners:
+                        try:
+                            line = stream.get(timeout=3)
+                        except queue.Empty:
+                            line = b'\n'
+                        conn.sendall(line)
+            except OSError:
+                pass
+            finally:
+                GLib.idle_add(remove)
+        threading.Thread(target=write, daemon=True).start()
+        return False
+
     def on_main(self, q, future):
         if future.set_running_or_notify_cancel():
             try:
-                future.set_result(dispatch(self.app, q))
+                result = dispatch(self.app, q)
+                if isinstance(result, dict) and result.get('accepted') and q.get('operation', q.get('cmd')) not in ('client.input','client.select'):
+                    self.publish()
+                if isinstance(result, Future):
+                    result.add_done_callback(lambda inner: future.set_result(inner.result()))
+                else:
+                    future.set_result(result)
             except Exception:
                 future.set_result(FAILED)
         return False
@@ -416,6 +472,9 @@ class Server:
             data.extend(packet)
         q = json.loads(data)
         if not isinstance(q, dict):
+            return
+        if q.get('cmd') == 'subscribe':
+            GLib.idle_add(self.subscribe, conn.dup())
             return
         if q.get('cmd') in ('host.displays', 'host.audio.devices', 'host.capabilities'):
             try:

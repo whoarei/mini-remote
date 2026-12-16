@@ -42,22 +42,45 @@ pub fn run(req: Value) -> Result<Value> {
     let role = req["role"].as_str();
     let mut target = req["target"].as_str().map(str::to_owned);
     let mut prev = Value::Null;
+    #[cfg(windows)]
+    let stream = pipe::subscribe().context("无法订阅，请启动 0.14.0 主程序并检查订阅数量")?;
+    #[cfg(unix)]
+    let stream = {
+        let mut s = connect()?;
+        s.write_all(b"{\"cmd\":\"subscribe\"}\n")?;
+        s
+    };
+    let mut reader = std::io::BufReader::new(stream);
     loop {
-        let mut now = if let Some(ref sid) = target {
-            let row = exchange(route(json!({"cmd":"client.status"}), Some(sid)))?;
-            if row["error"] == "not_found" && !prev.is_null() {
-                return Ok(json!({"event":"client.disconnected","id":sid}));
-            }
-            if row.get("error").is_some() {
-                return Ok(row);
-            }
-            target = Some(row["id"].as_str().context("缺少会话编号")?.to_owned());
-            json!({"client":row})
-        } else {
-            exchange(json!({"cmd":"status"}))?
-        };
+        let mut line = String::new();
+        ensure!(
+            reader.by_ref().take(256 * 1024).read_line(&mut line)? > 0 && line.ends_with('\n'),
+            "事件流已断开，请重新订阅"
+        );
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut now: Value = serde_json::from_str(&line)?;
         if now.get("error").is_some() {
             return Ok(now);
+        }
+        if let Some(sid) = target.as_deref() {
+            let mut matches = now["clients"]
+                .as_array()
+                .context("无效事件")?
+                .iter()
+                .filter(|row| row["id"] == sid || row["ip"] == sid);
+            let Some(row) = matches.next() else {
+                if prev.is_null() {
+                    return Ok(json!({"error":"not_found","message":"会话不存在或已结束"}));
+                }
+                return Ok(json!({"event":"client.disconnected","id":sid}));
+            };
+            if matches.next().is_some() {
+                return Ok(json!({"error":"ambiguous_session","message":"请指定唯一会话编号"}));
+            }
+            target = Some(row["id"].as_str().context("缺少会话编号")?.to_owned());
+            now = json!({"client":row});
         }
         if target.is_none() && now["clients"].is_array() {
             now["client"]["peers"] = now["clients"].clone();
@@ -91,7 +114,6 @@ pub fn run(req: Value) -> Result<Value> {
             }
         }
         prev = now;
-        std::thread::sleep(Duration::from_millis(500));
     }
 }
 #[cfg(test)]

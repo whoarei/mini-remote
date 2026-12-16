@@ -1,6 +1,12 @@
 # mini-remote 运行与验收
 
-当前适配范围按 0.13.1 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+当前适配范围按 0.14.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+
+## 0.14.0 自动化功能验收
+
+- Linux 在原有双控制端测试环境中设置 `LAB_CLI`、`LAB_BIN` 和 `LAB_FRAME`，执行 `LAB_TEXT=1 unshare -Urn sh build/test-dual.sh`。两个 Xvfb 桌面使用独立剪贴板，核对 GTK 输入框中的中文、符号和表情、双向复制、关闭共享后拒绝、批处理停止位置、稳定等待与记录脱敏。
+- Windows 执行 `build/test-display.ps1`。文字适配测试使用模拟的 SendInput 和剪贴板接口核对 UTF-16 代理对、按键释放和长度限制，不读取系统剪贴板。在隔离调试实例中执行 `build/test-cli-multi.py`，核对单会话订阅、截图、跨会话保护和关闭共享时的响应。给 Windows 调试主程序和调试 CLI 同时设置 `MINI_CLI_LAB=1` 可使用独立管道。
+- `mrctl skill export DIR` 导出后校验文件内容。重复导出到同一位置须返回错误并保留原目录。版本兼容性测试使用 0.14.0 Windows 控制端和 0.13.1 Linux 被控端，原有操作保持可用，新增文本命令返回 `unsupported`。
 
 ## 0.13.1 Windows 更新验收
 

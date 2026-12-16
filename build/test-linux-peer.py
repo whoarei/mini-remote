@@ -41,6 +41,10 @@ def capture():
 
 
 threading.Thread(target=capture, daemon=True).start()
+if os.environ.get('LAB_TEXT') == '1':
+    import runpy
+    runpy.run_path('build/test-text.py', run_name='text_host')
+    sys.exit(0)
 with subprocess.Popen([os.environ['LAB_BIN'], os.environ['LAB_IP'], '--invite'],
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1) as p:
     try:

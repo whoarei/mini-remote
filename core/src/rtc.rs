@@ -45,6 +45,7 @@ fn clean_sdp(sdp: &str, ip: Ipv4Addr) -> Result<String> {
     Ok(out)
 }
 pub struct Peer {
+    pub text: bool,
     pub audio: bool,
     // The native adapter keeps one peer on its owning thread.
     _private: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -64,6 +65,7 @@ impl Peer {
         ensure!(running(), "connection cancelled");
         ensure!(!USED.replace(true), "one peer per thread");
         let mut p = Self {
+            text: false,
             audio: false,
             _private: std::marker::PhantomData,
         };
@@ -86,8 +88,9 @@ impl Peer {
             let text = CStr::from_bytes_until_nul(&b)?.to_str()?;
             let mut sdp = clean_sdp(text, ip)?;
             // Older senders ignore this optional attribute. Never extend their strict JSON messages.
-            if !host {
-                if let Some(at) = sdp.find("\r\nm=") {
+            if let Some(at) = sdp.find("\r\nm=") {
+                sdp.insert_str(at + 2, "a=x-mini-text:1\r\n");
+                if !host {
                     sdp.insert_str(at + 2, "a=x-mini-opus:1\r\n");
                 }
             }
@@ -95,6 +98,7 @@ impl Peer {
         };
         let mut remote = |s: &mut Signal| -> Result<()> {
             let sdp = clean_sdp(&s.recv()?, other)?;
+            p.text = sdp.lines().any(|line| line == "a=x-mini-text:1");
             p.audio = host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
             let text = CString::new(sdp)?;
             check(unsafe { mini_remote(host as i32, text.as_ptr()) })?;

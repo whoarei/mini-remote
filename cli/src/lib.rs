@@ -4,13 +4,14 @@ use std::io::{BufRead, IsTerminal, Read, Write};
 use std::time::Duration;
 mod actions;
 mod watch;
+mod workflow;
 
 #[cfg(windows)]
 pub mod pipe;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HELP: &str = "\
-mrctl [--json] [-s <会话ID|IPv4>] <command>
+mrctl [--json] [-s <会话ID|IPv4>] [--record LOG.jsonl] <command>
   version | devices | status
   client sessions | client status | client disconnect [--all]
   client connect <IPv4> --code-stdin | --password-stdin | --trusted
@@ -18,8 +19,11 @@ mrctl [--json] [-s <会话ID|IPv4>] <command>
   client screenshot -o FILE [--width W] [--region X,Y,W,H]
   client click X Y | double-click X Y | right-click X Y | move X Y
   client drag X1 Y1 X2 Y2 | scroll STEPS [X Y] | key ctrl+s | type TEXT
-  client wait change [--timeout MS] [-o FILE]
-  输入选项 [--frame TOKEN] [--after MS | --wait-change] [-o FILE]
+  client type --stdin | client clipboard push | client clipboard pull
+  client wait change | wait stable [--stable-ms MS] [--timeout MS] [-o FILE]
+  输入选项 [--frame TOKEN] [--after MS | --wait-change | --wait-stable] [-o FILE]
+  run FILE.json | run -    依次执行同一会话的 JSON 操作数组
+  skill | skill export DIR    查看或导出内置 AI Skill
   host status | host interfaces | host sessions | host requests
   host invite [--ip <IPv4>] | host invite status | host invite cancel
   host review <request> | host reject <request>
@@ -46,6 +50,9 @@ fn parse(args: &[&str]) -> Result<Value> {
         ["version" | "--version" | "-V"] => "version",
         ["devices"] => "devices",
         ["status"] => "status",
+        ["skill"] => "skill",
+        ["skill", "export", dir] => return Ok(json!({"cmd":"skill.export","dir":dir})),
+        ["run", file] => return Ok(json!({"cmd":"run","file":file})),
         ["client", "status"] => "client.status",
         ["client", "sessions"] => "client.sessions",
         ["client", "disconnect", "--all"] => "client.disconnect_all",
@@ -176,10 +183,14 @@ fn exchange(request: Value) -> Result<Value> {
 
 fn scoped(args: &[&str]) -> Result<Value> {
     let mut target = None;
+    let mut record = None;
     let mut rest = Vec::new();
     let mut it = args.iter().copied();
     while let Some(arg) = it.next() {
-        if matches!(arg, "-s" | "--session") && rest.last() != Some(&"type") {
+        if arg == "--record" && rest.last() != Some(&"type") {
+            ensure!(record.is_none(), "请只指定一次记录文件");
+            record = Some(it.next().context("缺少记录文件路径")?);
+        } else if matches!(arg, "-s" | "--session") && rest.last() != Some(&"type") {
             ensure!(target.is_none(), "请只指定一次会话");
             let value = it.next().context("缺少会话编号或 IPv4")?;
             ensure!(
@@ -197,7 +208,7 @@ fn scoped(args: &[&str]) -> Result<Value> {
     let mut request = parse(&rest)?;
     if let Some(target) = target {
         match request["cmd"].as_str() {
-            Some("action") => request["target"] = target.into(),
+            Some("action" | "run") => request["target"] = target.into(),
             Some("watch") if request["role"] != "host" => {
                 request["target"] = target.into();
                 request["role"] = "client".into();
@@ -210,6 +221,13 @@ fn scoped(args: &[&str]) -> Result<Value> {
             }
             _ => bail!("只有单个远控会话的操作可使用 -s，不能与连接、列表或 --all 混用"),
         }
+    }
+    if let Some(filename) = record {
+        ensure!(
+            matches!(request["cmd"].as_str(), Some("action" | "run")),
+            "仅桌面操作和批处理支持 --record"
+        );
+        request["record"] = filename.into();
     }
     Ok(request)
 }
@@ -237,6 +255,16 @@ pub fn run() -> i32 {
         return 0;
     }
     let parsed = scoped(&args).and_then(|mut request| {
+        if request["stdin"] == true {
+            ensure!(!std::io::stdin().is_terminal(), "请用管道传入 UTF-8 文本");
+            let mut value = String::new();
+            std::io::stdin().take(1540).read_to_string(&mut value)?;
+            let value = value
+                .strip_suffix("\r\n")
+                .or_else(|| value.strip_suffix('\n'))
+                .unwrap_or(&value);
+            actions::set_text(&mut request, value)?;
+        }
         if matches!(request["mode"].as_str(), Some("code" | "password")) {
             ensure!(
                 !std::io::stdin().is_terminal(),
@@ -251,8 +279,14 @@ pub fn run() -> i32 {
     let response = match parsed {
         Err(e) => json!({"error":"invalid_args","message":e.to_string()}),
         Ok(req) if req["cmd"] == "version" => json!({"version":VERSION}),
+        Ok(req) if req["cmd"]=="skill"=>{
+            if !json_mode{print!("{SKILL}");return 0}
+            json!({"name":"mini-remote","markdown":SKILL})
+        },
+        Ok(req) if req["cmd"]=="skill.export"=>export_skill(req["dir"].as_str().unwrap())
+            .unwrap_or_else(|e|json!({"error":"export_failed","message":format!("无法新建技能目录，请使用未占用的位置。{e}")})),
         Ok(req) => match req["cmd"].as_str() {
-            Some("action") => actions::execute(req),
+            Some("action" | "run") => workflow::execute(req),
             Some("watch") => watch::run(req),
             _ => exchange(req),
         }
@@ -299,6 +333,20 @@ pub fn run() -> i32 {
         Some("ipc") => 3,
         Some(_) => 1,
     }
+}
+
+const SKILL: &str = include_str!("../../skills/mini-remote/SKILL.md");
+fn export_skill(dir: &str) -> Result<Value> {
+    let root = std::path::Path::new(dir).join("mini-remote");
+    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir(&root)?;
+    std::fs::create_dir(root.join("agents"))?;
+    std::fs::write(root.join("SKILL.md"), SKILL)?;
+    std::fs::write(
+        root.join("agents/openai.yaml"),
+        include_str!("../../skills/mini-remote/agents/openai.yaml"),
+    )?;
+    Ok(json!({"directory":root}))
 }
 
 // The ARM64 release builder links Rust static libraries with the SDK's C++ linker.

@@ -12,6 +12,7 @@
 #include <thread>
 #include <string>
 #include <memory>
+#include <vector>
 #include <cstdio>
 #include "session_bar.hpp"
 using Microsoft::WRL::ComPtr;
@@ -54,6 +55,58 @@ extern "C" int win_monitors(int (*out)[5], int count) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     Screens s{out, 0, count};
     return EnumDisplayMonitors(nullptr, nullptr, addScreen, (LPARAM)&s) ? s.count : -1;
+}
+extern "C" bool win_unicode(const wchar_t *text, size_t len) {
+    if (!win_available() || !len || len > 1536)
+        return false;
+    std::vector<INPUT> keys(len * 2);
+    for (size_t i = 0; i < keys.size(); ++i) {
+        keys[i].type = INPUT_KEYBOARD;
+        keys[i].ki.wScan = text[i / 2];
+        keys[i].ki.dwFlags = KEYEVENTF_UNICODE | (i % 2 ? KEYEVENTF_KEYUP : 0);
+    }
+    return SendInput(UINT(keys.size()), keys.data(), sizeof(INPUT)) == keys.size();
+}
+extern "C" size_t win_clip_read(wchar_t *text, size_t cap) {
+    if (!win_available() || !OpenClipboard(nullptr))
+        return 0;
+    size_t n = 0;
+    if (auto data = GetClipboardData(CF_UNICODETEXT)) {
+        if (auto p = static_cast<const wchar_t *>(GlobalLock(data))) {
+            size_t limit = std::min(cap, GlobalSize(data) / sizeof(wchar_t));
+            size_t count = wcsnlen_s(p, limit);
+            if (count < limit) {
+                n = count;
+                std::copy_n(p, n, text);
+            }
+            GlobalUnlock(data);
+        }
+    }
+    CloseClipboard();
+    return n;
+}
+extern "C" bool win_clip_write(const wchar_t *text, size_t len) {
+    if (!win_available() || !len || len > 1536)
+        return false;
+    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, (len + 1) * sizeof(wchar_t));
+    if (!data)
+        return false;
+    bool ok = false;
+    if (auto p = static_cast<wchar_t *>(GlobalLock(data))) {
+        std::copy_n(text, len, p);
+        GlobalUnlock(data);
+        HWND owner = CreateWindowW(L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+        if (owner) {
+            if (OpenClipboard(owner)) {
+                ok = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, data);
+                CloseClipboard();
+            }
+            DestroyWindow(owner);
+        }
+    }
+    if (!ok)
+        GlobalFree(data);
+    return ok;
 }
 extern "C" bool win_cursor(int *x, int *y) {
     POINT p{};

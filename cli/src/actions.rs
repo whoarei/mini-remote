@@ -20,7 +20,7 @@ pub fn parse(args: &[&str]) -> Result<Value> {
         "screenshot" => 0,
         "click" | "right-click" | "double-click" | "move" => 2,
         "drag" => 4,
-        "scroll" | "key" | "type" | "wait" => 1,
+        "scroll" | "key" | "type" | "wait" | "clipboard" => 1,
         _ => bail!("命令或参数无效，请参阅 mrctl --help"),
     };
     let mut params: Vec<_> = args.by_ref().take(count).collect();
@@ -40,10 +40,12 @@ pub fn parse(args: &[&str]) -> Result<Value> {
             "--after" => "after",
             "--timeout" => "timeout",
             "--wait-change" => "wait",
+            "--wait-stable" => "stable",
+            "--stable-ms" => "quiet",
             _ => bail!("未知选项，请参阅 mrctl --help"),
         };
         ensure!(q[key].is_null(), "选项重复");
-        if key == "wait" {
+        if key == "wait" || key == "stable" {
             q[key] = true.into();
             continue;
         }
@@ -55,6 +57,11 @@ pub fn parse(args: &[&str]) -> Result<Value> {
                 w.into()
             }
             "timeout" | "after" => num(v, 60000)?.into(),
+            "quiet" => {
+                let ms = num(v, 60000)?;
+                ensure!(ms >= 120, "稳定时间至少为 120 毫秒");
+                ms.into()
+            }
             "region" => {
                 let region = coords(v)?;
                 ensure!(
@@ -70,8 +77,15 @@ pub fn parse(args: &[&str]) -> Result<Value> {
         };
     }
     if op == "wait" {
-        ensure!(params[0] == "change", "仅支持 wait change");
-        q["wait"] = true.into()
+        ensure!(
+            matches!(params[0], "change" | "stable"),
+            "请指定 change 或 stable"
+        );
+        q[if params[0] == "change" {
+            "wait"
+        } else {
+            "stable"
+        }] = true.into()
     }
     ensure!(
         op != "screenshot" || q["file"].is_string(),
@@ -82,12 +96,31 @@ pub fn parse(args: &[&str]) -> Result<Value> {
         "裁剪或缩放需要 -o"
     );
     ensure!(
-        q["wait"] == true || q["timeout"].is_null(),
-        "--timeout 需要等待变化"
+        q["wait"] == true || q["stable"] == true || q["timeout"].is_null(),
+        "--timeout 需要等待变化或稳定"
     );
-    ensure!(q["wait"] != true || q["after"].is_null(), "等待方式冲突");
+    ensure!(
+        q["stable"] == true || q["quiet"].is_null(),
+        "--stable-ms 需要等待稳定"
+    );
+    if q["stable"] == true {
+        ensure!(
+            q["quiet"].as_u64().unwrap_or(600) <= q["timeout"].as_u64().unwrap_or(5000),
+            "稳定时间不能超过总超时"
+        );
+    }
+    ensure!(
+        (q["wait"] != true && q["stable"] != true) || q["after"].is_null(),
+        "等待方式冲突"
+    );
     match op {
-        "key" | "type" => q["keys"] = json!(keys(op, params[0])?),
+        "type" if params[0] == "--stdin" => q["stdin"] = true.into(),
+        "type" => set_text(&mut q, params[0])?,
+        "key" => q["keys"] = json!(keys(op, params[0])?),
+        "clipboard" => {
+            ensure!(matches!(params[0], "push" | "pull"), "请指定 push 或 pull");
+            q["transfer"] = params[0].into();
+        }
         "scroll" => {
             let n = params.remove(0).parse::<i32>().context("需要滚轮步数")?;
             ensure!(
@@ -98,13 +131,31 @@ pub fn parse(args: &[&str]) -> Result<Value> {
         }
         _ => {}
     }
-    if !matches!(op, "key" | "type" | "wait") {
+    if !matches!(op, "key" | "type" | "wait" | "clipboard") {
         q["points"] = json!(params
             .iter()
             .map(|s| num(s, 8192))
             .collect::<Result<Vec<_>>>()?);
     }
     Ok(q)
+}
+
+pub fn set_text(q: &mut Value, text: &str) -> Result<()> {
+    ensure!(
+        !text.is_empty()
+            && text.len() <= 1536
+            && text
+                .chars()
+                .all(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\r')),
+        "请输入 1 至 1536 字节的 UTF-8 文本"
+    );
+    if text.len() <= 256 && text.bytes().all(|b| (32..=126).contains(&b)) {
+        q["keys"] = json!(keys("type", text)?);
+    } else {
+        q["transfer"] = "input".into();
+        q["value"] = text.into();
+    }
+    Ok(())
 }
 
 fn scan(name: &str) -> Option<u16> {
@@ -413,6 +464,9 @@ pub fn execute(q: Value) -> Result<Value> {
         return Ok(err("not_ready", "等待首帧和选屏确认"));
     }
     let gen = s["generation"].as_str().context("不支持的会话版本")?;
+    if q.get("pinned").is_some_and(|g| g != gen) {
+        return Ok(err("stale_frame", "批处理期间连接或视图已改变"));
+    }
     // Pin every step (including probes and post-action screenshots) to the
     // resolved ID even when the initial selector was an IP or implicit.
     let selected = s["session"].as_str();
@@ -434,7 +488,7 @@ pub fn execute(q: Value) -> Result<Value> {
         Geometry::new(&Value::Null, w, h)?
     };
     let query = |cmd: &str| exchange(route(json!({"cmd":cmd,"generation":gen}), selected));
-    let baseline = if q["wait"] == true {
+    let baseline = if q["wait"] == true || q["stable"] == true {
         let probe = query("client.probe")?;
         if probe.get("error").is_some() {
             return Ok(probe);
@@ -444,7 +498,18 @@ pub fn execute(q: Value) -> Result<Value> {
         None
     };
     let input = !matches!(q["op"].as_str(), Some("screenshot" | "wait"));
-    if input {
+    if let Some(op) = q["transfer"].as_str() {
+        if s["text_supported"] != true {
+            return Ok(err("unsupported", "文本传输需要两端更新至 0.14.0"));
+        }
+        let reply = exchange(route(
+            json!({"cmd":"client.text","generation":gen,"op":op,"value":q["value"].as_str().unwrap_or("")}),
+            selected,
+        ))?;
+        if reply["accepted"] != true {
+            return Ok(reply);
+        }
+    } else if input {
         let events = match events(&q, &s, geom) {
             Ok(v) => v,
             Err(e) => return Ok(err("invalid_args", e)),
@@ -462,13 +527,16 @@ pub fn execute(q: Value) -> Result<Value> {
             }
         }
     }
-    if let Some(before) = baseline {
+    if let Some(mut before) = baseline {
         let timeout = Duration::from_millis(q["timeout"].as_u64().unwrap_or(5000));
         let start = Instant::now();
+        let mut quiet_since = start;
+        let mut changed = false;
+        let stable = Duration::from_millis(q["quiet"].as_u64().unwrap_or(600));
         loop {
             if start.elapsed() >= timeout {
                 return Ok(
-                    json!({"error":"timeout","message":"未检测到画面变化","accepted":input}),
+                    json!({"error":"timeout","message":"画面未在时限内满足等待条件","accepted":input,"changed":changed}),
                 );
             }
             std::thread::sleep(
@@ -480,6 +548,13 @@ pub fn execute(q: Value) -> Result<Value> {
                 return Ok(next);
             }
             if next["sample"] != before["sample"] {
+                changed = true;
+                quiet_since = Instant::now();
+                before = next;
+            }
+            if (changed || q["wait"] != true)
+                && (q["stable"] != true || quiet_since.elapsed() >= stable)
+            {
                 break;
             }
         }
@@ -501,6 +576,9 @@ pub fn execute(q: Value) -> Result<Value> {
     }
     if q["wait"] == true {
         result["changed"] = true.into()
+    }
+    if q["stable"] == true {
+        result["stable"] = true.into()
     }
     if let Some(id) = selected {
         result["session"] = id.into()
@@ -565,5 +643,17 @@ mod tests {
             }
             assert!(held.is_empty());
         }
+    }
+
+    #[test]
+    fn text_and_wait_options() {
+        assert_eq!(parse(&["type", "你好🌏"]).unwrap()["transfer"], "input");
+        assert!(parse(&["type", "abc"]).unwrap()["keys"].is_array());
+        assert!(parse(&["type", &"好".repeat(513)]).is_err());
+        assert!(parse(&["type", "x\0y"]).is_err());
+        assert!(parse(&["wait", "stable", "--timeout", "100"]).is_err());
+        assert!(parse(&["key", "ctrl+s", "--after", "5", "--wait-stable"]).is_err());
+        assert_eq!(parse(&["clipboard", "pull"]).unwrap()["transfer"], "pull");
+        assert!(parse(&["clipboard", "delete"]).is_err());
     }
 }

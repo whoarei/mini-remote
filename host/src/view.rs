@@ -73,6 +73,10 @@ fn connect() -> Result<()> {
         Peer::connect(link, false, local, remote).context("未建立连接，请检查本机授权及网络")?;
     peer.send(&Msg::Capabilities { hevc: r.hevc })?;
     packet(b'I', remote.to_string().as_bytes())?;
+    packet(
+        b'J',
+        &serde_json::to_vec(&serde_json::json!({"t":"text_capability","supported":peer.text}))?,
+    )?;
     let (tx, rx) = sync_channel(64);
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
@@ -128,6 +132,7 @@ fn connect() -> Result<()> {
                     first = None;
                     waiting = true;
                 }
+                Msg::Text { .. } if peer.text => (),
                 Msg::Fallback { .. }
                 | Msg::Mouse { .. }
                 | Msg::Key { .. }
@@ -187,7 +192,7 @@ fn connect() -> Result<()> {
                     first = Some(*ts);
                     waiting = true;
                 }
-                Msg::Selected { .. } | Msg::Cursor { .. } => (),
+                Msg::Selected { .. } | Msg::Cursor { .. } | Msg::TextResult { .. } => (),
                 _ => continue,
             }
             packet(b'J', &serde_json::to_vec(&m)?)?;

@@ -74,6 +74,7 @@ def shot(sid, path):
 
 
 hosts, ids = [], []
+assert ctl('status')['management']
 assert ctl('client', 'sessions') == []
 try:
     red = open_view('red')
@@ -92,6 +93,11 @@ try:
         a, rgb1 = shot(red, path/'red.png')
         b, rgb2 = shot(blue, path/'blue.png')
         assert rgb1[0] > 200 and rgb1[2] < 40 and rgb2[0] < 40 and rgb2[2] > 200, (rgb1, rgb2)
+        supported = ctl('-s', red, 'client', 'stats')['text_supported']
+        assert ctl('-s', red, 'type', '测试文本',expected=1)['error']==('disabled' if supported else 'unsupported')
+        steps=path/'steps.json'
+        steps.write_text(json.dumps([['wait','stable','--stable-ms','240'],['screenshot','--width','160','-o',str(path/'small.png')]]))
+        assert ctl('-s',blue,'run',str(steps),'--record',str(path/'log.jsonl'))['completed']==2
         assert ctl('-s', red, 'key', 'a', '--frame', b, expected=1)['error']=='stale_frame'
         assert ctl('-s', red, 'key', 'a', '--frame', a)['accepted']
         assert ctl('-s', blue, 'key', 'b', '--frame', b)['accepted']

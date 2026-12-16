@@ -4,6 +4,9 @@ mod capture;
 #[cfg(unix)]
 mod desktop;
 mod input;
+mod text;
+#[cfg(windows)]
+pub use text::{clipboard_read, clipboard_write};
 mod shared;
 use shared::{Subscription, Update};
 #[cfg(unix)]
@@ -150,6 +153,7 @@ fn stream(
     let mut last_switch = None;
     let mut stalled = false;
     let mut audio = peer.audio.then(mini_core::audio::Sender::default);
+    let mut text = text::Transfer::default();
     while active() && !cancelled.load(Ordering::Acquire) {
         peer.pump()?;
         if *input::PAUSED.lock().unwrap() {
@@ -182,12 +186,28 @@ fn stream(
             );
             layout = Instant::now();
         }
+        let can_input =
+            enabled && !stalled && !format_pending && last_frame.elapsed() < Duration::from_secs(1);
+        text.poll(peer, &mut d, epoch, selected, can_input)?;
         for _ in 0..32 {
             if cancelled.load(Ordering::Acquire) {
                 break;
             }
             let Some(m) = peer.receive()? else { break };
             match m {
+                Msg::Text {
+                    epoch: e,
+                    id,
+                    request,
+                    op,
+                    value,
+                } if peer.text => {
+                    if !can_input || !enabled || e != epoch || id != selected || format_pending {
+                        text::result(peer, request, "not_ready", String::new())?;
+                    } else {
+                        text.start(peer, user, e, id, request, op, value)?;
+                    }
+                }
                 Msg::AudioSelect { mode, volume } => {
                     if let Some(sender) = audio.as_mut() {
                         sender.select(mode, volume);

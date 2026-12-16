@@ -281,6 +281,7 @@ function clearCode() {
 let closingShare = false;
 endShare.onclick = async () => {
   closingShare = true;
+  publishState();
   share.hidden = true;
   approval.hidden = true;
   endShare.disabled = true;
@@ -294,6 +295,7 @@ async function decide(allow) {
   if (approval.hidden || !sharing || closingShare) return;
   approval.hidden = true;
   $('#invite-code').textContent = allow ? '正在连接' : '已拒绝';
+  publishState();
   hostStatus(allow ? '正在连接' : '已拒绝',allow ? '正在建立连接…' : '已拒绝本次请求');
   try { await invoke('approve_share', {request:requestId, allow}); }
   catch (e) { info.textContent = String(e); }
@@ -315,6 +317,7 @@ share.onclick = async () => {
   }
   if (!addresses.value || connecting) return;
   sharing = true;
+  clipboardEnabled.disabled = !clipboardEnabled.checked;
   closingShare = false;
   clearTimeout(scheduled);
   lockControls(true);
@@ -328,6 +331,7 @@ share.onclick = async () => {
   let timer, done = false, summary = '被控会话已结束';
   const peers = new Map();
   hostSession = {peers, ip:addresses.value, prefix:crypto.getRandomValues(new Uint32Array(1))[0].toString(16)};
+  publishState();
   lastHostError = null;
   const title = $('#invite-title'), value = $('#invite-code');
   const peerList = $('#peer-list');
@@ -374,6 +378,7 @@ share.onclick = async () => {
   status.onmessage = line => {
     if (done || closingShare) return;
     const fields = line.split(' ');
+    if (fields[0] !== 'STATS') queueMicrotask(publishState);
     if (fields[0] === 'STATS') {
       const peer = peers.get(fields[1]);
       if (peer) peer.stats = {view:+fields[2],fps:+fields[3],kbps:+fields[4],heartbeat_age_ms:+fields[5],codec:fields[6]};
@@ -445,7 +450,7 @@ share.onclick = async () => {
     }
   };
   try {
-    sessionTask = invoke('share',{ip:addresses.value,status});
+    sessionTask = invoke('share',{ip:addresses.value,clipboard:clipboardEnabled.checked,status});
     await sessionTask;
   }
   catch (e) { if (!closingShare) { summary = String(e); lastHostError = 'host_failed'; } }
@@ -457,7 +462,9 @@ share.onclick = async () => {
     $('#instructions').hidden = false;
     clearInterval(timer);
     sharing = false;
+    clipboardEnabled.disabled = false;
     hostSession = null;
+    publishState();
     localStatus.classList.add('offline');
     $('#in').classList.remove('active');
     hostStatus('', summary);
@@ -755,6 +762,7 @@ let nextClient = 1;
 function renderClients(selectedId = picker.value) {
   const all = Array.from(clients.values());
   connecting = all.length > 0;
+  publishState();
   const current = clients.get(selectedId) || all.at(-1);
   picker.replaceChildren(...all.map(c => new Option(c.id+' · '+(c.ip || '连接中'),c.id)));
   picker.hidden = all.length < 2;
@@ -890,18 +898,39 @@ function hostSnapshot() {
     invitation:{active:expires_in > 0, expires_in}, last_error:lastHostError || null};
 }
 const cliEnabled = $('#cli-enabled');
+const clipboardEnabled = $('#clipboard-enabled');
+clipboardEnabled.onchange = async () => {
+  if (!sharing) return;
+  clipboardEnabled.checked=false;
+  clipboardEnabled.disabled=true;
+  try { await invoke('disable_clipboard'); }
+  catch { await endShare.onclick(); }
+};
 const fail = (error,message) => ({error,message});
+// Capture synchronously, in transition order. The feed never sees credentials,
+// clipboard contents, input commands or pixels.
+function sessionState() {
+  const rows=Array.from(clients.values(),({id,ip,state})=>({id,ip:ip||null,state,last_error:null}));
+  const client=rows.length===1 ? rows[0] : {
+    state:rows.length?'multiple':'idle',count:rows.length,ip:null,last_error:lastClientError||null
+  };
+  return {platform:'windows',management:cliEnabled.checked,host:hostSnapshot(),client,clients:rows};
+}
+const feedInfo=Promise.all([window.__TAURI__.app.getVersion(),invoke('local_desktop')])
+  .then(([version,local])=>({version,device:local.name})).catch(()=>({}));
+let publishing=Promise.resolve();
+function publishState() {
+  const state=sessionState();
+  publishing=publishing.then(async()=>invoke('cli_publish',{state:{...await feedInfo,...state}})).catch(()=>{});
+}
+cliEnabled.onchange=publishState;
 async function cliCommand(q) {
   const cmd = q.cmd==='client.route' ? q.operation : q.cmd;
   const targeted = ['client.status','client.displays','client.stats','client.select',
-    'client.input','client.snapshot','client.probe','client.disconnect'].includes(cmd);
+    'client.input','client.text','client.snapshot','client.probe','client.disconnect'].includes(cmd);
   if (q.cmd==='client.route' && (!targeted || typeof q.target!=='string' || !q.target))
     return fail('invalid_args','无效的会话选择');
-  const host = hostSnapshot();
-  const rows=Array.from(clients.values(),({id,ip,state})=>({id,ip:ip||null,state,last_error:null}));
-  const summary=rows.length===1 ? rows[0] : {
-    state:rows.length?'multiple':'idle',count:rows.length,ip:null,last_error:lastClientError||null
-  };
+  const {host,clients:rows,client:summary}=sessionState();
   const matches=q.target ? rows.filter(c=>c.id===q.target || c.ip===q.target) : rows;
   if (targeted && matches.length>1) return {
     ...fail('ambiguous_session','请通过 -s 指定唯一的会话编号'),sessions:matches
@@ -936,7 +965,7 @@ async function cliCommand(q) {
     }
     case 'host.stats':
       return host.peers.map(p=>({id:p.id,stats:hostSession.peers.get(p.id.split('-')[1])?.stats||null}));
-    case 'host.access.status': return {temporary_only:true,paused:hostPaused,confirm:true,password:false,trusted_devices:0};
+    case 'host.access.status': return {temporary_only:true,paused:hostPaused,clipboard:clipboardEnabled.checked,confirm:true,password:false,trusted_devices:0};
     case 'host.password.status': return {supported:false,enabled:false};
     case 'host.trust.list': return [];
     case 'host.status': return host;
@@ -954,12 +983,14 @@ async function cliCommand(q) {
     case 'client.snapshot':
     case 'client.probe':
     case 'client.input':
+    case 'client.text':
     case 'client.select':
       return client.state==='connected' ? {worker:true,session:client.id} : fail('not_ready','远控会话未连接');
     case 'host.stop':
     case 'host.pause':
     case 'host.resume':
       if (cmd!=='host.stop') hostPaused = cmd==='host.pause';
+      publishState();
       if (cmd!=='host.resume' && sharing) await endShare.onclick();
       if (!sharing) await localInfo();
       break;
@@ -1036,7 +1067,7 @@ cliChannel.onmessage = async ({id,request}) => {
   catch { response = fail('failed','操作失败，请检查主窗口'); }
   await invoke('cli_reply',{id,response});
 };
-invoke('cli_register',{channel:cliChannel}).catch(()=>{
+invoke('cli_register',{channel:cliChannel}).then(publishState).catch(()=>{
   cliEnabled.checked = false;
   cliEnabled.disabled = true;
 });

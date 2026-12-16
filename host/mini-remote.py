@@ -22,6 +22,7 @@ import audio_settings
 import remote_view
 import session_bar
 import cli_server
+import clipboard_text
 from gi.repository import Gtk, GLib, Gdk, Gio, GdkPixbuf, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
 
@@ -247,6 +248,9 @@ class Pairing(Gtk.Application):
         option('system-run', '开机自启动', self.autostart, '登录后自动驻留托盘')
         self.cli_enabled = Gtk.Switch(active=True)
         option('utilities-terminal', '命令行管理', self.cli_enabled, '允许本机程序管理连接、截取远端画面和操作键鼠。重启后开启')
+        self.clipboard_enabled = Gtk.Switch()
+        self.clipboard_enabled.connect('notify::active', self.clipboard_changed)
+        option('edit-paste', '共享文本剪贴板', self.clipboard_enabled, '允许已授权控制端读写剪贴板。中文输入使用粘贴并替换剪贴板。')
         self.access_button = Gtk.Button(label='管理权限', name='quick', width_request=108)
         self.access_button.connect('clicked', self.configure)
         option('changes-prevent', '远程访问设置', self.access_button, '管理可信设备和长期密码。进入后会结束当前邀请或被控连接。')
@@ -602,6 +606,8 @@ class Pairing(Gtk.Application):
             self.viewer.window.present()
 
     def refresh_viewers(self):
+        if self.cli:
+            self.cli.publish()
         if self.selected_client not in self.viewers:
             self.selected_client = next(iter(self.viewers), None)
         self.viewer_picker.remove_all()
@@ -1072,6 +1078,9 @@ class Pairing(Gtk.Application):
         self.cancel_pairing.set_sensitive(not self.stopping)
 
     def tray_state(self, text):
+        if self.cli:
+            self.cli.publish()
+        self.clipboard_enabled.set_sensitive(self.clipboard_enabled.get_active() or not (self.members or self.prompt))
         self.bottom.set_visible(bool(self.viewer or self.child or text != '未开启'))
         self.access_button.set_sensitive(not self.viewer and not self.stopping)
         if self.viewer:
@@ -1431,6 +1440,18 @@ class Pairing(Gtk.Application):
             return
         self.launch(ip, False)
 
+    def clipboard_changed(self, *_):
+        enabled = self.clipboard_enabled.get_active()
+        if enabled and (self.members or self.prompt):
+            self.clipboard_enabled.set_active(False)
+            return
+        self.clipboard_enabled.set_sensitive(enabled or not (self.members or self.prompt))
+        if self.child and not self.stopping:
+            try:
+                self.child.stdin.write(b'CLIPBOARD ON\n' if enabled else b'CLIPBOARD OFF\n')
+            except OSError:
+                self.stop()
+
     def launch(self, ip, standby):
         self.session_prefix = os.urandom(4).hex()
         self.host_error = None
@@ -1449,6 +1470,8 @@ class Pairing(Gtk.Application):
             self.child = subprocess.Popen([access_settings.HOST, ip, '--access' if standby else '--invite'],
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
             self.child.stdin.write(json.dumps(policy).encode()+b'\n')
+            if self.clipboard_enabled.get_active():
+                self.child.stdin.write(b'CLIPBOARD ON\n')
         except (OSError, ValueError, subprocess.SubprocessError):
             self.host_error = 'host_failed'
             if self.child:
@@ -1495,7 +1518,11 @@ class Pairing(Gtk.Application):
     def read(self,stream,cond,child):
         if self.child is not child:
             return False
-        line=stream.readline().decode('ascii').split()
+        raw = stream.readline().decode('utf8')
+        if raw.startswith('CLIP '):
+            clipboard_text.host_request(self, child, raw)
+            return True
+        line=raw.split()
         if not line or self.stopping:
             return False
         if line[0] == 'STATS':
@@ -1544,6 +1571,8 @@ class Pairing(Gtk.Application):
             elif self.standby:
                 self.show_info('常驻访问', '等待连接', '关闭窗口后仍可连接')
                 self.tray_state('等待连接')
+        if self.cli and line[0]!='STATS':
+            self.cli.publish()
         return True
 
     def update_elapsed(self):

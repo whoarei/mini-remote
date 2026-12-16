@@ -8,6 +8,7 @@ import time
 import gi
 from gi.repository import Gtk, Gdk, GLib, GdkPixbuf, Pango
 import access_settings
+import clipboard_text
 
 EXTENDED = dict(zip((96,97,98,99,100,102,103,104,105,106,107,108,109,110,111,125,126,127),
                     (0x11c,0x11d,0x135,0x137,0x138,0x147,0x148,0x149,0x14b,0x14d,
@@ -130,6 +131,8 @@ class Viewer:
         self.rtt = None
         self.received = False
         self.connected = False
+        self.text_supported = False
+        self.text_pending = None
         self.generation = time.monotonic_ns()
         self.displays = []
         self.dual = False
@@ -246,6 +249,8 @@ class Viewer:
         if self.closed:
             return True
         self.closed = True
+        if self.text_pending:
+            clipboard_text.finish(self, self.text_pending[0], 'failed')
         self.enabled = False
         while not self.input.empty():
             try:
@@ -348,7 +353,11 @@ class Viewer:
 
     def event(self, m):
         kind = m['t']
-        if kind == 'audio_state':
+        if kind == 'text_capability':
+            self.text_supported = m['supported']
+        elif kind == 'text_result':
+            clipboard_text.finish(self, m['request'], m['status'], m['value'])
+        elif kind == 'audio_state':
             self.audio.update(m)
         elif kind == 'displays':
             self.displays, self.dual = m['list'], m['dual']

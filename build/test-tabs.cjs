@@ -45,6 +45,7 @@ async function run() {
               });
               return;
             }
+            if (cmd === 'cli_publish') { (window.feed ||= []).push(args.state); return; }
             if (cmd === 'cli_reply') return window.resolveCli(args.response);
             if (cmd === 'cli_show') return;
             if (cmd === 'cancel_invite') return window.eventFromWorker('INVITE_CANCELLED');
@@ -465,11 +466,13 @@ async function run() {
     assert.equal((await cli('host.capabilities')).displays,2);
     assert.equal((await cli('host.audio.devices'))[0].id,'a');
     assert.equal((await cli('host.access.status')).temporary_only,true);
+    assert.equal((await cli('host.access.status')).clipboard,false);
     assert.equal((await cli('host.pause')).accepted,true);
     assert.equal((await cli('host.invite')).error,'busy');
     assert.equal((await cli('host.resume')).accepted,true);
     assert.equal((await cli('host.invite',{ip:'192.168.1.102'})).accepted,true);
     assert.equal((await cli('host.invite.status')).active,true);
+    assert(await get('#clipboard-enabled').isDisabled());
     assert(!JSON.stringify(await cli('status')).includes('01234567'));
     await page.evaluate(()=>window.eventFromWorker('APPROVE once 192.168.1.36 code 1'));
     const [pending] = await cli('host.requests');
@@ -504,6 +507,10 @@ async function run() {
     await get('#client-picker').selectOption(one);
     assert.equal((await cli('client.input')).error,'ambiguous_session');
     assert.equal((await route(two,'client.input')).session,two);
+    assert.equal((await route(two,'client.text')).session,two);
+    const feed = await page.evaluate(()=>window.feed);
+    assert(feed.some(s=>s.clients.length===2 && s.client.state==='multiple'));
+    assert(!JSON.stringify(feed).includes('36000000'));
     assert.equal((await route(two,'client.disconnect')).accepted,true);
     assert.equal((await route(two,'client.status')).error,'not_found');
     assert.equal((await cli('client.status')).id,one);

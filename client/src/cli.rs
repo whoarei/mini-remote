@@ -6,12 +6,47 @@ use tauri::ipc::Channel;
 static UI: Mutex<Option<Channel<Value>>> = Mutex::new(None);
 static PENDING: Mutex<Option<(u64, mpsc::Sender<Value>)>> = Mutex::new(None);
 static START: Once = Once::new();
+struct Feed {
+    snapshot: Vec<u8>,
+    listeners: Vec<mpsc::SyncSender<Vec<u8>>>,
+}
+static FEED: Mutex<Feed> = Mutex::new(Feed {
+    snapshot: Vec::new(),
+    listeners: Vec::new(),
+});
+
+fn subscribe() -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::sync_channel(64);
+    let mut feed = FEED.lock().unwrap();
+    feed.listeners
+        .retain(|sender| sender.try_send(vec![b'\n']).is_ok());
+    if !feed.snapshot.is_empty() {
+        let _ = tx.try_send(feed.snapshot.clone());
+    }
+    feed.listeners.push(tx);
+    rx
+}
+
+#[tauri::command]
+pub fn cli_publish(state: Value) {
+    let mut bytes = state.to_string().into_bytes();
+    bytes.push(b'\n');
+    let mut feed = FEED.lock().unwrap();
+    if feed.snapshot != bytes {
+        feed.listeners
+            .retain(|tx| tx.try_send(bytes.clone()).is_ok());
+        feed.snapshot = bytes;
+    }
+}
 
 #[tauri::command]
 pub fn cli_register(channel: Channel<Value>) {
     *UI.lock().unwrap() = Some(channel);
     START.call_once(|| {
         std::thread::spawn(|| {
+            if mrctl::pipe::serve_events(subscribe).is_err() {
+                mini_core::telemetry::log("cli_events_unavailable", json!({}));
+            }
             if mrctl::pipe::serve(dispatch).is_err() {
                 mini_core::telemetry::log("cli_unavailable", json!({}));
             }

@@ -1,11 +1,11 @@
 //! Commands run on the viewer thread, serialized with local input and view changes.
 use anyhow::{ensure, Result};
 use base64::prelude::*;
-use mini_core::{rtc::Peer, Display, Msg};
+use mini_core::{rtc::Peer, valid_text, Display, Msg, TextOp};
 use serde_json::{json, Value};
 use std::{
     io::Write,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 extern "C" {
@@ -14,6 +14,7 @@ extern "C" {
 pub struct ViewerState {
     pub size: (u32, u32),
     started: u128,
+    pending: Option<(u64, TextOp, u32, Instant)>,
 }
 pub struct Context<'a> {
     pub peer: &'a Peer,
@@ -68,23 +69,58 @@ impl ViewerState {
     pub fn new() -> Self {
         Self {
             size: (0, 0),
+            pending: None,
             started: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_nanos(),
         }
     }
-    pub fn handle(&self, line: &str, ctx: &mut Context<'_>) {
+    pub fn handle(&mut self, line: &str, ctx: &mut Context<'_>) {
         let Some((id, body)) = line.split_once(' ') else {
             return;
         };
         let Ok(q) = serde_json::from_str::<Value>(body) else {
             return;
         };
-        let value = self.command(&q, ctx);
+        let Ok(request) = id.parse::<u64>() else {
+            return;
+        };
+        let value = self.command(&q, ctx, request);
+        if value.is_null() {
+            return;
+        }
         let _ = writeln!(std::io::stdout(), "CLI {id} {value}");
     }
-    fn command(&self, q: &Value, ctx: &mut Context<'_>) -> Value {
+    pub fn complete(&mut self, id: u64, status: &str, value: &str, epoch: u32, ready: bool) {
+        let Some((request, op, issued, start)) = self.pending else {
+            return;
+        };
+        if request != id {
+            return;
+        }
+        self.pending = None;
+        let reply = if start.elapsed() > Duration::from_secs(4) {
+            json!({"error":"timeout","message":"未收到文本确认，请检查远端后再试"})
+        } else if issued != epoch || !ready {
+            json!({"error":"stale_frame","message":"视图已变化"})
+        } else if status == "disabled" {
+            json!({"error":"disabled","message":"被控端未开启文本剪贴板"})
+        } else if status != "ok" || (op == TextOp::Pull && !mini_host::clipboard_write(value)) {
+            json!({"error":"failed","message":"文本操作未完成，请检查剪贴板格式和权限"})
+        } else {
+            json!({"accepted":true})
+        };
+        let _ = writeln!(std::io::stdout(), "CLI {id} {reply}");
+    }
+    pub fn expire(&mut self) {
+        if let Some((id, _, _, start)) = self.pending {
+            if start.elapsed() > Duration::from_secs(4) {
+                self.complete(id, "timeout", "", 0, false);
+            }
+        }
+    }
+    fn command(&mut self, q: &Value, ctx: &mut Context<'_>, request: u64) -> Value {
         let (w, h) = self.size;
         let generation = format!("{:x}-{}", self.started, ctx.epoch);
         let op = q["cmd"].as_str().unwrap_or("");
@@ -92,6 +128,7 @@ impl ViewerState {
         ctx.stats["generation"] = json!(generation);
         ctx.stats["width"] = w.into();
         ctx.stats["height"] = h.into();
+        ctx.stats["text_supported"] = ctx.peer.text.into();
         if op == "client.stats" {
             return ctx.stats.take();
         }
@@ -117,6 +154,45 @@ impl ViewerState {
             return json!({"error":"stale_frame","message":"视图已变化，请重新截图"});
         }
         match op {
+            "client.text" => {
+                if !ctx.peer.text {
+                    return json!({"error":"unsupported","message":"请升级被控端至 0.14.0"});
+                }
+                if self.pending.is_some() {
+                    return json!({"error":"busy","message":"文本操作进行中"});
+                }
+                let Ok(op) = serde_json::from_value::<TextOp>(q["op"].clone()) else {
+                    return invalid;
+                };
+                let value = match op {
+                    TextOp::Pull => String::new(),
+                    TextOp::Push => match mini_host::clipboard_read() {
+                        Some(v) => v,
+                        None => {
+                            return json!({"error":"invalid_text","message":"本机剪贴板没有可传输的短文本"})
+                        }
+                    },
+                    TextOp::Input => match q["value"].as_str().filter(|s| valid_text(s)) {
+                        Some(v) => v.to_owned(),
+                        None => return invalid,
+                    },
+                };
+                if ctx
+                    .peer
+                    .send(&Msg::Text {
+                        epoch: ctx.epoch,
+                        id: ctx.selected,
+                        request,
+                        op,
+                        value,
+                    })
+                    .is_err()
+                {
+                    return json!({"error":"failed","message":"文本通道不可用"});
+                }
+                self.pending = Some((request, op, ctx.epoch, Instant::now()));
+                Value::Null
+            }
             "client.input" => {
                 let Ok(messages) = input(q, ctx) else {
                     return invalid;

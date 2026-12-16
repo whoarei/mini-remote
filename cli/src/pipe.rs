@@ -74,6 +74,11 @@ fn user() -> Result<String> {
 fn name(sid: &str) -> String {
     #[cfg(test)]
     return format!(r"\\.\pipe\mini-remote-test-{}-{sid}", std::process::id());
+    // Keep the development fixture isolated from the installed desktop app.
+    #[cfg(all(debug_assertions, not(test)))]
+    if std::env::var("MINI_CLI_LAB").as_deref() == Ok("1") {
+        return format!(r"\\.\pipe\mini-remote-lab-v1-{sid}");
+    }
     #[cfg(not(test))]
     format!(r"\\.\pipe\mini-remote-v1-{sid}")
 }
@@ -105,8 +110,14 @@ fn private_pipe_roundtrip() {
     worker.join().unwrap();
 }
 pub fn connect() -> Result<File> {
+    open(false)
+}
+pub fn subscribe() -> Result<File> {
+    open(true)
+}
+fn open(events: bool) -> Result<File> {
     let sid = user()?;
-    let path = name(&sid);
+    let path = name(&sid) + if events { "-events" } else { "" };
     let start = Instant::now();
     let file = loop {
         match OpenOptions::new()
@@ -166,6 +177,9 @@ pub fn wait_readable(file: &File, timeout: Duration) -> Result<()> {
     }
 }
 fn server() -> Result<File> {
+    endpoint(false, true)
+}
+fn endpoint(events: bool, first: bool) -> Result<File> {
     let sid = user()?;
     let mut sd = null_mut();
     let descriptor = wide(&format!("O:{sid}D:P(A;;GA;;;{sid})"));
@@ -183,11 +197,16 @@ fn server() -> Result<File> {
             bInheritHandle: 0,
         };
         let h = CreateNamedPipeW(
-            wide(&name(&sid)).as_ptr(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            wide(&(name(&sid) + if events { "-events" } else { "" })).as_ptr(),
+            PIPE_ACCESS_DUPLEX
+                | if first {
+                    FILE_FLAG_FIRST_PIPE_INSTANCE
+                } else {
+                    0
+                },
             PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            256 * 1024,
+            if events { 8 } else { 1 },
+            if events { 32 * 1024 } else { 256 * 1024 },
             4096,
             0,
             &sa,
@@ -197,6 +216,46 @@ fn server() -> Result<File> {
         }
         Ok(File::from_raw_handle(h))
     }
+}
+/// Subscribers use separate bounded instances. They never occupy the command pipe.
+pub fn serve_events(subscribe: fn() -> std::sync::mpsc::Receiver<Vec<u8>>) -> Result<()> {
+    for index in 0..8 {
+        let mut file = endpoint(true, index == 0)?;
+        thread::spawn(move || {
+            let h = file.as_raw_handle();
+            loop {
+                if unsafe {
+                    ConnectNamedPipe(h, null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
+                } {
+                    let rx = subscribe();
+                    if unsafe { SetNamedPipeHandleState(h, &PIPE_NOWAIT, null_mut(), null_mut()) }
+                        == 0
+                    {
+                        break;
+                    }
+                    loop {
+                        let line = match rx.recv_timeout(Duration::from_secs(3)) {
+                            Ok(line) => line,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => vec![b'\n'],
+                            Err(_) => break,
+                        };
+                        if write_response(&mut file, &line).is_err() {
+                            break;
+                        }
+                    }
+                    if unsafe { SetNamedPipeHandleState(h, &PIPE_WAIT, null_mut(), null_mut()) }
+                        == 0
+                    {
+                        break;
+                    }
+                }
+                unsafe {
+                    DisconnectNamedPipe(h);
+                }
+            }
+        });
+    }
+    Ok(())
 }
 fn handle(file: &mut File, dispatch: &impl Fn(Value) -> Value) -> Result<()> {
     let mut request = Vec::new();

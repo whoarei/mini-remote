@@ -1,4 +1,4 @@
-# mini-remote 0.13.1
+# mini-remote 0.14.0
 
 ![Windows 客户端配对示例与 Linux 远控实录。连接成功后，在远端编辑器中拖选、替换文字并保存文件。](docs/demo.gif)
 
@@ -10,10 +10,10 @@ mini-remote 支持 Windows 和 Deepin 电脑在局域网内互相远控，无需
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.13.1_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.13.1_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Windows x64 | 运行 `mini-remote_0.14.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.14.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
 
-**Windows 0.13.0 可直接在线升级到 0.13.1。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
+**Windows 0.13.0 和 0.13.1 均可在线升级到 0.14.0。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 
 ## 第一次连接
 
@@ -26,6 +26,10 @@ mini-remote 支持 Windows 和 Deepin 电脑在局域网内互相远控，无需
 **关闭主窗口会保留连接。** 结束协助时，请在被控端侧边栏点击「断开连接」。多人连接时，可点击「断开全部」。
 
 ## 用命令行管理连接
+
+0.14.0 新增 Unicode 输入、按需双向文本剪贴板、等待画面稳定、JSON 批处理、可选操作记录和实时状态订阅。执行 `mrctl skill` 可查看内置的 AI 操作指南。[批处理与 Skill 示例](docs/cli.md#批处理与操作记录)
+
+**共享文本剪贴板默认关闭。** 如需传输，在被控端连接前打开「设置 → 共享文本剪贴板」。Deepin 接收中文输入时会通过粘贴写入，替换其剪贴板内容。
 
 Windows 和 Deepin 均附带 [mrctl](docs/cli.md)。启动 mini-remote 后，在 Windows 程序目录运行 `.\mrctl.exe status --json`，或在 Deepin 运行 `mrctl status --json`。命令行管理默认开启，可在「设置」中临时关闭。配对码和批准操作保留在被控端窗口。
 

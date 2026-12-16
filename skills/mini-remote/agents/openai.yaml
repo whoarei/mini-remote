@@ -1,0 +1,4 @@
+interface:
+  display_name: "mini-remote"
+  short_description: "使用 mrctl 安全地选择局域网远控会话、查看画面并验证桌面操作"
+  default_prompt: "使用 $mini-remote 查看指定的已授权会话，核对当前画面并完成我指定的操作。"

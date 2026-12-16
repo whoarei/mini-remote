@@ -206,8 +206,20 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             })?;
             ping = Instant::now();
         }
+        automation.expire();
         while let Some(msg) = peer.receive()? {
             match msg {
+                Msg::TextResult {
+                    request,
+                    status,
+                    value,
+                } => automation.complete(
+                    request,
+                    &status,
+                    &value,
+                    epoch,
+                    enabled && !pending && !recovering && last.elapsed() < Duration::from_secs(1),
+                ),
                 Msg::AudioState { .. } => sound.update(&msg),
                 Msg::Ready {
                     epoch: e,
@@ -723,10 +735,11 @@ impl Drop for ClearSession {
 async fn share(
     window: tauri::Window,
     ip: std::net::Ipv4Addr,
+    clipboard: bool,
     status: tauri::ipc::Channel<String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        share_worker(window, ip, status).map_err(|e| e.to_string())
+        share_worker(window, ip, clipboard, status).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -735,6 +748,7 @@ async fn share(
 fn share_worker(
     window: tauri::Window,
     ip: std::net::Ipv4Addr,
+    clipboard: bool,
     status: tauri::ipc::Channel<String>,
 ) -> Result<()> {
     use std::io::{BufRead, BufReader};
@@ -753,6 +767,9 @@ fn share_worker(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
+    if clipboard {
+        writeln!(worker.stdin.as_mut().unwrap(), "CLIPBOARD ON")?;
+    }
     session.host = Some(Session {
         pipe: worker.stdin.take().unwrap(),
         activity: Activity::Inviting,
@@ -785,6 +802,14 @@ fn share_worker(
         worker.wait()?.success(),
         "被控会话已停止，请检查网卡、端口及系统视频编码支持"
     );
+    Ok(())
+}
+
+#[tauri::command]
+fn disable_clipboard() -> Result<(), String> {
+    if let Some(active) = SESSION.lock().map_err(|_| "无法读取会话")?.host.as_mut() {
+        writeln!(active.pipe, "CLIPBOARD OFF").map_err(|_| "无法通知被控会话")?;
+    }
     Ok(())
 }
 
@@ -1051,6 +1076,7 @@ fn main() {
         .setup(move |app| tray::setup(app, cmd == "--tray"))
         .invoke_handler(tauri::generate_handler![
             cli::cli_register,
+            cli::cli_publish,
             cli::cli_reply,
             cli::cli_show,
             cli::cancel_invite,
@@ -1060,6 +1086,7 @@ fn main() {
             share,
             approve_share,
             invite_again,
+            disable_clipboard,
             disconnect_peer,
             disconnect,
             connect,

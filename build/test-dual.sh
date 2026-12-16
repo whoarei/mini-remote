@@ -19,6 +19,15 @@ nsenter -t "$ns" -n ip link set lo up
 nsenter -t "$ns" -n ip addr add 192.168.88.2/24 dev mr2
 nsenter -t "$ns" -n ip link set mr2 up
 mkfifo "$dir/pair"
+if [ "${LAB_TEXT:-}" = 1 ]; then
+    test -x "$LAB_CLI"
+    export PAIR_FIFO=$dir/pair
+    timeout 40 dbus-run-session -- xvfb-run -a -s '-screen 0 640x480x24' /usr/bin/python3 build/test-linux-peer.py >"$PAIR_FIFO" &
+    lab=$!
+    nsenter -t "$ns" -n dbus-run-session -- xvfb-run -a sh -c 'exec /usr/bin/python3 build/test-text.py <"$PAIR_FIFO"'
+    wait "$lab"
+    exit
+fi
 export EVENTS=$dir/events
 timeout 40 xvfb-run -a -s '-screen 0 640x480x24' sh -c '
     stdbuf -oL xev -root -event keyboard -event mouse >"$EVENTS" 2>/dev/null &

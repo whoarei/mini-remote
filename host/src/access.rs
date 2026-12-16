@@ -91,6 +91,15 @@ impl Local {
             thread::spawn(move || {
                 while let Ok(line) = input() {
                     let cmd = line.trim();
+                    if let Some(state) = cmd.strip_prefix("CLIPBOARD ") {
+                        super::text::set_allowed(state == "ON");
+                        continue;
+                    }
+                    #[cfg(unix)]
+                    if let Some(result) = cmd.strip_prefix("CLIP ") {
+                        super::text::reply(result);
+                        continue;
+                    }
                     if let Some(id) = cmd.strip_prefix("DISCONNECT ") {
                         if let Ok(id) = id.parse() {
                             disconnect(id);

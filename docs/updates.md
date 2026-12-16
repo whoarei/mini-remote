@@ -57,7 +57,7 @@ Windows 0.13.0 通过旧版 ZIP 更新器升级至 0.13.1。清单位于旧版�
 ### Deepin
 **Deepin ARM64**　[更新模块](../host/updates.py) 在用户缓存目录暂存 DEB，调用 `dpkg-deb` 复核包名、版本和架构。从 0.11.1 开始，程序通过 pkexec 请求本机管理员授权，将校验后的数据通过管道交给[安装助手](../host/install-update)。助手在独立临时目录复核 SHA-256、包名、版本、架构和升级方向，调用 APT 安装，禁止移除其他包。GTK 等待安装结果，核对 dpkg 已配置状态和 VERSION 文件后才在原进程内重启到托盘。取消授权或失败会保留进程和已下载的 DEB。APT 部分完成时不自动降级，需检查系统包状态。
 
-从 0.11.0 或更早版本升级仍会执行旧更新器。建议首次手动安装 0.13.1，退出旧托盘后执行 `sudo apt install ./mini-remote_0.13.1_arm64.deb`，再打开程序。若旧程序已下载但未安装，可在 `~/.cache/mini-remote/updates/` 中查找安装包并核对 SHA-256。
+从 0.11.0 或更早版本升级仍会执行旧更新器。建议首次手动安装 0.14.0，退出旧托盘后执行 `sudo apt install ./mini-remote_0.14.0_arm64.deb`，再打开程序。若旧程序已下载但未安装，可在 `~/.cache/mini-remote/updates/` 中查找安装包并核对 SHA-256。
 
 ## 验收与限制
 
