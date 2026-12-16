@@ -12,7 +12,7 @@ mkdir -p "$bin" "$unit" "$pkg/DEBIAN" "$pkg/usr/share/applications"
 "$cxx" -std=c++20 -O2 -s -I"$RK_HEADERS/rga" -I"$RK_HEADERS/rockchip" -I/usr/include/libdrm native/rk_capture.cpp \
   -L"$RK_LIBS" -l:librockchip_mpp.so.1 -l:librga.so.2 -ldrm -ldl -o "$bin/mini-capture"
 install -m 755 "$RTC_PREFIX/lib/libdatachannel.so.0.25" "$bin/"
-install -m 755 host/mini-remote.py "$bin/"
+install -m 755 host/mini-remote.py host/install-update "$bin/"
 install -m 644 host/autostart.py host/access_settings.py host/audio_settings.py host/remote_view.py host/session_bar.py host/updates.py host/appearance.py "$bin/"
 install -Dm644 host/mini-remote.svg "$pkg/usr/share/icons/hicolor/scalable/apps/mini-remote.svg"
 sed 's/#225de9/#06865f/' host/mini-remote.svg > "$pkg/usr/share/icons/hicolor/scalable/apps/mini-remote-live.svg"

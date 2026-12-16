@@ -384,7 +384,7 @@ with TemporaryDirectory() as config:
             assert app.stopping
             install.assert_not_called()
             wait(lambda: app.child is None)
-            install.assert_called_once_with(package)
+            install.assert_called_once_with(release, package)
             install.reset_mock()
             # The remote viewer also reports completion asynchronously.
             app.viewer = viewer = Mock()
@@ -393,7 +393,27 @@ with TemporaryDirectory() as config:
             viewer.close.assert_called_once_with()
             install.assert_not_called()
             app.viewer_done(viewer, '远程会话已结束')
-            install.assert_called_once_with(package)
+            install.assert_called_once_with(release, package)
+        # A launched installer is not proof of success. While authorization is
+        # pending do not quit the tray, then restore access on failure.
+        with patch.object(updates, 'install', side_effect=updates.InstallError('授权已取消')), \
+                patch.object(app, 'update_notice') as notice, patch.object(app, 'maintain') as resume, \
+                patch.object(updates, 'restart') as restart:
+            app.open_installer(release, package)
+            assert app.installing and app.editing
+            app.exit_app()
+            assert not app.exiting
+            wait(lambda: notice.called)
+            assert '授权已取消' in notice.call_args.args[1]
+            assert not app.exiting and not app.installing and not app.editing and resume.called
+            restart.assert_not_called()
+        with patch.object(updates, 'install') as done, patch.object(app, 'update_notice') as notice, \
+                patch.object(updates, 'restart', side_effect=OSError()) as restart:
+            app.open_installer(release, package)
+            wait(lambda: notice.called)
+            done.assert_called_once_with(release, package)
+            restart.assert_called_once()
+            assert not app.installing and not app.exiting and '自动重启失败' in notice.call_args.args[1]
         check_idle()
 
         worker = start(paired, ignore_stop=True)

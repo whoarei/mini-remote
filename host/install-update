@@ -1,0 +1,53 @@
+#!/usr/bin/python3 -I
+"""Run through pkexec. Stage the exact bytes received, never open a user's path as root."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+def install(version, expected, source):
+    if (not re.fullmatch(r'[0-9]{1,10}(?:\.[0-9]{1,10}){2}', version)
+            or not re.fullmatch('[0-9a-f]{64}', expected)):
+        raise ValueError('Invalid release')
+    with tempfile.TemporaryDirectory(dir='/var/tmp', prefix='mini-remote-') as directory:
+        package = Path(directory) / 'mini-remote.deb'
+        digest = hashlib.sha256()
+        with package.open('xb') as out:
+            for block in iter(lambda: source.read(65536), b''):
+                if out.tell() + len(block) > 128 * 1024 * 1024:
+                    raise ValueError('Oversized package')
+                digest.update(block)
+                out.write(block)
+        if digest.hexdigest() != expected:
+            raise ValueError('Package changed')
+        fields = subprocess.check_output(['/usr/bin/dpkg-deb', '-f', package, 'Package', 'Version',
+                                          'Architecture'], text=True, timeout=10)
+        if set(fields.splitlines()) != {'Package: mini-remote', 'Version: ' + version, 'Architecture: arm64'}:
+            raise ValueError('Incorrect package')
+        current = subprocess.check_output(['/usr/bin/dpkg-query', '-W', '-f=${Version}', 'mini-remote'],
+                                          text=True, timeout=10)
+        subprocess.run(['/usr/bin/dpkg', '--compare-versions', current, 'lt', version], check=True)
+        # APT's sandbox user needs to read this public release, without write access.
+        package.chmod(0o644)
+        Path(directory).chmod(0o711)
+        subprocess.run(['/usr/bin/apt-get', '-y', '--no-remove', '--no-install-recommends',
+                        '-o', 'DPkg::Lock::Timeout=20', 'install', package],
+                       stdin=subprocess.DEVNULL, check=True)
+
+
+if __name__ == '__main__':
+    if os.geteuid() or len(sys.argv) != 3:
+        sys.exit(2)
+    os.chdir('/')
+    os.environ.clear()
+    os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', HOME='/root', LC_ALL='C',
+                      DEBIAN_FRONTEND='noninteractive')
+    try:
+        install(sys.argv[1], sys.argv[2], sys.stdin.buffer)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)

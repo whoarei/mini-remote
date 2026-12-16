@@ -2,6 +2,8 @@
 import hashlib
 import io
 import json
+import runpy
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -70,6 +72,57 @@ class ReleaseTests(unittest.TestCase):
         self.cancel.set()
         self.assertIsNone(self.download(self.body, self.fields))
         self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_install_needs_verified_package_and_complete_dpkg_status(self):
+        release = self.check()
+        package = self.directory / release.filename
+        package.write_bytes(self.body)
+        (self.directory / 'VERSION').write_text(release.version, encoding='ascii')
+        with patch.object(updates, 'CURRENT', '0.9.0'), patch.object(updates, 'APP_DIR', self.directory), \
+                patch.object(subprocess, 'run') as process, patch.object(subprocess, 'check_output') as status:
+            process.return_value.returncode = 0
+            status.return_value = 'install ok installed 0.10.0 arm64'
+            updates.install(release, package)
+            self.assertEqual(process.call_args.kwargs['input'], self.body)
+            self.assertEqual(process.call_args.args[0][2], self.directory / 'install-update')
+            for result in ('install ok unpacked 0.10.0 arm64', 'install ok installed 0.9.0 arm64'):
+                status.return_value = result
+                with self.assertRaises(updates.InstallError):
+                    updates.install(release, package)
+            status.reset_mock()
+            for code in (1, 126, 127):
+                process.return_value.returncode = code
+                with self.assertRaises(updates.InstallError):
+                    updates.install(release, package)
+            status.assert_not_called()
+            process.reset_mock()
+            package.write_bytes(b'changed')
+            with self.assertRaises(updates.InstallError):
+                updates.install(release, package)
+            process.assert_not_called()
+
+    def test_helper_rejects_substitutions_and_downgrades(self):
+        helper = runpy.run_path(str(Path(updates.__file__).with_name('install-update')))['install']
+        release = self.check()
+        actual_temp = tempfile.TemporaryDirectory
+        with patch.object(tempfile, 'TemporaryDirectory', side_effect=lambda **_: actual_temp()), \
+                patch.object(subprocess, 'check_output') as inspect, patch.object(subprocess, 'run') as run:
+            def install(body=self.body):
+                helper(release.version, release.sha256, io.BytesIO(body))
+            with self.assertRaises(ValueError):
+                install(b'changed')
+            inspect.assert_not_called()
+            inspect.return_value = self.fields.replace('mini-remote', 'other')
+            with self.assertRaises(ValueError):
+                install()
+            run.assert_not_called()
+            inspect.side_effect = [self.fields, '0.11.0', self.fields, '0.9.0']
+            run.side_effect = [subprocess.CalledProcessError(1, 'dpkg'), None, None]
+            with self.assertRaises(subprocess.CalledProcessError):
+                install()
+            self.assertEqual(run.call_count, 1)
+            install()
+            self.assertIn('--no-remove', run.call_args.args[0])
 
 
 if __name__ == '__main__':

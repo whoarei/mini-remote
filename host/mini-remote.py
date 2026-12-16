@@ -52,6 +52,7 @@ class Pairing(Gtk.Application):
         self.peer_ip = None
         self.connected_at = None
         self.exiting = False
+        self.installing = False
         self.last_tray_press = None
         self.fallback = None
         self.settings = access_settings.Settings()
@@ -785,7 +786,7 @@ class Pairing(Gtk.Application):
                 self.update_notice('已是最新版本', f'当前版本 {updates.CURRENT}')
                 return
             confirm_install = self.update_needs_disconnect()
-            install_info = '打开系统安装器后将退出托盘，安装完成后请重新启动。'
+            install_info = '系统将请求管理员授权。安装成功后自动重启到托盘，取消授权会保留当前程序。'
             detail = (f'当前版本 {updates.CURRENT}。将从 GitHub 下载并校验 ARM64 安装包'
                       f'（{release.size / 1048576:.1f} MB）。\n')
             detail += '下载不会断开连接，安装前会再次确认。' if confirm_install else install_info
@@ -806,32 +807,59 @@ class Pairing(Gtk.Application):
                 return
             # Wait for the viewer or host (including an idle listener) to exit.
             if self.viewer or self.child:
-                self.after_stop = lambda: self.open_installer(path)
+                self.after_stop = lambda: self.open_installer(release, path)
                 if self.viewer:
                     self.viewer.close()
                 else:
                     self.stop()
             else:
-                self.open_installer(path)
+                self.open_installer(release, path)
         except InterruptedError:
             pass
         except ValueError:
             self.update_notice('更新失败', '无法从 GitHub 获取有效的更新信息或安装包。请稍后重试，当前版本未更改。')
         finally:
-            self.editing = False
+            self.editing = self.installing
             self.maintain()
 
-    def open_installer(self, path):
+    def open_installer(self, release, path):
         if self.locked or self.viewer or self.child or self.exiting:
+            self.maintain()
             return
-        try:
-            if Gio.AppInfo.launch_default_for_uri(path.as_uri(), None):
-                self.exit_app()
-                return
-        except GLib.Error:
-            pass
-        self.update_notice('无法打开系统安装器', f'已通过校验。请退出托盘后手动安装：\n{path}')
-        self.maintain()
+        self.installing = self.editing = True
+        dialog = Gtk.MessageDialog(transient_for=self.window, modal=True,
+                                   text=f'正在安装 mini-remote {release.version}…')
+        dialog.format_secondary_text('请在系统提示中授权。安装成功后程序将自动重启到托盘。')
+        dialog.set_deletable(False)
+        dialog.show_all()
+
+        def complete(error):
+            dialog.destroy()
+            if error is None:
+                try:
+                    self.stop_presence()
+                    updates.restart()
+                    return False
+                except OSError:
+                    error = '新版本已安装，但自动重启失败。请退出托盘后重新启动。'
+            self.installing = self.editing = False
+            self.maintain_presence()
+            self.maintain()
+            self.update_notice('更新未完成', f'{error}\n安装包保留在 {path}')
+            return False
+
+        def worker():
+            error = None
+            try:
+                updates.install(release, path)
+            except updates.InstallError as exc:
+                error = str(exc)
+            except Exception as exc:
+                print(f'Update error: {exc}', file=sys.stderr)
+                error = '无法完成安装，请检查系统授权服务和软件包状态。'
+            GLib.idle_add(complete, error)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def update_notice(self, title, message):
         dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, text=title,
@@ -1279,8 +1307,7 @@ class Pairing(Gtk.Application):
         self.window.hide()
         return True
 
-    def exit_app(self,*_):
-        self.exiting = True
+    def stop_presence(self):
         if self.presence is not None:
             # EOF also stops the helper if the GTK process dies unexpectedly.
             self.presence.stdin.close()
@@ -1290,6 +1317,13 @@ class Pairing(Gtk.Application):
                 self.presence.kill()
                 self.presence.wait()
             self.presence = None
+
+    def exit_app(self,*_):
+        if self.installing:
+            self.window.present()
+            return
+        self.exiting = True
+        self.stop_presence()
         if self.viewer:
             self.viewer.close()
         if self.child:
