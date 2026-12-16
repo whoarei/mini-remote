@@ -19,7 +19,7 @@ pub fn cli_register(channel: Channel<Value>) {
     });
 }
 
-fn dispatch(request: Value) -> Value {
+fn dispatch(mut request: Value) -> Value {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -32,8 +32,50 @@ fn dispatch(request: Value) -> Value {
     } else {
         None
     };
+    // Only forward explicitly authorized viewer commands. Raw pixels and
+    // worker replies stay on the native pipes, outside the WebView.
+    let worker = reply
+        .as_ref()
+        .filter(|v| v["worker"] == true)
+        .and_then(|v| v["session"].as_str());
+    let reply = if let Some(sid) = worker {
+        if request["cmd"] == "client.route" {
+            request["cmd"] = request["operation"].take();
+        }
+        if forward(id, sid, &request) {
+            rx.recv_timeout(std::time::Duration::from_secs(7))
+                .ok()
+                .map(|mut value| {
+                    value["session"] = sid.into();
+                    value
+                })
+        } else {
+            Some(json!({"error":"not_ready","message":"远控会话未就绪"}))
+        }
+    } else {
+        reply
+    };
     PENDING.lock().unwrap().take();
     reply.unwrap_or_else(|| json!({"error":"ipc","message":"主窗口未响应，请检查状态后再试"}))
+}
+
+fn forward(id: u64, sid: &str, request: &Value) -> bool {
+    use std::io::Write;
+    let Ok(mut guard) = crate::SESSION.try_lock() else {
+        return false;
+    };
+    let Some(pipe) = guard.viewers.get_mut(sid).and_then(|v| v.pipe.as_mut()) else {
+        return false;
+    };
+    writeln!(pipe, "CLI {id} {request}").is_ok()
+}
+
+pub fn worker_reply(line: &str) {
+    if let Some((id, payload)) = line.split_once(' ') {
+        if let (Ok(id), Ok(value)) = (id.parse(), serde_json::from_str(payload)) {
+            cli_reply(id, value)
+        }
+    }
 }
 
 #[tauri::command]
@@ -55,6 +97,7 @@ pub fn cancel_invite() -> Result<(), String> {
     use std::io::Write;
     let mut session = crate::SESSION.try_lock().map_err(|_| "会话繁忙")?;
     let active = session
+        .host
         .as_mut()
         .filter(|s| {
             matches!(

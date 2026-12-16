@@ -6,6 +6,7 @@ mod cli;
 mod display;
 mod tray;
 mod update;
+mod viewer_cli;
 use access::{Request, Unavailable};
 use anyhow::{ensure, Context, Result};
 use display::Preferences;
@@ -17,17 +18,19 @@ use mini_core::{
 };
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     io::Write,
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
 use tauri::Manager;
 
 extern "C" {
+    fn viewer_identity(id: *const u16, ip: *const u16);
     fn viewer_init(count: i32, dual: i32, hidden: i32, prefs: *const Preferences) -> i32;
     fn viewer_hevc() -> bool;
     fn viewer_size(w: i32, h: i32, fps: i32, view: i32, quality: i32, hevc: bool) -> i32;
@@ -79,19 +82,32 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     } else {
         Preferences::load()
     };
+    if !smoke {
+        let id: Vec<_> = request.client_id.encode_utf16().chain([0]).collect();
+        let address: Vec<_> = remote.to_string().encode_utf16().chain([0]).collect();
+        unsafe { viewer_identity(id.as_ptr(), address.as_ptr()) };
+    }
     native(unsafe { viewer_init(list.len() as i32, dual as i32, hidden as i32, &prefs) })?;
     let _v = Viewer {
         prefs,
         save: !smoke,
     };
     let mut sound = audio::ViewerAudio::new(if smoke { 0 } else { prefs.volume as u8 });
+    let (commands, inbox) = std::sync::mpsc::sync_channel(8);
+    let mut automation = viewer_cli::ViewerState::new();
     if !smoke {
         // Only an explicit request from the launcher closes a running viewer.
         // Closing the launcher alone still leaves the viewer usable.
-        std::thread::spawn(|| {
-            let mut command = String::new();
-            if std::io::stdin().read_line(&mut command).is_ok() && command.trim() == "STOP" {
-                STOP_VIEWER.store(true, Ordering::Release);
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if line == "STOP" {
+                    STOP_VIEWER.store(true, Ordering::Release);
+                    break;
+                }
+                if let Some(payload) = line.strip_prefix("CLI ") {
+                    let _ = commands.try_send(payload.to_owned());
+                }
             }
         });
         println!("CONNECTED {remote}");
@@ -221,6 +237,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         );
                     }
                     epoch = e;
+                    automation.size = (w, h);
                     cursor_after = Instant::now();
                     first = f;
                     enabled = false;
@@ -547,6 +564,29 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 }
             }
         }
+        if let Ok(command) = inbox.try_recv() {
+            let ready = enabled
+                && !pending
+                && !recovering
+                && !need_ack
+                && change.is_none()
+                && last.elapsed() < Duration::from_secs(1);
+            let stats = json!({"view":current,"selected":selected,"input_ready":ready,
+                "fps":fps,"rtt_ms":rtt,"kbps":kbps,"codec":if hevc{"h265"}else{"h264"},
+                "quality":quality,"frame_age_ms":last.elapsed().as_millis()});
+            let mut ctx = viewer_cli::Context {
+                peer: &peer,
+                epoch,
+                selected,
+                ready,
+                seq: &mut seq,
+                list: &list,
+                dual,
+                stats,
+                change: &mut change,
+            };
+            automation.handle(&command, &mut ctx);
+        }
         if let Some(id) = change {
             peer.send(&Msg::Release)?;
             if last_switch.elapsed() < Duration::from_millis(120) {
@@ -595,16 +635,18 @@ fn forget(id: String) -> Result<(), String> {
     access::forget(&id).map_err(|_| "无法移除本地凭据".into())
 }
 
-static CANCEL: AtomicBool = AtomicBool::new(false);
 static STOP_VIEWER: AtomicBool = AtomicBool::new(false);
-static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static SESSION: Mutex<Sessions> = Mutex::new(Sessions {
+    host: None,
+    viewers: BTreeMap::new(),
+});
 static EXITING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Activity {
     Inviting,
     Hosting,
-    Viewing,
+    Viewing(usize),
 }
 
 struct Session {
@@ -612,16 +654,67 @@ struct Session {
     activity: Activity,
 }
 
-struct ClearSession(tauri::AppHandle);
+struct ViewSession {
+    // The slot remains reserved while a trusted connection is rediscovered.
+    pipe: Option<std::process::ChildStdin>,
+    cancelled: Arc<AtomicBool>,
+}
+impl ViewSession {
+    fn stop(&mut self) -> std::io::Result<()> {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Some(pipe) = &mut self.pipe {
+            writeln!(pipe, "STOP")?;
+        }
+        Ok(())
+    }
+}
+
+struct Sessions {
+    host: Option<Session>,
+    viewers: BTreeMap<String, ViewSession>,
+}
+impl Sessions {
+    fn idle(&self) -> bool {
+        self.host.is_none() && self.viewers.is_empty()
+    }
+    fn activity(&self) -> Option<Activity> {
+        self.host
+            .as_ref()
+            .map(|h| h.activity)
+            .or_else(|| (!self.viewers.is_empty()).then_some(Activity::Viewing(self.viewers.len())))
+    }
+    fn stop_all(&mut self) -> Result<(), String> {
+        let mut failed = false;
+        if let Some(host) = &mut self.host {
+            failed = writeln!(host.pipe, "STOP").is_err();
+        }
+        for v in self.viewers.values_mut() {
+            failed |= v.stop().is_err();
+        }
+        if failed {
+            Err("部分会话已结束或无法通知，请检查会话状态".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct ClearSession(tauri::AppHandle, Option<String>);
 impl Drop for ClearSession {
     fn drop(&mut self) {
-        if let Ok(mut session) = SESSION.lock() {
-            *session = None;
-        }
-        if EXITING.load(Ordering::SeqCst) {
+        let activity = {
+            let mut session = SESSION.lock().unwrap();
+            if let Some(id) = &self.1 {
+                session.viewers.remove(id);
+            } else {
+                session.host = None;
+            }
+            session.activity()
+        };
+        if EXITING.load(Ordering::SeqCst) && activity.is_none() {
             self.0.exit(0);
         } else {
-            tray::activity(&self.0, None);
+            tray::activity(&self.0, activity);
         }
     }
 }
@@ -652,7 +745,7 @@ fn share_worker(
     let mut session = SESSION
         .try_lock()
         .map_err(|_| anyhow::anyhow!("正在更新或启动会话，请稍后再试"))?;
-    ensure!(session.is_none(), "请先结束当前会话");
+    ensure!(session.idle(), "请先结束当前会话");
     ensure!(!EXITING.load(Ordering::SeqCst), "正在退出");
     let mut worker = Command::new(std::env::current_exe()?)
         .arg("--host")
@@ -660,12 +753,12 @@ fn share_worker(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    *session = Some(Session {
+    session.host = Some(Session {
         pipe: worker.stdin.take().unwrap(),
         activity: Activity::Inviting,
     });
     drop(session);
-    let _clear = ClearSession(window.app_handle().clone());
+    let _clear = ClearSession(window.app_handle().clone(), None);
     tray::activity(window.app_handle(), Some(Activity::Inviting));
     for line in BufReader::new(worker.stdout.take().unwrap())
         .lines()
@@ -674,14 +767,14 @@ fn share_worker(
         if line.starts_with("APPROVE ") {
             tray::show(window.app_handle());
         } else if line.starts_with("PAIRED ") {
-            if let Some(active) = SESSION.lock().unwrap().as_mut() {
+            if let Some(active) = SESSION.lock().unwrap().host.as_mut() {
                 active.activity = Activity::Hosting;
             }
             tray::activity(window.app_handle(), Some(Activity::Hosting));
         }
         if status.send(line).is_err() {
             if let Ok(mut guard) = SESSION.lock() {
-                if let Some(active) = guard.as_mut() {
+                if let Some(active) = guard.host.as_mut() {
                     let _ = writeln!(active.pipe, "STOP");
                 }
             }
@@ -698,14 +791,14 @@ fn share_worker(
 #[tauri::command]
 fn invite_again() -> Result<(), String> {
     let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
-    let active = session.as_mut().ok_or("会话已结束")?;
+    let active = session.host.as_mut().ok_or("会话已结束")?;
     writeln!(active.pipe, "INVITE").map_err(|_| "无法发出邀请".into())
 }
 
 #[tauri::command]
 fn approve_share(request: u64, allow: bool) -> Result<(), String> {
     let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
-    let active = session.as_mut().ok_or("请求已结束")?;
+    let active = session.host.as_mut().ok_or("请求已结束")?;
     writeln!(
         active.pipe,
         "{} {request}",
@@ -718,6 +811,7 @@ fn approve_share(request: u64, allow: bool) -> Result<(), String> {
 fn disconnect_peer(id: u64) -> Result<(), String> {
     let mut session = SESSION.try_lock().map_err(|_| "会话繁忙，请重试")?;
     let host = session
+        .host
         .as_mut()
         .filter(|s| s.activity == Activity::Hosting)
         .ok_or("被控会话已结束")?;
@@ -725,68 +819,126 @@ fn disconnect_peer(id: u64) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn disconnect() -> Result<(), String> {
+fn disconnect(client_id: Option<String>) -> Result<(), String> {
     let mut session = SESSION.try_lock().map_err(|_| "正在启动或更新")?;
-    // A reconnect may be scanning the LAN between two worker processes.
-    let Some(active) = session.as_mut() else {
-        return Ok(());
-    };
-    CANCEL.store(true, Ordering::SeqCst);
-    writeln!(active.pipe, "STOP").map_err(|_| "无法通知会话进程，请从远控窗口断开".into())
-}
-#[tauri::command]
-fn cancel_retry() {
-    CANCEL.store(true, Ordering::SeqCst);
+    if let Some(id) = client_id {
+        let viewer = session.viewers.get_mut(&id).ok_or("远控会话已结束")?;
+        return viewer.stop().map_err(|_| "无法通知远控窗口".into());
+    }
+    session.stop_all()
 }
 
 #[tauri::command]
 async fn connect(
     app: tauri::AppHandle,
+    client_id: String,
     request: Request,
     status: tauri::ipc::Channel<String>,
 ) -> Result<String, String> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let activity = {
+        let mut sessions = SESSION.try_lock().map_err(|_| "正在更新或启动会话")?;
+        if sessions.host.is_some() || EXITING.load(Ordering::SeqCst) {
+            return Err("请先结束被控会话或等待退出".into());
+        }
+        if client_id.is_empty() || sessions.viewers.contains_key(&client_id) {
+            return Err("会话编号无效或重复".into());
+        }
+        sessions.viewers.insert(
+            client_id.clone(),
+            ViewSession {
+                pipe: None,
+                cancelled: cancelled.clone(),
+            },
+        );
+        sessions.activity()
+    };
+    let clear = ClearSession(app.clone(), Some(client_id.clone()));
+    tray::activity(&app, activity);
     tauri::async_runtime::spawn_blocking(move || {
-        run_worker(app, request, status).map_err(|e| e.to_string())
+        let _clear = clear;
+        view_loop(&client_id, &cancelled, request, status).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+fn view_loop(
+    id: &str,
+    cancelled: &AtomicBool,
+    mut request: Request,
+    status: tauri::ipc::Channel<String>,
+) -> Result<String> {
+    request.client_id = id.to_string();
+    let mut deadline = Instant::now();
+    loop {
+        let result = run_worker(id, cancelled, &request, status.clone())?;
+        if result == "closed" || cancelled.load(Ordering::SeqCst) {
+            return Ok("closed".into());
+        }
+        if result == "lost" {
+            deadline = Instant::now() + Duration::from_secs(30);
+        }
+        status
+            .send("RETRYING".into())
+            .map_err(|_| anyhow::anyhow!("主窗口已关闭"))?;
+        // Discovery can change the address, never the saved identity.
+        if let Ok(devices) = desktop::nearby() {
+            if let Some(found) = devices
+                .iter()
+                .find(|d| d.trusted && d.id.as_deref() == Some(request.id.as_str()))
+            {
+                request.ip = found.ip.to_string();
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        if cancelled.load(Ordering::SeqCst) {
+            return Ok("closed".into());
+        }
+        request.retry_ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        ensure!(request.retry_ms > 0, "30 秒内未能恢复连接");
+    }
+}
+
 fn run_worker(
-    app: tauri::AppHandle,
-    request: Request,
+    id: &str,
+    cancelled: &AtomicBool,
+    request: &Request,
     status: tauri::ipc::Channel<String>,
 ) -> Result<String> {
     use std::io::{BufRead, BufReader};
-    let mut session = SESSION
-        .try_lock()
-        .map_err(|_| anyhow::anyhow!("正在更新或启动会话，请稍后再试"))?;
-    ensure!(session.is_none(), "已有远控会话");
-    ensure!(!EXITING.load(Ordering::SeqCst), "正在退出");
-    CANCEL.store(false, Ordering::SeqCst);
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok("closed".into());
+    }
     let mut worker = Command::new(std::env::current_exe()?)
         .arg("--worker")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    writeln!(
-        worker.stdin.as_mut().unwrap(),
-        "{}",
-        serde_json::to_string(&request)?
-    )?;
-    *session = Some(Session {
-        pipe: worker.stdin.take().unwrap(),
-        activity: Activity::Viewing,
-    });
-    drop(session);
-    let _clear = ClearSession(app.clone());
-    tray::activity(&app, Some(Activity::Viewing));
+    let mut pipe = worker.stdin.take().unwrap();
+    {
+        let mut sessions = SESSION.lock().unwrap();
+        let slot = sessions.viewers.get_mut(id).context("会话已结束")?;
+        if cancelled.load(Ordering::SeqCst) {
+            drop(sessions);
+            let _ = worker.kill();
+            let _ = worker.wait();
+            return Ok("closed".into());
+        }
+        writeln!(pipe, "{}", serde_json::to_string(request)?)?;
+        slot.pipe = Some(pipe);
+    }
     let stdout = worker.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut error = String::new();
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if line.starts_with("CONNECTED ") {
+            if let Some(reply) = line.strip_prefix("CLI ") {
+                cli::worker_reply(reply);
+            } else if line.starts_with("CONNECTED ") {
                 let _ = tx.send(());
                 let _ = status.send(line);
             } else if line.starts_with("STATS ") {
@@ -802,7 +954,7 @@ fn run_worker(
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
             rx.recv_timeout(Duration::from_millis(100))
         {
-            if CANCEL.load(Ordering::SeqCst)
+            if cancelled.load(Ordering::SeqCst)
                 || (request.retry_ms > 0
                     && start.elapsed().as_millis() >= u128::from(request.retry_ms.min(30000)))
             {
@@ -814,8 +966,11 @@ fn run_worker(
         }
     }
     let status = worker.wait()?;
+    if let Some(viewer) = SESSION.lock().unwrap().viewers.get_mut(id) {
+        viewer.pipe = None
+    }
     let message = reader.join().unwrap_or_default();
-    if CANCEL.load(Ordering::SeqCst) {
+    if cancelled.load(Ordering::SeqCst) {
         return Ok("closed".into());
     }
     match status.code() {
@@ -906,7 +1061,6 @@ fn main() {
             update::prepare_update,
             update::discard_update,
             update::install_update,
-            cancel_retry
         ])
         .run(tauri::generate_context!())
         .expect("unable to start UI");

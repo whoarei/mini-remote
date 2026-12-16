@@ -91,11 +91,17 @@ fn private_pipe_roundtrip() {
                     || GetLastError() == ERROR_PIPE_CONNECTED
             );
         }
-        handle(&mut file, &|q| json!({"received":q})).unwrap();
+        handle(
+            &mut file,
+            &|q| json!({"received":q,"pixels":"x".repeat(2_000_000)}),
+        )
+        .unwrap();
     });
     wait.recv().unwrap();
     let query = json!({"cmd":"status"});
-    assert_eq!(crate::exchange(query.clone()).unwrap()["received"], query);
+    let reply = crate::exchange(query.clone()).unwrap();
+    assert_eq!(reply["received"], query);
+    assert_eq!(reply["pixels"].as_str().unwrap().len(), 2_000_000);
     worker.join().unwrap();
 }
 pub fn connect() -> Result<File> {
@@ -208,13 +214,44 @@ fn handle(file: &mut File, dispatch: &impl Fn(Value) -> Value) -> Result<()> {
     }
     let response = dispatch(serde_json::from_slice(&request)?);
     let mut data = serde_json::to_vec(&response)?;
-    if data.len() >= 256 * 1024 {
+    if data.len() >= 20 * 1024 * 1024 {
         data = serde_json::to_vec(&json!({"error":"too_large","message":"结果过大"}))?;
     }
     data.push(b'\n');
-    file.write_all(&data)?;
+    // Never block the only server instance on a stalled screenshot reader.
+    let mode = PIPE_NOWAIT;
+    unsafe {
+        check(SetNamedPipeHandleState(
+            file.as_raw_handle(),
+            &mode,
+            null_mut(),
+            null_mut(),
+        ))?;
+    }
+    let sent = write_response(file, &data);
+    unsafe {
+        check(SetNamedPipeHandleState(
+            file.as_raw_handle(),
+            &PIPE_WAIT,
+            null_mut(),
+            null_mut(),
+        ))?;
+    }
+    sent?;
     // Wait for the client to close, without an unbounded FlushFileBuffers.
     let _ = wait_readable(file, Duration::from_secs(2));
+    Ok(())
+}
+fn write_response(file: &mut File, mut data: &[u8]) -> Result<()> {
+    let start = Instant::now();
+    while !data.is_empty() {
+        ensure!(start.elapsed() < Duration::from_secs(6), "读取结果超时");
+        let n = file.write(&data[..data.len().min(64 * 1024)])?;
+        if n == 0 {
+            thread::sleep(Duration::from_millis(2));
+        }
+        data = &data[n..];
+    }
     Ok(())
 }
 pub fn serve(dispatch: impl Fn(Value) -> Value) -> Result<()> {

@@ -22,6 +22,7 @@ async function run() {
         rows[1] = {...rows[1], idle, index:idle ? '' : '36'};
       };
       window.requests = [];
+      window.workers = new Map();
       window.inTray = true;
       window.scans = 0;
       window.checks = 0;
@@ -76,10 +77,6 @@ async function run() {
             }
             if (cmd === 'list_devices') {
               window.scans++;
-              if (window.delayRetry) {
-                window.delayRetry = false;
-                return new Promise(resolve => { window.resumeScan = resolve; });
-              }
               return rows;
             }
             if (cmd === 'local_desktop') return {name:'Studio-PC', addresses:['192.168.1.102']};
@@ -104,16 +101,30 @@ async function run() {
             if (cmd === 'connect') {
               window.requests.push({...args.request});
               return new Promise(resolve => {
-                window.finish = resolve;
-                args.status.onmessage('CONNECTED ' + (args.request.ip || '192.168.1.52'));
-              args.status.onmessage('STATS 58 7');
+                const done=()=>{window.workers.delete(args.clientId);resolve('closed');};
+                window.workers.set(args.clientId,done);
+                window.finish = done;
+                const connected=()=>{
+                  args.status.onmessage('CONNECTED ' + (args.request.ip || '192.168.1.52'));
+                  args.status.onmessage('STATS 58 7');
+                };
+                window.retry = ()=>{
+                  args.status.onmessage('RETRYING');
+                  window.resumeScan=connected;
+                };
+                connected();
               });
             }
             if (cmd === 'disconnect_peer') {
               window.stopped = args.id;
               return window.eventFromWorker('LEFT ' + args.id);
             }
-            if (cmd === 'disconnect') return window.finish('closed');
+            if (cmd === 'disconnect') {
+              if (args?.clientId) return window.workers.get(args.clientId)();
+              if (!window.workers.size) return window.finish('closed');
+              for (const done of window.workers.values()) done();
+              return;
+            }
             if (cmd === 'forget') return rows.splice(rows.findIndex(d => d.id === args.id), 1);
             throw Error(cmd);
           }
@@ -424,16 +435,13 @@ async function run() {
     assert.equal(await page.evaluate(() => window.requests.length),4);
     // A download-only choice during reconnect is never consent to install.
     await click('.device:first-child .quick');
-    await page.evaluate(() => {
-      window.delayRetry = true;
-      window.finish('lost');
-    });
+    await page.evaluate(() => window.retry());
     await get('#cancel').waitFor();
     await click('#settings');
     await click('#check-update');
     assert.equal(await get('#install-update').textContent(),'下载更新');
     await click('#install-update');
-    await page.waitForFunction(() => window.requests.at(-1).retryMs > 0);
+    await get('#disconnect').waitFor();
     await page.evaluate(() => window.finish('closed'));
     await get('#disconnect').waitFor({state:'hidden'});
     await page.evaluate(() => window.downloadDone());
@@ -447,7 +455,15 @@ async function run() {
     await get('#cli-enabled').uncheck();
     assert.equal((await cli('status')).management,false);
     assert.equal((await cli('host.invite')).error,'disabled');
+    assert.equal((await cli('client.snapshot')).error,'disabled');
     await get('#cli-enabled').check();
+    assert.equal((await cli('doctor')).lan,true);
+    assert.equal((await cli('host.capabilities')).displays,2);
+    assert.equal((await cli('host.audio.devices'))[0].id,'a');
+    assert.equal((await cli('host.access.status')).temporary_only,true);
+    assert.equal((await cli('host.pause')).accepted,true);
+    assert.equal((await cli('host.invite')).error,'busy');
+    assert.equal((await cli('host.resume')).accepted,true);
     assert.equal((await cli('host.invite',{ip:'192.168.1.102'})).accepted,true);
     assert.equal((await cli('host.invite.status')).active,true);
     assert(!JSON.stringify(await cli('status')).includes('01234567'));
@@ -458,6 +474,8 @@ async function run() {
     await click('#allow');
     const [session] = await cli('host.sessions');
     assert.equal(session.state,'connected');
+    await page.evaluate(()=>window.eventFromWorker('STATS 1 2 29 1700 80 h264'));
+    assert.equal((await cli('host.stats'))[0].stats.fps,29);
     assert.equal((await cli('host.invite')).accepted,true);
     assert.equal((await cli('host.invite.cancel')).accepted,true);
     assert.equal((await cli('host.status')).sessions,1);
@@ -466,10 +484,36 @@ async function run() {
     await page.evaluate(()=>window.finish());
     assert.equal((await cli('client.connect',{ip:'192.168.1.52',mode:'code',code:'36000000'})).accepted,true);
     assert.equal((await cli('client.status')).state,'connected');
+    assert.equal((await cli('client.snapshot')).worker,true);
+    assert.equal((await cli('client.select',{display:1})).worker,true);
     assert.equal((await cli('host.invite')).error,'busy');
+    const one=(await cli('client.status')).id;
+    const two=(await cli('client.connect',{ip:'192.168.1.53',mode:'code',code:'37000000'})).session;
+    assert.notEqual(one,two);
+    const route=(target,operation)=>cli('client.route',{target,operation});
+    assert.equal((await cli('client.sessions')).length,2);
+    assert.equal((await cli('status')).client.state,'multiple');
+    assert.equal((await cli('client.snapshot')).error,'ambiguous_session');
+    assert.equal((await cli('client.disconnect')).error,'ambiguous_session');
+    assert.equal((await route('192.168.1.52','client.stats')).session,one);
+    assert.equal((await route(two,'client.snapshot')).session,two);
+    await get('#client-picker').selectOption(one);
+    assert.equal((await cli('client.input')).error,'ambiguous_session');
+    assert.equal((await route(two,'client.input')).session,two);
+    assert.equal((await route(two,'client.disconnect')).accepted,true);
+    assert.equal((await route(two,'client.status')).error,'not_found');
+    assert.equal((await cli('client.status')).id,one);
+    const again=(await cli('client.connect',{ip:'192.168.1.52',mode:'code',code:'36000001'})).session;
+    assert.equal((await route('192.168.1.52','client.stats')).error,'ambiguous_session');
+    await get('#client-picker').selectOption(again);
+    await click('#disconnect');
+    assert.equal((await cli('client.status')).id,one);
     assert.equal((await cli('client.disconnect')).accepted,true);
     await get('#disconnect').waitFor({state:'hidden'});
     assert.equal((await cli('client.status')).state,'idle');
+    for (const ip of ['192.168.1.52','192.168.1.53']) await cli('client.connect',{ip,mode:'code',code:'36000000'});
+    assert.equal((await cli('client.disconnect_all')).accepted,true);
+    assert.deepEqual(await cli('client.sessions'),[]);
     await page.setViewportSize({width:430,height:440});
     for (const tab of ['#out','#in','#settings']) {
       await click(tab);

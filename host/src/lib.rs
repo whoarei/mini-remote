@@ -374,6 +374,13 @@ fn stream(
         }
         if stats.elapsed() >= Duration::from_secs(5) {
             let s = stats.elapsed().as_secs_f64();
+            let fps = (count as f64 / s).round() as u32;
+            let kbps = (bytes as f64 * 0.008 / s).round() as u32;
+            let age = ping.elapsed().as_millis();
+            println!(
+                "STATS {user} {view} {fps} {kbps} {age} {}",
+                if hevc_active { "h265" } else { "h264" }
+            );
             log(
                 "video_stats",
                 json!({"epoch":epoch,"frames":total,"fps":count as f64/s,"kbps":bytes as f64*0.008/s,"heartbeat_age_ms":ping.elapsed().as_millis()}),

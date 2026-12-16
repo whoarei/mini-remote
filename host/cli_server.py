@@ -1,5 +1,7 @@
 """Current-user CLI bridge. GTK owns all session state and policy changes."""
+import base64
 import fcntl
+import hashlib
 import ipaddress
 import json
 import math
@@ -50,26 +52,64 @@ def host_status(app):
         state = 'starting'
     else:
         state = 'standby' if app.child else 'idle'
-    return dict(state=state, ip=app.pending_invite or (app.listen_ip if app.child else None),
+    return dict(state=state, paused=bool(app.settings.data.get('paused') or app.cli_stopped),
+                ip=app.pending_invite or (app.listen_ip if app.child else None),
                 sessions=len(peers), max_sessions=16, peers=peers, requests=requests,
                 invitation=dict(active=bool(left), expires_in=left), last_error=app.host_error)
 
 
-def client_status(app):
+def client_sessions(app):
+    rows = []
+    for sid, viewer in app.viewers.items():
+        state = 'stopping' if viewer.closed else 'connected' if viewer.connected else 'connecting'
+        rows.append(dict(id=sid, state=state, ip=viewer.ip or None, last_error=None))
     if app.pending_view:
-        return dict(state='connecting', ip=app.pending_view['ip'], last_error=None)
-    state = 'idle'
-    if app.viewer:
-        state = 'stopping' if app.viewer.closed else 'connected' if app.viewer.connected else 'connecting'
-    return dict(state=state, ip=app.viewer_ip if app.viewer else None, last_error=app.viewer_error)
+        rows.append(dict(id=app.pending_sid, state='connecting', ip=app.pending_view['ip'], last_error=None))
+    return rows
+
+
+def client_status(app):
+    rows = client_sessions(app)
+    if len(rows) == 1:
+        return rows[0]
+    return dict(state='multiple' if rows else 'idle', count=len(rows), ip=None, last_error=app.viewer_error)
+
+
+def route_client(app, q):
+    cmd = q['cmd']
+    target = q.get('target')
+    rows = client_sessions(app)
+    matches = [row for row in rows if target is None or target in (row['id'], row['ip'])]
+    if len(matches) > 1:
+        return dict(error='ambiguous_session', message='请通过 -s 指定唯一的会话编号', sessions=matches)
+    if not matches:
+        if target is not None or cmd == 'client.disconnect':
+            return MISSING
+        if cmd == 'client.status':
+            return client_status(app)
+        return error('not_ready', '远控会话未连接')
+    row = matches[0]
+    sid = row['id']
+    if cmd == 'client.status':
+        return row
+    if cmd == 'client.disconnect':
+        if sid == app.pending_sid:
+            app.pending_view = app.pending_sid = None
+        else:
+            app.viewers[sid].close()
+        return dict(accepted=True, session=sid)
+    result = viewer_command(app.viewers.get(sid), q)
+    if isinstance(result, dict) and 'error' not in result:
+        return dict(result, session=sid)
+    return result
 
 
 def start_pending(app):
     # Standby must have exited before we can start the other role.
-    view, invitation = app.pending_view, app.pending_invite
-    app.pending_view = app.pending_invite = None
+    view, invitation, sid = app.pending_view, app.pending_invite, app.pending_sid
+    app.pending_view = app.pending_invite = app.pending_sid = None
     if (not app.cli_enabled.get_active() or app.locked or app.editing or app.exiting
-            or app.installing or app.viewer or app.child or app.settings.data.get('paused') and invitation):
+            or app.installing or app.child or (app.viewer or app.settings.data.get('paused')) and invitation):
         if view:
             app.viewer_error = 'cancelled'
         elif invitation:
@@ -78,8 +118,7 @@ def start_pending(app):
         return BUSY
     if view:
         app.remote_tab.set_active(True)
-        app.start_viewer(view)
-        return ACCEPTED if app.viewer else FAILED
+        return dict(accepted=True, session=sid) if app.start_viewer(view, sid) else FAILED
     if invitation:
         app.show_window()
         if not app.addr.set_active_id(invitation):
@@ -92,14 +131,116 @@ def start_pending(app):
     return MISSING
 
 
+def viewer_command(v, q):
+    if not v or v.closed or not v.connected:
+        return error('not_ready', '远控会话未连接')
+    cmd = q['cmd']
+    gen = f'{v.generation:x}-{v.epoch}'
+    age = round((time.monotonic()-v.last)*1000)
+    ready = bool(v.enabled and v.received and not v.busy and v.frame and age < 1000)
+    if cmd == 'client.displays':
+        return dict(displays=v.displays, dual=v.dual, view=v.view, selected=v.target, input_ready=ready)
+    if cmd == 'client.stats':
+        return dict(view=v.view, selected=v.target, generation=gen, input_ready=ready,
+                    width=getattr(v, 'w', 0), height=getattr(v, 'h', 0), frame_age_ms=age,
+                    codec='h265' if v.hevc else 'h264', quality=v.quality.get_active_id(),
+                    fps=v.fps, kbps=v.kbps, rtt_ms=v.rtt)
+    if not ready:
+        return error('not_ready', '等待首帧和选屏确认')
+    if cmd == 'client.select':
+        display = q.get('display')
+        if display != v.view and not v.screens.set_active_id(str(display)):
+            return INVALID
+        return dict(accepted=True, view=display)
+    if q.get('generation') != gen:
+        return error('stale_frame', '视图已变化，请重新截图')
+    if cmd in ('client.snapshot', 'client.probe'):
+        # Keep a reference to the immutable frame. Encode it off the GTK thread.
+        return (v.frame, dict(view=v.view, width=v.w, height=v.h, generation=gen))
+    if cmd != 'client.input':
+        return INVALID
+    events = q.get('events')
+    if not isinstance(events, list) or not 1 <= len(events) <= 32:
+        return INVALID
+    batch = []
+    sequence = v.sequence
+    for ev in events:
+        if not isinstance(ev, dict) or type(ev.get('down')) is not bool:
+            return INVALID
+        if 'scan' in ev:
+            if type(ev['scan']) is not int or not 1 <= ev['scan'] <= 0x15d:
+                return INVALID
+            batch.append(dict(t='key', scan=ev['scan'], down=ev['down']))
+        else:
+            if any(type(ev.get(k)) is not int or not 0 <= ev[k] <= limit
+                   for k, limit in [('x', 65535), ('y', 65535), ('button', 7)]):
+                return INVALID
+            sequence += 1
+            batch.append(dict(t='mouse', x=ev['x'], y=ev['y'], seq=sequence,
+                              button=ev['button'], down=ev['down']))
+    if v.input.qsize()+len(batch) > v.input.maxsize:
+        return BUSY
+    v.sequence = sequence
+    for event in batch:
+        v.input.put_nowait(dict(event, epoch=v.epoch, id=v.target))
+    return ACCEPTED
+
+
+def encode_frame(frame, result, probe):
+    width, height = result['width'], result['height']
+    data, stride = frame.get_pixels(), frame.get_rowstride()
+    if probe:
+        sample = bytes(data[(y*height//36)*stride+(x*width//64)*3+c]//16
+                       for y in range(36) for x in range(64) for c in range(3))
+        return dict(sample=base64.b64encode(sample).decode('ascii'))
+    if stride != width*3:
+        data = b''.join(data[y*stride:y*stride+width*3] for y in range(height))
+    result['pixels'] = base64.b64encode(data).decode('ascii')
+    return result
+
+
+def trust_id(key):
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
 def dispatch(app, q):
     cmd = q.get('cmd')
+    if cmd == 'client.route':
+        cmd = q.get('operation')
+        if (cmd not in ('client.status', 'client.disconnect', 'client.stats', 'client.displays',
+                        'client.select', 'client.snapshot', 'client.probe', 'client.input')
+                or not isinstance(q.get('target'), str) or not q['target']):
+            return INVALID
+        q = dict(q, cmd=cmd)
     host = host_status(app)
     if cmd == 'status':
         return dict(version=updates.CURRENT, platform='linux', device=socket.gethostname(),
-                    management=app.cli_enabled.get_active(), client=client_status(app), host=host)
-    if cmd == 'client.status':
-        return client_status(app)
+                    management=app.cli_enabled.get_active(), client=client_status(app),
+                    clients=client_sessions(app), host=host)
+    if cmd == 'client.sessions':
+        return client_sessions(app)
+    if cmd in ('client.status', 'client.stats', 'client.displays'):
+        return route_client(app, q)
+    cfg = app.settings.data
+    devices = cfg.get('devices', {})
+    if cmd == 'doctor':
+        addresses = sorted(app.interfaces())
+        return dict(version=updates.CURRENT, platform='linux', role=q.get('role', 'both'),
+                    management=app.cli_enabled.get_active(), addresses=addresses, lan=bool(addresses),
+                    client=client_status(app)['state'], host=host['state'], paused=host['paused'],
+                    helper=os.access(access_settings.HOST, os.X_OK), x11=bool(os.getenv('DISPLAY')),
+                    policy_readable=not app.settings.error, unlocked=app.unlocked())
+    if cmd == 'host.stats':
+        return [dict(id=f's{app.session_prefix}-{sid}', stats=app.stream_stats.get(sid)) for sid in app.members]
+    if cmd == 'host.access.status':
+        return dict(temporary_only=False, paused=host['paused'], confirm=bool(cfg.get('confirm')),
+                    password=bool(cfg.get('password')), trusted_devices=len(devices),
+                    trust_enabled=bool(cfg.get('trust')), policy_readable=not app.settings.error)
+    if cmd == 'host.password.status':
+        return dict(supported=True, enabled=bool(cfg.get('password')))
+    if cmd == 'host.trust.list':
+        return [dict(id=trust_id(key), name=name, suspended=key in cfg.get('blocked', []))
+                for key, name in devices.items()]
     if cmd == 'host.status':
         return host
     if cmd == 'host.interfaces':
@@ -114,19 +255,62 @@ def dispatch(app, q):
         return error('disabled', '请在设置中开启命令行管理')
     if app.installing or app.exiting or app.editing:
         return BUSY
-    if cmd == 'client.disconnect':
-        if app.pending_view:
-            app.pending_view = None
-        elif app.viewer:
-            app.viewer.close()
-        else:
+    if cmd in ('client.select', 'client.snapshot', 'client.probe', 'client.input', 'client.disconnect'):
+        if app.locked and cmd != 'client.disconnect':
+            return BUSY
+        return route_client(app, q)
+    if cmd == 'client.disconnect_all':
+        if not app.pending_view and not app.viewers:
             return MISSING
+        app.pending_view = app.pending_sid = None
+        app.close_viewers()
         return ACCEPTED
     if cmd == 'host.invite.cancel' and app.pending_invite:
         app.pending_invite = None
         return ACCEPTED
     if app.stopping:
         return BUSY
+    if cmd in ('host.stop', 'host.pause', 'host.resume'):
+        if cmd == 'host.stop':
+            app.cli_stopped = True
+            app.stop()
+        elif app.settings.error:
+            return FAILED
+        else:
+            paused = cmd == 'host.pause'
+            if not paused and app.locked:
+                return BUSY
+            app.cli_stopped = False
+            if bool(cfg.get('paused')) != paused:
+                app.pause_access()
+            elif not paused:
+                app.maintain()
+            if app.settings.error:
+                return FAILED
+        return ACCEPTED
+    if cmd in ('host.trust.suspend', 'host.trust.revoke', 'host.access.settings'):
+        if app.viewer or app.members or app.prompt or app.until or app.locked or app.after_stop:
+            return BUSY
+        if cmd == 'host.access.settings':
+            app.configure()
+            return ACCEPTED
+        matches = [key for key in devices if trust_id(key) == q.get('id')]
+        if len(matches) != 1 or app.settings.error:
+            return MISSING
+        key = matches[0]
+        blocked = set(cfg.get('blocked', []))
+        updated = dict(devices)
+        if cmd == 'host.trust.suspend':
+            blocked.add(key)
+        else:
+            updated.pop(key)
+            blocked.discard(key)
+        app.settings.save(dict(cfg, devices=updated, blocked=sorted(blocked)))
+        app.retry = None
+        app.stop()
+        app.sync_access()
+        app.maintain()
+        return ACCEPTED
     if cmd in ('host.review', 'host.reject'):
         if not app.prompt or app.request_info['id'] != q.get('id'):
             return MISSING
@@ -151,7 +335,7 @@ def dispatch(app, q):
             return MISSING
         app.child.stdin.write(b'CANCEL_INVITE\n')
         return ACCEPTED
-    if app.viewer or app.locked or app.prompt or app.until or app.after_stop:
+    if app.locked or app.prompt or app.until or app.after_stop or app.pending_view:
         return BUSY
     if cmd == 'client.connect':
         if app.members or (app.child and not app.standby):
@@ -166,8 +350,9 @@ def dispatch(app, q):
         if mode == 'password' and (not 6 <= len(code) <= 128 or not code.strip()):
             return INVALID
         app.pending_view = dict(ip=str(ipaddress.IPv4Address(q.get('ip'))), mode=mode, code=code)
+        app.pending_sid = app.new_client_id()
     elif cmd == 'host.invite':
-        if app.settings.data.get('paused'):
+        if app.viewers or host['paused']:
             return BUSY
         if app.members:
             if len(app.members) >= 16 or q.get('ip', app.listen_ip) != app.listen_ip:
@@ -187,7 +372,7 @@ def dispatch(app, q):
     if app.child:
         app.after_stop = lambda: start_pending(app)
         app.stop()
-        return ACCEPTED
+        return dict(accepted=True, session=app.pending_sid) if app.pending_view else ACCEPTED
     return start_pending(app)
 
 
@@ -232,7 +417,20 @@ class Server:
         q = json.loads(data)
         if not isinstance(q, dict):
             return
-        if q.get('cmd') == 'devices':
+        if q.get('cmd') in ('host.displays', 'host.audio.devices', 'host.capabilities'):
+            try:
+                info = access_settings.helper('--audio-settings')
+                if q['cmd'] == 'host.displays':
+                    result = info['displays']
+                elif q['cmd'] == 'host.audio.devices':
+                    result = [dict(id=d['id'], name=d['name']) for d in info['devices']]
+                else:
+                    result = dict(displays=len(info['displays']), codecs=['h264', 'h265'],
+                                  max_sessions=16, temporary_only=False,
+                                  audio_enabled=info['config']['enabled'], audio_devices=len(info['devices']))
+            except Exception:
+                result = FAILED
+        elif q.get('cmd') == 'devices':
             # mDNS takes about two seconds. Keep it off the GTK thread.
             try:
                 fields = ('ip', 'name', 'os', 'idle', 'temporary_only', 'password', 'trusted')
@@ -248,6 +446,8 @@ class Server:
             except TimeoutError:
                 future.cancel()
                 result = error('ipc', '主窗口未响应，请检查状态后再试')
+        if isinstance(result, tuple):
+            result = encode_frame(*result, q.get('operation', q['cmd']) == 'client.probe')
         conn.sendall(json.dumps(result, ensure_ascii=False).encode()+b'\n')
 
     def serve(self):

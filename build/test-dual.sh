@@ -41,3 +41,9 @@ for button in 1 3; do
     test "$(grep -c "button $button," "$EVENTS")" -ge 2
 done
 echo 'Keyboard and pointer press/release from both controllers passed'
+if [ -n "${LAB_CLI:-}" ]; then
+    test "$(grep -c 'keycode 54 ' "$EVENTS")" -ge 2
+    test "$(grep -c 'button 4,' "$EVENTS")" -ge 2
+    grep -q 'root:(40,20)' "$EVENTS"
+    echo 'CLI screenshot coordinates, shortcut and wheel verified on Xvfb'
+fi

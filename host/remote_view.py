@@ -114,6 +114,7 @@ class AudioMenu:
 class Viewer:
     def __init__(self, app, request):
         self.app = app
+        self.ip = request['ip']
         self.gst, self.decoder = decoder()
         self.hevc = False
         self.hevc_decoder = next((name for name in ('avdec_h265', 'libde265dec')
@@ -129,6 +130,10 @@ class Viewer:
         self.rtt = None
         self.received = False
         self.connected = False
+        self.generation = time.monotonic_ns()
+        self.displays = []
+        self.dual = False
+        self.fps = self.kbps = self.video_bytes = 0
         self.input = queue.Queue(128)
         self.output = queue.Queue(8)
         self.window = Gtk.ApplicationWindow(application=app, title='mini-remote · 正在连接')
@@ -346,6 +351,7 @@ class Viewer:
         if kind == 'audio_state':
             self.audio.update(m)
         elif kind == 'displays':
+            self.displays, self.dual = m['list'], m['dual']
             if self.screens.get_active_id() is not None:
                 raise ValueError()
             self.screens.set_visible(len(m['list']) > 1)
@@ -443,14 +449,17 @@ class Viewer:
                     self.close(message=data.decode()[:120])
                     return False
                 if tag == b'I':
-                    self.app.viewer_ip = data.decode()
+                    self.ip = data.decode()
+                    self.app.refresh_viewers()
                     self.connected = True
-                    self.window.set_title('mini-remote · '+data.decode())
+                    sid = next((key for key, viewer in self.app.viewers.items() if viewer is self), None)
+                    self.window.set_title('mini-remote · '+(sid+' · ' if sid else '')+self.ip)
                 elif tag == b'R':
                     self.rtt = int.from_bytes(data, 'little')
                 elif tag == b'J':
                     self.event(json.loads(data))
                 elif tag == b'V' and self.pipeline:
+                    self.video_bytes += len(data)
                     if self.source.get_property('current-level-bytes') > 8388608:
                         raise RuntimeError()
                     buffer = self.gst.Buffer.new_allocate(None,len(data),None)
@@ -485,6 +494,9 @@ class Viewer:
             now = time.monotonic()
             elapsed = now - self.sample_start
             if elapsed >= 1:
+                self.fps = round(self.frames / elapsed)
+                self.kbps = round(self.video_bytes * .008 / elapsed)
+                self.video_bytes = 0
                 if self.app.viewer is self and self.rtt is not None:
                     self.app.session_info.set_text(f'{self.frames / elapsed:.0f} FPS · {self.rtt} ms')
                 self.frames = 0

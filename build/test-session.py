@@ -387,12 +387,17 @@ with TemporaryDirectory() as config:
             install.assert_called_once_with(release, package)
             install.reset_mock()
             # The remote viewer also reports completion asynchronously.
-            app.viewer = viewer = Mock()
+            viewer = Mock(ip='192.168.1.30')
+            other = Mock(ip='192.168.1.31')
+            app.viewers.update(c1=viewer, c2=other)
             answers = iter([responses.OK, responses.OK])
             app.check_update()
             viewer.close.assert_called_once_with()
+            other.close.assert_called_once_with()
             install.assert_not_called()
             app.viewer_done(viewer, '远程会话已结束')
+            install.assert_not_called()
+            app.viewer_done(other, '远程会话已结束')
             install.assert_called_once_with(release, package)
         # A launched installer is not proof of success. While authorization is
         # pending do not quit the tray, then restore access on failure.

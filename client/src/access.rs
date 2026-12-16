@@ -148,6 +148,8 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
 #[derive(Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Request {
+    // Local viewer label, independent of the remote device's binding id.
+    pub client_id: String,
     pub ip: String,
     pub code: String,
     pub mode: String,

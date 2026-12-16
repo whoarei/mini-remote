@@ -8,12 +8,12 @@ $('#minimize').onclick = () => appWindow.minimize();
 const password = $('#password'), remember = $('#remember'), cancel = $('#cancel');
 const modes = ['code', 'password', 'trusted'];
 const key = d => d.id || (d.ip + '/' + d.index);
-let mode = 'code', selected, scanning = false, connecting = false, cancelled = false;
+let mode = 'code', selected, scanning = false, connecting = false;
 let scheduled, lastSnapshot;
 const tabs = [...document.querySelectorAll('nav [role=tab]')];
 const disconnect = $('#disconnect'), manual = $('#manual');
 let sharing = false;
-let hostSession, clientSession, lastClientError, lastHostError;
+let hostSession, lastClientError, lastHostError, hostPaused = false;
 let sessionTask;
 const addresses = $('#addresses'), share = $('#share'), endShare = $('#end-share');
 const invite = $('#invite-message'), localStatus = $('#sharing'), approval = $('#approval');
@@ -130,8 +130,7 @@ copyCode.onclick = () => copyText($('#invite-code').textContent.replace(/-/g, ''
 
 async function stopForUpdate() {
   if (!connecting && !sharing) return;
-  const task = sessionTask;
-  cancelled = true;
+  const task = sharing ? sessionTask : Promise.allSettled(Array.from(clients.values(), c=>c.task));
   await invoke('disconnect');
   let timer;
   try {
@@ -225,8 +224,10 @@ async function localInfo() {
     if (local.addresses.includes(previous)) addresses.value = previous;
     addresses.classList.toggle('single', local.addresses.length === 1);
     $('#copy-ip').disabled = !addresses.value;
-    share.disabled = connecting || !addresses.value;
-    invite.textContent = connecting ? '请先结束当前远控会话' : !addresses.value ? '未找到局域网地址' :
+    share.textContent = hostPaused ? '恢复被控' : '生成配对码';
+    share.disabled = !hostPaused && (connecting || !addresses.value);
+    invite.textContent = hostPaused ? '已暂停被控，恢复后可重新邀请' :
+      connecting ? '请先结束当前远控会话' : !addresses.value ? '未找到局域网地址' :
       local.addresses.length > 1 ? '选择与对方在同一局域网的网卡地址' : '2 分钟内有效，仅可使用一次';
   } catch {
     share.disabled = true;
@@ -298,6 +299,11 @@ async function decide(allow) {
 $('#allow').onclick = () => decide(true);
 $('#deny').onclick = () => decide(false);
 share.onclick = async () => {
+  if (hostPaused) {
+    hostPaused = false;
+    await localInfo();
+    return;
+  }
   if (sharing) {
     if (closingShare || share.hidden) return;
     share.hidden = true;
@@ -366,6 +372,11 @@ share.onclick = async () => {
   status.onmessage = line => {
     if (done || closingShare) return;
     const fields = line.split(' ');
+    if (fields[0] === 'STATS') {
+      const peer = peers.get(fields[1]);
+      if (peer) peer.stats = {view:+fields[2],fps:+fields[3],kbps:+fields[4],heartbeat_age_ms:+fields[5],codec:fields[6]};
+      return;
+    }
     if (fields[0] === 'CONNECTED') {
       const peer = peers.get(fields[1]);
       if (peer) {
@@ -454,6 +465,7 @@ share.onclick = async () => {
     share.textContent = '生成配对码';
     addresses.disabled = $('#local-refresh').disabled = share.hidden = false;
     lockControls(false);
+    if (hostPaused) void localInfo();
     scan();
   }
 };
@@ -500,7 +512,7 @@ manual.onclick = () => {
 };
 
 function choose(next) {
-  if (connecting) return;
+  if (sharing) return;
   if (next === 'password' && addressEntry() && !selected) ip.value = code.value.trim();
   mode = next;
   $('#confirm-forget').hidden = true;
@@ -634,7 +646,7 @@ function render(devices) {
     quick.textContent = device.offline ? '更新 IP' : trusted ? '连接' : device.index ? '配对' : '选择';
     quick.setAttribute('aria-label', quick.textContent + ' ' + (device.name || device.ip));
     select.onclick = () => {
-      if (connecting) return;
+      if (sharing) return;
       if (!selected || key(selected) !== key(device)) {
         code.value = password.value = '';
         remember.checked = false;
@@ -646,7 +658,7 @@ function render(devices) {
       if (!device.index && !trusted && !device.password) info.textContent = '请先在被控端生成一次性配对码';
     };
     quick.onclick = () => {
-      if (connecting) return;
+      if (sharing) return;
       select.click();
       if (device.offline) {
         ip.focus();
@@ -654,7 +666,7 @@ function render(devices) {
       } else if (trusted) $('form').requestSubmit();
     };
     select.ondblclick = () => {
-      if (trusted && !device.offline && !connecting) $('form').requestSubmit();
+      if (trusted && !device.offline && !sharing) $('form').requestSubmit();
     };
     fragment.append(row);
   }
@@ -666,15 +678,15 @@ function render(devices) {
 }
 
 async function scan() {
-  if (scanning || sharing || connecting || document.hidden || $('#controller').hidden) return;
+  if (scanning || sharing || document.hidden || $('#controller').hidden) return;
   // A hidden WebView can still report document.visibilityState === 'visible'.
-  if (!await appWindow.isVisible() || scanning || sharing || connecting || $('#controller').hidden) return;
+  if (!await appWindow.isVisible() || scanning || sharing || $('#controller').hidden) return;
   clearTimeout(scheduled);
   scanning = refresh.disabled = true;
   refresh.setAttribute('aria-busy','true');
   try {
     const devices = await invoke('list_devices');
-    if (!sharing && !connecting && !$('#controller').hidden) render(devices);
+    if (!sharing && !$('#controller').hidden) render(devices);
   } catch {
     if (!sharing && !connecting && !$('#controller').hidden) {
       info.textContent = '查找失败，请刷新或手动输入 IP';
@@ -688,9 +700,9 @@ async function scan() {
     }
   } finally {
     scanning = false;
-    refresh.disabled = connecting || sharing;
+    refresh.disabled = sharing;
     refresh.setAttribute('aria-busy','false');
-    if (!sharing && !connecting && !$('#controller').hidden) scheduled = setTimeout(scan, 5000);
+    if (!sharing && !$('#controller').hidden) scheduled = setTimeout(scan, 5000);
   }
 }
 
@@ -706,7 +718,7 @@ ip.oninput = () => {
   }
 };
 $('#controller form').addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || connecting || sharing) return;
+  if (event.key !== 'Escape' || sharing) return;
   if (!$('#confirm-forget').hidden) {
     $('#keep').click();
     return;
@@ -735,71 +747,83 @@ $('#remove').onclick = async () => {
     scan();
   } catch (e) { info.textContent = String(e); }
 };
-cancel.onclick = () => {
-  cancelled = true;
-  invoke('cancel_retry');
-  cancel.hidden = true;
-};
+// Only the GUI follows the footer selection. CLI callers select by ID or IP.
+const clients = new Map(), picker = $('#client-picker');
+let nextClient = 1;
+function renderClients(selectedId = picker.value) {
+  const all = Array.from(clients.values());
+  connecting = all.length > 0;
+  const current = clients.get(selectedId) || all.at(-1);
+  picker.replaceChildren(...all.map(c => new Option(c.id+' · '+(c.ip || '连接中'),c.id)));
+  picker.hidden = all.length < 2;
+  if (current) picker.value = current.id;
+  $('#out').classList.toggle('active', connecting);
+  $('#stats').hidden = !current?.stats;
+  $('#stats').textContent = current?.stats || '';
+  cancel.hidden = current?.state !== 'reconnecting';
+  disconnect.hidden = !current || !cancel.hidden;
+  disconnect.disabled = current?.state === 'stopping';
+  if (!current) return;
+  const label = current.name || current.ip || '远程设备';
+  const state = {connecting:'正在连接',connected:'正在远控',reconnecting:'正在重连',stopping:'正在断开'};
+  info.textContent = state[current.state]+' · '+label;
+}
+picker.onchange = () => renderClients();
 
-disconnect.onclick = async () => {
-  disconnect.disabled = true;
-  cancelled = true;
-  info.textContent = '正在断开…';
-  try { await invoke('disconnect'); }
-  catch (e) { if (connecting) info.textContent = String(e); disconnect.disabled = false; }
-};
+async function stopClient(c) {
+  if (!c || c.state==='stopping') return;
+  const prev=c.state;
+  c.state='stopping';
+  renderClients();
+  try { await invoke('disconnect',{clientId:c.id}); }
+  catch (err) {
+    if (clients.has(c.id)) { c.state=prev; renderClients(); throw err; }
+  }
+}
+cancel.onclick = disconnect.onclick = () => stopClient(clients.get(picker.value))
+  .catch(err => { info.textContent=String(err); });
 
-async function attempt(request) {
-  clientSession = {ip:request.ip, state:'connecting'};
+async function run(c, request) {
   const status = new window.__TAURI__.core.Channel();
-  let active = true;
   status.onmessage = line => {
-    if (!active) return;
+    if (!clients.has(c.id) || c.state === 'stopping') return;
     if (line.startsWith('STATS ')) {
       const [,fps,rtt] = line.split(' ');
-      $('#stats').hidden = false;
-      $('#stats').textContent = fps + ' FPS · ' + rtt + ' ms';
+      c.stats = fps+' FPS · '+rtt+' ms';
+      if (picker.value===c.id) {
+        $('#stats').hidden=false;
+        $('#stats').textContent=c.stats;
+      }
       return;
     }
-    if (!line.startsWith('CONNECTED ')) return;
-    clientSession.ip = line.slice(10);
-    clientSession.state = 'connected';
-    info.textContent = '正在远控 · ' + (request.name || request.ip || '远程设备');
-    $('#out').classList.add('active');
-    disconnect.hidden = disconnect.disabled = false;
-    cancel.hidden = true;
+    if (line === 'RETRYING') {
+      c.state='reconnecting';
+      c.stats='';
+    } else if (line.startsWith('CONNECTED ')) {
+      c.ip=line.slice(10);
+      c.state='connected';
+    } else return;
+    renderClients();
   };
-  try { return await invoke('connect', {request, status}); }
-  finally {
-    active = false;
-    $('#stats').hidden = true;
-    disconnect.hidden = true;
-    $('#out').classList.remove('active');
+  try {
+    await invoke('connect', {request, status, clientId:c.id});
+    c.message = '会话已结束';
+  } catch (err) {
+    if (c.state !== 'stopping') lastClientError = 'connection_failed';
+    c.message = c.state === 'stopping' ? '会话已结束' : String(err);
+  } finally {
+    clients.delete(c.id);
+    renderClients();
+    if (!clients.size) info.textContent=c.message;
+    else if (c.message!=='会话已结束') info.textContent=c.id+' · '+c.message;
+    if (!$('#host').hidden) localInfo();
+    lastSnapshot = undefined;
+    scan();
   }
 }
-
-async function run(request) {
-  let result = await attempt(request);
-  let deadline;
-  while (result !== 'closed' && !cancelled) {
-    clientSession.state = 'reconnecting';
-    if (result === 'lost') deadline = Date.now() + 30000;
-    cancel.hidden = false;
-    info.textContent = '连接中断，正在重新查找并验证可信设备…';
-    const devices = await invoke('list_devices');
-    const match = devices.find(d => d.id === request.id && d.saved && d.trusted && !d.offline);
-    if (match) request.ip = match.ip;
-    request.retryMs = deadline - Date.now();
-    if (cancelled) break;
-    if (request.retryMs <= 0) throw new Error('30 秒内未能恢复连接');
-    result = await attempt(request);
-  }
-  info.textContent = cancelled && result !== 'closed' ? '已停止重连' : '会话已结束';
-}
-
 $('form').onsubmit = async e => {
   e.preventDefault();
-  if (connecting || sharing || !$('#confirm-forget').hidden) return;
+  if (sharing || !$('#confirm-forget').hidden) return;
   if (addressEntry()) {
     const address = code.value.trim();
     const parts = address.split('.');
@@ -830,37 +854,23 @@ $('form').onsubmit = async e => {
   }
   const request = {ip:ip.value.trim(), mode:mode === 'code' && remember.checked ? 'enroll' : mode,
     code:mode === 'password' ? password.value : digits, id:selected?.id || '', name:selected?.name || ''};
-  await startClient(request);
+  startClient(request);
 };
-async function startClient(request) {
+function startClient(request) {
   lastClientError = null;
-  connecting = true;
-  cancelled = false;
-  clearTimeout(scheduled);
-  lockControls(true);
-  info.textContent = request.mode === 'enroll' ? '请在被控端确认绑定这台电脑…' : '正在连接，请留意被控端的确认提示…';
+  const id='c'+nextClient++;
+  const c={id,ip:request.ip,state:'connecting',name:request.name};
+  clients.set(id,c);
+  renderClients(id);
+  if (request.mode==='enroll') info.textContent='请在被控端确认绑定这台电脑…';
   $('#confirm-forget').hidden = true;
   code.value = password.value = '';
   remember.checked = false;
   updateEntry();
-  try {
-    sessionTask = run(request);
-    await sessionTask;
-  } catch (err) {
-    if (!cancelled) lastClientError = 'connection_failed';
-    info.textContent = String(err);
-  } finally {
-    clientSession = null;
-    cancel.hidden = true;
-    connecting = false;
-    lockControls(false);
-    if (!$('#host').hidden) localInfo();
-    lastSnapshot = undefined;
-    scan();
-  }
+  c.task=run(c,request);
+  return id;
 }
 scan();
-
 // Read the same state the tray and the two tabs use. Never serialize a worker
 // request, a pairing code, a saved key, or an unfiltered status line.
 function hostSnapshot() {
@@ -874,22 +884,59 @@ function hostSnapshot() {
   const expires_in = Math.max(0, Math.ceil(((h?.deadline || 0)-Date.now())/1000));
   const state = !h ? 'idle' : closingShare ? 'stopping' : peers.length ? 'hosting' :
     requests.length ? 'pending' : expires_in ? 'inviting' : 'starting';
-  return {state, ip:h?.ip || null, sessions:peers.length, max_sessions:16, peers, requests,
+  return {state, paused:hostPaused, ip:h?.ip || null, sessions:peers.length, max_sessions:16, peers, requests,
     invitation:{active:expires_in > 0, expires_in}, last_error:lastHostError || null};
 }
 const cliEnabled = $('#cli-enabled');
 const fail = (error,message) => ({error,message});
 async function cliCommand(q) {
-  const cmd = q.cmd;
+  const cmd = q.cmd==='client.route' ? q.operation : q.cmd;
+  const targeted = ['client.status','client.displays','client.stats','client.select',
+    'client.input','client.snapshot','client.probe','client.disconnect'].includes(cmd);
+  if (q.cmd==='client.route' && (!targeted || typeof q.target!=='string' || !q.target))
+    return fail('invalid_args','无效的会话选择');
   const host = hostSnapshot();
-  const client = {...(clientSession || {state:'idle', ip:null}), last_error:lastClientError || null};
+  const rows=Array.from(clients.values(),({id,ip,state})=>({id,ip:ip||null,state,last_error:null}));
+  const summary=rows.length===1 ? rows[0] : {
+    state:rows.length?'multiple':'idle',count:rows.length,ip:null,last_error:lastClientError||null
+  };
+  const matches=q.target ? rows.filter(c=>c.id===q.target || c.ip===q.target) : rows;
+  if (targeted && matches.length>1) return {
+    ...fail('ambiguous_session','请通过 -s 指定唯一的会话编号'),sessions:matches
+  };
+  if (targeted && q.target && !matches.length) return fail('not_found','远控会话不存在或已结束');
+  const client=matches[0] || summary;
   switch (cmd) {
     case 'status': return {version:await window.__TAURI__.app.getVersion(), platform:'windows',
-      device:(await invoke('local_desktop')).name, management:cliEnabled.checked, client, host};
+      device:(await invoke('local_desktop')).name, management:cliEnabled.checked, client:summary, clients:rows, host};
+    case 'client.sessions': return rows;
     case 'devices': return (await invoke('list_devices')).map(({ip,name,os,idle,temporary_only,password,trusted,saved,offline}) =>
       ({ip,name,os,idle,temporary_only,password,trusted,saved,offline}));
     case 'host.interfaces': return (await invoke('local_desktop')).addresses;
+    case 'host.displays':
+    case 'host.audio.devices':
+    case 'host.capabilities': {
+      const [{devices,config}, displays]=await invoke('audio_settings');
+      if (cmd==='host.displays') return displays;
+      if (cmd==='host.audio.devices') return devices.map(({id,name})=>({id,name}));
+      return {displays:displays.length,codecs:['h264'],max_sessions:16,temporary_only:true,
+        audio_enabled:config.enabled,audio_devices:devices.length};
+    }
     case 'client.status': return client;
+    case 'client.stats':
+    case 'client.displays':
+      return client.state==='connected' ? {worker:true,session:client.id} : fail('not_ready','远控会话未连接');
+    case 'doctor': {
+      const local=await invoke('local_desktop');
+      return {version:await window.__TAURI__.app.getVersion(),platform:'windows',role:q.role||'both',
+        management:cliEnabled.checked,addresses:local.addresses,lan:!!local.addresses.length,
+        client:client.state,host:host.state,paused:hostPaused,temporary_only:true};
+    }
+    case 'host.stats':
+      return host.peers.map(p=>({id:p.id,stats:hostSession.peers.get(p.id.split('-')[1])?.stats||null}));
+    case 'host.access.status': return {temporary_only:true,paused:hostPaused,confirm:true,password:false,trusted_devices:0};
+    case 'host.password.status': return {supported:false,enabled:false};
+    case 'host.trust.list': return [];
     case 'host.status': return host;
     case 'host.sessions': return host.peers;
     case 'host.requests': return host.requests;
@@ -902,8 +949,24 @@ async function cliCommand(q) {
   if (sharing && closingShare) return busy;
   if (['client.connect','host.invite'].includes(cmd) && (checking || updateDialog.open || audioDialog.open)) return busy;
   switch (cmd) {
+    case 'client.snapshot':
+    case 'client.probe':
+    case 'client.input':
+    case 'client.select':
+      return client.state==='connected' ? {worker:true,session:client.id} : fail('not_ready','远控会话未连接');
+    case 'host.stop':
+    case 'host.pause':
+    case 'host.resume':
+      if (cmd!=='host.stop') hostPaused = cmd==='host.pause';
+      if (cmd!=='host.resume' && sharing) await endShare.onclick();
+      if (!sharing) await localInfo();
+      break;
+    case 'host.trust.suspend':
+    case 'host.trust.revoke':
+    case 'host.access.settings':
+      return fail('unsupported','Windows 被控仅支持一次性邀请');
     case 'client.connect': {
-      if (sharing || connecting) return busy;
+      if (sharing) return busy;
       const {mode,ip,code} = q;
       if (typeof ip !== 'string' || !ip || !modes.includes(mode) ||
           (mode==='code' && !/^[0-9]{8}$/.test(code)) ||
@@ -914,17 +977,20 @@ async function cliCommand(q) {
         if (matches.length !== 1) return fail('not_found','找不到唯一的已绑定在线设备');
         id = matches[0].id;
       }
-      if (!cliEnabled.checked || connecting || sharing || checking || updateDialog.open) return busy;
+      if (!cliEnabled.checked || sharing || checking || updateDialog.open) return busy;
       activate($('#out'));
-      void startClient({mode,ip,code:mode==='trusted' ? '' : code,id,name:''});
-      break;
+      return {accepted:true,session:startClient({mode,ip,code:mode==='trusted' ? '' : code,id,name:''})};
     }
     case 'client.disconnect':
+      if (!client.id) return missing;
+      await stopClient(clients.get(client.id));
+      return {accepted:true,session:client.id};
+    case 'client.disconnect_all':
       if (!connecting) return missing;
-      cancelled = true;
       await invoke('disconnect');
       break;
     case 'host.invite': {
+      if (hostPaused) return busy;
       if (connecting || host.requests.length || host.invitation.active || (sharing && share.hidden)) return busy;
       if (sharing && q.ip && q.ip !== host.ip) return fail('invalid_args','追加邀请必须使用当前地址');
       if (!sharing) {

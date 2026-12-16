@@ -210,7 +210,7 @@ fn install(version: &str, app: tauri::AppHandle) -> Result<()> {
     let session = super::SESSION
         .try_lock()
         .map_err(|_| anyhow::anyhow!("正在更新或启动会话"))?;
-    ensure!(session.is_none(), "请先结束配对或会话");
+    ensure!(session.idle(), "请先结束配对或会话");
     // Pass paths as data, never interpolate them into the script.
     let mut helper = system_command(r"WindowsPowerShell\v1.0\powershell.exe")?
         .args([

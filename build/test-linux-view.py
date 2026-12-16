@@ -43,7 +43,7 @@ if os.environ.get('LAB_CLI'):
     from cli_test import attach
     cli = attach(m, app, wait)
     assert cli('status')['management']
-    assert cli('client', 'connect', os.environ['LAB_IP'], '--code-stdin', secret=invite())['accepted']
+    first_id = cli('client', 'connect', os.environ['LAB_IP'], '--code-stdin', secret=invite())['session']
 else:
     app.target_ip.set_text(os.environ['LAB_IP'])
     app.secret.set_text(invite())
@@ -56,6 +56,27 @@ try:
     if os.environ.get('LAB_CLI'):
         assert cli('client', 'status')['state'] == 'connected'
         assert cli('host', 'invite', expected=1)['error'] == 'busy'
+        assert cli('client', 'stats')['input_ready']
+        assert cli('client', 'display', 'list')['view'] == v.view
+        assert cli('client', 'display', 'select', '99', expected=2)['error'] == 'invalid_args'
+        file = Path.home() / 'cli-crop.png'
+        app.cli_enabled.set_active(False)
+        assert cli('screenshot', '-o', str(file), expected=1)['error'] == 'disabled'
+        assert not file.exists()
+        app.cli_enabled.set_active(True)
+        snap = cli('client', 'screenshot', '--region', '40,20,320,240', '--width', '160', '-o', str(file))
+        image = m['GdkPixbuf'].Pixbuf.new_from_file(str(file))
+        assert (image.get_width(), image.get_height()) == (160, 120)
+        assert cli('wait', 'change', '--timeout', '0', expected=1)['error'] == 'timeout'
+        assert cli('click', '160', '0', '--frame', snap['frame'], expected=2)['error'] == 'invalid_args'
+        if os.environ.get('LAB_INPUT') == 'xvfb' and os.environ['LAB_IP'] == '192.168.88.1':
+            assert cli('click', '0', '0', '--frame', snap['frame'])['accepted']
+            assert cli('key', 'ctrl+c')['accepted']
+            assert cli('type', 'Test42')['accepted']
+            assert cli('drag', '80', '90', '120', '130')['accepted']
+            # Leave the cursor at center so a previously sampled position
+            # cannot satisfy the first viewer's quarter-screen movement below.
+            assert cli('scroll', '1', '320', '240')['accepted']
     assert v.received and v.layout and v.frame.get_width()==640 and v.frame.get_height()==480
     assert not app.child and app.session_action.get_visible()
     assert not v.screens.get_visible() and v.quality.get_visible()
@@ -70,9 +91,27 @@ try:
     rejected = join()
     wait(lambda: rejected.closed)
     assert v.enabled
-    second = join()
+    if os.environ.get('LAB_CLI'):
+        second_id = cli('client', 'connect', os.environ['LAB_IP'], '--code-stdin', secret=invite())['session']
+        second = app.viewers[second_id]
+    else:
+        second = join()
     wait(lambda: second.enabled, 30 if os.getenv('LAB_SLOW_APPROVAL') else 15)
     assert second.received and second.frame.get_width() == 640 and v.enabled
+    if os.environ.get('LAB_CLI'):
+        assert [s['id'] for s in cli('client', 'sessions')] == [first_id, second_id]
+        assert cli('status')['client']['state'] == 'multiple'
+        out = Path.home() / 'selected.png'
+        assert cli('screenshot', '-o', str(out), expected=1)['error'] == 'ambiguous_session'
+        assert not out.exists()
+        assert cli('-s', os.environ['LAB_IP'], 'client', 'stats', expected=1)['error'] == 'ambiguous_session'
+        assert cli('client', 'disconnect', expected=1)['error'] == 'ambiguous_session'
+        assert cli('click', '30', '40', expected=1)['error'] == 'ambiguous_session'
+        assert cli('-s',second_id,'click','1','2','--frame',snap['frame'],expected=1)['error']=='stale_frame'
+        selected = cli('-s', first_id, 'screenshot', '-o', str(out))
+        assert selected['session'] == first_id and selected['frame'].split(':')[0] == snap['frame'].split(':')[0]
+        assert cli('client', 'stats', '--session', second_id)['session'] == second_id
+        print('CLI isolated two sessions with identical IP, including frame and disconnect checks', flush=True)
     wait(lambda: ' FPS · ' in app.session_info.get_text(), 4)
     assert app.session_info.get_text().endswith(' ms')
     print('Two separately paired viewers are receiving video', flush=True)
@@ -91,7 +130,7 @@ try:
             assert viewer.pointer is None and not viewer.cursor.get_visible()
 
         move(v, .25)
-        wait(lambda: second.pointer and second.pointer[1] < 20000)
+        wait(lambda: second.pointer and 15500 < second.pointer[1] < 17000)
         assert second.cursor.get_visible() and v.pointer is None
         # One move during the first controller's quiet period must survive it.
         move(second, .75)
@@ -111,6 +150,8 @@ try:
     epoch = v.epoch
     v.quality.set_active_id('smooth')
     wait(lambda: v.enabled and v.epoch > epoch and second.enabled and second.quality.get_active_id() == 'smooth')
+    if os.environ.get('LAB_CLI'):
+        assert cli('-s', first_id, 'move', '0', '0', '--frame', snap['frame'], expected=1)['error'] == 'stale_frame'
     if test_input:
         wait(lambda: second.pointer and 30000 < second.pointer[1] < 36000)
         assert v.pointer is None
@@ -122,7 +163,14 @@ try:
     print('Shared quality change acknowledged',flush=True)
     # Both clients have the same address. Disconnect only the first at the host.
     (Path.home() / 'disconnect-first').touch()
-    wait(lambda: app.viewer is None and app.action.get_sensitive(), 4)
+    if os.environ.get('LAB_CLI'):
+        wait(lambda: first_id not in app.viewers, 4)
+        assert app.viewer is second and not app.action.get_sensitive()
+        assert cli('-s', first_id, 'client', 'disconnect', expected=1)['error'] == 'not_found'
+        assert cli('-s', os.environ['LAB_IP'], 'client', 'status')['id'] == second_id
+        assert cli('client', 'stats')['session'] == second_id
+    else:
+        wait(lambda: app.viewer is None and app.action.get_sensitive(), 4)
     assert second.enabled
     if test_input:
         left, top, w, h = second.layout
@@ -145,7 +193,11 @@ try:
     print('New viewer inherited existing quality', flush=True)
     replacement.close()
     replacement.worker.wait(timeout=3)
-    second.close()
+    if os.environ.get('LAB_CLI'):
+        assert cli('-s', second_id, 'client', 'disconnect')['accepted']
+        wait(lambda: not app.viewers and app.action.get_sensitive())
+    else:
+        second.close()
     second.worker.wait(timeout=3)
 finally:
     if replacement:

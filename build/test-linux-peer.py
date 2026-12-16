@@ -74,12 +74,12 @@ with subprocess.Popen([os.environ['LAB_BIN'], os.environ['LAB_IP'], '--invite'],
                     if fields[-1] == '2' and os.getenv('LAB_SLOW_APPROVAL'):
                         time.sleep(17)
                     p.stdin.write('YES ' + fields[-1] + '\n')
-            elif line.strip() in ('CONNECTED 1', 'REJECTED 1', 'LEFT 1'):
+            elif line.strip() in ('CONNECTED 1', 'REJECTED 1', 'LEFT 1') and not os.getenv('LAB_SINGLE_VIEW'):
                 cancel_next = line.strip() == 'CONNECTED 1'
                 p.stdin.write('INVITE\n')
             else:
                 print(line, file=sys.stderr, flush=True)
-        assert cancelled
+        assert cancelled or os.getenv('LAB_SINGLE_VIEW')
         sys.exit(p.wait())
     finally:
         if p.poll() is None:

@@ -101,7 +101,7 @@
       </label>
       <label class="preference" for="cli-enabled">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></svg>
-        <span>命令行管理<small>允许当前用户的程序连接、邀请和断开。重启后默认开启</small></span>
+        <span>命令行管理<small>允许本机程序管理连接、截取远端画面和操作键鼠。重启后开启</small></span>
         <input id="cli-enabled" type="checkbox" checked>
       </label>
       <div class="preference">
@@ -117,7 +117,9 @@
     </div>
   </section>
 </main>
-<footer><span class="state offline" id="sharing"></span><span id="stats" hidden></span><span id="info" role="status"></span>
+<footer><span class="state offline" id="sharing"></span>
+  <select id="client-picker" hidden aria-label="选择远控会话"></select>
+  <span id="stats" hidden></span><span id="info" role="status"></span>
   <button id="end-share" hidden>停止配对</button>
   <button id="cancel" hidden>停止重连</button><button id="disconnect" hidden>断开</button>
 </footer>

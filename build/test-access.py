@@ -88,21 +88,43 @@ try:
     assert not cli('status')['management']
     assert cli('host', 'invite', expected=1)['error'] == 'disabled'
     assert cli('host', 'interfaces') == ['192.168.88.1']
+    assert cli('doctor', 'host')['lan']
+    assert cli('host', 'displays')[0]['id'] == 1
+    assert cli('host', 'capabilities')['displays'] == 1
+    assert not cli('host', 'password', 'status')['enabled']
+    assert cli('host', 'stats') == []
     assert cli('devices') == []
     app.cli_enabled.set_active(True)
     assert cli('client', 'connect', '192.168.88.2', '--trusted', expected=1)['error'] == 'unsupported'
-    assert cli('host', 'invite')['accepted']
-    wait(lambda: app.until)
-    assert cli('host', 'invite', 'status')['active']
-    assert app.current_code() not in str(cli('status'))
-    assert cli('host', 'invite', 'cancel')['accepted']
-    wait(lambda: app.child is None)
+    events = root / 'watch.jsonl'
+    with events.open('w') as output:
+        watcher = subprocess.Popen([os.environ['LAB_CLI'], 'host', 'watch', '--json'], stdout=output)
+        try:
+            wait(lambda: 'snapshot' in events.read_text())
+            assert cli('host', 'invite')['accepted']
+            wait(lambda: app.until)
+            wait(lambda: 'host.invitation_created' in events.read_text())
+            assert cli('host', 'invite', 'status')['active']
+            assert app.current_code() not in str(cli('status')) + events.read_text()
+            assert cli('host', 'invite', 'cancel')['accepted']
+            wait(lambda: app.child is None)
+            wait(lambda: 'host.invitation_ended' in events.read_text())
+        finally:
+            watcher.terminate()
+            watcher.wait(3)
     check_presence_only()
     app.settings_tab.clicked()
     access = next(w for w in controls(app.preferences)
                   if isinstance(w, gtk.Button) and w.get_label() == '管理权限')
     access.clicked()
     set_password()
+    ready()
+    assert cli('host', 'password', 'status')['enabled']
+    assert cli('host', 'stop')['accepted']
+    wait(lambda: not app.child)
+    app.maintain()
+    check_presence_only()
+    assert cli('host', 'resume')['accepted']
     ready()
     listener = app.child
     app.host_tab.clicked()
@@ -144,6 +166,9 @@ try:
     wait(lambda: app.peer_ip)
     key = app.method
     assert app.settings.data['devices'][key] == 'WORK-PC'
+    trust = cli('host', 'trust', 'list')
+    assert len(trust)==1 and key not in str(trust) and not trust[0]['suspended']
+    assert cli('host', 'trust', 'revoke', trust[0]['id'], expected=1)['error']=='busy'
     app.stop()
     ready()
     send('retry')
@@ -186,12 +211,18 @@ try:
     check_presence_only()
     app.lock(None, None, 'Unlock', None)
     ready()
-    app.pause_access()
+    assert cli('host', 'pause')['accepted']
     wait(lambda: not app.child)
     check_presence_only()
     assert not app.settings.enabled()
-    app.pause_access()
+    assert cli('host', 'resume')['accepted']
     ready()
+    assert cli('host', 'trust', 'suspend', trust[0]['id'])['accepted']
+    ready()
+    assert cli('host', 'trust', 'list')[0]['suspended']
+    assert cli('host', 'trust', 'revoke', trust[0]['id'])['accepted']
+    ready()
+    assert not cli('host', 'trust', 'list')
     app.action.clicked()
     wait(lambda: app.until)
     send('code', app.code.get_text().replace('-', ''))

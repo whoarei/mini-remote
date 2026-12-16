@@ -6,7 +6,7 @@ Windows x64 使用 Rust MSVC 构建客户端和 ARM64 Rust 静态库。Docker De
 
 [CI & Release](https://github.com/whoarei/mini-remote/actions/workflows/release.yml) 在 PR 和主分支推送时测试并构建 Windows x64 安装程序、便携 ZIP 与 Deepin ARM64 DEB。发布前统一修改 `Cargo.toml`、`client/tauri.conf.json` 和 `build/deb/control`，同步 `Cargo.lock` 与安装文档并提交。发布正式版有两种方式。
 
-- **标签发布**　推送对应提交和标签，例如 `git tag -a v0.12.0 -m "mini-remote 0.12.0"` 后执行 `git push origin v0.12.0`。
+- **标签发布**　推送对应提交和标签，例如 `git tag -a v0.13.0 -m "mini-remote 0.13.0"` 后执行 `git push origin v0.13.0`。
 - **手动发布**　在 Actions → CI & Release → Run workflow 选择分支。标签留空时使用工作区版本，也可输入匹配的 `vX.Y.Z`。构建成功后自动补建标签。已有标签须指向同一提交，已发布版本不会被覆盖。
 
 只有发布任务使用内置 `GITHUB_TOKEN` 的仓库内容写权限。两端检查通过后发布三个包和 `SHA256SUMS`，无需配置个人令牌。新版本的文件命名和更新规则见[发布与在线更新设计](updates.md)。

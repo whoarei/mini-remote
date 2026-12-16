@@ -1,4 +1,4 @@
-use crate::{autostart, Activity, CANCEL, EXITING, SESSION};
+use crate::{autostart, Activity, EXITING, SESSION};
 use std::{
     io::Write,
     ptr::null_mut,
@@ -56,7 +56,8 @@ pub fn activity(app: &AppHandle, active: Option<Activity>) {
         None => ("断开连接", "mini-remote · 空闲"),
         Some(Activity::Inviting) => ("停止配对", "mini-remote · 等待配对"),
         Some(Activity::Hosting) => ("断开全部", "mini-remote · 正在被控"),
-        Some(Activity::Viewing) => ("断开连接", "mini-remote · 远控"),
+        Some(Activity::Viewing(1)) => ("断开连接", "mini-remote · 远控"),
+        Some(Activity::Viewing(_)) => ("断开全部", "mini-remote · 多个远控会话"),
     };
     let _ = menu.disconnect.set_text(label);
     let _ = menu.disconnect.set_enabled(active.is_some());
@@ -69,7 +70,7 @@ fn exit(app: &AppHandle) {
     // Never hold the session lock across a dialog or a Tauri call. The update
     // helper also holds this lock until it is ready to restart the application.
     let busy = match SESSION.try_lock() {
-        Ok(session) => session.is_some(),
+        Ok(session) => !session.idle(),
         Err(_) => {
             show(app);
             return;
@@ -86,13 +87,12 @@ fn exit(app: &AppHandle) {
     let Ok(mut guard) = SESSION.try_lock() else {
         return;
     };
-    if !busy && guard.is_some() {
+    if !busy && !guard.idle() {
         return;
     }
     EXITING.store(true, Ordering::SeqCst);
-    if let Some(active) = guard.as_mut() {
-        CANCEL.store(true, Ordering::SeqCst);
-        let _ = writeln!(active.pipe, "STOP");
+    if !guard.idle() {
+        let _ = guard.stop_all();
         // ClearSession exits after the worker has released the desktop.
     } else {
         drop(guard);
@@ -157,7 +157,7 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
                     }
                 }
             }
-            "disconnect" if crate::disconnect().is_err() => show(app),
+            "disconnect" if crate::disconnect(None).is_err() => show(app),
             "quit" => exit(app),
             _ => {}
         })
@@ -174,7 +174,11 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
             api.prevent_close();
             // As on Deepin, closing cancels a pending first invitation only.
             if let Ok(mut guard) = SESSION.try_lock() {
-                if let Some(active) = guard.as_mut().filter(|s| s.activity == Activity::Inviting) {
+                if let Some(active) = guard
+                    .host
+                    .as_mut()
+                    .filter(|s| s.activity == Activity::Inviting)
+                {
                     let _ = writeln!(active.pipe, "STOP");
                 }
             }

@@ -1,13 +1,13 @@
-# mrctl 命令行指南 · 0.12.0
+# mrctl 命令行指南 · 0.13.0
 
 [返回首页](../README.md) · [使用指南](usage.md) · [权限说明](security-design.md)
 
-`mrctl` 管理**运行命令的这台电脑**上的 mini-remote。两台电脑均可作为远控端或被控端。远控端用 `client`，被控端用 `host`。CLI 和图形界面共享同一个会话，命令返回后主程序继续运行。
+`mrctl` 管理**运行命令的这台电脑**上的 mini-remote。两台电脑均可作为远控端或被控端。远控端用 `client`，被控端用 `host`。CLI 和图形界面共享会话列表，命令返回后主程序继续运行。
 
 ## 准备
 
 1. 先在当前桌面启动 mini-remote，驻留托盘即可。只有帮助和版本查询能独立运行。
-2. 每次启动时「命令行管理」默认开启。当前用户下的程序可直接发起连接、创建邀请、查看或拒绝请求、断开会话。CLI 不输出配对码，不能批准控制、添加信任或修改长期访问策略。
+2. 每次启动时「命令行管理」默认开启。当前用户下的程序可发起连接、邀请、拒绝请求、断开会话，也能在已授权的远控会话中截图和操作键鼠。Deepin 还可暂停、恢复已有访问策略，暂停或撤销已绑定设备。CLI 不输出配对码，不能批准控制、添加信任或设置长期密码。
 3. 在「设置」中关闭「命令行管理」后，本次运行期间仍可查询状态和发现设备，已有连接会保留。关闭窗口驻留托盘会保留开关状态，完全退出并重新启动后恢复开启。
 
 **Windows** 安装版和便携版都附带 `mrctl.exe`，安装程序不改 PATH。在安装目录下运行 `.\mrctl.exe`，或在 PowerShell 中设置当前终端别名后使用下面的通用命令。
@@ -34,14 +34,14 @@ mrctl host invite status --json
 
 **远控电脑**执行 `mrctl devices --json` 查看附近设备。设备在线仅表示程序正在运行。用完整 IPv4 和配对码连接，配对码从标准输入读取，保留前导零，去掉显示用的连字符。
 
-PowerShell 7 示例：
+在 PowerShell 7 中运行以下命令。
 
 ```powershell
 Read-Host '8 位配对码' -MaskInput | mrctl client connect 192.168.1.100 --code-stdin --json
 mrctl client status --json
 ```
 
-Deepin Bash 示例：
+在 Deepin Bash 中运行以下命令。
 
 ```bash
 read -rs -p '8 位配对码 ' code
@@ -53,6 +53,33 @@ mrctl client status --json
 **回到被控电脑**，按本机策略核对请求并在窗口中确认。Windows 每次都要确认，Deepin 依现有访问策略处理。需要确认时，45 秒内未同意会拒绝。确认后，远控电脑的 `client status` 应显示 `connected`。这表示已建连，画面和输入仍需等待首帧与选屏确认。
 
 结束时，远控电脑执行 `mrctl client disconnect`。被控电脑也可以执行 `mrctl host sessions --json`，再用返回的完整编号断开指定会话，例如 `mrctl host disconnect s8a13c401-1`。不要缓存上次运行的编号。
+
+## 同时远控多台电脑
+
+Windows 和 Deepin 均可在保持现有远控连接的同时再次执行 `client connect`。每条连接独立认证，拥有自己的窗口、选屏、输入状态和会话编号。主窗口底栏可选择需要管理的连接。界面选择和窗口焦点不会改变 CLI 的操作目标。
+
+```powershell
+mrctl client sessions
+mrctl -s c1 client stats --json
+mrctl -s c1 screenshot -o first.png
+mrctl --session c2 screenshot -o second.png
+mrctl -s 172.16.0.79 client display list
+mrctl -s c2 client disconnect
+```
+
+脚本可读取 `client connect --json` 返回的 `session`，例如 `{"accepted":true,"session":"c1"}`。查询 `mrctl client sessions --json` 可获取所有活动连接的 `id`、`ip` 和 `state`，包括正在连接、重连和断开的会话。编号在本次主程序运行期间不复用。应用重启后请重新查询。可信设备自动重连时保留编号，先前的截图编号会失效。
+
+| 情况 | 单会话命令的行为 |
+| --- | --- |
+| 没有连接 | `client status` 显示 `idle`，截图和输入返回 `not_ready` |
+| 只有一条连接 | 省略 `-s` 时自动选择唯一会话 |
+| 多条连接 | 省略 `-s` 时返回 `ambiguous_session`，不执行操作 |
+| 同一 IPv4 有多条连接 | IP 选择同样返回 `ambiguous_session`，请改用完整会话编号 |
+| 指定的会话已结束或地址不存在 | 返回 `not_found`，不会自动改选其他电脑 |
+
+`-s` 和 `--session` 适用于远控状态、统计、显示器、截图、输入、等待、单会话订阅和断开。建议脚本始终使用会话编号。一次命令的后续步骤会沿用最初选中的会话，包括操作后的等待变化与截图。截图的 `frame` 只能用于原会话的原视图。
+
+`mrctl status --json` 始终可以查询整体状态，`clients` 包含所有远控会话。多条连接时 `client.state` 为 `multiple`。`mrctl client watch --json` 观察所有远控会话，`mrctl -s c1 client watch --json` 仅跟踪选中的会话，断开后输出 `client.disconnected` 并结束。`client disconnect --all` 明确结束全部远控连接，不能与 `-s` 混用。管理本机被控成员请使用 `host sessions` 返回的编号。
 
 ## 命令表
 
@@ -66,8 +93,10 @@ mrctl client status --json
 | `client connect IP --code-stdin` | 从管道读取一行 8 位数字 |
 | `client connect IP --password-stdin` | 对方为已启用长期密码的 Deepin 时可用。读取一行 UTF-8 密码，保留首尾空格 |
 | `client connect IP --trusted` | 仅 Windows 控制端。要求该地址能唯一匹配在线、已绑定且开启可信访问的设备，连接时仍验证密钥 |
-| `client status` | 当前远控状态、对端地址、上一次错误 |
-| `client disconnect` | 取消正在建立的连接或结束远控 |
+| `client sessions` | 列出远控会话，默认以表格显示，支持 `--json` |
+| `client status` | 指定会话的状态和对端地址，空闲时可查询最后一次错误 |
+| `client disconnect` | 取消指定会话的连接或重连，或结束该远控 |
+| `client disconnect --all` | 结束全部远控会话 |
 | `host interfaces` | 可用于邀请的本机 IPv4 列表 |
 | `host status` | 被控状态、当前地址、邀请、请求和成员 |
 | `host invite [--ip IP]` | 创建首次或追加邀请。Deepin 已暂停远控时，先在托盘恢复 |
@@ -82,9 +111,60 @@ mrctl client status --json
 
 Deepin 断开可信成员时会沿用界面的暂停规则，恢复免码访问请进入「远程访问设置」。已配置的常驻监听在临时邀请结束或远控会话退出后按原策略恢复。断开所有成员不会永久关闭长期访问。
 
+## 在已连接的会话中操作桌面
+
+先用 `mrctl client stats --json` 检查 `input_ready`。只有收到首帧、被控端确认选屏、画面仍在更新时才会接受输入。桌面焦点由本机用户和所有控制端共享。与其他人协调后再操作，尤其是输入文字和快捷键前。
+
+以下 PowerShell 7 示例先获取截图，再将该截图上的坐标传回 CLI。请先查看生成的图片，并按实际目标修改示例坐标。输出文件必须是新文件。
+
+```powershell
+mrctl client display list --json
+mrctl client stats --json
+$shot = mrctl client screenshot --width 960 -o before.png --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $shot.message }
+mrctl client click 420 280 --frame $shot.frame --after 500 -o after.png --json
+```
+
+鼠标、键盘、截图、选屏和等待命令都可省略 `client` 前缀。
+
+| 命令 | 用途 |
+| --- | --- |
+| `client display list` | 列出远端显示器、是否支持双屏、当前视图 `view` 和接收输入的屏幕 `selected` |
+| `client display select ID` | 切换视图。仅在支持双屏时可用 0 表示并排。等待 `stats` 返回目标视图且 `input_ready` 为 true |
+| `screenshot -o screen.png` | 保存解码画面，不含本机桌面、工具栏和本地叠加的光标 |
+| `screenshot --region 40,20,320,240 --width 160 -o crop.png` | 先按左上角 X、Y、宽、高裁剪，再等比缩小到 160×120，不放大 |
+| `click X Y`、`double-click X Y`、`right-click X Y` | 单击、双击、右击 |
+| `move X Y`、`drag X1 Y1 X2 Y2` | 移动与左键拖动 |
+| `scroll -3 [X Y]` | 负数向下、正数向上，最多 24 步。省略位置时使用画面中心 |
+| `key ctrl+shift+s` | 组合键按顺序按下，反序释放。支持字母、数字、常见标点、方向键、功能键和修饰键 |
+| `type "Hello 123"` | 按照美式键盘布局发送 1 至 256 个可打印 ASCII 字符。输入法、键盘布局和大小写锁定会影响结果。暂不支持 Unicode 文本，不要把密码放到命令行 |
+| `wait change --timeout 5000 -o changed.png` | 对比画面采样，变化后可选保存截图。默认超时 5 秒，最大 60 秒 |
+
+**坐标与截图。** 坐标从左上角的 (0,0) 起算。不带 `--frame` 时使用解码画面原始像素，与本机窗口的缩放比例无关。传入截图返回的 `frame` 后，使用这张图的像素坐标，裁剪偏移和缩放会自动换算。切屏、重连或画面格式切换后，旧编号会返回 `stale_frame`。编号只校验视图和坐标范围，不保证界面内容没变化。双屏并排时，只允许操作 `selected` 所在的半屏。要操作另一侧，请先单独选中该屏并重新截图。
+
+**操作后核对。** 输入命令可附加 `--after 毫秒 -o 文件`，也可用 `--wait-change --timeout 毫秒 -o 文件`。两种等待方式互斥。变化检测约每 120 毫秒采样一次 64×36 网格，小区域变化可能漏检，动画也可能提前触发。超时或保存失败时，若 `accepted` 为 true，输入已发出。长文本返回 `partial` 表示部分按键已发出。先核对画面再决定是否重试。
+
+## 访问管理和诊断
+
+| 命令 | 行为 |
+| --- | --- |
+| `host access status`、`host password status` | 查询访问类型、确认策略及密码是否启用，不返回凭据 |
+| `host pause`、`host resume` | 暂停被控、结束当前被控连接，或恢复已有策略。Windows 的暂停只在本次运行有效，Deepin 沿用托盘的持久化设置 |
+| `host stop` | 结束当前被控。Deepin 还会暂时阻止常驻监听自动重启，可执行 `host resume` 或在界面重新发起邀请 |
+| `host access settings` | Deepin 打开本机访问设置页面。需要人工操作 |
+| `host trust list` | 列出被控端保存的可信设备名称、脱敏编号及暂停状态。Windows 返回空列表 |
+| `host trust suspend ID`、`host trust revoke ID` | Deepin 暂停或撤销指定设备的免码访问，需无活动会话或邀请。撤销后需重新绑定，原有长期密码仍有效 |
+| `host displays`、`host audio devices`、`host capabilities` | 查看本机显示器、音频设备、平台支持的编码格式和共享状态，不启动采集 |
+| `doctor [client或host]` | 查询当前版本、管理开关、地址、角色状态和平台信息。Deepin 还检查 X11、助手程序、访问配置和登录会话 |
+| `client stats` | 当前视图、解码尺寸、格式、帧率、往返时延、码率、画面年龄和输入状态 |
+| `host stats` | 按连接列出发送帧率、码率、编码和心跳年龄。每 5 秒采样一次，首个样本前为 null |
+| `watch`、`client watch`、`host watch` | 先输出状态快照，再逐行输出 JSON 变化事件。按 Ctrl+C 结束 |
+
+`watch` 每 500 毫秒查询一次状态，忽略连接时长和倒计时变化。可观察 `host.approval_required`、`host.connected`、`host.disconnected`、`client.state` 等事件。两次查询之间出现又消失的状态可能漏掉，不适合审计。环境检查仅描述当前状态，无法替代真实的网络和编解码测试。
+
 ## 供脚本和 AI 使用
 
-`--json` 将成功结果或错误对象作为一行 JSON 写入标准输出。默认成功输出为缩进 JSON，错误说明写入标准错误。不要把密码或配对码作为命令参数，也不要把它们写入脚本、日志或会话记录。
+`--json` 将成功结果或错误对象作为一行 JSON 写入标准输出。默认成功输出为缩进 JSON 或会话表格，错误说明写入标准错误。不要把密码或配对码作为命令参数，也不要把它们写入脚本、日志或会话记录。
 
 | 退出码 | 含义 |
 | --- | --- |
@@ -98,4 +178,4 @@ Deepin 断开可信成员时会沿用界面的暂停规则，恢复免码访问�
 - 远控端关注 `client.state` 的 `connecting`、`connected`、`reconnecting`、`stopping`、`idle`。退回空闲时检查 `last_error` 及主窗口提示。
 - 被控端关注 `host.state`、`host.invitation.active`、`host.requests`、`host.peers`。多人共享时可能同时有连接和追加邀请。成员由编号区分，IP 和设备名不代表已验证的身份。
 - 收到 `{"error":"disabled","message":"请在设置中开启命令行管理"}` 时，请本机用户决定是否开放。收到 `not_found` 时先重新查询，不要改用断开全部。
-- 0.12.0 提供会话管理。截图、远程键鼠命令、事件订阅和长期访问策略编辑留待后续版本。
+- 收到 `not_ready` 时检查会话、等待首帧或重新查询选屏状态。收到 `stale_frame` 时重新获取画面并重新确认目标位置。

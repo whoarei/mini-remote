@@ -208,7 +208,11 @@ void title(Graphics &g, int width) {
     std::wstring target = allow ? L"已连接" : L"连接中";
     if (allow && count > 1)
         target = L"显示器 " + std::to_wstring(selected);
-    label(g, target, 171, 0, 95, 40, Muted);
+    if (!clientId.empty())
+        target = clientId + L" · " + target;
+    label(g, target, 171, 0, 116, 40, Muted);
+    if (width >= 1000)
+        label(g, clientAddress, 294, 0, 150, 40, Muted, 12);
     wchar_t stats[144], scale[32];
     if (pixelPerfect())
         wcscpy_s(scale, L"100% · 1:1");

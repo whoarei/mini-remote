@@ -61,6 +61,7 @@ void emit(Event e) {
     }
 }
 HWND window = nullptr, canvas = nullptr, viewport = nullptr, dock = nullptr;
+std::wstring clientId, clientAddress, clientTitle = L"mini-remote · 远程桌面";
 RECT area = {};
 int w = 1920, h = 1080, cursorX = -1, cursorY = -1, frameRate = 30;
 // Only the UI thread touches the layout and HWND state. The decoder owns w/h.
@@ -569,7 +570,7 @@ int createWindow(int displays, int isDual) {
         int ww = std::min<int>(px(preferences.width), room.right - room.left - px(24));
         int hh = std::min<int>(px(preferences.height), room.bottom - room.top - px(24));
         window = CreateWindowW(
-            L"MiniRemoteNative", L"mini-remote · 远程桌面", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            L"MiniRemoteNative", clientTitle.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             room.left + (room.right - room.left - ww) / 2, room.top + (room.bottom - room.top - hh) / 2,
             ww, hh, nullptr, nullptr, wc.hInstance, nullptr);
         if (!window)
@@ -624,6 +625,12 @@ void runUi(int count, int dual, std::promise<int> ready) {
     Gdiplus::GdiplusShutdown(token);
 }
 } // namespace
+// Called once before the window thread starts.
+extern "C" void viewer_identity(const wchar_t *id, const wchar_t *ip) {
+    clientId = id;
+    clientAddress = ip;
+    clientTitle = L"mini-remote · " + clientId + L" · " + clientAddress;
+}
 extern "C" int viewer_init(int count, int dual, int headless, const desktop::Preferences *prefs) {
     preferences = *prefs;
     hidden = headless;
@@ -686,6 +693,40 @@ extern "C" int viewer_size(int width, int height, int fps, int view, int quality
 extern "C" int viewer_frame(const unsigned char *b, int n) {
     try {
         return dec->feed(b, n);
+    } catch (HRESULT hr) {
+        return hr;
+    }
+}
+// Read mip zero of the decoded BGRA surface on the decoder thread. This is
+// independent of the window, local crop, toolbar, cursor and display scaling.
+extern "C" int viewer_rgb(unsigned char *dst, int width, int height) {
+    if (!dec || !dst || width != w || height != h)
+        return E_INVALIDARG;
+    try {
+        ComPtr<ID3D11Resource> resource;
+        dec->target->GetResource(&resource);
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = w;
+        desc.Height = h;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging;
+        check(dec->device->CreateTexture2D(&desc, nullptr, &staging));
+        dec->context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, resource.Get(), 0, nullptr);
+        D3D11_MAPPED_SUBRESOURCE data{};
+        check(dec->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &data));
+        for (int y = 0; y < h; ++y) {
+            auto row = static_cast<const unsigned char *>(data.pData) + y * data.RowPitch;
+            for (int x = 0; x < w; ++x, row += 4) {
+                *dst++ = row[2];
+                *dst++ = row[1];
+                *dst++ = row[0];
+            }
+        }
+        dec->context->Unmap(staging.Get(), 0);
+        return 0;
     } catch (HRESULT hr) {
         return hr;
     }

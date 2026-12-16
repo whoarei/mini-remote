@@ -2,22 +2,36 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::time::Duration;
+mod actions;
+mod watch;
 
 #[cfg(windows)]
 pub mod pipe;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HELP: &str = "\
-mrctl [--json] <command>
+mrctl [--json] [-s <会话ID|IPv4>] <command>
   version | devices | status
-  client status | client disconnect
+  client sessions | client status | client disconnect [--all]
   client connect <IPv4> --code-stdin | --password-stdin | --trusted
+  client stats | client display list | client display select ID
+  client screenshot -o FILE [--width W] [--region X,Y,W,H]
+  client click X Y | double-click X Y | right-click X Y | move X Y
+  client drag X1 Y1 X2 Y2 | scroll STEPS [X Y] | key ctrl+s | type TEXT
+  client wait change [--timeout MS] [-o FILE]
+  输入选项 [--frame TOKEN] [--after MS | --wait-change] [-o FILE]
   host status | host interfaces | host sessions | host requests
   host invite [--ip <IPv4>] | host invite status | host invite cancel
   host review <request> | host reject <request>
   host disconnect <session> | host disconnect --all
+  host stats | host pause | host resume | host stop
+  host displays | host audio devices | host capabilities
+  host access status | host access settings | host password status
+  host trust list | host trust suspend ID | host trust revoke ID
+  doctor [client|host] | watch | host watch | client watch
 
 先启动 mini-remote。命令行管理默认开启，可在设置中临时关闭。
+同时远控多台时，用 -s 或 --session 指定唯一会话。查看编号用 client sessions。
 从标准输入读取一行完整配对码或长期密码。--trusted 仅用于 Windows 已绑定设备。
 写操作返回 accepted 后请查询状态。配对码和批准操作保留在被控端界面。";
 
@@ -33,6 +47,41 @@ fn parse(args: &[&str]) -> Result<Value> {
         ["devices"] => "devices",
         ["status"] => "status",
         ["client", "status"] => "client.status",
+        ["client", "sessions"] => "client.sessions",
+        ["client", "disconnect", "--all"] => "client.disconnect_all",
+        ["client", "stats"] => "client.stats",
+        ["client", "display", "list"] => "client.displays",
+        ["client", "display", "select", id] => {
+            let id = id.parse::<u32>().context("无效屏幕编号")?;
+            return Ok(json!({"cmd":"client.select","display":id}));
+        }
+        ["doctor"] => "doctor",
+        ["doctor", role @ ("host" | "client")] => return Ok(json!({"cmd":"doctor","role":role})),
+        ["watch"] => "watch",
+        [role @ ("client" | "host"), "watch"] => return Ok(json!({"cmd":"watch","role":role})),
+        ["host", "stats"] => "host.stats",
+        ["host", "displays"] => "host.displays",
+        ["host", "audio", "devices"] => "host.audio.devices",
+        ["host", "capabilities"] => "host.capabilities",
+        ["display", rest @ ..] => {
+            let mut args = vec!["client", "display"];
+            args.extend_from_slice(rest);
+            return parse(&args);
+        }
+        ["host", "pause"] => "host.pause",
+        ["host", "resume"] => "host.resume",
+        ["host", "stop"] => "host.stop",
+        ["host", "access", "status"] => "host.access.status",
+        ["host", "access", "settings"] => "host.access.settings",
+        ["host", "password", "status"] => "host.password.status",
+        ["host", "trust", "list"] => "host.trust.list",
+        ["host", "trust", op @ ("suspend" | "revoke"), id] => {
+            ensure!(
+                id.len() == 16 && id.bytes().all(|c| c.is_ascii_hexdigit()),
+                "无效设备编号"
+            );
+            return Ok(json!({"cmd":format!("host.trust.{op}"),"id":id}));
+        }
         ["client", "disconnect"] => "client.disconnect",
         ["client", "connect", addr, method] => {
             let mode = match *method {
@@ -61,7 +110,8 @@ fn parse(args: &[&str]) -> Result<Value> {
             );
             return Ok(json!({"cmd":format!("host.{action}"),"id":id}));
         }
-        _ => bail!("命令或参数无效，请参阅 mrctl --help"),
+        ["client", rest @ ..] => return actions::parse(rest),
+        _ => return actions::parse(args),
     };
     Ok(json!({"cmd":cmd}))
 }
@@ -119,9 +169,59 @@ fn exchange(request: Value) -> Result<Value> {
     #[cfg(windows)]
     pipe::wait_readable(&stream, Duration::from_secs(10))?;
     let mut line = String::new();
-    std::io::BufReader::new(stream.take(256 * 1024)).read_line(&mut line)?;
+    std::io::BufReader::new(stream.take(20 * 1024 * 1024)).read_line(&mut line)?;
     ensure!(line.ends_with('\n'), "本机接口未返回完整结果");
     Ok(serde_json::from_str(&line)?)
+}
+
+fn scoped(args: &[&str]) -> Result<Value> {
+    let mut target = None;
+    let mut rest = Vec::new();
+    let mut it = args.iter().copied();
+    while let Some(arg) = it.next() {
+        if matches!(arg, "-s" | "--session") && rest.last() != Some(&"type") {
+            ensure!(target.is_none(), "请只指定一次会话");
+            let value = it.next().context("缺少会话编号或 IPv4")?;
+            ensure!(
+                value.parse::<std::net::Ipv4Addr>().is_ok()
+                    || value.strip_prefix('c').is_some_and(|n| !n.is_empty()
+                        && n.len() <= 16
+                        && n.bytes().all(|b| b.is_ascii_digit())),
+                "请指定 client sessions 返回的会话编号或 IPv4"
+            );
+            target = Some(value);
+        } else {
+            rest.push(arg)
+        }
+    }
+    let mut request = parse(&rest)?;
+    if let Some(target) = target {
+        match request["cmd"].as_str() {
+            Some("action") => request["target"] = target.into(),
+            Some("watch") if request["role"] != "host" => {
+                request["target"] = target.into();
+                request["role"] = "client".into();
+            }
+            Some(
+                "client.status" | "client.disconnect" | "client.stats" | "client.select"
+                | "client.displays",
+            ) => {
+                request = route(request, Some(target));
+            }
+            _ => bail!("只有单个远控会话的操作可使用 -s，不能与连接、列表或 --all 混用"),
+        }
+    }
+    Ok(request)
+}
+
+/// Older GUIs must reject a targeted command, never ignore its selector.
+fn route(mut request: Value, target: Option<&str>) -> Value {
+    if let Some(target) = target {
+        request["operation"] = request["cmd"].take();
+        request["cmd"] = "client.route".into();
+        request["target"] = target.into();
+    }
+    request
 }
 
 pub fn run() -> i32 {
@@ -136,7 +236,7 @@ pub fn run() -> i32 {
         println!("{HELP}");
         return 0;
     }
-    let parsed = parse(&args).and_then(|mut request| {
+    let parsed = scoped(&args).and_then(|mut request| {
         if matches!(request["mode"].as_str(), Some("code" | "password")) {
             ensure!(
                 !std::io::stdin().is_terminal(),
@@ -147,21 +247,49 @@ pub fn run() -> i32 {
         }
         Ok(request)
     });
+    let show_sessions = parsed.as_ref().is_ok_and(|q| q["cmd"] == "client.sessions");
     let response = match parsed {
         Err(e) => json!({"error":"invalid_args","message":e.to_string()}),
         Ok(req) if req["cmd"] == "version" => json!({"version":VERSION}),
-        Ok(req) => {
-            exchange(req).unwrap_or_else(|e| json!({"error":"ipc","message":format!("{e:#}")}))
+        Ok(req) => match req["cmd"].as_str() {
+            Some("action") => actions::execute(req),
+            Some("watch") => watch::run(req),
+            _ => exchange(req),
         }
+        .unwrap_or_else(|e| json!({"error":"ipc","message":format!("{e:#}")})),
     };
     let error = response["error"].as_str();
-    if json_mode {
+    if json_mode || response.get("event").is_some() {
         println!("{response}");
     } else if let Some(code) = error {
         eprintln!(
             "{code}: {}",
             response["message"].as_str().unwrap_or_default()
         );
+        if let Some(rows) = response["sessions"].as_array() {
+            for row in rows {
+                eprintln!(
+                    "  -s {}  {}",
+                    row["id"].as_str().unwrap_or("?"),
+                    row["ip"].as_str().unwrap_or("连接中")
+                );
+            }
+        }
+    } else if show_sessions && response.is_array() {
+        let rows = response.as_array().unwrap();
+        if rows.is_empty() {
+            println!("暂无远控会话")
+        } else {
+            println!("{:<10} {:<16} STATE", "ID", "IP");
+            for row in rows {
+                println!(
+                    "{:<10} {:<16} {}",
+                    row["id"].as_str().unwrap_or("?"),
+                    row["ip"].as_str().unwrap_or("-"),
+                    row["state"].as_str().unwrap_or("-")
+                );
+            }
+        }
     } else {
         println!("{response:#}");
     }
@@ -201,6 +329,27 @@ mod tests {
         assert!(parse(&["host", "approve", "r1"]).is_err());
         assert!(parse(&["host", "disconnect", "1\nSTOP"]).is_err());
         assert!(parse(&["host", "invite", "--ip", "localhost"]).is_err());
+    }
+    #[test]
+    fn session_selection() {
+        let q = scoped(&["-s", "c2", "client", "disconnect"]).unwrap();
+        assert_eq!(
+            q,
+            json!({"cmd":"client.route","operation":"client.disconnect","target":"c2"})
+        );
+        assert_eq!(
+            scoped(&["screenshot", "-o", "frame.png", "--session", "192.168.1.2"]).unwrap()
+                ["target"],
+            "192.168.1.2"
+        );
+        assert!(scoped(&["-s", "c2", "client", "disconnect", "--all"]).is_err());
+        assert!(scoped(&["-s", "c1", "host", "status"]).is_err());
+        assert!(scoped(&["-s", "c1", "-s", "c2", "client", "stats"]).is_err());
+        assert!(scoped(&["client", "status", "-s"]).is_err());
+        assert_eq!(
+            scoped(&["client", "sessions"]).unwrap()["cmd"],
+            "client.sessions"
+        );
     }
     #[test]
     fn credentials() {
