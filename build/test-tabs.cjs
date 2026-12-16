@@ -38,6 +38,7 @@ async function run() {
         core: {
           Channel: class {},
           invoke: async (cmd, args) => {
+            if (cmd === 'open_help') { (window.helpTopics ||= []).push(args.topic); return; }
             if (cmd === 'cli_register') {
               window.cli = request => new Promise(resolve => {
                 window.resolveCli = resolve;
@@ -157,6 +158,10 @@ async function run() {
     assert(await get('footer').isHidden());
     assert(await get('#manual').isHidden());
     await shot('windows');
+    await click('#help');
+    await page.keyboard.press('F1');
+    assert.deepEqual(await page.evaluate(()=>window.helpTopics),['top','controller']);
+    assert(await get('#controller').isVisible());
     await get('#code').fill('12345678');
     assert(await get('#manual').isVisible());
     await click('#manual');
@@ -180,6 +185,12 @@ async function run() {
     await shot('windows-settings-dark');
     await get('#theme').selectOption('light');
     await shot('windows-settings');
+    await page.keyboard.press('F1');
+    for (const topic of ['tray','cli-setup','share','allow-sound','update']) await click('[data-help="'+topic+'"]');
+    assert.deepEqual(await page.evaluate(()=>window.helpTopics.slice(-6)),
+      ['settings','tray','cli-setup','share','allow-sound','update']);
+    assert(await get('#cli-enabled').isChecked() && !await get('#clipboard-enabled').isChecked());
+    assert.equal(await page.evaluate(()=>window.checks),0);
     await click('#audio-settings');
     assert.equal(await get('#audio-enabled').isChecked(),false);
     await click('#audio-enabled');
@@ -274,6 +285,8 @@ async function run() {
     await click('#in');
     assert.equal(await get('#invite-code').textContent(),'01-234567');
     await shot('windows-share');
+    await page.keyboard.press('F1');
+    assert.equal(await page.evaluate(()=>window.helpTopics.at(-1)),'host');
     await click('#copy-code');
     assert.equal(await page.evaluate(() => window.copied),'01234567');
     assert(await get('#remaining').isVisible());
@@ -377,6 +390,8 @@ async function run() {
     assert(await get('#code-prefix').isHidden());
     await click('#connect');
     assert.match(await get('#info').textContent(),/不符/);
+    await click('#troubleshoot');
+    assert.equal(await page.evaluate(()=>window.helpTopics.at(-1)),'faq');
     await get('#code').fill('36-123456');
     assert(await get('#code-prefix').isHidden());
     await get('#remember').check();

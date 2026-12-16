@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .cache/ci dist
+npm ci --prefix build/help --ignore-scripts --no-audit --no-fund
+node build/help/generate.mjs
 rtc=libdatachannel-v0.25.0
 url=https://github.com/paullouisageneau/libdatachannel/releases/download/v0.25.0
 curl -fsSL --retry 3 "$url/$rtc.zip" -o ".cache/$rtc.zip"
@@ -16,6 +18,7 @@ docker build --target ci -t mini-remote-cross:ci -f build/Dockerfile .
 cargo build --locked --release --target aarch64-unknown-linux-gnu -p mini-host -p mrctl --lib
 docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/dist:/dist" mini-remote-cross:ci sh -ec '
   sh build/package.sh
+  cmp dist/mini-remote-help.html /work/stage/usr/share/doc/mini-remote/help.html
   bin=/work/stage/usr/lib/mini-remote
   aarch64-linux-gnu-readelf -d "$bin/mini-capture" > /work/deps
   grep -F "[librga.so.2]" /work/deps

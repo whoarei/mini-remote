@@ -73,12 +73,14 @@ jobs:
         run: |
           npm install --no-save --ignore-scripts playwright@1.66.0
           node build/test-tabs.cjs
+          node build/help/test.cjs dist/windows-x64/mini-remote.exe
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows
           path: |
             dist/mini-remote_*_windows-x64.zip
             dist/mini-remote_*_windows-x64-setup.exe
+            dist/mini-remote-help.html
           if-no-files-found: error
           compression-level: 0
 
@@ -126,7 +128,10 @@ jobs:
           test -s "$setup"
           test "$(dpkg-deb -f "$deb" Version)" = "$version"
           test "$(dpkg-deb -f "$deb" Architecture)" = arm64
-          sha256sum "$setup" "$zip" "$deb" > SHA256SUMS
+          help=mini-remote-help.html
+          test -s "$help"
+          dpkg-deb --fsys-tarfile "$deb" | tar -xOf - ./usr/share/doc/mini-remote/help.html | cmp - "$help"
+          sha256sum "$setup" "$zip" "$deb" "$help" > SHA256SUMS
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::Release $TAG already exists. Refusing to overwrite it."
             exit 1
@@ -137,4 +142,4 @@ jobs:
           fi
           test "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$TAG" --verify-tag --title "mini-remote $TAG" --generate-notes \
-            "$setup" "$zip" "$deb" SHA256SUMS
+            "$setup" "$zip" "$deb" "$help" SHA256SUMS

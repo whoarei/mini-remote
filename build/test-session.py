@@ -126,9 +126,25 @@ with TemporaryDirectory() as config:
         assert app.pages.get_visible_child_name() == 'host'
         app.theme.set_active_id('light')
         screenshot('idle')
+        with patch.object(app, 'open_help') as opened:
+            app.help_button.clicked()
+            app.help_item.activate()
+            assert [c.args for c in opened.call_args_list] == [(), ()]
+            key = Mock(keyval=module['Gdk'].KEY_F1, state=0)
+            assert app.help_key(None, key)
+            opened.assert_called_with('host')
+            assert app.host_tab.get_active() and app.child is None
         app.settings_tab.clicked()
         assert app.pages.get_visible_child_name() == 'settings'
         screenshot('settings')
+        with patch.object(app, 'open_help') as opened:
+            assert app.help_key(None, key)
+            opened.assert_called_with('settings')
+            for row in app.preferences.get_children():
+                row.get_children()[1].get_children()[0].get_children()[1].clicked()
+            assert [c.args[0] for c in opened.call_args_list[1:]] == [
+                'tray', 'tray', 'cli-setup', 'share', 'trust', 'allow-sound', 'update']
+            assert not app.clipboard_enabled.get_active() and app.cli_enabled.get_active()
         app.autostart.set_active(False)
         assert not app.auto_menu.get_active() and not module['autostart'].enabled()
         app.auto_menu.set_active(True)
@@ -213,6 +229,10 @@ with TemporaryDirectory() as config:
             app.secret.set_text('99001234')
             app.start_remote.clicked()
             assert '不符' in app.remote_hint.get_text()
+            assert app.troubleshoot.get_visible()
+            with patch.object(app, 'open_help') as opened:
+                app.troubleshoot.clicked()
+                opened.assert_called_with('faq')
             viewer.assert_not_called()
             for code in ('001234', '63001234', '63-001234'):
                 app.secret.set_text(code)
@@ -238,6 +258,10 @@ with TemporaryDirectory() as config:
         app.configure()
         assert app.pages.get_visible_child_name() == 'access'
         screenshot('access')
+        with patch.object(app, 'open_help') as opened:
+            assert app.help_key(None, key)
+            opened.assert_called_with('trust')
+            assert app.editing
         app.host_tab.clicked()
         assert not app.editing and app.access_page is None
         assert not app.settings.path.exists()

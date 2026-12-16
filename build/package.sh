@@ -25,6 +25,7 @@ install -m 644 build/deb/control "$pkg/DEBIAN/"
 install -m 755 build/deb/postinst build/deb/prerm build/deb/postrm "$pkg/DEBIAN/"
 doc="$pkg/usr/share/doc/mini-remote"
 mkdir -p "$doc"
+install -m 644 dist/mini-remote-help.html "$doc/help.html"
 install -m 644 .cache/libdatachannel-v0.25.0-windows-x64/LICENSE "$doc/copyright"
 install -m 644 .cache/libdatachannel-v0.25.0-windows-x64/share/licenses/*.txt "$doc/"
 version=$(awk '/^Version:/ {print $2}' build/deb/control)

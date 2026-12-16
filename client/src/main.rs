@@ -4,6 +4,7 @@ mod audio;
 mod autostart;
 mod cli;
 mod display;
+mod help;
 mod tray;
 mod update;
 mod viewer_cli;
@@ -1075,6 +1076,7 @@ fn main() {
         }))
         .setup(move |app| tray::setup(app, cmd == "--tray"))
         .invoke_handler(tauri::generate_handler![
+            help::open_help,
             cli::cli_register,
             cli::cli_publish,
             cli::cli_reply,

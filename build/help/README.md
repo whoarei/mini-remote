@@ -1,0 +1,25 @@
+# 离线使用手册
+
+在仓库根目录执行以下命令。生成器只使用本地文件。首次安装构建依赖需要 npm 仓库或本地缓存。
+
+```sh
+npm ci --prefix build/help --ignore-scripts
+node build/help/generate.mjs
+```
+
+生成的 `dist/mini-remote-help.html` 可以单独复制和离线阅读。脚本覆盖该文件，临时输入写入 `.cache/help/manual.json`。Windows 在编译时嵌入生成物，Deepin 在打包时将其安装到 `/usr/share/doc/mini-remote/help.html`。模板和渲染脚本基于 rtd-html-docs，构建无需安装该技能。
+
+## 维护内容
+
+- `docs/help/NN-topic.md` 按数字排序。文件名中的 topic 是章节锚点，一级标题用于目录。二级标题后写 `{#anchor}` 指定稳定锚点。三级标题以 `Windows · ` 或 `Deepin · ` 开头时，所在段落组支持平台筛选，直到下一个二级或三级标题。标题前后留空行。
+- 第十章复用 `docs/cli.md`。本地仓库链接和开发环境中的示例地址会转换为离线手册中的文字和演示地址。若增加小节，请在 `generate.mjs` 的 `cliIds` 中注册锚点。版本读取自 `client/tauri.conf.json`，并与 DEB 和 CLI 指南交叉检查。正文中用 `{{VERSION}}` 引用版本。
+- 图片放在 `docs/help/images`。独立一行写 `![操作说明](images/windows-example.png "22,40 70,62")`，引号内是按操作顺序排列的百分比坐标，可省略。相邻图片行并排，空行分组。Deepin 图片以 `deepin-` 开头。图片和代码示例都应使用演示数据。
+- 主窗口与设置截图来自 0.15.0 的 Windows 前端和 GTK 界面。沿用 0.14.0 的原生工具栏和声音对话框示例，这些界面没有改动。主窗口可通过设置 `MINI_UI_PREVIEW` 后运行 `build/test-tabs.cjs` 和 `build/test-session.py` 取图。前者使用 Edge 与测试接口，后者使用独立 D-Bus 和 Xvfb。手册中的设备名、配对号码和版本提示使用相互对应的演示值。音频及托盘取自隔离的 GTK 窗口，工具栏取自模拟双显示器状态的离屏绘制。更新截图时需复核坐标和图注。
+
+## 审核
+
+与 `build/test-tabs.cjs` 一样，Windows 上需要 Edge 和 Node 可解析的 Playwright。生成后运行 `node build/help/test.cjs`。测试时禁止网络请求，用测试对象模拟剪贴板，覆盖搜索、筛选、放大、命令复制、代码块保真和窄屏显示。增删章节、截图或索引时请同步核对测试中的预期数量。
+
+打包后可运行 `node build/help/test.cjs dist/windows-x64/mini-remote.exe`，额外检查指定程序是否内嵌了这次生成的整份手册。发布流程还会比对 DEB 内的 HTML。
+
+另需人工检查新版截图与菜单、显示比例、深色模式、A4 打印分页及系统差异。特别核对哪些权限必须在连接前开启，哪些操作会断开连接或覆盖剪贴板。

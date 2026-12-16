@@ -111,6 +111,7 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
         }
     }
     let open = MenuItem::with_id(app, "open", "打开主窗口", true, None::<&str>)?;
+    let help = MenuItem::with_id(app, "help", "使用帮助", true, None::<&str>)?;
     let disconnect = MenuItem::with_id(app, "disconnect", "断开连接", false, None::<&str>)?;
     let login = CheckMenuItem::with_id(
         app,
@@ -125,6 +126,7 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
         app,
         &[
             &open,
+            &help,
             &disconnect,
             &PredefinedMenuItem::separator(app)?,
             &login,
@@ -149,6 +151,11 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
         })
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open" => show(app),
+            "help" => {
+                if let Err(e) = crate::help::open_help(app.clone(), "top".into()) {
+                    message(&e, false);
+                }
+            }
             "login" => {
                 if let Ok(checked) = login.is_checked() {
                     if let Err(e) = autostart::set_enabled(checked) {

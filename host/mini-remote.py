@@ -26,6 +26,10 @@ import clipboard_text
 from gi.repository import Gtk, GLib, Gdk, Gio, GdkPixbuf, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
 
+BASE = Path(__file__).resolve().parent
+MANUAL = (BASE.parent.parent / 'share/doc/mini-remote/help.html' if (BASE / 'VERSION').is_file()
+          else BASE.parent / 'dist/mini-remote-help.html')
+
 
 def interfaces():
     result = {}
@@ -126,6 +130,7 @@ class Pairing(Gtk.Application):
         self.appearance = appearance.Appearance()
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, 600)
         self.window = Gtk.ApplicationWindow(application=self,title='mini-remote',name='main')
+        self.window.connect('key-press-event', self.help_key)
         self.window.set_default_size(760, 550)
         self.window.set_icon_name('mini-remote')
         self.window.set_position(Gtk.WindowPosition.CENTER)
@@ -178,6 +183,27 @@ class Pairing(Gtk.Application):
             pass
         return True
 
+    def open_help(self, topic='top'):
+        try:
+            if not MANUAL.is_file():
+                raise FileNotFoundError('找不到离线手册，请重新安装 mini-remote。')
+            uri = MANUAL.as_uri() + '#' + topic
+            # Request a URI-aware handler to keep the chapter fragment.
+            browser = Gio.AppInfo.get_default_for_type('text/html', True)
+            if browser:
+                browser.launch_uris([uri], self.window.get_display().get_app_launch_context())
+            else:
+                Gtk.show_uri_on_window(self.window, uri, Gtk.get_current_event_time())
+        except (GLib.Error, OSError) as exc:
+            self.update_notice('无法打开使用帮助', str(exc))
+
+    def help_key(self, _, event):
+        if event.keyval != Gdk.KEY_F1 or event.state & Gtk.accelerator_get_default_mod_mask():
+            return False
+        page = self.pages.get_visible_child_name()
+        self.open_help('trust' if page == 'access' else page)
+        return True
+
     def make_content(self):
         layout = Gtk.Box()
         self.window.add(layout)
@@ -191,6 +217,14 @@ class Pairing(Gtk.Application):
         self.remote_tab = self.make_tab(rail, '远控', 'controller', None)
         self.host_tab = self.make_tab(rail, '被控', 'host', self.remote_tab)
         self.settings_tab = self.make_tab(rail, '设置', 'settings', self.remote_tab)
+        self.help_button = Gtk.Button(tooltip_text='使用帮助 · F1 查看当前页面说明')
+        self.help_button.get_accessible().set_name('使用帮助')
+        help_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
+        help_box.add(appearance.symbol('help-about', 22))
+        help_box.add(Gtk.Label(label='帮助'))
+        self.help_button.add(help_box)
+        self.help_button.connect('clicked', lambda _: self.open_help())
+        rail.pack_end(self.help_button, False, False, 0)
         self.make_preferences()
         self.make_discovery()
         self.make_host()
@@ -228,7 +262,17 @@ class Pairing(Gtk.Application):
             row = Gtk.Box(name='option', spacing=14, height_request=66)
             row.add(appearance.symbol(icon, 20))
             title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
-            title.add(Gtk.Label(label=label, name='heading', xalign=0))
+            caption = Gtk.Box(spacing=5)
+            caption.add(Gtk.Label(label=label, name='heading', xalign=0))
+            topic = {'主界面外观':'tray', '开机自启动':'tray', '命令行管理':'cli-setup',
+                     '共享文本剪贴板':'share', '远程访问设置':'trust', '远程声音':'allow-sound',
+                     '软件更新':'update'}[label]
+            tip = Gtk.Button(name='topic', tooltip_text=label+'帮助')
+            tip.add(appearance.symbol('dialog-information', 16))
+            tip.get_accessible().set_name(label+'帮助')
+            tip.connect('clicked', lambda _: self.open_help(topic))
+            caption.add(tip)
+            title.add(caption)
             if detail:
                 title.add(Gtk.Label(label=detail, name='detail', xalign=0, wrap=True))
             row.pack_start(title, True, True, 0)
@@ -464,6 +508,10 @@ class Pairing(Gtk.Application):
         options = Gtk.Box(spacing=6)
         self.remote_hint = Gtk.Label(name='detail', xalign=0, wrap=True)
         options.pack_start(self.remote_hint, True, True, 0)
+        self.troubleshoot = Gtk.Button(label='排查问题', no_show_all=True)
+        self.troubleshoot.connect('clicked', lambda _: self.open_help('faq'))
+        self.remote_hint.connect('notify::label', lambda *_: self.troubleshoot.hide())
+        options.add(self.troubleshoot)
         self.manual = Gtk.Button(label='指定 IP', no_show_all=True)
         self.manual.connect('clicked', self.toggle_address)
         options.add(self.manual)
@@ -655,6 +703,7 @@ class Pairing(Gtk.Application):
                 return
             if self.pair_index and not value.startswith(self.pair_index):
                 self.remote_hint.set_text('配对码前两位与所选设备不符，请核对')
+                self.troubleshoot.show()
                 return
         elif not ip or not value:
             self.remote_hint.set_text('请输入设备 IP 和长期密码')
@@ -675,6 +724,7 @@ class Pairing(Gtk.Application):
         except (ImportError, ValueError, OSError, GLib.Error, RuntimeError):
             self.viewer_error = 'connection_failed'
             self.remote_hint.set_text('无法启动远控，请检查安装及 GStreamer 组件')
+            self.troubleshoot.show()
             self.maintain()
             return
         self.viewers[sid] = viewer
@@ -696,6 +746,7 @@ class Pairing(Gtk.Application):
             self.viewer_error = 'connection_failed'
         if self.viewers:
             self.remote_hint.set_text(f'{sid} · {message}')
+            self.troubleshoot.set_visible(message != '远程会话已结束')
             self.tray_state('正在远控')
             return False
         if self.exiting:
@@ -704,6 +755,7 @@ class Pairing(Gtk.Application):
         self.action.set_sensitive(True)
         self.start_remote.set_label('连接')
         self.remote_hint.set_text(message)
+        self.troubleshoot.set_visible(message != '远程会话已结束')
         self.sync_access()
         if self.after_stop and not self.exiting:
             action, self.after_stop = self.after_stop, None
@@ -991,6 +1043,8 @@ class Pairing(Gtk.Application):
         self.item.set_sensitive(False)
         self.show_item=Gtk.MenuItem(label='打开配对窗口')
         self.show_item.connect('activate', self.show_window)
+        self.help_item = Gtk.MenuItem(label='使用帮助')
+        self.help_item.connect('activate', lambda _: self.open_help())
         self.cancel_pairing = Gtk.MenuItem(label='停止配对')
         self.cancel_pairing.connect('activate', self.stop)
         self.clients_item = Gtk.MenuItem(label='客户端')
@@ -1013,7 +1067,7 @@ class Pairing(Gtk.Application):
         exit_item=Gtk.MenuItem(label='退出 mini-remote')
         exit_item.connect('activate', self.exit_app)
         for item in (self.item, self.show_item, self.clients_item, self.cancel_pairing, Gtk.SeparatorMenuItem(),
-                     settings_item, self.pause_menu, self.auto_menu, exit_item):
+                     self.help_item, settings_item, self.pause_menu, self.auto_menu, exit_item):
             self.menu.append(item)
         self.menu.show_all()
         self.update_clients('')

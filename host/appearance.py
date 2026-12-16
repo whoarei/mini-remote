@@ -80,6 +80,7 @@ CSS = """
 #main progressbar progress { background:#306cf1; }
 #main #symbol { color:@accent; }
 #main #option + #option { border-top:1px solid @line; }
+#main #option #topic { min-width:20px; min-height:20px; padding:0; }
 #main #access-form { padding:0 2px; }
 #main #access-form checkbutton { color:@ink; }
 #viewer-tools { background:@paper; padding:6px 12px; }

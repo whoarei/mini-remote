@@ -1,8 +1,14 @@
-# mini-remote 0.14.0
+# mini-remote 0.15.0
 
 ![Windows 客户端配对示例与 Linux 远控实录。连接成功后，在远端编辑器中拖选、替换文字并保存文件。](docs/demo.gif)
 
 mini-remote 支持 Windows 和 Deepin 电脑在局域网内互相远控，无需云端或中继。最多 16 人可同时操作一台电脑。每人可独立选屏、调节音量，所有人共用鼠标和键盘焦点。
+
+## 使用帮助
+
+从主窗口左下角的「帮助」或托盘的「使用帮助」打开离线手册。在主窗口按 **F1** 跳到当前页面，点设置项旁的提示图标查看对应说明。手册支持中文搜索、按平台筛选、截图放大和打印。连接失败时还可以点「排查问题」。
+
+手册随 Windows 安装版、便携版及 Deepin DEB 分发。需要单独传阅时，可使用同版本发布附件中的 `mini-remote-help.html`。[从源码生成手册](build/help/README.md)
 
 ## 安装
 
@@ -10,10 +16,10 @@ mini-remote 支持 Windows 和 Deepin 电脑在局域网内互相远控，无需
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.14.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.14.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Windows x64 | 运行 `mini-remote_0.15.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.15.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
 
-**Windows 0.13.0 和 0.13.1 均可在线升级到 0.14.0。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
+**Windows 0.13.0 及更高版本均可在线升级到 0.15.0。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 
 ## 第一次连接
 

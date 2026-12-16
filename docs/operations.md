@@ -1,6 +1,13 @@
 # mini-remote 运行与验收
 
-当前适配范围按 0.14.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+当前适配范围按 0.15.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+
+## 0.15.0 离线帮助验收
+
+- 运行 `node build/help/generate.mjs` 生成离线手册，再运行 `node build/help/test.cjs` 验证断网阅读、平台筛选、中文搜索、命令示例、图片放大、窄屏布局及两端章节跳转。手册测试用模拟剪贴板，不触碰用户数据。
+- Windows 运行 `node build/test-tabs.cjs` 检查侧栏、F1、设置帮助和配对失败排查。Rust 测试检查缓存恢复、章节白名单和版本。0.15.0 候选版从安装包与便携 ZIP 提取的主程序一致，均包含完整的独立手册。
+- Linux 在隔离的 D-Bus 及 Xvfb 中运行 `dbus-run-session -- xvfb-run -a python3 build/test-session.py`。检查打开帮助不切换角色、不改变剪贴板权限，也不退出访问设置编辑页。
+- Deepin ARM64 实机在临时目录解包候选 DEB，通过独立的 URI 接收程序检查首页、被控、剪贴板、排障四个目标。系统 Chrome 用独立临时配置在无头模式打开剪贴板章节，目录正确高亮。未替换运行中的正式版。
 
 ## 0.14.0 自动化功能验收
 

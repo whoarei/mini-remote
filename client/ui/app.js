@@ -111,6 +111,50 @@ $('#audio-settings').onclick = async () => {
 };
 
 let toastTimer;
+const troubleshoot = $('#troubleshoot');
+const helpTopics = {theme:'tray', 'cli-enabled':'cli-setup', 'clipboard-enabled':'share',
+  'audio-settings':'allow-sound', 'check-update':'update'};
+for (const [id,topic] of Object.entries(helpTopics)) {
+  const row = $('#'+id).closest('.preference');
+  const text = row.querySelector('span');
+  const button = document.createElement('button');
+  button.type='button';
+  button.className='topic';
+  button.dataset.help=topic;
+  button.textContent='i';
+  button.title=text.firstChild.textContent+'帮助';
+  button.setAttribute('aria-label',button.title);
+  text.firstChild.after(button);
+}
+async function openHelp(topic) {
+  try { await invoke('open_help',{topic}); }
+  catch (err) {
+    const toast=$('#toast');
+    toast.textContent=String(err);
+    clearTimeout(toastTimer);
+    toast.hidden=false;
+    toastTimer=setTimeout(()=>{toast.hidden=true;},4000);
+  }
+}
+document.addEventListener('click',e=>{
+  const button=e.target.closest('[data-help]');
+  if (button) {
+    e.preventDefault();
+    openHelp(button.dataset.help);
+  }
+});
+document.addEventListener('keydown',e=>{
+  if (e.key!=='F1' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  const dialog=$('dialog[open]');
+  const context={audio:'allow-sound',update:'update',rename:'controller',out:'controller',in:'host',settings:'settings'};
+  openHelp(context[dialog?.id || $('nav [aria-selected=true]').id] || 'top');
+});
+// Keep a failure link only as long as its corresponding status is visible.
+new MutationObserver(()=>{
+  troubleshoot.hidden=!info.textContent || troubleshoot.dataset.error!==info.textContent;
+}).observe(info,{childList:true});
 async function copyText(text, label) {
   if (!text) return;
   const toast = $('#toast');
@@ -819,13 +863,17 @@ async function run(c, request) {
     await invoke('connect', {request, status, clientId:c.id});
     c.message = '会话已结束';
   } catch (err) {
-    if (c.state !== 'stopping') lastClientError = 'connection_failed';
+    if (c.state !== 'stopping') {
+      lastClientError = 'connection_failed';
+      c.failed = true;
+    }
     c.message = c.state === 'stopping' ? '会话已结束' : String(err);
   } finally {
     clients.delete(c.id);
     renderClients();
     if (!clients.size) info.textContent=c.message;
     else if (c.message!=='会话已结束') info.textContent=c.id+' · '+c.message;
+    if (c.failed) troubleshoot.dataset.error=info.textContent;
     if (!$('#host').hidden) localInfo();
     lastSnapshot = undefined;
     scan();
@@ -856,6 +904,7 @@ $('form').onsubmit = async e => {
   }
   if (mode === 'code' && selected?.index && selected.index !== digits.slice(0,2)) {
     info.textContent = '配对码前两位与所选设备不符，请核对';
+    troubleshoot.dataset.error=info.textContent;
     return;
   }
   if (mode !== 'code' && !ip.value.trim()) {

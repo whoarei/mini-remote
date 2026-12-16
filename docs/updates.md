@@ -29,6 +29,7 @@ Windows Tauri 和 Deepin GTK 均在主窗口左下角的「设置」中提供「
 | Windows 安装版 | `mini-remote_X.Y.Z_windows-x64-setup.exe`，供手动安装、修复与在线更新，最大 64 MiB |
 | Windows 便携版 | `mini-remote_X.Y.Z_windows-x64.zip`，最大 64 MiB |
 | Deepin | `mini-remote_X.Y.Z_arm64.deb`，最大 128 MiB |
+| 使用手册 | `mini-remote-help.html` 同时作为独立附件提供，随程序包更新，无需单独下载 |
 | 完整性 | 文件长度和 SHA-256 必须与该资产的 `size`、`digest` 一致。另附 `SHA256SUMS` 供手动核对 |
 
 两端根据固定仓库、版本和文件名拼接下载 URL。发布说明、对端输入、任意外链都不能指定安装包。请求不携带 GitHub 令牌、远控凭据、设备列表、配对码或日志。GitHub 及其下载服务会收到常规网络请求，包括来源 IP 和带应用版本的 User-Agent。无法访问、限流、包缺失或校验失败时保留当前程序，用户可稍后重试。

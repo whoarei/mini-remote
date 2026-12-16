@@ -30,6 +30,9 @@ try {
  $out=if($Stage){Join-Path $dir '.cache/candidate'}else{Join-Path $dir 'dist'}
  New-Item -ItemType Directory -Force -Path .cache,$out | Out-Null
  if ($Offline){$env:CARGO_NET_OFFLINE='true'}
+ if (!$Offline){npm ci --prefix build/help --ignore-scripts --no-audit --no-fund}
+ node build/help/generate.mjs
+ if ($Stage){Copy-Item -LiteralPath dist/mini-remote-help.html -Destination $out -Force}
  Get-BuildArchive libdatachannel-v0.25.0-windows-x64.zip 9b7b0bc1446af329290adccde2bc17034991b09ec23321e64115ac8fd9330e52
  tar -xf .cache/libdatachannel-v0.25.0-windows-x64.zip -C .cache
  $rtc=".cache/libdatachannel-v0.25.0-windows-x64"
@@ -76,5 +79,5 @@ try {
     if ($built.Parent.FullName -ne $stagingRoot -or $built.Name -notmatch '^package-[0-9a-f]{32}$' -or $built.LinkType) {throw 'Unexpected staging path'}
     Remove-Item -LiteralPath $built.FullName -Recurse -Force
  }
- Get-ChildItem -File -Path "$out/mini-remote_*" | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" } | Set-Content -Encoding ascii "$out/SHA256SUMS"
+ Get-ChildItem -File -Path "$out/mini-remote_${version}_*","$out/mini-remote-help.html" | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" } | Set-Content -Encoding ascii "$out/SHA256SUMS"
 } finally { Pop-Location }
