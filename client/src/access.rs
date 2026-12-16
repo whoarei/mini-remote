@@ -196,7 +196,7 @@ impl Request {
                 let link = record
                     .keys
                     .login(sock, &record.id, self.retry_ms > 0)
-                    .context("设备身份验证失败，请检查授权或重新配对")?;
+                    .map_err(|e| login_error(e, self.retry_ms > 0))?;
                 if record.ip != remote {
                     record.ip = remote;
                     let _ = record.save();
@@ -238,6 +238,33 @@ impl Request {
         Ok((link, local, remote))
     }
 }
+// An early retry may reach the old listener just before it exits. Only a
+// transport close during a retry handshake is eligible for one extra attempt.
+#[derive(Debug)]
+pub struct RetryInterrupted;
+impl std::fmt::Display for RetryInterrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "重连握手中断，请检查网络和设备授权")
+    }
+}
+fn login_error(error: anyhow::Error, retry: bool) -> anyhow::Error {
+    use std::io::{Error, ErrorKind};
+    if retry
+        && error.downcast_ref::<Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+            )
+        })
+    {
+        return error.context(RetryInterrupted);
+    }
+    error.context("设备身份验证失败，请检查授权或重新配对")
+}
+
 #[derive(Debug)]
 pub struct Unavailable;
 impl std::fmt::Display for Unavailable {
@@ -248,6 +275,23 @@ impl std::fmt::Display for Unavailable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_closed_retry_transports_get_a_second_chance() {
+        use std::io::{Error, ErrorKind};
+        for kind in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::UnexpectedEof,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::BrokenPipe,
+        ] {
+            assert!(login_error(Error::from(kind).into(), true).is::<RetryInterrupted>());
+            assert!(!login_error(Error::from(kind).into(), false).is::<RetryInterrupted>());
+        }
+        assert!(
+            !login_error(Error::from(ErrorKind::InvalidData).into(), true).is::<RetryInterrupted>()
+        );
+        assert!(!login_error(anyhow::anyhow!("wrong peer key"), true).is::<RetryInterrupted>());
+    }
     #[test]
     fn dpapi_round_trip() {
         let mut blob = dpapi(b"test-only", true).unwrap();

@@ -871,6 +871,7 @@ fn view_loop(
 ) -> Result<String> {
     request.client_id = id.to_string();
     let mut deadline = Instant::now();
+    let mut retried_handshake = false;
     loop {
         let result = run_worker(id, cancelled, &request, status.clone())?;
         if result == "closed" || cancelled.load(Ordering::SeqCst) {
@@ -878,6 +879,10 @@ fn view_loop(
         }
         if result == "lost" {
             deadline = Instant::now() + Duration::from_secs(30);
+            retried_handshake = false;
+        } else if result == "interrupted" {
+            ensure!(!retried_handshake, "重连握手中断，请检查网络和设备授权");
+            retried_handshake = true;
         }
         status
             .send("RETRYING".into())
@@ -977,6 +982,7 @@ fn run_worker(
         Some(0) => Ok("closed".into()),
         Some(2) if request.mode == "trusted" => Ok("lost".into()),
         Some(3) if request.retry_ms > 0 => Ok("offline".into()),
+        Some(4) if request.mode == "trusted" && request.retry_ms > 0 => Ok("interrupted".into()),
         _ => anyhow::bail!(
             "{}",
             if message.is_empty() {
@@ -1026,6 +1032,8 @@ fn main() {
                 2
             } else if e.is::<Unavailable>() {
                 3
+            } else if e.is::<access::RetryInterrupted>() {
+                4
             } else {
                 1
             });
