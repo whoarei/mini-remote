@@ -63,8 +63,12 @@ jobs:
         run: ./build/release.ps1 -Target client
       - name: Test Windows installation, repair and removal
         run: ./build/test-installer.ps1
+      - name: Test installed and portable update helpers
+        run: ./build/test-windows-update.ps1
       - name: Test and lint
-        run: ./build/verify.ps1
+        run: |
+          $env:MINI_TEST_ZIP = (Resolve-Path 'dist/mini-remote_*_windows-x64.zip').Path
+          ./build/verify.ps1
       - name: Test the Windows UI
         run: |
           npm install --no-save --ignore-scripts playwright@1.66.0

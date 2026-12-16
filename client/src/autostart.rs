@@ -38,6 +38,12 @@ fn target() -> io::Result<(OsString, bool)> {
     ))
 }
 
+// Use the same per-user installation identity for updates and autostart.
+// A portable executable can run alongside a registered installation.
+pub fn is_installed() -> io::Result<bool> {
+    target().map(|(_, installed)| installed)
+}
+
 fn write_run(command: Option<&OsString>) -> io::Result<()> {
     let (key, _) = HKCU.create_subkey_with_flags(RUN, KEY_SET_VALUE)?;
     match command {

@@ -154,14 +154,16 @@ checkUpdate.onclick = async () => {
   updateMessage.textContent = '正在从 GitHub 检查新版本…';
   updateDialog.showModal();
   try {
-    const {current, latest, available} = await invoke('check_update');
+    const {current, latest, available, package:kind} = await invoke('check_update');
     if (!updateDialog.open) return;
     if (!available) {
       updateMessage.textContent = `当前版本 ${current} 已是最新版本。`;
       return;
     }
     const confirmInstall = connecting || sharing;
-    updateMessage.textContent = `当前版本 ${current}，发现新版本 ${latest}。\n将从 GitHub 下载并校验更新包，安装后自动重启 mini-remote。` +
+    const method = kind==='setup' ? '安装版将下载并校验安装程序，静默覆盖安装。' :
+      '便携版将下载 ZIP，按文件清单更新当前目录。';
+    updateMessage.textContent = `当前版本 ${current}，发现新版本 ${latest}。\n${method}完成后自动重启 mini-remote。` +
       (confirmInstall ? '\n下载不会断开连接，安装前会再次确认。' : '');
     dismissUpdate.textContent = '稍后';
     installUpdate.textContent = confirmInstall ? '下载更新' : '安装并重启';
@@ -177,7 +179,7 @@ checkUpdate.onclick = async () => {
       try {
         if (!prepared) {
           updateMessage.textContent = `正在下载并校验 ${latest}…`;
-          await invoke('prepare_update', {version: latest});
+          await invoke('prepare_update', {version: latest,package:kind});
           prepared = true;
           const active = connecting || sharing;
           if (active || confirmInstall) {

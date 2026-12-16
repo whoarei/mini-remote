@@ -57,9 +57,11 @@ async function run() {
               window.checks++;
               if (window.checks === 1) throw '无法连接到 GitHub';
               const available = window.checks > 2;
-              return {current:'0.6.0', latest:available ? '0.6.1' : '0.6.0', available};
+              window.updateKind = window.checks === 3 ? 'zip' : 'setup';
+              return {current:'0.6.0', latest:available ? '0.6.1' : '0.6.0', available,package:window.updateKind};
             }
             if (cmd === 'prepare_update') {
+              if (args.package !== window.updateKind) throw Error('unexpected update type');
               window.downloads.push(args.version);
               if (window.downloads.length === 1) throw '校验失败';
               if (window.resumeScan) {
@@ -224,11 +226,13 @@ async function run() {
     await click('#settings');
     await click('#check-update');
     assert.match(await get('#update-message').textContent(),/0\.6\.0.*0\.6\.1/);
+    assert.match(await get('#update-message').textContent(),/便携版.*ZIP.*清单/);
     await shot('windows-update');
     await click('#dismiss-update');
     assert.deepEqual(await page.evaluate(() => window.installs),[]);
     await click('#settings');
     await click('#check-update');
+    assert.match(await get('#update-message').textContent(),/安装版.*静默覆盖安装/);
     await click('#install-update');
     assert.match(await get('#update-message').textContent(),/校验失败/);
     assert.deepEqual(await page.evaluate(() => window.downloads),['0.6.1']);

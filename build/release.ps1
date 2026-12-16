@@ -49,15 +49,32 @@ try {
     Get-BuildArchive nsis-3.13.zip ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13'
     tar -xf .cache/nsis-3.13.zip -C .cache
     cargo build -p mini-remote -p mrctl --release --locked -j 3
-    $windowsDir=Join-Path $out 'windows-x64'
+    # Only inventory files deliberately staged for this build. A previous
+    # release or user-added files in the runnable copy must never ship.
+    $stagingRoot=(Resolve-Path -LiteralPath .cache).Path
+    $windowsDir=(New-Item -ItemType Directory -Path (Join-Path $stagingRoot ("package-"+[guid]::NewGuid().ToString('N')))).FullName
     New-Item -ItemType Directory -Path "$windowsDir/licenses" -Force | Out-Null
     Copy-Item -LiteralPath target/release/mini-remote.exe,target/release/mrctl.exe,"$rtc/bin/datachannel.dll" -Destination $windowsDir
     Copy-Item "$rtc/share/licenses/*.txt" -Destination "$windowsDir/licenses"
     Copy-Item -LiteralPath "$rtc/LICENSE" -Destination "$windowsDir/licenses/libdatachannel.txt"
     Copy-Item -LiteralPath build/opus.txt -Destination "$windowsDir/licenses/opus.txt"
+    # 0.13.0 only accepts the original binaries and licenses/*.txt in its ZIP.
+    # Keep the packaged file inventory readable by that updater.
+    $inventory = @("# mini-remote $clientVersion windows-x64")
+    foreach ($file in Get-ChildItem -LiteralPath $windowsDir -File -Recurse -Force | Sort-Object FullName) {
+        $name=[IO.Path]::GetRelativePath($windowsDir,$file.FullName).Replace('\','/')
+        $inventory += "$((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $name"
+    }
+    $inventory | Set-Content -LiteralPath "$windowsDir/licenses/mini-remote-files.txt" -Encoding utf8NoBOM
     $package=Join-Path $out "mini-remote_${clientVersion}_windows-x64"
-    Compress-Archive -LiteralPath "$windowsDir/mini-remote.exe","$windowsDir/mrctl.exe","$windowsDir/datachannel.dll","$windowsDir/licenses" -DestinationPath "$package.zip" -Force
+    Compress-Archive -Path "$windowsDir/*" -DestinationPath "$package.zip" -Force
     & ./.cache/nsis-3.13/Bin/makensis.exe /V2 /WX /INPUTCHARSET UTF8 "/DVERSION=$clientVersion" "/DSOURCE=$windowsDir" "/DOUTPUT=$package-setup.exe" build/windows.nsi
+    $copy=Join-Path $out 'windows-x64'
+    New-Item -ItemType Directory -Path $copy -Force | Out-Null
+    Get-ChildItem -LiteralPath $windowsDir -Force | Copy-Item -Destination $copy -Recurse -Force
+    $built=Get-Item -LiteralPath $windowsDir
+    if ($built.Parent.FullName -ne $stagingRoot -or $built.Name -notmatch '^package-[0-9a-f]{32}$' -or $built.LinkType) {throw 'Unexpected staging path'}
+    Remove-Item -LiteralPath $built.FullName -Recurse -Force
  }
  Get-ChildItem -File -Path "$out/mini-remote_*" | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" } | Set-Content -Encoding ascii "$out/SHA256SUMS"
 } finally { Pop-Location }

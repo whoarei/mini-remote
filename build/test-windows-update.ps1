@@ -1,0 +1,159 @@
+# End-to-end handoff using the actual PowerShell 5 helper and NSIS template.
+# All EXEs are inert fixtures; use a unique HKCU subtree and shortcut.
+[CmdletBinding()]
+param()
+$ErrorActionPreference='Stop'
+$PSNativeCommandUseErrorActionPreference=$true
+$repo=(Resolve-Path "$PSScriptRoot/..").Path
+$cache=(Resolve-Path "$repo/.cache").Path
+$id=[guid]::NewGuid().ToString('N')
+$work=(New-Item -ItemType Directory -Path "$cache/upgrade-$id").FullName
+$reg="Software\mini-remote-test-$id"
+$registered="HKCU:\$reg\Uninstall"
+$shortcut=Join-Path ([Environment]::GetFolderPath('Programs')) "mini-remote-test-$id.lnk"
+$install="$work\安装 temp"
+$portable="$work\Portable User"
+$source="$work\source"
+$version='0.13.1'
+$old='0.13.0'
+$stockKey='Software\Microsoft\Windows\CurrentVersion\Uninstall\mini-remote'
+$helper=[IO.File]::ReadAllText("$repo\client\src\update.ps1").Replace($stockKey,"$reg\Uninstall")
+# Never display a failure dialog in the test runner.
+$helper=$helper -replace '(?m)^ *\[void\]\[Windows.Forms.MessageBox\].*$', '    [Console]::WriteLine("ERROR")'
+$encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($helper))
+
+function New-Stub([string]$path,[string]$v) {
+    $code=@"
+using System;
+using System.IO;
+using System.Reflection;
+[assembly: AssemblyFileVersion("$v.0")]
+[assembly: AssemblyInformationalVersion("$v")]
+class Stub {
+  static void Main(string[] args) {
+    if (args.Length == 1) System.Threading.Thread.Sleep(30000);
+    else File.WriteAllText("started.ok","$v");
+  }
+}
+"@
+    [IO.File]::WriteAllText("$work\stub.cs",$code)
+    & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$path" "$work\stub.cs"
+}
+function Get-Digest([string]$file) {
+    (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+function New-PortableStage([string]$root) {
+    $dir=(New-Item -ItemType Directory -Path "$root\.mini-update-$([guid]::NewGuid().ToString('N'))").FullName
+    $payload="$dir\payload"
+    New-Item -ItemType Directory -Path "$payload\plugins" | Out-Null
+    Copy-Item -LiteralPath "$source\mini-remote.exe" -Destination $payload
+    [IO.File]::WriteAllText("$payload\plugins\new.dll",'new component')
+    [IO.File]::WriteAllText("$payload\datachannel.dll",'new')
+    $items=foreach($file in 'mini-remote.exe','plugins/new.dll','datachannel.dll'){
+        @{path=$file;hash=(Get-Digest "$payload\$file");new=($file -like 'plugins*')}
+    }
+    $removed=foreach($file in 'obsolete.dll','modified.txt'){
+        @{path=$file;hash=(Get-Digest "$root\obsolete.dll");new=$false}
+    }
+    [IO.File]::WriteAllText("$dir\plan.json",(@{install=$items;retire=$removed}|ConvertTo-Json -Depth 4 -Compress))
+    return $dir
+}
+function Test-Handoff([string]$root,[string]$stage,[string]$kind,[string]$expected,[switch]$Tamper) {
+    $file=if($kind -eq 'zip'){"$stage\plan.json"}else{"$stage\mini-remote-update.exe"}
+    $digest=Get-Digest $file
+    if($Tamper){[IO.File]::AppendAllText($file,'changed')}
+    $parent=Start-Process -FilePath "$root\mini-remote.exe" -ArgumentList 'wait' -WindowStyle Hidden -PassThru
+    $info=[Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe")
+    $info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
+    $info.RedirectStandardOutput=$true
+    $info.RedirectStandardError=$true
+    $info.Arguments="-NoProfile -NonInteractive -EncodedCommand $encoded"
+    $info.Environment['MINI_PID']=[string]$parent.Id
+    $info.Environment['MINI_STAGE']=$stage
+    $info.Environment['MINI_KIND']=$kind
+    $info.Environment['MINI_VERSION']=$version
+    $info.Environment['MINI_DIGEST']=$digest
+    $proc=[Diagnostics.Process]::Start($info)
+    try {
+        $err=$proc.StandardError.ReadToEndAsync()
+        $ready=$proc.StandardOutput.ReadLineAsync()
+        if(!$ready.Wait(15000)){throw 'Timed out before handoff'}
+        $line=$ready.Result
+        if($parent.HasExited){throw 'Parent closed before checks completed'}
+        $parent.Kill()
+        $parent.WaitForExit()
+        if(!$proc.WaitForExit(30000)){ throw 'Timed out after handoff' }
+        $tail=$proc.StandardOutput.ReadToEnd()
+        if ($expected -eq 'reject') {
+            if($line -eq 'READY' -or $proc.ExitCode -eq 0){throw 'Unsafe package accepted'}
+        }elseif($line -ne 'READY' -or (($expected -eq 'pass') -ne ($proc.ExitCode -eq 0))){
+            throw "Unexpected $kind $expected result [$line] $tail $($err.Result)"
+        }
+        if($expected -eq 'pass'){
+            for($i=0; $i -lt 100 -and !(Test-Path -LiteralPath "$root\started.ok"); $i++){Start-Sleep -Milliseconds 50}
+            if([IO.File]::ReadAllText("$root\started.ok") -ne $version -or (Test-Path -LiteralPath $stage)){
+                throw 'No successful restart or temporary directory cleanup'
+            }
+        }
+    }finally{
+        foreach($p in $parent,$proc){if(!$p.HasExited){$p.Kill();$p.WaitForExit()};$p.Dispose()}
+    }
+}
+
+try {
+    New-Item -ItemType Directory -Path $install,$portable,"$source\licenses" | Out-Null
+    New-Stub "$source\mini-remote.exe" $version
+    New-Stub "$portable\mini-remote.exe" $old
+    Copy-Item -LiteralPath "$portable\mini-remote.exe" -Destination $install
+    foreach($file in 'mrctl.exe','datachannel.dll'){[IO.File]::WriteAllText("$source\$file",'new')}
+    [IO.File]::WriteAllText("$source\licenses\mini-remote-files.txt",'test')
+    [IO.File]::WriteAllText("$install\mrctl.exe",'old')
+    $template=[IO.File]::ReadAllText("$repo\build\windows.nsi")
+    $template=$template.Replace('Software\mini-remote"',"$reg\Settings"+'"').Replace($stockKey,"$reg\Uninstall")
+    $template=$template.Replace('Software\Microsoft\Windows\CurrentVersion\Run',"$reg\Run")
+    $template=$template.Replace('mini-remote (x64).lnk',"mini-remote-test-$id.lnk").Replace('..\client\icons',"$repo\client\icons")
+    $template=$template.Replace('$LOCALAPPDATA\Programs\mini-remote',$install)
+    if($template.Contains($stockKey) -or $template.Contains('Software\Microsoft\Windows\CurrentVersion\Run') -or
+       $template.Contains('Software\mini-remote"') -or $template.Contains('mini-remote (x64).lnk')){throw 'Unsafe fixture'}
+    [IO.File]::WriteAllText("$work\setup.nsi",$template)
+    & "$cache\nsis-3.13\Bin\makensis.exe" /V2 /WX /INPUTCHARSET UTF8 "/DVERSION=$version" "/DSOURCE=$source" "/DOUTPUT=$work\mini-remote-update.exe" "$work\setup.nsi"
+    New-Item -Path $registered -Force | Out-Null
+    New-ItemProperty -Path $registered -Name InstallLocation -Value $install | Out-Null
+    New-ItemProperty -Path $registered -Name DisplayVersion -Value $old | Out-Null
+    foreach($test in 'reject','fail','pass'){
+        $stage=(New-Item -ItemType Directory -Path "$install\.mini-update-$test").FullName
+        Copy-Item -LiteralPath "$work\mini-remote-update.exe" -Destination $stage
+        $lock=if($test -eq 'fail'){[IO.File]::OpenRead("$install\mrctl.exe")}
+        try{Test-Handoff $install $stage setup $test -Tamper:($test -eq 'reject')}
+        finally{if($lock){$lock.Dispose()}}
+        if($test -ne 'pass' -and [Diagnostics.FileVersionInfo]::GetVersionInfo("$install\mini-remote.exe").ProductVersion -ne $old){throw 'Failed upgrade replaced old EXE'}
+    }
+    if (!(Test-Path "$install\uninstall.exe") -or !(Test-Path -LiteralPath $shortcut) -or
+        (Get-ItemPropertyValue $registered DisplayVersion) -ne $version){throw 'NSIS did not refresh installation'}
+    'NSIS: altered installer rejected, locked CLI preserved old version, unattended setup and restart passed'
+
+    foreach($file in 'datachannel.dll','obsolete.dll'){[IO.File]::WriteAllText("$portable\$file",'old')}
+    foreach($file in 'modified.txt','personal.txt'){[IO.File]::WriteAllText("$portable\$file",'personal')}
+    Test-Handoff $portable (New-PortableStage $portable) zip reject -Tamper
+    New-Item -ItemType Directory -Path "$portable\plugins" | Out-Null
+    [IO.File]::WriteAllText("$portable\plugins\new.dll",'user copy')
+    Test-Handoff $portable (New-PortableStage $portable) zip reject
+    if ([IO.File]::ReadAllText("$portable\plugins\new.dll") -ne 'user copy'){throw 'New component overwrote an unrelated file'}
+    Remove-Item -LiteralPath "$portable\plugins\new.dll"
+    [IO.Directory]::Delete("$portable\plugins")
+    $lock=[IO.File]::OpenRead("$portable\datachannel.dll")
+    try{Test-Handoff $portable (New-PortableStage $portable) zip fail}finally{$lock.Dispose()}
+    if ((Test-Path "$portable\plugins") -or [Diagnostics.FileVersionInfo]::GetVersionInfo("$portable\mini-remote.exe").ProductVersion -ne $old){throw 'Rollback failed'}
+    Test-Handoff $portable (New-PortableStage $portable) zip pass
+    if ((Test-Path "$portable\obsolete.dll") -or [IO.File]::ReadAllText("$portable\plugins\new.dll") -ne 'new component'){throw 'Incorrect component set'}
+    foreach($file in 'modified.txt','personal.txt'){if([IO.File]::ReadAllText("$portable\$file") -ne 'personal'){throw 'Changed user file'}}
+    'ZIP: integrity, conflict, rollback, new components, retirement and preservation passed'
+}finally{
+    if($reg -notmatch '^Software\\mini-remote-test-[0-9a-f]{32}$'){throw 'Unexpected test registry path'}
+    if(Test-Path -LiteralPath "HKCU:\$reg"){Remove-Item -LiteralPath "HKCU:\$reg" -Recurse -Force}
+    if(Test-Path -LiteralPath $shortcut){Remove-Item -LiteralPath $shortcut}
+    $fixture=Get-Item -LiteralPath $work
+    if($fixture.Parent.FullName -ne $cache -or $fixture.Name -ne "upgrade-$id" -or $fixture.LinkType){throw 'Unexpected test directory'}
+    Remove-Item -LiteralPath $fixture.FullName -Recurse -Force
+}
