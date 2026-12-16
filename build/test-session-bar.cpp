@@ -20,8 +20,21 @@ int main() {
         HWND win = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE, wc.lpszClassName, L"", WS_POPUP, 0,
                                    0, 1, 1, nullptr, nullptr, wc.hInstance, &d);
         assert(win);
-        for (int i = 1; i <= 7; ++i)
+        for (int i = 1; i <= 7; ++i) {
             d.rows.push_back({uint64_t(i), L"192.168.100.200"});
+            for (bool right : {false, true}) {
+                d.right = right;
+                d.toggle(false, 0);
+                int tabWidth = d.width();
+                d.toggle(true, 0);
+                // The old tab strip must remain safe, including after vertical clamping.
+                for (int x = 0; x < tabWidth; ++x)
+                    for (int y = Drawer::Header; y < d.height(); ++y) {
+                        auto target = d.hit(right ? d.width() - tabWidth + x : x, y);
+                        assert(target == 0 || target == Drawer::Page);
+                    }
+            }
+        }
         assert(d.render(win));
         assert(d.hit(270, 55) == 1 && d.hit(270, 91) == 2);
         assert(d.hit(80, 55) == 0 && d.hit(270, d.height() - 22) == Drawer::All);

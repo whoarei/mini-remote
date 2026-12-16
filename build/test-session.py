@@ -48,6 +48,30 @@ def start(events, ignore_stop=False):
     return app.child
 
 
+def check_tab_strip():
+    # Even if expansion moves the panel up near the bottom of the screen,
+    # no disconnect action may overlap the old tab's horizontal span.
+    bar = app.bar
+    for right in (False, True):
+        bar.right = right
+        bar.expand(False)
+        wait(lambda: bar.get_allocated_width() <= 40)
+        tab_width = bar.get_allocated_width()
+        assert tab_width >= 30
+        bar.expand(True, 3)
+        wait(lambda: bar.get_allocated_width() > 200)
+        buttons = [row[2] for row in bar.rows.values()]
+        if bar.footer.get_visible():
+            buttons.append(bar.end_all)
+        for button in buttons:
+            x, _ = button.translate_coordinates(bar, 0, 0)
+            assert button.get_allocated_width() > 1
+            if right:
+                assert x + button.get_allocated_width() <= bar.get_allocated_width() - tab_width
+            else:
+                assert x >= tab_width
+
+
 def check_idle():
     wait(lambda: app.child is None)
     assert app.peer_ip is None and app.connected_at is None
@@ -254,6 +278,7 @@ with TemporaryDirectory() as config:
                 wait(lambda: app.bar.rows['1'][1].get_text() > '00:00:00')
                 assert app.bar.rows['1'][1].get_text() in app.client_status.get_label()
                 assert app.bar.rows['1'][1].get_text() == app.member_rows['1'][1].get_text()
+                check_tab_strip()
             if control is app.end_item:
                 control.activate()
             else:
@@ -271,8 +296,7 @@ with TemporaryDirectory() as config:
         assert app.bar.footer.get_visible() and len(app.bar.rows) == 2
         wait(lambda: not app.bar.expanded and app.bar.get_size().width <= 40)
         assert app.bar.count.get_text() == '2'
-        app.bar.expand(True)
-        wait(lambda: app.bar.get_size().width > 200)
+        check_tab_strip()
         app.show_item.activate()
         screenshot('peers')
         from io import BytesIO

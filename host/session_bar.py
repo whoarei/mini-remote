@@ -64,7 +64,8 @@ class SessionBar(Gtk.Window):
         self.arrow = Gtk.Label()
         for item in (Gtk.Label(name='dot', label='●'), Gtk.Label(label='被\n控'), self.count, self.arrow):
             tab.add(item)
-        self.stack.add_named(self.handle(tab), 'tab')
+        self.tab = self.handle(tab)
+        self.stack.add_named(self.tab, 'tab')
 
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7, border_width=10)
         header = Gtk.Box(spacing=8)
@@ -157,6 +158,13 @@ class SessionBar(Gtk.Window):
             style.remove_class('compact')
         self.arrow.set_text('‹' if self.right else '›')
         self.close_arrow.set_text('›' if self.right else '‹')
+        # Hover can expand the panel just before a click on the tab. Keep
+        # the entire old tab strip clear of both kinds of disconnect button.
+        if expanded:
+            buttons_at_edge = self.right == (self.get_direction() == Gtk.TextDirection.LTR)
+            inset = self.tab.get_preferred_width().natural_width if buttons_at_edge else 0
+            self.scroll.set_margin_end(inset)
+            self.footer.set_margin_end(inset)
         self.stack.set_visible_child_name('panel' if expanded else 'tab')
         size = self.stack.get_preferred_size().natural_size
         self.resize(size.width, size.height)

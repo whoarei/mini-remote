@@ -31,10 +31,15 @@ struct Drawer {
     ULONGLONG deadline = 0, nextTick = 0, fadeStart = 0;
     POINT press{}, origin{};
     float scale = 1;
-    static constexpr int Header = 37, Step = 36, Width = 346, Limit = 5;
+    static constexpr int Header = 37, Step = 36, Width = 346, TabWidth = 30, Limit = 5;
     static constexpr uint64_t Handle = UINT64_MAX, All = Handle - 1, Page = Handle - 2;
     uint64_t pressed = 0;
     int visible() const { return std::min(Limit, int(rows.size())); }
+    int width() const {
+        // A click intended for the tab may arrive just after hover expansion.
+        // Keep the right-aligned disconnect buttons outside the old tab strip.
+        return open ? Width + (right ? TabWidth : 0) : TabWidth;
+    }
     int height() const {
         return open ? Header + visible() * Step + (rows.size() > 1 ? 45 : 7)
                     : (rows.size() > 1 ? 105 : 84);
@@ -43,7 +48,7 @@ struct Drawer {
         g.ScaleTransform(scale, scale);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        const int w = open ? Width : 30, h = height();
+        const int w = width(), h = height();
         const auto elapsed = GetTickCount64() - fadeStart;
         const BYTE alpha = open ? 255 : elapsed >= 150 ? 140 : BYTE(255 - 115 * elapsed / 150);
         SolidBrush bg(Color(alpha, 24, 42, 68)), red(Color(255, 103, 101)), white(Color::White);
@@ -120,7 +125,7 @@ struct Drawer {
         if (rows.empty())
             return false;
         scale = GetDpiForWindow(win) / 96.f;
-        SIZE size{LONG((open ? Width : 30) * scale + .5f), LONG(height() * scale + .5f)};
+        SIZE size{LONG(width() * scale + .5f), LONG(height() * scale + .5f)};
         RECT area = workArea();
         POINT pos{right ? area.right - size.cx : area.left,
                   std::max(area.top, std::min(area.bottom - size.cy,
@@ -151,7 +156,7 @@ struct Drawer {
         return ok;
     }
     uint64_t hit(int x, int y) const {
-        if (x < 0 || y < 0 || x >= (open ? Width : 30) || y >= height())
+        if (x < 0 || y < 0 || x >= width() || y >= height())
             return 0;
         if (!open || y < Header)
             return Handle;

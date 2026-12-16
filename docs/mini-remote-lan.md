@@ -1,6 +1,6 @@
 # mini-remote 一期方案 · libdatachannel 局域网直连
 
-> 当前实现为 0.10.0。两端的认证协议、权限边界、凭据生命周期和验收范围见[安全设计](security-design.md)，实测记录见[运行与验收](operations.md)。本文另保留早期选型和后续扩展目标。
+> 当前实现为 0.10.1。两端的认证协议、权限边界、凭据生命周期和验收范围见[安全设计](security-design.md)，实测记录见[运行与验收](operations.md)。本文另保留早期选型和后续扩展目标。
 
 [Linux ARM64 构建与独立发布方案](linux-arm64-build.md)
 
