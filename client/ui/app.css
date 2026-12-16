@@ -32,13 +32,8 @@ dialog::backdrop{background:#192e4b50}
 #update-message{color:var(--sub);overflow-wrap:anywhere;white-space:pre-line;line-height:1.8}
 #update progress{width:100%;accent-color:var(--blue)}
 #install-update{background:#225de9;color:white;padding:8px 14px}
-.actions{margin-left:auto;display:flex;height:100%}
-.actions button{color:inherit;width:44px;border-radius:0}
-.actions button:hover{background:var(--hover)}
-.actions #close:hover{background:#c83247;color:white}
-.actions svg{height:15px;width:15px;stroke-width:1.3}
-.actions #maximize.restore rect{transform:translate(-1px,1px);width:8px;height:8px}
-.actions #maximize.restore svg{background:linear-gradient(currentColor,currentColor) 6px 2px/8px 1px no-repeat,linear-gradient(currentColor,currentColor) 13px 2px/1px 8px no-repeat}
+#minimize{margin-left:auto;height:100%;width:44px;color:inherit;border-radius:0}
+#minimize svg{height:15px;width:15px;stroke-width:1.3}
 nav{display:flex;flex-direction:column;background:var(--bg);padding:18px 8px;grid-row:2/4}
 nav button{width:100%;position:relative;flex-direction:column;min-height:66px;margin-bottom:9px;color:var(--sub)}
 nav svg{width:24px;height:24px}

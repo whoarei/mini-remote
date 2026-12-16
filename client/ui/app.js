@@ -5,17 +5,6 @@ const refresh = $('#refresh'), connect = $('#connect'), empty = $('#empty');
 const invoke = window.__TAURI__.core.invoke;
 const appWindow = window.__TAURI__.window.getCurrentWindow();
 $('#minimize').onclick = () => appWindow.minimize();
-$('#maximize').onclick = () => appWindow.toggleMaximize();
-$('#close').onclick = () => appWindow.close();
-async function updateCaption() {
-  const maximized = await appWindow.isMaximized();
-  const button = $('#maximize');
-  button.classList.toggle('restore', maximized);
-  button.title = maximized ? '还原' : '最大化';
-  button.setAttribute('aria-label', button.title);
-}
-window.addEventListener('resize', updateCaption);
-updateCaption();
 const password = $('#password'), remember = $('#remember'), cancel = $('#cancel');
 const modes = ['code', 'password', 'trusted'];
 const key = d => d.id || (d.ip + '/' + d.index);

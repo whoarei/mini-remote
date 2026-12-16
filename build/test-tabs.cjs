@@ -30,7 +30,10 @@ async function run() {
       window.discards = 0;
       window.__TAURI__ = {
         app: {getVersion: async () => version},
-        window: {getCurrentWindow: () => ({isMaximized: async () => false, isVisible: async () => !window.inTray})},
+        window: {getCurrentWindow: () => ({
+          minimize: async () => { window.inTray = true; },
+          isVisible: async () => !window.inTray
+        })},
         core: {
           Channel: class {},
           invoke: async (cmd, args) => {
@@ -122,6 +125,10 @@ async function run() {
       window.dispatchEvent(new Event('focus'));
     });
     await get('.quick').first().waitFor();
+    assert.equal(await get('header button').count(), 1);
+    await click('header #minimize');
+    assert.equal(await page.evaluate(() => window.inTray), true);
+    await page.evaluate(() => { window.inTray = false; });
     assert.equal(await page.evaluate(() => window.checks),0);
     assert(await get('footer').isHidden());
     assert(await get('#manual').isHidden());
