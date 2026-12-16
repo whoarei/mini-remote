@@ -41,6 +41,33 @@ int main() {
     dual = false;
     positionDock();
     assert(tools.front().id == Preset && tools.back().id == Disconnect);
+    {
+        std::wstring endpoint = L"HDMI & 耳机";
+        const wchar_t *devices[] = {L"USB", endpoint.c_str()};
+        viewer_audio(14, 1, endpoint.c_str(), devices, 2);
+    }
+    proc(window, UpdateAudio, 0, 0);
+    assert(sound.current == L"HDMI & 耳机" && sound.names.size() == 2);
+    assert(sound.names.at(sound.selected) == sound.current);
+    action(Sound);
+    assert(menu == Sound && options() == 5);
+    assert(hitDock(popupX + 24, 115) == Mute && hitDock(popupX + 110, 115) == Gain);
+    assert(hitDock(popupX + 24, 150) == Follow && hitDock(popupX + 24, 220) == ManualSource);
+    dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(px(popupX + 104), px(115)));
+    assert(preferences.volume == 50);
+    dockProc(dock, WM_LBUTTONUP, 0, MAKELPARAM(px(popupX + 125), px(115)));
+    action(Mute);
+    assert(preferences.volume == 0);
+    action(Mute);
+    assert(preferences.volume == 68);
+    action(DefaultSource);
+    Event soundEvent{};
+    bool requested = false;
+    while (viewer_poll(&soundEvent) > 0)
+        if (soundEvent.type == 10 && soundEvent.a == -1 && soundEvent.b == 14)
+            requested = true;
+    assert(requested);
+    action(Sound);
     menuSelect(Zoom, 0);
     count = 2;
     dual = true;

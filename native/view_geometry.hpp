@@ -5,9 +5,9 @@
 
 namespace desktop {
 struct Preferences {
-    int32_t width, height, maximized, zoomPermille, sharpness, pinned, quality;
+    int32_t width, height, maximized, zoomPermille, sharpness, pinned, quality, volume;
 };
-static_assert(sizeof(Preferences) == 28);
+static_assert(sizeof(Preferences) == 32);
 
 inline int scaleStep(double current, int steps) {
     double factor = std::pow(1.125, std::clamp(steps, -16, 16));

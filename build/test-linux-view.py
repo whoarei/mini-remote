@@ -56,6 +56,8 @@ try:
     v.expand.clicked()
     assert not v.full and v.expand.get_label() == '全屏'
     print('GTK displayed 640x480 and received input permission',flush=True)
+    if os.environ.get('LAB_AUDIO'):
+        runpy.run_path('build/test-linux-audio.py')['verify_session'](v, wait)
     rejected = join()
     wait(lambda: rejected.closed)
     assert v.enabled

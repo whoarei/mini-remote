@@ -595,6 +595,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2429,15 +2438,17 @@ checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
 name = "mini-core"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "chacha20poly1305 0.10.1",
  "hex",
  "hkdf 0.12.4",
  "if-addrs",
+ "libloading",
  "mdns-sd",
  "opaque-ke",
+ "opus-head-sys",
  "rand 0.9.5",
  "rand_core 0.6.4",
  "serde",
@@ -2449,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "mini-host"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -2461,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "mini-remote"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "cc",
@@ -2858,6 +2869,15 @@ name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
+
+[[package]]
+name = "opus-head-sys"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0685be088443086e3ef1625850263b3b3e745ff6266f6cb3cc0b0ca260bcfaf0"
+dependencies = [
+ "cmake",
+]
 
 [[package]]
 name = "ordered-stream"

@@ -5,8 +5,11 @@ use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
     net::{IpAddr, Ipv4Addr, TcpStream},
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 const SERVICE: &str = "_miniremote._tcp.local.";
@@ -17,12 +20,71 @@ pub fn valid(code: &str) -> bool {
     code.len() == 8 && code.bytes().all(|b| b.is_ascii_digit())
 }
 
-pub type Discovery = ServiceDaemon;
-pub fn advertise(ip: Ipv4Addr, port: u16, code: &str, enroll: bool) -> Result<ServiceDaemon> {
+pub struct Discovery {
+    daemon: ServiceDaemon,
+    fullname: String,
+}
+impl Drop for Discovery {
+    fn drop(&mut self) {
+        // Commands are processed in order. Send the goodbye before stopping.
+        let _ = self.daemon.unregister(&self.fullname);
+        let _ = self.daemon.shutdown();
+    }
+}
+
+// Owned by the UI, independent of any control listener or session.
+pub struct Presence {
+    stop: mpsc::Sender<()>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Presence {
+    pub fn start() -> std::io::Result<Self> {
+        let (stop, rx) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("presence".into())
+            .spawn(move || {
+                let mut published = None;
+                loop {
+                    let local = crate::desktop::local();
+                    let addresses: Vec<_> = local.addresses.into_iter().map(IpAddr::V4).collect();
+                    let current = (addresses, local.name);
+                    if published.as_ref().map(|(previous, _)| previous) != Some(&current) {
+                        published = None;
+                        if !current.0.is_empty() {
+                            if let Ok(service) = publish(&current.0, &current.1, 0, &[("v", "3")]) {
+                                published = Some((current, service));
+                            }
+                        }
+                    }
+                    if !matches!(
+                        rx.recv_timeout(Duration::from_secs(5)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            stop,
+            worker: Some(worker),
+        })
+    }
+}
+impl Drop for Presence {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+pub fn advertise(ip: Ipv4Addr, port: u16, code: &str, enroll: bool) -> Result<Discovery> {
     ensure!(valid(code));
     let bind = if enroll { "1" } else { "0" };
     publish(
-        ip,
+        &[IpAddr::V4(ip)],
+        &crate::desktop::local().name,
         port,
         &[("index", &code[..2]), ("v", "1"), ("bind", bind)],
     )
@@ -33,9 +95,10 @@ pub fn advertise_access(
     id: &str,
     password: bool,
     trusted: bool,
-) -> Result<ServiceDaemon> {
+) -> Result<Discovery> {
     publish(
-        ip,
+        &[IpAddr::V4(ip)],
+        &crate::desktop::local().name,
         port,
         &[
             ("v", "2"),
@@ -45,10 +108,13 @@ pub fn advertise_access(
         ],
     )
 }
-fn publish(ip: Ipv4Addr, port: u16, fields: &[(&str, &str)]) -> Result<ServiceDaemon> {
-    let md = ServiceDaemon::new()?;
+fn publish(
+    addresses: &[IpAddr],
+    hostname: &str,
+    port: u16,
+    fields: &[(&str, &str)],
+) -> Result<Discovery> {
     let label = format!("mini-{:016x}", rand::random::<u64>());
-    let hostname = crate::desktop::local().name;
     let mut props = fields.to_vec();
     props.push(("name", hostname.trim()));
     props.push(("os", std::env::consts::OS));
@@ -56,16 +122,22 @@ fn publish(ip: Ipv4Addr, port: u16, fields: &[(&str, &str)]) -> Result<ServiceDa
         SERVICE,
         &label,
         &format!("{label}.local."),
-        IpAddr::V4(ip),
+        addresses,
         port,
         &props[..],
     )?;
-    md.register(info)?;
-    Ok(md)
+    let service = Discovery {
+        daemon: ServiceDaemon::new()?,
+        fullname: info.get_fullname().to_owned(),
+    };
+    service.daemon.register(info)?;
+    Ok(service)
 }
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct Device {
     pub ip: Ipv4Addr,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub temporary_only: bool,
     pub index: String,
@@ -83,7 +155,8 @@ pub struct Device {
 
 fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
     let index = info.get_property_val_str("index").unwrap_or_default();
-    if info.get_port() != port {
+    let idle = info.get_property_val_str("v") == Some("3");
+    if info.get_port() != if idle { 0 } else { port } {
         return vec![];
     }
     let password = info.get_property_val_str("password") == Some("1");
@@ -92,6 +165,13 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
         .get_property_val_str("id")
         .filter(|s| crate::access::valid_key(s));
     let id = match info.get_property_val_str("v") {
+        Some("3")
+            if ["index", "bind", "id", "password", "trusted"]
+                .iter()
+                .all(|k| info.get_property(k).is_none()) =>
+        {
+            None
+        }
         Some("1")
             if index.len() == 2
                 && index.bytes().all(|b| b.is_ascii_digit())
@@ -119,6 +199,7 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
         .filter_map(|addr| match addr {
             IpAddr::V4(ip) => Some(Device {
                 ip: *ip,
+                idle,
                 temporary_only: !index.is_empty() && info.get_property_val_str("bind") == Some("0"),
                 index: index.to_owned(),
                 id: id.clone(),
@@ -138,7 +219,6 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
 // Existing hosts may exit without an mDNS goodbye. A new daemon per short
 // scan prevents their long-lived cached records from surviving the next scan.
 pub fn scan(port: u16, timeout: Duration) -> Result<Vec<Device>> {
-    use std::collections::{BTreeMap, BTreeSet};
     let md = ServiceDaemon::new()?;
     let rx = match md.browse(SERVICE) {
         Ok(rx) => rx,
@@ -165,8 +245,34 @@ pub fn scan(port: u16, timeout: Duration) -> Result<Vec<Device>> {
         }
     }
     let _ = md.shutdown();
-    let devices: BTreeSet<_> = records.into_values().flatten().collect();
-    Ok(devices.into_iter().filter(|d| local_peer(d.ip)).collect())
+    Ok(merge_devices(records.into_values(), local_peer))
+}
+
+// A presence record may span multiple network adapters. Prefer an actual
+// invitation/access record on any of its addresses, regardless of arrival order.
+fn merge_devices(
+    records: impl Iterator<Item = Vec<Device>>,
+    eligible: impl Fn(Ipv4Addr) -> bool,
+) -> Vec<Device> {
+    let mut active = BTreeSet::new();
+    let mut idle = Vec::new();
+    for mut group in records {
+        group.retain(|d| eligible(d.ip));
+        if group.first().is_some_and(|d| d.idle) {
+            group.sort();
+            idle.push(group);
+        } else {
+            active.extend(group);
+        }
+    }
+    let mut seen: BTreeSet<_> = active.iter().map(|d| d.ip).collect();
+    for group in idle {
+        if !group.iter().any(|d| seen.contains(&d.ip)) {
+            seen.extend(group.iter().map(|d| d.ip));
+            active.insert(group.into_iter().next().unwrap());
+        }
+    }
+    active.into_iter().collect()
 }
 
 pub fn discover(code: &str, port: u16) -> Result<Ipv4Addr> {
@@ -364,6 +470,69 @@ mod tests {
 #[cfg(test)]
 mod code_tests {
     use super::*;
+
+    fn devices(ips: &str, port: u16, fields: &[(&str, &str)]) -> Vec<Device> {
+        let info = ServiceInfo::new(SERVICE, "demo", "demo.local.", ips, port, fields).unwrap();
+        parse_device(&info, 47321)
+    }
+
+    #[test]
+    fn presence_has_no_connection_parameters() {
+        let ip = "192.168.1.42";
+        let idle = devices(ip, 0, &[("v", "3"), ("name", "office"), ("os", "windows")]);
+        assert_eq!(
+            serde_json::to_value(idle).unwrap(),
+            serde_json::json!([
+                {"idle":true, "ip":ip, "index":"", "name":"office", "os":"windows"}
+            ])
+        );
+        assert!(devices(ip, 47321, &[("v", "3")]).is_empty());
+        assert!(devices(ip, 0, &[("v", "1"), ("index", "01")]).is_empty());
+        for field in ["index", "bind", "id", "password", "trusted"] {
+            assert!(devices(ip, 0, &[("v", "3"), (field, "01")]).is_empty());
+        }
+    }
+
+    #[test]
+    fn control_records_take_priority_across_interfaces() {
+        let idle = devices("192.168.1.42,192.168.1.43", 0, &[("v", "3")]);
+        let other = devices("192.168.1.44", 0, &[("v", "3")]);
+        let invite = devices("192.168.1.43", 47321, &[("v", "1"), ("index", "01")]);
+        let access = devices(
+            "192.168.1.43",
+            47321,
+            &[("v", "2"), ("id", &"ab".repeat(32)), ("password", "1")],
+        );
+        let merge = |groups: Vec<Vec<Device>>| merge_devices(groups.into_iter(), |_| true);
+        for control in [invite, access] {
+            assert_eq!(merge(vec![idle.clone(), control.clone()]), control);
+            assert_eq!(merge(vec![control.clone(), idle.clone()]), control);
+        }
+        let result = merge(vec![idle.clone(), idle, other]);
+        assert_eq!(result.len(), 2);
+        assert!(result.iter().all(|d| d.idle));
+    }
+
+    #[test]
+    #[ignore = "requires a private LAN with multicast and no local control listener"]
+    fn live_presence_is_discoverable_without_a_listener() {
+        let addresses = crate::desktop::local().addresses;
+        let _presence = Presence::start().unwrap();
+        let found = scan(47321, Duration::from_secs(3)).unwrap();
+        let ours: Vec<_> = found.iter().filter(|d| addresses.contains(&d.ip)).collect();
+        assert!(!ours.is_empty() && ours.iter().all(|d| d.idle));
+        for ip in &addresses {
+            assert!(
+                TcpStream::connect_timeout(&(*ip, 47321).into(), Duration::from_millis(400))
+                    .is_err()
+            );
+        }
+        assert!(crate::desktop::nearby()
+            .unwrap()
+            .iter()
+            .all(|d| !addresses.contains(&d.ip)));
+    }
+
     #[test]
     fn discovery_exposes_only_valid_protocol_addresses_and_public_index() {
         for (idx, ver, port, accept) in [

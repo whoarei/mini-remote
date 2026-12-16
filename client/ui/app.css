@@ -79,6 +79,7 @@ h2{font-size:15px}
 .device:not([hidden])~.device{border-top:1px solid var(--border)}
 .select{padding-inline:0 8px;flex:1;min-width:0;min-height:56px;gap:12px;color:inherit;text-align:left;justify-content:flex-start}
 .select[aria-pressed=true]{background:var(--tint)}
+.idle .select:disabled{opacity:1;pointer-events:none}
 .select svg{width:38px;height:38px;padding:8px;border-radius:9px;color:var(--sub);background:var(--bg)}
 .identity{min-width:0}
 .identity>*{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -121,6 +122,18 @@ footer button{flex:none}
 .preference select,#check-update{min-width:108px}
 #check-update{background:var(--tint);min-height:36px}
 #check-update:hover:enabled{background:var(--hover)}
+#audio-settings{background:var(--tint);min-width:108px;min-height:36px}
+#audio{width:490px}
+#audio h3{font-size:14px;margin:18px 0 8px}
+#audio label{display:flex;align-items:center;gap:9px;overflow-wrap:anywhere;padding:5px 0}
+#audio .share-audio{font-weight:600;margin-top:16px}
+#audio input{width:16px;height:16px;margin:0;flex:none}
+#audio p{color:var(--sub);font-size:13px;margin:5px 0}
+#audio-hint.warning{color:var(--orange)}
+#audio select{min-width:0;flex:1;border-radius:7px;border:1px solid var(--border);padding:7px;font:inherit}
+#audio-mappings span{width:118px}
+#audio-save{color:white;background:#225de9;padding:8px 18px}
+#audio .options{margin-top:16px}
 #pair:not(.ipv4) #code:not(:placeholder-shown){letter-spacing:2px}
 input::placeholder{color:var(--sub)}
 input,select{background:var(--paper);color:inherit;accent-color:#225de9}
@@ -162,7 +175,7 @@ input,select{background:var(--paper);color:inherit;accent-color:#225de9}
 }
 @media(max-width:620px){
  .preference{gap:8px}
- .preference select,#check-update{min-width:94px}
+ .preference select,#check-update,#audio-settings{min-width:94px}
  .more{padding:4px}
  .invite{padding:16px}
  .group{gap:3px;flex-wrap:wrap;margin:16px 0 4px}

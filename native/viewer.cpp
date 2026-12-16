@@ -41,6 +41,14 @@ desktop::Crop currentCrop{};
 std::thread uiThread;
 std::atomic<bool> running{true};
 constexpr UINT ChangeView = WM_APP + 1, UpdateStatus = WM_APP + 2, Finish = WM_APP + 3;
+constexpr UINT UpdateAudio = WM_APP + 4;
+struct SoundMenu {
+    int generation = 0, selected = -2;
+    std::wstring current = L"远端未提供声音";
+    std::vector<std::wstring> names;
+};
+std::mutex soundLock;
+SoundMenu pendingSound;
 void emit(Event e) {
     std::lock_guard<std::mutex> guard(eventLock);
     if (e.type == 1 && e.c == 0 && !events.empty() && events.back().type == 1 && events.back().c == 0)
@@ -406,6 +414,12 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         updateStatus(wp, lp);
         return 0;
     }
+    if (m == UpdateAudio) {
+        std::lock_guard guard(soundLock);
+        sound = pendingSound;
+        InvalidateRect(dock, nullptr, FALSE);
+        return 0;
+    }
     if (m == Finish) {
         PostQuitMessage(0);
         return 0;
@@ -645,6 +659,14 @@ extern "C" int viewer_init(int count, int dual, int headless, const desktop::Pre
     return hr;
 }
 extern "C" bool viewer_hevc() { return hevcDecoder() != nullptr; }
+extern "C" void viewer_audio(int generation, int selected, const wchar_t *current,
+                             const wchar_t *const *names, size_t n) {
+    std::lock_guard guard(soundLock);
+    pendingSound = {generation, selected, current, {}};
+    for (size_t i = 0; i < n; ++i)
+        pendingSound.names.emplace_back(names[i]);
+    PostMessageW(window, UpdateAudio, 0, 0);
+}
 extern "C" int viewer_size(int width, int height, int fps, int view, int quality, bool hevc) {
     w = width;
     h = height;

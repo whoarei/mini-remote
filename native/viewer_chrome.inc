@@ -8,6 +8,7 @@ constexpr DWORD Surface = 0xff182231, Bar = 0xff101824, Light = 0xffedf3fe, Mute
 enum {
     Monitor = 100,
     Zoom = 200,
+    Sound,
     Preset,
     Sharpen,
     Expand,
@@ -24,13 +25,21 @@ enum {
     FitView = 320,
     NativeView,
     Smaller,
-    Larger
+    Larger,
+    Mute,
+    Gain,
+    Follow,
+    DefaultSource,
+    ManualSource
 };
 struct Tool {
     int id, x, width;
     std::wstring name;
 };
 std::vector<Tool> tools;
+SoundMenu sound;
+int unmuteVolume = 70;
+bool adjustingVolume = false;
 constexpr const wchar_t *names[] = {L"流畅", L"标准", L"高清", L"极清"};
 constexpr const wchar_t *sharpNames[] = {L"关", L"低", L"中", L"高"};
 constexpr const wchar_t *zoomNames[] = {L"适应窗口", L"原始比例", L"缩小", L"放大"};
@@ -107,6 +116,21 @@ void glyph(Graphics &g, int id, int x, int y, DWORD color) {
             l(-5, 2, -2, -1);
             l(-2, -1, 0, 1);
             l(0, 1, 4, -3);
+            break;
+        case Sound:
+            l(-8, -3, -5, -3);
+            l(-5, -3, 0, -7);
+            l(0, -7, 0, 7);
+            l(0, 7, -5, 3);
+            l(-5, 3, -8, 3);
+            l(-8, 3, -8, -3);
+            if (preferences.volume) {
+                g.DrawArc(&p, -4, -5, 8, 10, -42, 84);
+                g.DrawArc(&p, -7, -8, 14, 16, -42, 84);
+            } else {
+                l(4, -2, 8, 2);
+                l(4, 2, 8, -2);
+            }
             break;
         case Sharpen:
             l(0, -8, 8, 0);
@@ -228,8 +252,14 @@ template <class F> void paint(HWND hwnd, int height, F draw) {
     }
     EndPaint(hwnd, &ps);
 }
-int options() { return menu == More ? count + (dual ? 1 : 0) : 4; }
+int options() {
+    if (menu == Sound)
+        return 5;
+    return menu == More ? count + (dual ? 1 : 0) : 4;
+}
 int optionId(int i) {
+    if (menu == Sound)
+        return i == 0 ? 0 : Gain + i - 1;
     if (menu == Zoom)
         return FitView + i;
     if (menu == Sharpen)
@@ -244,9 +274,41 @@ int hitDock(int x, int y) {
         for (auto &t : tools)
             if (x >= t.x && x < t.x + t.width)
                 return t.id;
+    if (menu == Sound && y >= 98 && y < 134) {
+        if (x >= popupX && x < popupX + 40)
+            return Mute;
+        return x >= popupX + 40 && x < popupX + 169 ? Gain : 0;
+    }
     if (menu && x >= popupX && x < popupX + 222 && y >= 62 && y < 62 + options() * 36)
         return optionId((y - 62) / 36);
     return 0;
+}
+void drawSound(Graphics &g) {
+    label(g, sound.current, popupX + 14, 62, 196, 34, Muted, 12);
+    if (hover == Mute)
+        roundRect(g, Hover, popupX + 6, 98, 34, 34, 6);
+    glyph(g, Sound, popupX + 23, 115, Light);
+    int volume = preferences.volume;
+    int knob = popupX + 47 + MulDiv(volume, 114, 100);
+    Pen track(Color(Line), 4), level(Color(Accent), 4);
+    g.DrawLine(&track, popupX + 47, 115, popupX + 161, 115);
+    g.DrawLine(&level, popupX + 47, 115, knob, 115);
+    SolidBrush thumb{Color(Light)};
+    g.FillEllipse(&thumb, knob - 5, 110, 10, 10);
+    label(g, std::to_wstring(volume) + L"%", popupX + 173, 98, 44, 34, Light, 12);
+    constexpr const wchar_t *modes[] = {L"跟随屏幕", L"系统默认", L"手动指定"};
+    for (int i = 0; i < 3; ++i) {
+        bool active = i == (sound.selected == -2 ? 0 : sound.selected == -1 ? 1 : 2);
+        int y = 134 + i * 36;
+        if (active || hover == Follow + i)
+            roundRect(g, active ? 0xff244779 : Hover, popupX + 6, y, 210, 34, 6);
+        label(g, modes[i], popupX + 17, y, 90, 34, active ? 0xffacd2ff : Light, 13, true);
+        if (i == 0 && selected > 0)
+            label(g, displayName(selected), popupX + 135, y, 74, 34, Muted, 12);
+        if (i == 2)
+            label(g, sound.names.empty() ? L"无可用设备" : L"选择设备  ›", popupX + 135, y, 77, 34, Muted,
+                  12);
+    }
 }
 void drawDock(Graphics &g, int width) {
     g.Clear(Color(Surface));
@@ -268,7 +330,8 @@ void drawDock(Graphics &g, int width) {
         glyph(g, t.id, t.x + (t.name.empty() ? t.width / 2 : 18), 25, color);
         if (!t.name.empty())
             label(g, t.name, t.x + 32, 7, t.width - 34, 36, color, 13);
-        if (t.id == Preset || t.id == More || t.id == Sharpen || t.id == Zoom) {
+        if (t.id == Preset || t.id == More || t.id == Sharpen ||
+            ((t.id == Zoom || t.id == Sound) && !t.name.empty())) {
             int x = t.x + t.width - 15;
             Pen p(Color(color), 1.4f);
             g.DrawLine(&p, x - 4, 23, x, 27);
@@ -276,7 +339,9 @@ void drawDock(Graphics &g, int width) {
         }
         prev = t.x + t.width;
     }
-    if (menu) {
+    if (menu == Sound) {
+        drawSound(g);
+    } else if (menu) {
         for (int i = 0; i < options(); ++i) {
             int id = optionId(i), y = 62 + i * 36;
             bool active = menu == Sharpen  ? i == sharpness
@@ -308,7 +373,7 @@ void positionDock() {
     GetClientRect(window, &r);
     if (!dock || !r.right || IsIconic(window))
         return;
-    bool compact = dip(r.right) < 920, narrow = dip(r.right) < 650;
+    bool compact = dip(r.right) < 1010, narrow = dip(r.right) < 760;
     tools.clear();
     int x = 8;
     auto add = [&](int id, int width, std::wstring text = L"") {
@@ -332,8 +397,11 @@ void positionDock() {
     add(Preset, narrow ? 80 : 90, names[quality]);
     add(Sharpen, narrow ? 68 : 108,
         narrow ? sharpNames[sharpness] : std::wstring(L"锐化 ") + sharpNames[sharpness]);
-    add(Zoom, narrow ? 90 : 100,
-        zoomPermille ? std::to_wstring((zoomPermille + 5) / 10) + L"%" : L"适应");
+    add(Zoom, narrow ? 36 : 100,
+        narrow         ? L""
+        : zoomPermille ? std::to_wstring((zoomPermille + 5) / 10) + L"%"
+                       : L"适应");
+    add(Sound, narrow ? 36 : 88, narrow ? L"" : L"声音");
     add(Expand, compact ? 38 : 76, compact ? L"" : full ? L"还原" : L"全屏");
     x += 14;
     add(Pin, 38);
@@ -599,15 +667,60 @@ void fullscreen() {
     }
     layout();
 }
+void setVolume(int value) {
+    value = std::clamp(value, 0, 100);
+    if (preferences.volume == value)
+        return;
+    if (value)
+        unmuteVolume = value;
+    else
+        unmuteVolume = preferences.volume;
+    preferences.volume = value;
+    emit({11, value});
+    InvalidateRect(dock, nullptr, FALSE);
+}
+void chooseSource() {
+    if (sound.names.empty())
+        return;
+    HMENU list = CreatePopupMenu();
+    if (!list)
+        return;
+    // This nested message loop may receive a refreshed remote device list.
+    const int generation = sound.generation;
+    for (size_t i = 0; i < sound.names.size(); ++i) {
+        std::wstring name;
+        for (wchar_t c : sound.names[i]) {
+            if (c == L'&')
+                name += L'&';
+            name += c;
+        }
+        AppendMenuW(list, MF_STRING | (sound.selected == int(i) ? MF_CHECKED : 0), i + 1, name.c_str());
+    }
+    POINT at{px(popupX + 214), px(204)};
+    ClientToScreen(dock, &at);
+    int choice = TrackPopupMenu(list, TPM_RETURNCMD | TPM_NONOTIFY, at.x, at.y, 0, window, nullptr);
+    DestroyMenu(list);
+    if (choice)
+        emit({10, choice - 1, generation});
+}
 void action(int id) {
     if (!id)
         return;
     reveal();
     emit({4});
     SetFocus(window);
-    if (id == Preset || id == More || id == Sharpen || id == Zoom) {
+    if (id == Preset || id == More || id == Sharpen || id == Zoom || id == Sound) {
         menu = menu == id ? 0 : id;
         positionDock();
+        return;
+    }
+    if (id == Mute || id == Follow || id == DefaultSource || id == ManualSource) {
+        if (id == Mute)
+            setVolume(preferences.volume ? 0 : unmuteVolume);
+        else if (id == ManualSource)
+            chooseSource();
+        else
+            emit({10, id == Follow ? -2 : -1, sound.generation});
         return;
     }
     menu = 0;
@@ -660,6 +773,15 @@ LRESULT CALLBACK dockProc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
+    if (m == WM_CAPTURECHANGED)
+        adjustingVolume = false;
+    if (adjustingVolume && (m == WM_MOUSEMOVE || m == WM_LBUTTONUP)) {
+        if (menu == Sound)
+            setVolume(MulDiv(dip(GET_X_LPARAM(lp)) - popupX - 47, 100, 114));
+        if (m == WM_LBUTTONUP)
+            ReleaseCapture();
+        return 0;
+    }
     if (m == WM_MOUSEMOVE) {
         bool was = collapsed;
         reveal();
@@ -672,7 +794,17 @@ LRESULT CALLBACK dockProc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (m == WM_LBUTTONDOWN) {
-        action(hitDock(dip(GET_X_LPARAM(lp)), dip(GET_Y_LPARAM(lp))));
+        int x = dip(GET_X_LPARAM(lp));
+        int id = hitDock(x, dip(GET_Y_LPARAM(lp)));
+        if (id == Gain) {
+            emit({4});
+            SetFocus(window);
+            SetCapture(hwnd);
+            adjustingVolume = true;
+            setVolume(MulDiv(x - popupX - 47, 100, 114));
+        } else {
+            action(id);
+        }
         return 0;
     }
     if (m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL)

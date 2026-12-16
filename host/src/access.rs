@@ -38,6 +38,11 @@ fn input() -> Result<String> {
 #[cfg(unix)]
 pub fn configure(action: &str) -> Result<()> {
     match action {
+        "--presence" => {
+            let _presence = Presence::start()?;
+            // GTK owns the write end. EOF also covers an unexpected UI exit.
+            let _ = io::stdin().read_line(&mut String::new())?;
+        }
         "--nearby" => println!("{}", serde_json::to_string(&mini_core::desktop::nearby()?)?),
         "--keys" => println!("{}", serde_json::to_string(&Keys::new()?)?),
         "--password" => {
@@ -263,20 +268,13 @@ impl Session {
     }
 }
 
-// The socket and its advertisement always have the same lifetime.
+// Only the invitation/access advertisement follows the control socket.
 struct Listener {
     socket: TcpListener,
-    discovery: Option<Discovery>,
+    _discovery: Option<Discovery>,
     code: Option<String>,
     started: Instant,
     attempts: u8,
-}
-impl Drop for Listener {
-    fn drop(&mut self) {
-        if let Some(service) = self.discovery.take() {
-            let _ = service.shutdown();
-        }
-    }
 }
 impl Listener {
     fn open(
@@ -312,7 +310,7 @@ impl Listener {
         .ok();
         Ok(Self {
             socket,
-            discovery,
+            _discovery: discovery,
             code,
             started: Instant::now(),
             attempts: 0,

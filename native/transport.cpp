@@ -20,7 +20,7 @@ struct Packet {
 };
 struct Connection {
     std::mutex lock;
-    std::deque<Packet> queue[4];
+    std::deque<Packet> queue[5];
     std::atomic<bool> gathered{false};
     enum Failure {
         PeerFailed = -2,
@@ -48,8 +48,19 @@ struct Connection {
         return false;
     }
     std::atomic<int> track[2]{{-1}, {-1}};
-    int pc = -1, dc[2] = {-1, -1};
+    int pc = -1, dc[3] = {-1, -1, -1};
     void enqueue(int stream, const char *ptr, int n, uint32_t ts) {
+        if (stream == 4) {
+            // Opus is independently paced. Never stall input or request an IDR on an audio gap.
+            if (n < 9 || n > 1100)
+                return;
+            std::lock_guard<std::mutex> guard(lock);
+            auto &q = queue[4];
+            if (q.size() == 6)
+                q.pop_front();
+            q.push_back({{ptr, ptr + n}, ts});
+            return;
+        }
         if (n <= 0 || n > (stream >= 2 ? 4194304 : 8192)) {
             fail(InvalidMessage);
             return;
@@ -95,7 +106,7 @@ void RTC_API frame(int tr, const char *b, int n, const rtcFrameInfo *info, void 
 }
 void RTC_API message(int id, const char *b, int n, void *key) {
     if (auto c = lookup(key))
-        c->enqueue(id == c->dc[0] ? 0 : 1, b, n, 0);
+        c->enqueue(id == c->dc[0] ? 0 : id == c->dc[1] ? 1 : 4, b, n, 0);
 }
 void RTC_API incoming(int, int tr, void *key) {
     auto c = lookup(key);
@@ -181,13 +192,17 @@ extern "C" int mini_init(const char *ip, int sender, uint32_t ssrc) {
     } else {
         TRY(rtcSetTrackCallback(current->pc, incoming));
     }
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         rtcDataChannelInit d{};
         d.negotiated = true;
         d.manualStream = true;
         d.stream = uint16_t(2 * i);
-        d.reliability.unordered = d.reliability.unreliable = (i == 1);
-        TRY(current->dc[i] = rtcCreateDataChannelEx(current->pc, i ? "pointer" : "control", &d));
+        d.reliability.unordered = d.reliability.unreliable = (i != 0);
+        const char *labels[] = {"control", "pointer", "audio"};
+        current->dc[i] = rtcCreateDataChannelEx(current->pc, labels[i], &d);
+        if (i == 2 && current->dc[i] < 0)
+            continue;
+        TRY(current->dc[i]);
         TRY(rtcSetMessageCallback(current->dc[i], message));
     }
     return 0;
@@ -226,6 +241,13 @@ extern "C" int mini_next(int stream, char *dst, int cap, uint32_t *ts) {
     return n;
 }
 extern "C" int mini_send(int stream, const char *data, int size, uint32_t ts) {
+    if (stream == 4) {
+        int channel = current->dc[2];
+        if (channel < 0 || size < 9 || size > 1100 || !rtcIsOpen(channel) ||
+            rtcGetBufferedAmount(channel) > 1800)
+            return -1;
+        return rtcSendMessage(channel, data, size);
+    }
     if (stream == 2 || stream == 3) {
         int track = current->track[stream - 2];
         TRY(rtcSetTrackRtpTimestamp(track, ts));

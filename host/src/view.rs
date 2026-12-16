@@ -92,8 +92,10 @@ fn connect() -> Result<()> {
     let mut first = None;
     let mut waiting = true;
     let mut hevc = false;
+    let mut audio = mini_core::audio::Player::default();
     loop {
         peer.pump().context("远端连接已关闭")?;
+        audio.pump(&peer);
         ensure!(
             pong.elapsed() < Duration::from_secs(6) && last.elapsed() < Duration::from_secs(8),
             "未收到心跳或画面"
@@ -111,6 +113,10 @@ fn connect() -> Result<()> {
                 Err(TryRecvError::Disconnected) => Msg::Stop,
             };
             match m {
+                Msg::AudioSelect { mode, volume } => {
+                    audio.set(mode, volume);
+                    continue;
+                }
                 Msg::Stop => {
                     let _ = peer.send(&Msg::Release);
                     let _ = peer.send(&Msg::Stop);
@@ -135,6 +141,16 @@ fn connect() -> Result<()> {
         for _ in 0..32 {
             let Some(m) = peer.receive()? else { break };
             match &m {
+                Msg::AudioState { .. } => {
+                    audio.update(&m);
+                    if audio.supported {
+                        let state = serde_json::json!({
+                            "t": "audio_state", "devices": audio.devices, "current": audio.current,
+                        });
+                        packet(b'J', &serde_json::to_vec(&state)?)?;
+                    }
+                    continue;
+                }
                 Msg::Stop => return Ok(()),
                 Msg::Pong { ms } => {
                     let rtt_ms = (start.elapsed().as_millis() as u64)

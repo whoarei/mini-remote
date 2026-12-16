@@ -52,6 +52,20 @@ fn run() -> Result<()> {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
     if let Some(action) = std::env::args().nth(1).filter(|a| a.starts_with("--")) {
+        if action == "--audio-settings" {
+            let settings = mini_core::audio::settings();
+            let displays = Desktop::open().map(|d| d.list.clone()).unwrap_or_default();
+            println!(
+                "{}",
+                json!({"config":settings.config,"devices":settings.devices,"displays":displays})
+            );
+            return Ok(());
+        }
+        if action == "--audio-save" {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            return mini_core::audio::save(&serde_json::from_str(&line)?);
+        }
         if action == "--view" {
             return view::run();
         }
@@ -136,6 +150,7 @@ fn stream(
     let mut total = 0u64;
     let mut last_switch = None;
     let mut stalled = false;
+    let mut audio = peer.audio.then(mini_core::audio::Sender::default);
     while active() && !cancelled.load(Ordering::Acquire) {
         peer.pump()?;
         if *input::PAUSED.lock().unwrap() {
@@ -174,6 +189,11 @@ fn stream(
             }
             let Some(m) = peer.receive()? else { break };
             match m {
+                Msg::AudioSelect { mode, volume } => {
+                    if let Some(sender) = audio.as_mut() {
+                        sender.select(mode, volume);
+                    }
+                }
                 Msg::Ping { ms } => {
                     ping = Instant::now();
                     peer.send(&Msg::Pong { ms })?;
@@ -281,6 +301,9 @@ fn stream(
         }
         if cancelled.load(Ordering::Acquire) {
             break;
+        }
+        if let Some(sender) = audio.as_mut() {
+            sender.pump(peer, selected);
         }
         if let Some(v) = &mut video {
             if hevc_active

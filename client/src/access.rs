@@ -126,6 +126,7 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
         if !result.iter().any(|r| r.device.id.as_ref() == Some(&b.id)) {
             result.push(Row {
                 device: Device {
+                    idle: false,
                     ip: b.ip,
                     temporary_only: false,
                     index: String::new(),

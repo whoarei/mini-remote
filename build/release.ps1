@@ -54,6 +54,7 @@ try {
     Copy-Item -LiteralPath target/release/mini-remote.exe,"$rtc/bin/datachannel.dll" -Destination $windowsDir
     Copy-Item "$rtc/share/licenses/*.txt" -Destination "$windowsDir/licenses"
     Copy-Item -LiteralPath "$rtc/LICENSE" -Destination "$windowsDir/licenses/libdatachannel.txt"
+    Copy-Item -LiteralPath build/opus.txt -Destination "$windowsDir/licenses/opus.txt"
     $package=Join-Path $out "mini-remote_${clientVersion}_windows-x64"
     Compress-Archive -LiteralPath "$windowsDir/mini-remote.exe","$windowsDir/datachannel.dll","$windowsDir/licenses" -DestinationPath "$package.zip" -Force
     & ./.cache/nsis-3.13/Bin/makensis.exe /V2 /WX /INPUTCHARSET UTF8 "/DVERSION=$clientVersion" "/DSOURCE=$windowsDir" "/DOUTPUT=$package-setup.exe" build/windows.nsi

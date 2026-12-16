@@ -18,6 +18,7 @@ gi.require_version('Gdk', '3.0')
 gi.require_version('AyatanaAppIndicator3', '0.1')
 import appearance
 import access_settings
+import audio_settings
 import remote_view
 import session_bar
 from gi.repository import Gtk, GLib, Gdk, Gio, GdkPixbuf, Pango
@@ -41,6 +42,7 @@ class Pairing(Gtk.Application):
         super().__init__(application_id='com.mini.Remote',
                          flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.child = None
+        self.presence = None
         self.viewer = None
         self.until = None
         self.window = None
@@ -138,8 +140,26 @@ class Pairing(Gtk.Application):
         except GLib.Error:
             self.proxy=None
         self.sync_access()
+        self.maintain_presence()
+        GLib.timeout_add_seconds(3, self.maintain_presence)
         self.maintain()
         GLib.timeout_add_seconds(3, self.maintain)
+
+    def maintain_presence(self):
+        # Separate from the control listener, including in tray and viewer mode.
+        if self.exiting:
+            return False
+        if self.presence is not None:
+            if self.presence.poll() is None:
+                return True
+            self.presence.stdin.close()
+            self.presence = None
+        try:
+            self.presence = subprocess.Popen([access_settings.HOST, '--presence'], stdin=subprocess.PIPE)
+        except OSError:
+            # Discovery is optional. Retry on the next timer tick.
+            pass
+        return True
 
     def make_content(self):
         layout = Gtk.Box()
@@ -181,7 +201,7 @@ class Pairing(Gtk.Application):
         page.add(self.preferences)
 
         def option(icon, label, widget, detail=None):
-            row = Gtk.Box(name='option', spacing=14, height_request=82)
+            row = Gtk.Box(name='option', spacing=14, height_request=66)
             row.add(appearance.symbol(icon, 20))
             title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
             title.add(Gtk.Label(label=label, name='heading', xalign=0))
@@ -205,8 +225,11 @@ class Pairing(Gtk.Application):
         self.access_button = Gtk.Button(label='管理权限', name='quick', width_request=108)
         self.access_button.connect('clicked', self.configure)
         option('changes-prevent', '远程访问设置', self.access_button, '管理可信设备和长期密码。进入后会结束当前邀请或被控连接。')
+        audio = Gtk.Button(label='声音设置', name='quick', width_request=108)
+        audio.connect('clicked', lambda _: audio_settings.edit(self))
+        option('audio-volume-high', '远程声音', audio, '选择允许共享的输出设备，并为显示器绑定音源。')
         update = Gtk.Button(label='检查更新', name='quick', width_request=108)
-        update.set_tooltip_text('从 GitHub 检查新版本期间暂停常驻访问')
+        update.set_tooltip_text('从 GitHub 检查新版本，不中断远程连接')
         update.connect('clicked', self.check_update)
         option('view-refresh', '软件更新', update, '当前版本 ' + updates.CURRENT)
         self.preferences_notice = Gtk.Label(name='danger', xalign=0, wrap=True)
@@ -388,6 +411,7 @@ class Pairing(Gtk.Application):
         form = appearance.card('form', 9)
         entry = Gtk.Box(spacing=10)
         self.pair_index = ''
+        self.selected_ip = None
         pair = Gtk.Overlay()
         self.secret = Gtk.Entry(max_length=128, width_chars=14)
         pair.add(self.secret)
@@ -450,9 +474,11 @@ class Pairing(Gtk.Application):
         return self.secret.get_text().replace('-', '').replace(' ', '')
 
     def entry_changed(self, field=None):
-        if field is self.target_ip and self.pair_index:
-            self.pair_index = ''
-            self.update_secret_hint()
+        if field is self.target_ip:
+            self.selected_ip = None
+            if self.pair_index:
+                self.pair_index = ''
+                self.update_secret_hint()
         show_prefix = bool(self.pair_index) and not self.password_mode and len(self.code_digits()) <= 6
         self.code_prefix.set_visible(show_prefix)
         style = self.secret.get_style_context()
@@ -525,6 +551,7 @@ class Pairing(Gtk.Application):
     def choose_peer(self, _, device):
         self.secret.set_text('')
         self.target_ip.set_text(device['ip'])
+        self.selected_ip = device['ip']
         self.pair_index = device.get('index') or ''
         self.set_auth(bool(device.get('password')))
         if not self.password_mode and not self.pair_index:
@@ -595,6 +622,10 @@ class Pairing(Gtk.Application):
         self.start_remote.set_label('连接')
         self.remote_hint.set_text(message)
         self.sync_access()
+        if self.after_stop and not self.exiting:
+            action, self.after_stop = self.after_stop, None
+            action()
+            return False
         if not self.exiting:
             self.maintain()
             self.remote_tab.set_active(True)
@@ -617,6 +648,10 @@ class Pairing(Gtk.Application):
         threading.Thread(target=scan, daemon=True).start()
 
     def finish_discovery(self, devices, message):
+        if self.selected_ip and any(d['ip'] == self.selected_ip and d.get('idle') for d in devices):
+            self.target_ip.set_text('')
+            self.set_auth(False)
+            self.remote_hint.set_text('对方在线，未开启被控')
         self.refresh.set_sensitive(True)
         self.show_peers(devices, message)
         return False
@@ -638,16 +673,21 @@ class Pairing(Gtk.Application):
             prefix = device.get('index')
             address = device['ip'] + (' · 配对码 ' + prefix + '…' if prefix else '')
             identity.add(Gtk.Label(label=address, name='detail', xalign=0))
-            select = Gtk.Button(name='select-peer')
-            select.add(identity)
-            select.get_accessible().set_name('选择 ' + name + ' ' + device['ip'])
-            select.connect('clicked', self.choose_peer, device)
-            row.pack_start(select, True, True, 0)
-            kind = '待配对' if prefix else '长期密码' if device.get('password') else '仅限可信设备'
-            row.add(Gtk.Label(label='●  ' + kind, name='pending' if prefix else 'online', width_chars=12, xalign=0))
-            choose = Gtk.Button(label='配对' if prefix else '选择', name='quick', valign=Gtk.Align.CENTER)
-            choose.connect('clicked', self.choose_peer, device)
-            row.add(choose)
+            if device.get('idle'):
+                identity.set_name('select-peer')
+                row.pack_start(identity, True, True, 0)
+                row.add(Gtk.Label(label='●  在线 · 未开启被控', name='online'))
+            else:
+                select = Gtk.Button(name='select-peer')
+                select.add(identity)
+                select.get_accessible().set_name('选择 ' + name + ' ' + device['ip'])
+                select.connect('clicked', self.choose_peer, device)
+                row.pack_start(select, True, True, 0)
+                kind = '待配对' if prefix else '长期密码' if device.get('password') else '仅限可信设备'
+                row.add(Gtk.Label(label='●  ' + kind, name='pending' if prefix else 'online', width_chars=12, xalign=0))
+                choose = Gtk.Button(label='配对' if prefix else '选择', name='quick', valign=Gtk.Align.CENTER)
+                choose.connect('clicked', self.choose_peer, device)
+                row.add(choose)
             row.add(self.copy_button('复制 IP', lambda ip=device['ip']: ip))
             self.peers.add(row)
         self.peers.show_all()
@@ -721,43 +761,58 @@ class Pairing(Gtk.Application):
         else:
             self.window.maximize()
 
+    def update_needs_disconnect(self):
+        return bool(self.viewer or self.peer_ip or self.prompt or self.until or
+                    (self.child and not self.standby))
+
     def check_update(self, *_):
-        if self.editing or self.exiting:
+        if self.editing or self.exiting or self.stopping:
             return
-        if self.viewer or self.locked or self.stopping or self.peer_ip or self.prompt or (
-                self.child and not self.standby):
-            self.update_notice('暂时无法更新', '请先解锁并结束配对或远控会话。')
+        if self.locked:
+            self.update_notice('暂时无法更新', '请先解锁桌面。')
             return
-        # A listener must not accept a new session while the installer is opening.
-        if self.child:
-            self.after_stop = self.check_update
-            self.stop()
-            return
+
+        def confirm(title, detail, button):
+            dialog = access_settings.ask(self.window, title, detail, button)
+            response = dialog.run()
+            dialog.destroy()
+            return response == Gtk.ResponseType.OK and not (self.locked or self.exiting or self.stopping)
+
         self.editing = True
         try:
             release = self.update_task('正在从 GitHub 检查更新…', lambda _: updates.check())
             if release is None:
                 self.update_notice('已是最新版本', f'当前版本 {updates.CURRENT}')
                 return
-            dialog = access_settings.ask(self.window, f'发现新版本 {release.version}',
-                f'当前版本 {updates.CURRENT}。将从 GitHub 下载并校验 ARM64 安装包'
-                f'（{release.size / 1048576:.1f} MB）。\n打开系统安装器后将退出托盘，安装完成后请重新启动。', '下载并安装')
-            response = dialog.run()
-            dialog.destroy()
-            if response != Gtk.ResponseType.OK or self.locked or self.exiting:
+            confirm_install = self.update_needs_disconnect()
+            install_info = '打开系统安装器后将退出托盘，安装完成后请重新启动。'
+            detail = (f'当前版本 {updates.CURRENT}。将从 GitHub 下载并校验 ARM64 安装包'
+                      f'（{release.size / 1048576:.1f} MB）。\n')
+            detail += '下载不会断开连接，安装前会再次确认。' if confirm_install else install_info
+            if not confirm(f'发现新版本 {release.version}', detail, '下载更新' if confirm_install else '下载并安装'):
                 return
             directory = Path(GLib.get_user_cache_dir()) / 'mini-remote/updates'
             path = self.update_task('正在下载并校验安装包…',
                                     lambda cancel: updates.download(release, directory, cancel))
-            if self.locked or self.viewer or self.child or self.exiting:
-                return
-            try:
-                if Gio.AppInfo.launch_default_for_uri(path.as_uri(), None):
-                    self.exit_app()
+            active = self.update_needs_disconnect()
+            if active or confirm_install:
+                detail = ('安装将停止配对并断开全部远程连接。\n' if active else '') + install_info
+                if not confirm(f'现在安装 {release.version}？', detail, '断开并安装' if active else '立即安装'):
                     return
-            except GLib.Error:
-                pass
-            self.update_notice('无法打开系统安装器', f'已通过校验。请退出托盘后手动安装：\n{path}')
+                if not active and self.update_needs_disconnect():
+                    self.update_notice('暂未安装', '有新的远程连接，请重新确认更新。')
+                    return
+            if self.stopping:
+                return
+            # Wait for the viewer or host (including an idle listener) to exit.
+            if self.viewer or self.child:
+                self.after_stop = lambda: self.open_installer(path)
+                if self.viewer:
+                    self.viewer.close()
+                else:
+                    self.stop()
+            else:
+                self.open_installer(path)
         except InterruptedError:
             pass
         except ValueError:
@@ -765,6 +820,18 @@ class Pairing(Gtk.Application):
         finally:
             self.editing = False
             self.maintain()
+
+    def open_installer(self, path):
+        if self.locked or self.viewer or self.child or self.exiting:
+            return
+        try:
+            if Gio.AppInfo.launch_default_for_uri(path.as_uri(), None):
+                self.exit_app()
+                return
+        except GLib.Error:
+            pass
+        self.update_notice('无法打开系统安装器', f'已通过校验。请退出托盘后手动安装：\n{path}')
+        self.maintain()
 
     def update_notice(self, title, message):
         dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, text=title,
@@ -776,7 +843,7 @@ class Pairing(Gtk.Application):
     def update_task(self, title, task):
         dialog = Gtk.MessageDialog(transient_for=self.window, modal=True, text=title,
                                    buttons=Gtk.ButtonsType.CANCEL)
-        dialog.format_secondary_text(f'当前版本 {updates.CURRENT} · 更新期间暂停远程访问')
+        dialog.format_secondary_text(f'当前版本 {updates.CURRENT} · 检查和下载不会断开远程连接')
         cancelled = threading.Event()
         result = []
 
@@ -1214,6 +1281,15 @@ class Pairing(Gtk.Application):
 
     def exit_app(self,*_):
         self.exiting = True
+        if self.presence is not None:
+            # EOF also stops the helper if the GTK process dies unexpectedly.
+            self.presence.stdin.close()
+            try:
+                self.presence.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.presence.kill()
+                self.presence.wait()
+            self.presence = None
         if self.viewer:
             self.viewer.close()
         if self.child:

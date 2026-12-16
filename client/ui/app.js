@@ -24,6 +24,7 @@ let scheduled, lastSnapshot;
 const tabs = [...document.querySelectorAll('nav [role=tab]')];
 const disconnect = $('#disconnect'), manual = $('#manual');
 let sharing = false;
+let sessionTask;
 const addresses = $('#addresses'), share = $('#share'), endShare = $('#end-share');
 const invite = $('#invite-message'), localStatus = $('#sharing'), approval = $('#approval');
 const checkUpdate = $('#check-update'), updateDialog = $('#update');
@@ -44,6 +45,81 @@ theme.onchange = () => {
 };
 applyTheme();
 
+const audioDialog = $('#audio'), audioForm = $('#audio form'), audioSave = $('#audio-save');
+const audioHint = $('#audio-hint'), audioEnabled = $('#audio-enabled');
+$('#audio-cancel').onclick = () => audioDialog.close();
+$('#audio-settings').onclick = async () => {
+  const open = $('#audio-settings');
+  open.disabled = true;
+  try {
+    const [{devices,config}, displays] = await invoke('audio_settings');
+    if (!approval.hidden || $('#preferences').hidden) return;
+    const outputs = $('#audio-outputs'), mappings = $('#audio-mappings');
+    const allowed = new Set(config.allowed), mapping = {...config.mapping};
+    audioEnabled.checked = config.enabled;
+    outputs.replaceChildren();
+    mappings.replaceChildren();
+    function hint() {
+      const ids = displays.map(d => mapping[d.id] || 'default')
+        .map(id => id === 'default' ? devices[0]?.id : id);
+      const missing = ids.some(id => !allowed.has(id) || !devices.some(d => d.id === id));
+      const same = new Set(ids).size < ids.length;
+      audioHint.classList.toggle('warning', audioEnabled.checked && (missing || same));
+      audioHint.textContent = !audioEnabled.checked ? '声音共享已关闭。保存后生效。' :
+        missing ? '部分屏幕绑定的音源未共享或已离线，跟随这些屏幕时将暂停收听。' :
+        same ? '绑定同一音源的屏幕会共享混合声音。' :
+        '跟随屏幕时收听绑定的设备。此处设置不改变应用的声音输出。';
+    }
+    function output(id,name) {
+      const label = document.createElement('label'), check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = allowed.has(id);
+      check.onchange = () => {
+        if (check.checked) allowed.add(id);
+        else allowed.delete(id);
+        hint();
+      };
+      label.append(check, name);
+      outputs.append(label);
+    }
+    if (!devices.length) outputs.textContent = '未检测到可用的输出设备';
+    devices.forEach(({id,name},i) => output(id, name + (i === 0 ? '（系统默认）' : '')));
+    for (const id of allowed) {
+      if (!devices.some(d => d.id === id)) output(id, '已离线 · ' + id);
+    }
+    for (const {id,primary} of displays) {
+      const label = document.createElement('label'), title = document.createElement('span');
+      title.textContent = '显示器 ' + id + (primary ? '（主屏）' : '');
+      const select = document.createElement('select');
+      select.append(new Option('系统默认','default'), ...devices.map(d => new Option(d.name,d.id)));
+      const value = mapping[id] || 'default';
+      if (value !== 'default' && !devices.some(d => d.id === value)) {
+        select.append(new Option('原设备已离线',value));
+      }
+      select.value = value;
+      select.onchange = () => { mapping[id] = select.value; hint(); };
+      label.append(title,select);
+      mappings.append(label);
+    }
+    audioEnabled.onchange = hint;
+    hint();
+    audioForm.onsubmit = async e => {
+      e.preventDefault();
+      audioSave.disabled = true;
+      try {
+        await invoke('save_audio', {config:{enabled:audioEnabled.checked,allowed:[...allowed],mapping}});
+        audioDialog.close();
+      } catch (e) {
+        audioHint.textContent = '保存失败，' + String(e);
+        audioHint.classList.add('warning');
+      } finally { audioSave.disabled = false; }
+    };
+    audioDialog.showModal();
+  } catch (e) {
+    info.textContent = '无法读取声音设置，' + String(e);
+  } finally { open.disabled = false; }
+};
+
 let toastTimer;
 async function copyText(text, label) {
   if (!text) return;
@@ -62,10 +138,26 @@ $('#copy-ip').onclick = () => copyText(addresses.value, 'IP 地址');
 const remaining = $('#remaining'), copyCode = $('#copy-code');
 copyCode.onclick = () => copyText($('#invite-code').textContent.replace(/-/g, ''), '配对码');
 
+async function stopForUpdate() {
+  if (!connecting && !sharing) return;
+  const task = sessionTask;
+  cancelled = true;
+  await invoke('disconnect');
+  let timer;
+  try {
+    await Promise.race([
+      task.catch(() => {}), // A cancelled connection attempt can reject.
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject('会话尚未结束，请稍后重试'), 10000);
+      })
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
 dismissUpdate.onclick = () => updateDialog.close();
 updateDialog.oncancel = e => { if (dismissUpdate.disabled) e.preventDefault(); };
 checkUpdate.onclick = async () => {
-  if (checking || connecting || sharing) return;
+  if (checking) return;
   checking = checkUpdate.disabled = true;
   installUpdate.hidden = true;
   progress.hidden = false;
@@ -79,15 +171,41 @@ checkUpdate.onclick = async () => {
       updateMessage.textContent = `当前版本 ${current} 已是最新版本。`;
       return;
     }
-    updateMessage.textContent = `当前版本 ${current}，发现新版本 ${latest}。\n确认后将从 GitHub 下载并校验更新包，安装完成后自动重启 mini-remote。`;
+    const confirmInstall = connecting || sharing;
+    updateMessage.textContent = `当前版本 ${current}，发现新版本 ${latest}。\n将从 GitHub 下载并校验更新包，安装后自动重启 mini-remote。` +
+      (confirmInstall ? '\n下载不会断开连接，安装前会再次确认。' : '');
     dismissUpdate.textContent = '稍后';
+    installUpdate.textContent = confirmInstall ? '下载更新' : '安装并重启';
     installUpdate.hidden = false;
+    let prepared = false;
+    updateDialog.onclose = () => {
+      if (prepared) invoke('discard_update').catch(e => { info.textContent = String(e); });
+    };
     installUpdate.onclick = async () => {
-      if (connecting || sharing || dismissUpdate.disabled) return;
+      if (dismissUpdate.disabled) return;
       dismissUpdate.disabled = installUpdate.hidden = true;
       progress.hidden = false;
-      updateMessage.textContent = `正在下载、校验并安装 ${latest}，请勿关闭程序…`;
       try {
+        if (!prepared) {
+          updateMessage.textContent = `正在下载并校验 ${latest}…`;
+          await invoke('prepare_update', {version: latest});
+          prepared = true;
+          const active = connecting || sharing;
+          if (active || confirmInstall) {
+            updateMessage.textContent = `版本 ${latest} 已通过校验。` +
+              (active ? '安装将停止配对和重连，断开全部远程连接。' : '') +
+              '\n确定现在安装并重启 mini-remote 吗？';
+            progress.hidden = true;
+            dismissUpdate.disabled = installUpdate.hidden = false;
+            dismissUpdate.textContent = '取消';
+            installUpdate.textContent = active ? '断开并安装' : '安装并重启';
+            dismissUpdate.focus();
+            return;
+          }
+        }
+        updateMessage.textContent = connecting || sharing ? '正在结束会话并安装更新…' : '正在安装更新，请勿关闭程序…';
+        await stopForUpdate();
+        prepared = false;
         await invoke('install_update', {version: latest});
         updateMessage.textContent = '更新包已就绪，正在重启 mini-remote…';
       } catch (e) {
@@ -102,7 +220,7 @@ checkUpdate.onclick = async () => {
     updateMessage.textContent = '检查更新失败，' + String(e);
   } finally {
     checking = false;
-    checkUpdate.disabled = connecting || sharing;
+    checkUpdate.disabled = false;
     progress.hidden = true;
   }
 };
@@ -151,9 +269,9 @@ for (const tab of tabs) {
 }
 $('#local-refresh').onclick = localInfo;
 function lockControls(locked) {
-  checkUpdate.disabled = locked || checking;
-  checkUpdate.title = locked ? '请先结束配对或会话' : '从 GitHub 检查新版本';
-  for (const item of document.querySelectorAll('#controller button, #controller input')) item.disabled = locked;
+  for (const item of document.querySelectorAll('#controller button, #controller input')) {
+    item.disabled = locked || item.matches('.idle .select');
+  }
   refresh.disabled = locked || scanning;
 }
 function hostStatus(label, message) {
@@ -293,13 +411,15 @@ share.onclick = async () => {
       tick();
       timer = setInterval(tick, 1000);
     } else if (fields[0] === 'APPROVE') {
+      if (audioDialog.open) audioDialog.close();
+      if (updateDialog.open && !dismissUpdate.disabled) updateDialog.close();
       $('#toast').hidden = true;
       title.textContent = peers.size ? '请求加入并共同控制本机' : '请求控制本机';
       value.textContent = fields[2];
       activate($('#in'));
       requestId = Number(fields.at(-1));
       approval.hidden = false;
-      hostStatus('待确认','允许后，对方可查看所有显示器并操作键鼠。');
+      hostStatus('待确认','允许后，对方可查看所有显示器、操作键鼠并收听已共享的声音。');
       info.textContent = '请在 45 秒内核对来源地址并确认';
       $('#deny').focus();
       $('.invite').scrollIntoView({block:'nearest'});
@@ -313,7 +433,10 @@ share.onclick = async () => {
       if (fields[0] === 'INVITE_FAILED') invite.textContent = '邀请失败，请检查本机网卡和端口';
     }
   };
-  try { await invoke('share',{ip:addresses.value,status}); }
+  try {
+    sessionTask = invoke('share',{ip:addresses.value,status});
+    await sessionTask;
+  }
   catch (e) { if (!closingShare) summary = String(e); }
   finally {
     done = true;
@@ -458,14 +581,15 @@ function render(devices) {
   menu.hidePopover();
   const fragment = document.createDocumentFragment();
   if (selected) {
-    const match = devices.find(d => key(d) === key(selected));
+    const match = devices.find(d => !d.idle && key(d) === key(selected));
     if (!match) {
+      const idle = devices.some(d => d.idle && d.ip === selected.ip);
       selected = undefined;
       code.value = password.value = '';
       remember.checked = false;
       ip.value = '';
       choose('code');
-      info.textContent = '设备已离开，请重新选择';
+      info.textContent = idle ? '设备在线，请先在对方「被控」页生成配对码' : '设备已离开，请重新选择';
     } else {
       if (ip.value === selected.ip) ip.value = match.ip;
       if (selected.index !== match.index) code.value = '';
@@ -496,6 +620,16 @@ function render(devices) {
       openMenu(device, row, box.left, box.bottom);
     };
     row.querySelector('.detail').textContent = device.ip + (device.index ? ' · 配对码 ' + device.index + '…' : device.offline ? ' · 上次地址' : '');
+    if (device.idle) {
+      row.classList.add('idle');
+      row.querySelector('.state').textContent = '在线 · 未开启被控';
+      select.disabled = true;
+      quick.textContent = '复制 IP';
+      quick.setAttribute('aria-label', '复制 IP ' + device.ip);
+      quick.onclick = () => copyText(device.ip, 'IP 地址');
+      fragment.append(row);
+      continue;
+    }
     row.querySelector('.state').textContent = device.offline ? '离线' : trusted ? '已绑定' :
       device.index ? '待配对' : device.password ? '长期密码' : '仅限可信设备';
     quick.textContent = device.offline ? '更新 IP' : trusted ? '连接' : device.index ? '配对' : '选择';
@@ -529,7 +663,7 @@ function render(devices) {
   showOffline();
   $('#count').textContent = String(devices.length);
   empty.hidden = devices.length > 0;
-  empty.textContent = '未发现设备，请在对方「被控」页生成配对码，或手动指定 IP';
+  empty.textContent = '未发现设备，请确认对方已打开软件并在同一局域网，或手动指定 IP';
 }
 
 async function scan() {
@@ -703,7 +837,8 @@ $('form').onsubmit = async e => {
   remember.checked = false;
   updateEntry();
   try {
-    await run(request);
+    sessionTask = run(request);
+    await sessionTask;
   } catch (err) {
     info.textContent = String(err);
   } finally {

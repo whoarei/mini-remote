@@ -25,7 +25,7 @@ void mini_local() {} void mini_remote() {} void mini_ready() {} void mini_video_
 void mini_next() {} void mini_send() {} void mini_stop() {}
 }
 CPP
-g++ native/host_main.cpp "$work/no-video.cpp" "$target/libmini_host.a" -ldl -lpthread -lm -o "$work/mini-host"
+g++ -std=c++20 native/host_main.cpp native/linux_audio.cpp "$work/no-video.cpp" "$target/libmini_host.a" -ldl -lpthread -lm -o "$work/mini-host"
 set -- -L "dependency=$target/deps"
 for path in "$target"/build/*/*/out; do
     set -- "$@" -L "dependency=$path"

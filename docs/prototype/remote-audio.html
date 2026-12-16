@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mini-remote · 远程声音交互原型</title>
+<style>
+:root{color-scheme:light dark}
+body{margin:0;padding:clamp(6px,3vw,45px);background:light-dark(#e9eff8,#10151e);min-height:100vh;box-sizing:border-box;display:grid;align-content:center}
+#mr-audio{width:100%;max-width:1100px;margin:auto;box-sizing:border-box;box-shadow:0 18px 50px #1329481c}
+.cursor-interaction:enabled,label.cursor-interaction{cursor:pointer}
+</style>
+</head>
+<body>
+<div id="mr-audio" lang="zh-CN">
+<style>
+#mr-audio{
+ --paper:light-dark(#fff,#1c2533);--ink:light-dark(#18263c,#f1f5ff);--soft:light-dark(#5f7088,#aec0d9);
+ --line:light-dark(#dfe6f0,#39465b);--wash:light-dark(#f2f5fa,#111b29);--accent:light-dark(#1e58d5,#94baff);
+ --tint:light-dark(#eaf1ff,#223e68);--warn:light-dark(#a55213,#ffbd84);--green:light-dark(#007356,#61e1be);
+ font:14px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;color:var(--ink);background:var(--paper);
+ border:1px solid var(--line);border-radius:15px;overflow:hidden;container:mr / inline-size;text-align:left;
+}
+#mr-audio *{box-sizing:border-box}
+#mr-audio [hidden]{display:none!important}
+#mr-audio :is(button,select,input){font:inherit;color:inherit;margin:0;min-width:0;letter-spacing:normal}
+#mr-audio button{background:none;border:0;border-radius:7px;padding:7px 11px;display:flex;align-items:center;justify-content:center;gap:7px;line-height:1.5}
+#mr-audio button:disabled,#mr-audio input:disabled{opacity:.52;cursor:default}
+#mr-audio button:enabled:hover{background:var(--tint);color:var(--accent)}
+#mr-audio svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round;flex:none;pointer-events:none}
+#mr-audio svg.defs{position:absolute;width:0;height:0}
+#mr-audio .flex{display:flex;align-items:center;gap:9px}
+#mr-audio .apart{justify-content:space-between}
+#mr-audio .top{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:14px 20px;gap:12px}
+#mr-audio .brand{font:650 17px/1 "Segoe UI",sans-serif;white-space:nowrap}
+#mr-audio .logo{background:#225de9;color:white;border-radius:8px;padding:5px;width:29px;height:29px}
+#mr-audio .demo{justify-self:end;font-size:12px;color:var(--soft)}
+#mr-audio .demo:before{content:"";width:7px;height:7px;border-radius:50%;background:#15bb8a}
+#mr-audio .seg{display:flex;align-items:stretch;gap:3px;padding:4px;border-radius:10px;background:var(--wash);color:var(--soft);font-size:13px}
+#mr-audio .seg button{flex:1;white-space:nowrap;padding:6px 13px}
+#mr-audio .seg [aria-pressed=true]{color:var(--accent);font-weight:600;background:var(--paper);box-shadow:0 1px 4px #0e22471a}
+#mr-audio .stage{color-scheme:dark;background:#101824;color:#edf3fe;padding:0 22px 20px;--tint:#2d3b50;--accent:#edf3fe;--wash:#1e2a3c;--soft:#afbed5}
+#mr-audio .toolbar{padding:14px 0 15px;flex-wrap:wrap;font-size:13px}
+#mr-audio .toolbar .seg button{padding:5px 14px}
+#mr-audio .toolbar .seg [aria-pressed=true]{background:#3264db;color:#fff}
+#mr-audio .toolbar .tool{background:var(--wash);padding:8px 12px}
+#mr-audio .tool[aria-expanded=true]{background:#243753;color:#b9d4ff}
+#mr-audio .tool[aria-expanded=true] .chev{transform:rotate(180deg)}
+#mr-audio .screens{display:flex;gap:20px;justify-content:center}
+#mr-audio button.screen{display:block;flex:1;min-width:0;max-width:690px;padding:0;color:#edf3fe;text-align:left;border-radius:9px}
+#mr-audio button.screen:hover{background:none;color:white}
+#mr-audio .shot{display:block;position:relative;border-radius:9px;overflow:hidden;background:#28364a;box-shadow:0 0 0 1px #45536a}
+#mr-audio .art{display:block;width:100%;height:auto;aspect-ratio:16/9;stroke:none;fill:initial}
+#mr-audio .screen[aria-pressed=true] .shot{box-shadow:0 0 0 2px #679cff}
+#mr-audio .screen:hover .shot{box-shadow:0 0 0 2px #a3c4ff}
+#mr-audio .badge{position:absolute;left:10px;top:10px;color:white;display:flex;align-items:center;gap:5px;background:#225de9;border-radius:5px;font-size:12px;padding:4px 9px}
+#mr-audio .screen[aria-pressed=false] .badge{display:none}
+#mr-audio .badge svg{width:14px;height:14px}
+#mr-audio .caption{margin-top:13px;gap:6px;flex-wrap:wrap}
+#mr-audio .caption b{font-weight:550}
+#mr-audio .endpoint{font-size:13px;color:var(--soft);gap:6px}
+#mr-audio .endpoint svg{width:16px}
+#mr-audio .endpoint span:before{content:"绑定 · "}
+#mr-audio .screen[aria-pressed=true] .caption b{color:#a8c8ff}
+#mr-audio .panel{display:grid;grid-template-columns: .93fr 1.07fr;padding:23px 24px 25px;gap:25px}
+#mr-audio .choices{padding-right:25px;border-right:1px solid var(--line)}
+#mr-audio .opts{margin:13px 0 10px}
+#mr-audio .opts button{padding:8px 9px}
+#mr-audio .opts button[aria-pressed=true]:before{content:"✓";font-weight:bold}
+#mr-audio h2,#mr-audio h3{font:600 15px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;margin:0;color:inherit}
+#mr-audio h2{font-size:20px}
+#mr-audio .minor{color:var(--soft);font-size:13px}
+#mr-audio .output{display:flex;flex-direction:column;gap:12px;justify-content:center}
+#mr-audio .now{font-size:17px;font-weight:600;display:flex;align-items:center;gap:9px}
+#mr-audio .listen{color:var(--accent);background:var(--tint);font-size:13px;white-space:nowrap;padding:8px 12px}
+#mr-audio .listen:hover:enabled{box-shadow:inset 0 0 0 1px var(--accent)}
+#mr-audio .volume button{padding:6px 3px;color:var(--soft)}
+#mr-audio .volume svg{width:21px;height:21px}
+#mr-audio input[type=range]{flex:1;width:100%;accent-color:#326af1}
+#mr-audio output{font:600 13px "Segoe UI",sans-serif;min-width:40px;text-align:right;font-variant-numeric:tabular-nums}
+#mr-audio .eq{display:flex;align-items:center;gap:2px;height:20px;color:var(--green)}
+#mr-audio .eq i{width:3px;border-radius:2px;height:8px;background:currentColor}
+#mr-audio .eq i:nth-child(2){height:17px;animation-delay:-.3s}
+#mr-audio .eq i:nth-child(3){height:12px;animation-delay:-.6s}
+#mr-audio .eq i:nth-child(4){height:15px;animation-delay:-.2s}
+#mr-audio .eq i:nth-child(5){height:6px;animation-delay:-.5s}
+@keyframes mrLevel{to{transform:scaleY(.32)}}
+@media(prefers-reduced-motion:no-preference){#mr-audio .eq.live i{animation-name:mrLevel;animation-duration:.45s;animation-direction:alternate;animation-iteration-count:infinite}}
+#mr-audio .hint{margin-top:6px;font-size:13px;color:var(--soft)}
+#mr-audio .warning{color:var(--warn)}
+#mr-audio .host{border-top:1px solid var(--line);padding:24px clamp(18px,5cqw,52px) 28px}
+#mr-audio .host .title{margin-bottom:20px;flex-wrap:wrap}
+#mr-audio .share{padding:15px 18px;background:var(--wash);border-radius:10px;margin-bottom:24px}
+#mr-audio .share svg{color:var(--accent);width:23px;height:23px}
+#mr-audio input[role=switch]{appearance:none;flex:none;width:40px;height:23px;padding:3px;border:0;border-radius:18px;background:#8795aa}
+#mr-audio input[role=switch]:checked{background:#225de9}
+#mr-audio input[role=switch]:before{display:block;content:"";background:white;border-radius:50%;width:17px;height:17px}
+#mr-audio input[role=switch]:checked:before{transform:translateX(17px)}
+#mr-audio .mapping{margin-top:10px;display:grid;grid-template-columns:1fr 1fr;gap:16px}
+#mr-audio .binding{display:grid;grid-template-columns:92px minmax(0,1fr);gap:15px;align-items:center;padding:16px;border-radius:12px;border:1px solid var(--line)}
+#mr-audio .binding .art{border-radius:4px;box-shadow:0 0 0 2px #29364b}
+#mr-audio .binding strong{display:block;margin-bottom:7px}
+#mr-audio select{width:100%;background:var(--paper);border:1px solid var(--line);border-radius:7px;padding:7px 9px;font-size:13px}
+#mr-audio .devices{margin-top:21px}
+#mr-audio .deviceList{margin-top:10px;display:flex;gap:10px 24px;flex-wrap:wrap}
+#mr-audio .deviceList label{display:flex;gap:7px;align-items:center}
+#mr-audio .deviceList input{width:16px;height:16px;accent-color:#225de9}
+#mr-audio .deviceList small{color:var(--soft);font-size:12px}
+#mr-audio .foot{border-top:1px solid var(--line);margin-top:22px;padding-top:15px;flex-wrap:wrap}
+#mr-audio .foot button{background:#225de9;color:white;padding:9px 18px}
+#mr-audio .foot button:hover{background:#194fc9;color:white}
+@container mr (max-width:820px){
+ #mr-audio .binding{grid-template-columns:1fr;gap:10px}
+ #mr-audio .binding .art{width:90px}
+ #mr-audio .panel{padding:18px;gap:18px;grid-template-columns:1fr 1fr}
+ #mr-audio .choices{padding-right:18px}
+ #mr-audio .opts button{padding:8px 4px;gap:3px}
+ #mr-audio .stage{padding:0 16px 16px}
+ #mr-audio .top{padding:12px 15px}
+ #mr-audio .screens{gap:14px}
+}
+@container mr (max-width:690px){
+ #mr-audio .top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px}
+ #mr-audio .top .seg{order:3;width:100%}
+ #mr-audio .panel{grid-template-columns:1fr;gap:13px;padding:16px}
+ #mr-audio .choices{border-right:none;border-bottom:1px solid var(--line);padding:0 0 13px}
+ #mr-audio .toolbar .seg button{padding:6px 9px}
+ #mr-audio .toolbar .tool{padding:8px}
+ #mr-audio .toolbar .tool .chev,#mr-audio .toolbar .seg svg{display:none}
+ #mr-audio .badge{font-size:11px;top:6px;left:6px;padding:2px 5px}
+ #mr-audio .caption{margin-top:9px}
+ #mr-audio .output{gap:8px}
+ #mr-audio .opts{margin:8px 0}
+}
+@container mr (max-width:465px){
+ #mr-audio .stage{padding:0 12px 12px}
+ #mr-audio .toolbar{gap:6px;padding:10px 0 12px}
+ #mr-audio .toolbar .seg{flex:1;gap:0;padding:3px}
+ #mr-audio .toolbar .seg button{font-size:12px;padding:6px 3px}
+ #mr-audio .toolbar .tool{padding:8px;gap:4px;font-size:12px}
+ #mr-audio .toolbar .tool svg{width:16px}
+ #mr-audio .screens{gap:11px}
+ #mr-audio .caption{flex-direction:column;align-items:flex-start;gap:3px;font-size:13px}
+ #mr-audio .endpoint{font-size:12px;gap:4px}
+ #mr-audio .endpoint span:before{content:none}
+ #mr-audio .binding{padding:10px;display:flex;flex-direction:row;gap:12px}
+ #mr-audio .binding>span{flex:1;min-width:0}
+ #mr-audio .mapping{grid-template-columns:1fr;gap:10px}
+ #mr-audio .share{padding:12px}
+ #mr-audio .share svg,#mr-audio .badge svg{display:none}
+ #mr-audio .now{font-size:15px}
+ #mr-audio .foot button{width:100%}
+}
+@media(pointer:coarse){
+ #mr-audio button,#mr-audio select,#mr-audio .deviceList label,#mr-audio .volume input{min-height:44px}
+ #mr-audio select{font-size:16px}
+}
+</style>
+<svg class="defs" aria-hidden="true"><defs>
+ <symbol id="mr-logo" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m-4-10 3-3 2 4 3-3"/></symbol>
+ <symbol id="mr-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+ <symbol id="mr-pair" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M12 4v16"/></symbol>
+ <symbol id="mr-host" viewBox="0 0 24 24"><path d="M3 6h9m5 0h4M3 12h3m5 0h10M3 18h10m5 0h3"/><circle cx="14.5" cy="6" r="2.4"/><circle cx="8.5" cy="12" r="2.4"/><circle cx="15.5" cy="18" r="2.4"/></symbol>
+ <symbol id="mr-sound" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+ <symbol id="mr-off" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6"/></symbol>
+ <symbol id="mr-cursor" viewBox="0 0 24 24"><path d="M4 3l16 9-8 1-4 7Z" fill="currentColor"/></symbol>
+ <symbol id="mr-play" viewBox="0 0 24 24"><path d="M6 4v16l13-8Z" fill="currentColor"/></symbol>
+ <symbol id="mr-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
+ <symbol id="mr-lake" viewBox="0 0 960 540">
+  <defs>
+   <linearGradient id="mr-sky" x2=".07" y2="1"><stop stop-color="#51779d"/><stop offset=".42" stop-color="#e99884"/><stop offset=".8" stop-color="#ffcc8c"/><stop offset="1" stop-color="#ffde97"/></linearGradient>
+   <linearGradient id="mr-sea" x2="0" y2="1"><stop stop-color="#e8a681"/><stop offset=".36" stop-color="#92838b"/><stop offset="1" stop-color="#174461"/></linearGradient>
+   <linearGradient id="mr-shade" x2=".2" y2=".95"><stop stop-color="#1b3445" stop-opacity="0"/><stop offset=".78" stop-color="#0a1d32" stop-opacity=".1"/><stop offset="1" stop-color="#081c30" stop-opacity=".95"/></linearGradient>
+   <radialGradient id="mr-sun"><stop stop-color="#fff38a"/><stop offset="1" stop-color="#ffb976" stop-opacity="0"/></radialGradient>
+   <path id="mr-pine" d="M0 0l-11 38 5-3-12 27 8-3-12 31 8-3-13 26 23-4v14h8v-14l24 4-14-26 9 3-13-31 8 3-11-27 5 3Z"/>
+  </defs>
+  <path fill="url(#mr-sky)" d="M0 0h960v344H0z"/>
+  <circle fill="url(#mr-sun)" cx="649" cy="205" r="193"/>
+  <circle cx="649" cy="205" r="64" fill="#fff3c2"/>
+  <path fill="#ffd2a9" opacity=".47" d="M0 138h206l-45-7-23-8-37 3-37-12-64-3Zm523 30h119l-52-6-43 1Zm196-59h241V73l-56 11-27 13-28-4-65 11Z"/>
+  <path fill="#c3837d" d="M0 224l121-65 94 52 74-45 46 29 22-1 68 42 90-26 56 29 53 10 56-25 20-1 118-68 142 66v140H0z"/>
+  <path fill="#966778" d="M0 178l129 58 27 6 73 36 100-41 42 22 44-7 105 33 91-18 57 3 95-46 55 21 142-70v168H0Z"/>
+  <path fill="#505575" d="M0 175l87 60 87 14 115 51 60 3 121 34H0zm960 12-117 56-63 15-104 45-108 25 392 10Z"/>
+  <path fill="url(#mr-sea)" d="M0 324H960V540H0Z"/>
+  <path fill="#ffc794" d="M582 324h146l-36 6 28 6-41 6 24 3-62 7 54 2-46 9 23 6-46 3 13-10-39-7 27-4-41-9 32-7z" opacity=".85"/>
+  <path stroke="#ffe5ac" opacity=".8" stroke-width="3" d="M505 326h233m-153 9h75m-48 14h80m-92 11h37m22 6h52m-66 13h26m-77 5h56m-14 17h39M414 349h78m-42 24h37"/>
+  <path fill="#21405b" d="M0 236l130 54 75 9 170 48L0 366Zm960 7-117 51-64 9-83 29 264 10Z"/>
+  <g fill="#142d45"><path d="M0 307l196 65 118 17 188 151H0Zm960-2-86 55-53 13-170 167h309Z"/>
+   <use href="#mr-pine" transform="translate(36 133) scale(2.3)"/><use href="#mr-pine" transform="translate(97 215) scale(1.55)"/><use href="#mr-pine" transform="translate(144 266)"/><use href="#mr-pine" transform="translate(190 307) scale(.72)"/><use href="#mr-pine" transform="translate(215 326) scale(.57)"/>
+   <use href="#mr-pine" transform="translate(945 145) scale(2.2)"/><use href="#mr-pine" transform="translate(880 229) scale(1.45)"/><use href="#mr-pine" transform="translate(839 267)"/><use href="#mr-pine" transform="translate(807 320) scale(.72)"/>
+  </g>
+  <path d="M548 387v-72l-45 72zm6-45v45h23Z" fill="#fff1c7"/><path d="M498 393h85l-15 9h-58Z" fill="#192b43"/>
+  <path fill="none" stroke="#5a434b" stroke-width="3" d="M392 135q14-3 21 8 4-12 17-14m31-15q9-1 16 6 4-9 15-10m-37 48q8-1 12 5 4-8 12-8"/>
+  <path fill="url(#mr-shade)" d="M0 0h960v540H0z"/>
+  <g fill="#fff" font-family="Microsoft YaHei UI,sans-serif"><text x="54" y="420" font-size="42" font-weight="600" letter-spacing="6">湖畔时光</text><text x="56" y="452" font-size="19" letter-spacing="6">LAKESIDE</text>
+  <path d="M56 482h6v20h-6zm12 0h6v20h-6zM103 490h790v4H103Z" opacity=".45"/><path d="M56 482h6v20h-6zm12 0h6v20h-6zM103 490h290v4H103Z"/><circle cx="393" cy="492" r="8"/>
+  </g>
+ </symbol>
+ <symbol id="mr-night" viewBox="0 0 960 540">
+  <defs>
+   <linearGradient id="mr-indigo" x2=".88" y2="1"><stop stop-color="#20274e"/><stop offset=".58" stop-color="#424189"/><stop offset="1" stop-color="#151a38"/></linearGradient>
+   <linearGradient id="mr-indigo2" x2=".1" y2="1"><stop stop-color="#191f59"/><stop offset=".5" stop-color="#6d7cda"/><stop offset=".81" stop-color="#e99fd2"/><stop offset="1" stop-color="#ffceae"/></linearGradient>
+   <linearGradient id="mr-disc" x1="0" y1=".15" x2=".9" y2=".85"><stop stop-color="#11152b"/><stop offset=".28" stop-color="#090d1e"/><stop offset=".52" stop-color="#414764"/><stop offset=".67" stop-color="#15172f"/><stop offset="1" stop-color="#050a1c"/></linearGradient>
+  </defs>
+  <path fill="url(#mr-indigo)" d="M0 0H960V540H0Z"/>
+  <g opacity=".12" fill="none" stroke="#a9b6fc" stroke-width="2"><circle cx="241" cy="270" r="252"/><circle cx="241" cy="270" r="294"/><circle cx="241" cy="270" r="339"/><circle cx="241" cy="270" r="390"/></g>
+  <circle cx="325" cy="270" r="156" fill="url(#mr-disc)"/>
+  <g stroke="#95a4ca" stroke-width="1" fill="none" opacity=".26">
+   <circle cx="325" cy="270" r="148"/><circle cx="325" cy="270" r="143"/><circle cx="325" cy="270" r="139"/><circle cx="325" cy="270" r="135"/><circle cx="325" cy="270" r="130"/><circle cx="325" cy="270" r="125"/><circle cx="325" cy="270" r="119"/><circle cx="325" cy="270" r="114"/><circle cx="325" cy="270" r="109"/><circle cx="325" cy="270" r="104"/><circle cx="325" cy="270" r="99"/><circle cx="325" cy="270" r="94"/><circle cx="325" cy="270" r="89"/>
+  </g>
+  <circle cx="325" cy="270" r="60" fill="#de9aaf"/>
+  <rect x="78" y="124" width="314" height="314" rx="9" opacity=".28" fill="#040923"/>
+  <rect x="68" y="112" width="314" height="314" rx="8" fill="url(#mr-indigo2)"/>
+  <circle cx="251" cy="238" r="62" fill="#fbebeb"/>
+  <path fill="#f4e8ff" d="m118 180 3 9 9 3-9 3-3 9-3-9-9-3 9-3zm210 65 2 6 7 2-7 2-2 7-2-7-6-2 6-2zm-134-99 2 5 6 2-6 2-2 5-2-5-5-2 5-2Z"/>
+  <path stroke="#f7e9ff" stroke-width="4" stroke-dasharray="1 36 2 76 1 49" d="M80 146h278M104 173h232M98 224h225M154 257h195M90 290h216"/>
+  <path fill="#736cb0" d="m68 297 65-43 55 49 73-30 19 13 62-30 40 15v111H68Z"/>
+  <path fill="#434991" d="m68 292 63 28 57 6 57 23 68-45 69-17v122H68Z"/>
+  <path fill="#272e67" d="m68 325 67 20 74 10 59 23 67-43 47-3v84H68Z"/>
+  <path fill="#121a47" d="M68 349q118 12 148 54 58-6 166-38v53q0 8-8 8H76q-8 0-8-8Z"/>
+  <g fill="#fff" font-family="Microsoft YaHei UI,sans-serif">
+   <text x="533" y="163" font-size="20" fill="#c7c9fe" letter-spacing="5">正在播放</text>
+   <text x="530" y="234" font-weight="600" font-size="50">午夜漫游</text>
+   <text x="534" y="274" font-size="24" fill="#c7c9fe" letter-spacing="1">Midnight Drive</text>
+   <rect x="534" y="316" rx="3" width="338" height="5" opacity=".29"/><rect x="534" y="316" rx="3" width="178" height="5"/><circle cx="712" cy="318" r="7"/>
+   <circle cx="704" cy="385" r="36"/><path fill="#34366d" d="M692 371h8v28h-8zm16 0h8v28h-8z"/>
+   <path d="M591 371h5v28h-5zm6 14 21-14v28zm217-14h-5v28h5zm-6 14-21-14v28z"/>
+  </g>
+ </symbol>
+</defs></svg>
+<div class="top">
+ <div class="flex brand"><svg class="logo"><use href="#mr-logo"/></svg>mini-remote</div>
+ <div class="seg" role="group" aria-label="原型视角">
+  <button data-page="client" aria-pressed="true"><svg><use href="#mr-monitor"/></svg>控制端</button>
+  <button data-page="host" aria-pressed="false"><svg><use href="#mr-host"/></svg>被控端设置</button>
+ </div>
+ <span class="flex demo">模拟会话</span>
+</div>
+<div class="client">
+ <div class="stage">
+  <div class="flex apart toolbar">
+   <div class="seg" role="group" aria-label="显示视图">
+    <button data-view="1"><svg><use href="#mr-monitor"/></svg>显示器 1</button>
+    <button data-view="2"><svg><use href="#mr-monitor"/></svg>显示器 2</button>
+    <button data-view="0"><svg><use href="#mr-pair"/></svg>双屏并排</button>
+   </div>
+   <button class="tool" aria-expanded="true" aria-controls="mr-panel"><svg><use class="speaker" href="#mr-sound"/></svg><span>声音</span><svg viewBox="0 0 24 24" class="chev"><path d="m6 9 6 6 6-6"/></svg></button>
+  </div>
+  <div class="screens" aria-label="远程屏幕">
+   <button class="screen" data-focus="1" aria-label="选中显示器 1">
+    <span class="shot"><svg class="art" viewBox="0 0 960 540" aria-hidden="true"><use href="#mr-lake"/></svg><span class="badge"><svg><use href="#mr-cursor"/></svg>当前操作</span></span>
+    <span class="flex apart caption"><b>显示器 1</b><span class="flex endpoint"><svg><use href="#mr-sound"/></svg><span></span></span></span>
+   </button>
+   <button class="screen" data-focus="2" aria-label="选中显示器 2">
+    <span class="shot"><svg class="art" viewBox="0 0 960 540" aria-hidden="true"><use href="#mr-night"/></svg><span class="badge"><svg><use href="#mr-cursor"/></svg>当前操作</span></span>
+    <span class="flex apart caption"><b>显示器 2</b><span class="flex endpoint"><svg><use href="#mr-sound"/></svg><span></span></span></span>
+   </button>
+  </div>
+ </div>
+ <div id="mr-panel" class="panel">
+  <div class="choices">
+   <h3>远程音源</h3>
+   <div class="seg opts" role="group" aria-label="选择音源方式">
+    <button data-mode="follow">跟随屏幕</button>
+    <button data-mode="default">系统默认</button>
+    <button data-mode="fixed">手动指定</button>
+   </div>
+   <select class="source" aria-label="指定远程音源" hidden></select>
+   <div class="hint modeHint"></div>
+  </div>
+  <div class="output">
+   <div class="flex apart">
+    <div aria-live="polite">
+     <div class="minor route"></div>
+     <div class="now"><span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="sourceName"></span></div>
+    </div>
+    <button class="listen"><svg><use href="#mr-play"/></svg><span>试听</span></button>
+   </div>
+   <div class="flex volume">
+    <button aria-label="静音"><svg><use class="speaker" href="#mr-sound"/></svg></button>
+    <input type="range" min="0" max="100" value="70" aria-label="本机远程声音音量">
+    <output>70%</output>
+   </div>
+   <span class="minor playHint" role="status" hidden></span>
+  </div>
+ </div>
+</div>
+<div class="host" hidden>
+ <div class="flex apart title"><h2>远程声音设置</h2><span class="minor">被控端 · 本机设置</span></div>
+ <label class="flex apart share">
+  <span class="flex"><svg><use href="#mr-sound"/></svg><span><strong>允许共享系统声音</strong><br><span class="minor">仅共享勾选的输出设备，不采集麦克风。</span></span></span>
+  <input role="switch" type="checkbox" class="enabled" checked aria-label="允许共享系统声音">
+ </label>
+ <h3>显示器音频映射</h3>
+ <div class="mapping">
+  <label class="binding"><svg class="art" viewBox="0 0 960 540"><use href="#mr-lake"/></svg><span><strong>显示器 1</strong><select data-map="1" aria-label="显示器 1 绑定的音源"></select></span></label>
+  <label class="binding"><svg class="art" viewBox="0 0 960 540"><use href="#mr-night"/></svg><span><strong>显示器 2</strong><select data-map="2" aria-label="显示器 2 绑定的音源"></select></span></label>
+ </div>
+ <div class="hint bindHint" role="status"></div>
+ <h3 class="devices">允许共享的输出设备</h3>
+ <div class="deviceList">
+  <label><input type="checkbox" data-device="a">HDMI-1 扬声器</label>
+  <label><input type="checkbox" data-device="b">HDMI-2 扬声器</label>
+  <label><input type="checkbox" data-device="c">内置声卡 <small>系统默认</small></label>
+ </div>
+ <div class="flex apart foot">
+  <span class="minor shareStatus" role="status"></span>
+  <button data-page="client">返回控制端预览</button>
+ </div>
+</div>
+<script>
+(()=>{
+ const root=document.getElementById('mr-audio');
+ const one=q=>root.querySelector(q), all=q=>Array.from(root.querySelectorAll(q));
+ const names={a:'HDMI-1 扬声器',b:'HDMI-2 扬声器',c:'内置声卡'};
+ const devices=Object.keys(names);
+ const initial={page:'client',view:0,focus:1,mode:'follow',fixed:'a',map1:'a',map2:'b',
+   allowed:['a','b','c'],enabled:true,open:true,muted:false,volume:70};
+ const s={...initial};
+ const opt=(id,name)=>new Option(name,id);
+ all('[data-map]').forEach(el=>el.replaceChildren(...devices.map(id=>opt(id,names[id]))));
+ all('button,select,input,label').forEach(el=>el.classList.add('cursor-interaction'));
+ const source=()=>s.mode==='default'?'c':s.mode==='fixed'?s.fixed:s['map'+s.focus];
+ const shared=id=>s.enabled && s.allowed.includes(id);
+ const muted=()=>s.muted || !s.volume;
+ const available=()=>shared(source()) && !muted();
+ const volume=one('.volume input'), listen=one('.listen'), manual=one('.source');
+ const style={showMapping:true,rounded:9};
+ let context,gain,timer,until=0,last='',problem='';
+ const tunes={
+  a:[392,493.88,587.33,783.99,587.33,493.88],
+  b:[220,329.63,440,392,329.63,293.66],
+  c:[523.25,659.25,523.25,659.25,783.99,659.25]
+ };
+ function silence(){
+  clearTimeout(timer);
+  if(gain){gain.disconnect();gain=null}
+  last='';
+ }
+ function stop(){silence();until=0}
+ function sound(){
+  if(!until)return;
+  if(!available() || s.page!=='client' || !s.open || until<=Date.now()){stop();return}
+  const id=source();
+  if(last!==id){
+   silence();
+   last=id;
+   gain=context.createGain();
+   gain.gain.value=s.volume/100;
+   gain.connect(context.destination);
+   const duration=(until-Date.now())/1000;
+   for(let i=0;i*.32<duration;i++){
+    const start=context.currentTime+i*.32;
+    const osc=context.createOscillator(), envelope=context.createGain();
+    osc.type=id==='b'?'triangle':'sine';
+    osc.frequency.value=tunes[id][i%6];
+    envelope.gain.setValueAtTime(.0001,start);
+    envelope.gain.exponentialRampToValueAtTime(.13,start+.018);
+    envelope.gain.exponentialRampToValueAtTime(.0001,start+.31);
+    osc.connect(envelope).connect(gain);
+    osc.start(start);osc.stop(start+.32);
+   }
+   timer=setTimeout(()=>{stop();render()},duration*1000);
+  }
+  gain.gain.setTargetAtTime(s.volume/100,context.currentTime,.012);
+ }
+ function render(){
+  sound();
+  const id=source(), ok=shared(id), host=s.page==='host';
+  const status=!s.enabled?'被控端已关闭声音共享':!ok?'该音源未共享':muted()?'本机已静音':s.mode==='follow'?'正在接收 · 显示器 '+s.focus:s.mode==='fixed'?'正在接收 · 固定音源':'正在接收 · 系统默认';
+  one('.host').hidden=!host;
+  one('.client').hidden=host;
+  for(const key of ['page','view','mode','focus']){
+   all('[data-'+key+']').forEach(el=>{
+    const active=el.dataset[key]===String(s[key]);
+    if(el.closest('.seg')||key==='focus')el.setAttribute('aria-pressed',String(active));
+    if(key==='focus'){
+     el.hidden=s.view!==0&&!active;
+     const mapped=s['map'+el.dataset.focus], sharedHere=shared(mapped);
+     const ep=el.querySelector('.endpoint');
+     ep.hidden=!style.showMapping;
+     ep.querySelector('span').textContent=sharedHere?names[mapped]:'未共享';
+     ep.querySelector('use').setAttribute('href',sharedHere?'#mr-sound':'#mr-off');
+     el.querySelector('.shot').style.borderRadius=style.rounded+'px';
+    }
+   });
+  }
+  one('.tool').setAttribute('aria-expanded',String(s.open));
+  one('.tool span').textContent=s.open?'声音':!ok?'未共享':muted()?'已静音':names[id].split(' ')[0];
+  all('.speaker').forEach(el=>el.setAttribute('href',available()?'#mr-sound':'#mr-off'));
+  one('#mr-panel').hidden=!s.open;
+  manual.hidden=s.mode!=='fixed';
+  if(!manual.hidden){
+   const options=devices.filter(shared);
+   const signature=options.join('')+'-'+s.fixed;
+   if(signature!==manual.dataset.list){
+    manual.dataset.list=signature;
+    manual.replaceChildren(...options.map(key=>opt(key,names[key])));
+    if(!ok){
+     const missing=opt(s.fixed,'原音源未共享');
+     missing.disabled=true;
+     manual.prepend(missing);
+    }
+   }
+   manual.value=s.fixed;
+   manual.disabled=!options.length;
+  }
+  one('.modeHint').textContent=s.mode==='fixed'?'切换屏幕时继续收听指定设备。':s.mode==='default'?'跟随被控电脑的默认输出设备。':
+    s.view===0?'点击任一画面，声音跟随当前操作的屏幕。':'切换显示器时，声音将同步切换。';
+  one('.route').textContent=status;
+  one('.route').classList.toggle('warning',!ok);
+  one('.sourceName').textContent=ok?names[id]:'暂停接收';
+  one('.eq').hidden=!available();
+  one('.eq').classList.toggle('live',!!until);
+  volume.value=s.muted?0:s.volume;
+  volume.disabled=!ok;
+  one('output').textContent=volume.value+'%';
+  const muteButton=one('.volume button');
+  muteButton.setAttribute('aria-label',muted()?'取消静音':'静音');
+  muteButton.disabled=!ok;
+  listen.disabled=!available();
+  listen.querySelector('span').textContent=until?'停止':'试听';
+  listen.querySelector('use').setAttribute('href',until?'#mr-stop':'#mr-play');
+  one('.playHint').hidden=!problem;
+  one('.playHint').textContent=problem;
+  one('.enabled').checked=s.enabled;
+  all('[data-map]').forEach(el=>el.value=s['map'+el.dataset.map]);
+  all('[data-device]').forEach(el=>el.checked=s.allowed.includes(el.dataset.device));
+  const missing=[1,2].filter(i=>!s.allowed.includes(s['map'+i]));
+  one('.bindHint').textContent=missing.length?'显示器 '+missing.join('、')+' 绑定的音源未共享，跟随该屏幕时将暂停接收。':
+    s.map1===s.map2?'两块屏幕绑定了同一设备，切屏后会听到相同的混合声音。':'跟随屏幕时接收绑定设备的全部声音。应用的实际输出设备保持不变。';
+  one('.bindHint').classList.toggle('warning',!!missing.length||s.map1===s.map2);
+  one('.shareStatus').textContent=!s.enabled?'已停止所有声音共享':'更改即时生效 · 已共享 '+s.allowed.length+' 个音源';
+ }
+ function save(){
+  const {mode,fixed,map1,map2,allowed,enabled,...ui}=s;
+  window.openai?.setWidgetState?.({modelContent:{mode,fixed,map1,map2,allowed,enabled},privateContent:ui})?.catch(()=>{});
+ }
+ function restore(snapshot){
+  const data={...snapshot?.modelContent,...snapshot?.privateContent};
+  Object.assign(s,initial);
+  const enums={page:['client','host'],view:[0,1,2],focus:[1,2],mode:['follow','default','fixed'],fixed:devices,map1:devices,map2:devices};
+  for(const [k,values] of Object.entries(enums))if(values.includes(data[k]))s[k]=data[k];
+  if(s.view)s.focus=s.view;
+  for(const k of ['enabled','open','muted'])if(typeof data[k]==='boolean')s[k]=data[k];
+  if(Array.isArray(data.allowed))s.allowed=devices.filter(id=>data.allowed.includes(id));
+  if(Number.isInteger(data.volume)&&data.volume>=0&&data.volume<=100)s.volume=data.volume;
+  render();
+ }
+ function change(){problem='';render();save()}
+ root.addEventListener('click',e=>{
+  const button=e.target.closest('button');
+  if(!button||button.disabled||button===listen)return;
+  const d=button.dataset;
+  if(d.page)s.page=d.page;
+  else if(d.view){s.view=Number(d.view);if(s.view)s.focus=s.view}
+  else if(d.focus)s.focus=Number(d.focus);
+  else if(d.mode)s.mode=d.mode;
+  else if(button.matches('.tool'))s.open=!s.open;
+  else if(button.matches('.volume button')){
+   if(!s.volume){s.volume=70;s.muted=false}
+   else s.muted=!s.muted;
+  }
+  change();
+ });
+ root.addEventListener('change',e=>{
+  const el=e.target;
+  if(el.dataset.map)s['map'+el.dataset.map]=el.value;
+  else if(el.dataset.device)s.allowed=all('[data-device]:checked').map(input=>input.dataset.device);
+  else if(el===manual)s.fixed=el.value;
+  else if(el.matches('.enabled'))s.enabled=el.checked;
+  else return;
+  change();
+ });
+ volume.addEventListener('input',()=>{s.volume=Number(volume.value);s.muted=false;problem='';render()});
+ volume.addEventListener('change',save);
+ listen.addEventListener('click',async()=>{
+  problem='';
+  if(until){stop();render();return}
+  try{
+   context??=new AudioContext();
+   await context.resume();
+   until=Date.now()+7680;
+   render();
+  }catch{stop();problem='当前预览环境无法播放试听音。';render()}
+ });
+ document.addEventListener('visibilitychange',()=>{if(document.hidden){stop();render()}});
+ window.addEventListener('openai:set_globals',e=>{
+  const globals=e.detail?.globals;
+  if(globals&&'widgetState' in globals)restore(globals.widgetState);
+ });
+ restore(window.openai?.widgetState);
+ if(globalThis.Tweak){
+  const tweak=new Tweak({container:one('.screens'),onChange:render});
+  tweak.addToggle(style,'showMapping',{label:'显示屏幕绑定音源'});
+  tweak.addSlider(style,'rounded',{label:'画面圆角',min:0,max:16,unit:'px'});
+ }
+})();
+</script>
+</div>
+
+</body></html>

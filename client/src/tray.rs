@@ -102,6 +102,9 @@ fn exit(app: &AppHandle) {
 
 pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::Error>> {
     let window = app.get_webview_window("main").ok_or("缺少主窗口")?;
+    if let Ok(presence) = mini_core::pairing::Presence::start() {
+        app.manage(presence);
+    }
     if let Err(e) = autostart::initialize() {
         if !silent {
             message(&e, false);

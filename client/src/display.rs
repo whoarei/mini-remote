@@ -17,6 +17,7 @@ pub struct Preferences {
     pub sharpness: i32,
     pub pinned: i32,
     pub quality: i32,
+    pub volume: i32,
 }
 
 impl Default for Preferences {
@@ -29,6 +30,7 @@ impl Default for Preferences {
             sharpness: 2,
             pinned: 0,
             quality: Quality::default() as i32,
+            volume: 70,
         }
     }
 }
@@ -58,6 +60,7 @@ impl Preferences {
         self.maximized = i32::from(self.maximized == 1);
         self.pinned = i32::from(self.pinned == 1);
         self.quality = self.profile() as i32;
+        self.volume = self.volume.clamp(0, 100);
         self
     }
     fn directory() -> Result<PathBuf> {
@@ -121,6 +124,7 @@ mod tests {
             sharpness: 0,
             pinned: 1,
             quality: 3,
+            volume: 64,
         };
         let folder =
             std::env::temp_dir().join(format!("mini-remote-display-test-{}", std::process::id()));

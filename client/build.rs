@@ -10,6 +10,7 @@ fn main() {
             "../native/transport.cpp",
             "../native/viewer.cpp",
             "../native/windows_host.cpp",
+            "../native/windows_audio.cpp",
         ])
         .compile("mininative");
     println!(

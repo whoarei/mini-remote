@@ -104,6 +104,11 @@
         <select id="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>
       </label>
       <div class="preference">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></svg>
+        <span>远程声音<small>被控时共享本机声音</small></span>
+        <button id="audio-settings" aria-haspopup="dialog">管理音源</button>
+      </div>
+      <div class="preference">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 10A9 9 0 0 0 5 6L3 9m0-6v6h6M3 14a9 9 0 0 0 16 4l2-3m0 6v-6h-6"/></svg>
         <span>软件更新<small id="current-version"></small></span>
         <button id="check-update" aria-haspopup="dialog" title="从 GitHub 检查新版本">检查更新</button>
@@ -131,6 +136,22 @@
   <path id="windows-icon" fill="currentColor" stroke="none" d="M2 4.8 10.5 3.6V11H2Zm10-1.5L22 2v9h-10ZM2 13h8.5v7.4L2 19.2Zm10 0h10v9l-10-1.3Z"/>
   <g id="linux-icon" stroke-width="1.5"><path d="M6 16c-1-3 2-5 2-9 0-6 8-7 8 0 0 4 3 6 2 9M8 20q4 2 8 0M8 14q-4 0-5 5l5 2q3-2 0-7Zm8 0q4 0 5 5l-5 2q-3-2 0-7Z"/><path d="M10.5 7v.3m3-.3v.3M10 10l2-1 2 1-2 1Z"/></g>
 </defs></svg>
+<dialog id="audio" class="box" aria-labelledby="audio-title">
+  <h2 id="audio-title">远程声音设置</h2>
+  <form>
+    <label class="share-audio"><input type="checkbox" id="audio-enabled">允许共享系统声音</label>
+    <p>所有已连接的控制端都能收听勾选设备的全部声音。不采集麦克风。</p>
+    <h3>允许共享的输出设备</h3>
+    <div id="audio-outputs"></div>
+    <h3>显示器音频映射</h3>
+    <div id="audio-mappings"></div>
+    <p id="audio-hint" role="status"></p>
+    <div class="options">
+      <button type="button" id="audio-cancel">取消</button>
+      <button id="audio-save">保存</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="update" class="box" aria-labelledby="update-title" aria-describedby="update-message">
   <h2 id="update-title">软件更新</h2>
   <p id="update-message" role="status"></p>

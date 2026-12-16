@@ -7,7 +7,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 def wait(predicate):
@@ -98,8 +98,21 @@ with TemporaryDirectory() as config:
     app.set_application_id('com.mini.Remote.SessionTest')
     assert app.register()
     context = module['GLib'].MainContext.default()
-    with patch('socket.gethostname', return_value='Studio-PC'):
+    # Keep the GTK test off the LAN. Model helper lifetime using stdin EOF.
+    helper = Path(config) / 'presence'
+    helper.write_text('#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] == ["--presence"]\nassert not sys.stdin.read()\n')
+    helper.chmod(0o700)
+    with patch('socket.gethostname', return_value='Studio-PC'), patch.object(module['access_settings'], 'HOST', helper):
         app.prepare()
+        initial = app.presence
+        assert initial.poll() is None and app.child is None
+        app.maintain_presence()
+        assert app.presence is initial
+        initial.kill()
+        initial.wait()
+        app.maintain_presence()
+        presence = app.presence
+        assert presence is not initial and presence.poll() is None and initial.stdin.closed
     assert app.clients_item in app.menu.get_children()
     assert app.clients_item.get_label() == '客户端'
     assert app.end_item in app.clients_item.get_submenu().get_children()
@@ -137,13 +150,32 @@ with TemporaryDirectory() as config:
         devices = [
             {'name': 'Test-PC', 'ip': ip, 'index': '63', 'os': 'windows'},
             {'name': 'RK3588-01', 'ip': '192.168.1.36', 'password': True, 'os': 'linux'},
-            {'name': 'RK3588-02', 'ip': '192.168.1.38', 'trusted': True}]
+            {'name': 'RK3588-02', 'ip': '192.168.1.38', 'trusted': True},
+            {'name': 'Idle-PC', 'ip': '192.168.1.40', 'idle': True, 'os': 'windows'}]
         with patch.object(module['access_settings'], 'helper', return_value=devices):
             app.remote_tab.clicked()
             wait(lambda: app.refresh.get_sensitive())
-        assert app.count.get_text() == '3'
+        assert app.count.get_text() == '4'
+        idle = app.peers.get_children()[-1].get_children()
+        assert '在线 · 未开启被控' in idle[-2].get_text()
+        assert [w for w in idle if isinstance(w, module['Gtk'].Button)] == [idle[-1]]
+        idle[-1].clicked()
+        assert clipboard.wait_for_text() == devices[-1]['ip']
         assert not app.manual.get_visible()
         screenshot('remote')
+        now_idle = [dict(devices[0], idle=True, index='')]
+        app.choose_peer(None, devices[0])
+        app.secret.set_text('001234')
+        app.finish_discovery(now_idle, '')
+        assert not app.pair_index and not app.code_prefix.get_visible()
+        assert not app.target_ip.get_text() and not app.secret.get_text()
+        app.choose_peer(None, devices[1])
+        app.target_ip.set_text(ip)
+        app.finish_discovery(now_idle, '')
+        assert app.target_ip.get_text() == ip and app.password_mode
+        app.target_ip.set_text('')
+        app.set_auth(False)
+        app.finish_discovery(devices, '')
         app.secret.set_text('12345678')
         assert app.manual.get_visible()
         app.manual.clicked()
@@ -246,6 +278,7 @@ with TemporaryDirectory() as config:
         assert app.cancel_pairing.get_visible() and not app.end_item.get_visible()
         app.close()
         check_idle()
+        assert app.presence is presence and presence.poll() is None
 
         for control in ('row', 'main-row', app.end_item, app.session_action):
             worker = start(paired + '\nCONNECTED 1')
@@ -324,7 +357,43 @@ with TemporaryDirectory() as config:
         assert not app.stopping and worker.poll() is None
         app.read(BytesIO(b'EXPIRED\n'), None, worker)
         assert app.peer_ip == '192.168.1.31' and app.add_peer.get_visible()
-        app.disconnect()
+        # A verified update must wait for explicit consent and actual worker exit.
+        updates = module['updates']
+        release = updates.Release('99.0.0', 1024, '0' * 64)
+        package = Path(config) / release.filename
+        ask = module['access_settings'].ask
+        responses = module['Gtk'].ResponseType
+        answers = iter([responses.OK, responses.CANCEL, responses.OK, responses.OK])
+        buttons = []
+
+        def answer(parent, title, detail, button):
+            dialog = ask(parent, title, detail, button)
+            buttons.append(button)
+            module['GLib'].idle_add(dialog.response, next(answers))
+            return dialog
+
+        with patch.object(updates, 'check', return_value=release), \
+                patch.object(updates, 'download', return_value=package), \
+                patch.object(module['access_settings'], 'ask', answer), \
+                patch.object(app, 'open_installer') as install:
+            app.check_update()
+            assert buttons == ['下载更新', '断开并安装']
+            assert not app.stopping and worker.poll() is None and app.peer_ip
+            install.assert_not_called()
+            app.check_update()
+            assert app.stopping
+            install.assert_not_called()
+            wait(lambda: app.child is None)
+            install.assert_called_once_with(package)
+            install.reset_mock()
+            # The remote viewer also reports completion asynchronously.
+            app.viewer = viewer = Mock()
+            answers = iter([responses.OK, responses.OK])
+            app.check_update()
+            viewer.close.assert_called_once_with()
+            install.assert_not_called()
+            app.viewer_done(viewer, '远程会话已结束')
+            install.assert_called_once_with(package)
         check_idle()
 
         worker = start(paired, ignore_stop=True)
@@ -348,3 +417,4 @@ with TemporaryDirectory() as config:
             app.child.kill()
             app.child.wait()
         app.exit_app()
+    assert presence.returncode == 0 and app.presence is None and not app.maintain_presence()

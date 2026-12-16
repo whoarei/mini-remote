@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod access;
+mod audio;
 mod autostart;
 mod display;
 mod tray;
@@ -82,6 +83,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         prefs,
         save: !smoke,
     };
+    let mut sound = audio::ViewerAudio::new(if smoke { 0 } else { prefs.volume as u8 });
     if !smoke {
         // Only an explicit request from the launcher closes a running viewer.
         // Closing the launcher alone still leaves the viewer usable.
@@ -161,6 +163,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             return Ok(());
         }
         peer.pump().context(Lost)?;
+        sound.player.pump(&peer);
         let gap = last_loop.elapsed();
         last_loop = Instant::now();
         if gap > Duration::from_millis(450) {
@@ -187,6 +190,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         }
         while let Some(msg) = peer.receive()? {
             match msg {
+                Msg::AudioState { .. } => sound.update(&msg),
                 Msg::Ready {
                     epoch: e,
                     id,
@@ -456,6 +460,8 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             }
             let [kind, a, b, c, d] = event;
             match kind {
+                10 => sound.select(a, b),
+                11 => sound.volume(a),
                 3 if enabled && last_switch.elapsed() > Duration::from_millis(250) => {
                     change = Some(a as u32);
                     break;
@@ -712,7 +718,10 @@ fn disconnect_peer(id: u64) -> Result<(), String> {
 #[tauri::command]
 fn disconnect() -> Result<(), String> {
     let mut session = SESSION.try_lock().map_err(|_| "正在启动或更新")?;
-    let active = session.as_mut().ok_or("会话已结束")?;
+    // A reconnect may be scanning the LAN between two worker processes.
+    let Some(active) = session.as_mut() else {
+        return Ok(());
+    };
     CANCEL.store(true, Ordering::SeqCst);
     writeln!(active.pipe, "STOP").map_err(|_| "无法通知会话进程，请从远控窗口断开".into())
 }
@@ -870,6 +879,8 @@ fn main() {
         .setup(move |app| tray::setup(app, cmd == "--tray"))
         .invoke_handler(tauri::generate_handler![
             local_desktop,
+            audio::audio_settings,
+            audio::save_audio,
             share,
             approve_share,
             invite_again,
@@ -879,6 +890,8 @@ fn main() {
             list_devices,
             forget,
             update::check_update,
+            update::prepare_update,
+            update::discard_update,
             update::install_update,
             cancel_retry
         ])

@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 import gi
-from gi.repository import Gtk, Gdk, GLib, GdkPixbuf
+from gi.repository import Gtk, Gdk, GLib, GdkPixbuf, Pango
 import access_settings
 
 EXTENDED = dict(zip((96,97,98,99,100,102,103,104,105,106,107,108,109,110,111,125,126,127),
@@ -27,6 +27,88 @@ def decoder():
         if Gst.ElementFactory.find(element):
             return Gst, element
     raise RuntimeError('缺少 GStreamer H.264 解码器')
+
+
+class AudioMenu:
+    """Only forward choices to the local player. Devices come from the remote allowlist."""
+    def __init__(self, viewer):
+        self.viewer = viewer
+        self.mode = 'follow'
+        self.devices = []
+        self.updating = False
+        self.pending = None
+        self.button = Gtk.MenuButton(label='声音', can_focus=False,
+                                     tooltip_text='对方未提供远程声音')
+        self.popover = Gtk.Popover()
+        self.button.set_popover(self.popover)
+        self.button.set_sensitive(False)
+        self.popover.connect('show', viewer.release)
+        self.popover.connect('closed', lambda *_: viewer.area.grab_focus() if not viewer.closed else None)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, border_width=16,
+                      width_request=306)
+        self.popover.add(box)
+        box.add(Gtk.Label(label='远程音源', xalign=0))
+        self.source = Gtk.ComboBoxText()
+        self.source.get_accessible().set_name('远程音源')
+        cell = self.source.get_cells()[0]
+        cell.set_property('ellipsize', Pango.EllipsizeMode.END)
+        cell.set_property('max-width-chars', 30)
+        self.source.connect('changed', self.select)
+        box.add(self.source)
+        self.current = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=30)
+        box.add(self.current)
+        row = Gtk.Box(spacing=8)
+        self.mute = Gtk.CheckButton(label='静音')
+        self.mute.connect('toggled', self.select)
+        row.add(self.mute)
+        self.volume = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self.volume.set_value(70)
+        self.volume.set_value_pos(Gtk.PositionType.RIGHT)
+        self.volume.get_accessible().set_name('本机远程声音音量')
+        self.volume.connect('format-value', lambda _, v: f'{v:.0f}%')
+        self.volume.connect('value-changed', self.select)
+        row.pack_start(self.volume, True, True, 0)
+        box.add(row)
+        box.show_all()
+
+    def update(self, message):
+        current = message['current'].replace('\x00', '')
+        self.current.set_text(current)
+        self.current.set_tooltip_text(current)
+        self.button.set_tooltip_text(current)
+        devices = [(d['id'], d['name'].replace('\x00', '')) for d in message['devices']
+                   if d['id'] and '\x00' not in d['id'] and d['id'] not in ('follow', 'default')]
+        if devices == self.devices and self.button.get_sensitive():
+            return
+        self.button.set_sensitive(True)
+        self.devices = devices
+        self.updating = True
+        self.source.remove_all()
+        self.source.append('follow', '跟随当前操作的屏幕')
+        self.source.append('default', '被控端系统默认')
+        for key, name in devices:
+            self.source.append(key, '指定 · ' + name)
+        if not self.source.set_active_id(self.mode):
+            self.source.append(self.mode, '原音源不可用')
+            self.source.set_active_id(self.mode)
+        self.updating = False
+
+    def select(self, sender):
+        if self.updating:
+            return
+        self.mode = self.source.get_active_id()
+        if sender is self.volume and self.volume.get_value() > 0 and self.mute.get_active():
+            self.mute.set_active(False)
+        silent = self.mute.get_active() or not self.volume.get_value()
+        self.button.set_label('已静音' if silent else '声音')
+        if self.pending is None:
+            self.pending = GLib.timeout_add(45, self.flush)
+
+    def flush(self):
+        self.pending = None
+        volume = 0 if self.mute.get_active() else int(self.volume.get_value())
+        self.viewer.send('audio_select', mode=self.mode, volume=volume)
+        return False
 
 
 class Viewer:
@@ -68,7 +150,9 @@ class Viewer:
             widget.set_can_focus(False)
             widget.connect('changed', self.switch)
             bar.pack_start(widget, False, False, 0)
-        self.label = Gtk.Label(label='正在连接，请留意对方的授权提示…')
+        self.audio = AudioMenu(self)
+        bar.pack_start(self.audio.button, False, False, 0)
+        self.label = Gtk.Label(label='正在连接，请留意对方的授权提示…', ellipsize=Pango.EllipsizeMode.END)
         bar.pack_start(self.label, True, True, 0)
         self.expand = Gtk.Button(label='全屏', tooltip_text='F11', can_focus=False)
         end = Gtk.Button(name='danger', label='断开', tooltip_text='Alt + F4', can_focus=False)
@@ -181,6 +265,8 @@ class Viewer:
         (self.window.fullscreen if self.full else self.window.unfullscreen)()
 
     def key(self, widget, event, down):
+        if self.audio.popover.get_visible():
+            return False
         if event.keyval == Gdk.KEY_F11:
             if down:
                 self.fullscreen()
@@ -254,7 +340,9 @@ class Viewer:
 
     def event(self, m):
         kind = m['t']
-        if kind == 'displays':
+        if kind == 'audio_state':
+            self.audio.update(m)
+        elif kind == 'displays':
             if self.screens.get_active_id() is not None:
                 raise ValueError()
             self.screens.set_visible(len(m['list']) > 1)

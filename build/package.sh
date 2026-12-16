@@ -7,13 +7,13 @@ pkg="$OUT/stage"
 bin="$pkg/usr/lib/mini-remote"
 unit="$pkg/lib/systemd/system"
 mkdir -p "$bin" "$unit" "$pkg/DEBIAN" "$pkg/usr/share/applications"
-"$cxx" -std=c++20 -O2 -s -I"$RTC_PREFIX/include" native/transport.cpp native/host_main.cpp "$HOST_LIB" \
+"$cxx" -std=c++20 -O2 -s -I"$RTC_PREFIX/include" native/transport.cpp native/linux_audio.cpp native/host_main.cpp "$HOST_LIB" \
   -L"$RTC_PREFIX/lib" -ldatachannel -Wl,-rpath,'$ORIGIN' -ldl -lm -lpthread -o "$bin/mini-host"
 "$cxx" -std=c++20 -O2 -s -I"$RK_HEADERS/rga" -I"$RK_HEADERS/rockchip" -I/usr/include/libdrm native/rk_capture.cpp \
   -L"$RK_LIBS" -l:librockchip_mpp.so.1 -l:librga.so.2 -ldrm -ldl -o "$bin/mini-capture"
 install -m 755 "$RTC_PREFIX/lib/libdatachannel.so.0.25" "$bin/"
 install -m 755 host/mini-remote.py "$bin/"
-install -m 644 host/autostart.py host/access_settings.py host/remote_view.py host/session_bar.py host/updates.py host/appearance.py "$bin/"
+install -m 644 host/autostart.py host/access_settings.py host/audio_settings.py host/remote_view.py host/session_bar.py host/updates.py host/appearance.py "$bin/"
 install -Dm644 host/mini-remote.svg "$pkg/usr/share/icons/hicolor/scalable/apps/mini-remote.svg"
 sed 's/#225de9/#06865f/' host/mini-remote.svg > "$pkg/usr/share/icons/hicolor/scalable/apps/mini-remote-live.svg"
 install -Dm644 build/deb/mini-autostart.desktop "$pkg/etc/xdg/autostart/mini-remote.desktop"

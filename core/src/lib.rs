@@ -1,4 +1,5 @@
 pub mod access;
+pub mod audio;
 pub mod desktop;
 pub mod pairing;
 pub mod rtc;
@@ -66,6 +67,15 @@ impl Display {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Msg {
+    AudioSelect {
+        mode: String,
+        volume: u8,
+    },
+    AudioState {
+        devices: Vec<audio::Device>,
+        current: String,
+        epoch: u32,
+    },
     Displays {
         list: Vec<Display>,
         dual: bool,

@@ -18,29 +18,57 @@ async function run() {
         {name:'Office-PC', os:'windows', ip:'192.168.1.52', index:'36'},
         {name:'RK3588-02', ip:'192.168.1.38', saved:true, trusted:true, offline:true, id:'id2'}
       ];
+      window.officeIdle = idle => {
+        rows[1] = {...rows[1], idle, index:idle ? '' : '36'};
+      };
       window.requests = [];
       window.inTray = true;
       window.scans = 0;
       window.checks = 0;
       window.installs = [];
+      window.downloads = [];
+      window.discards = 0;
       window.__TAURI__ = {
         app: {getVersion: async () => version},
         window: {getCurrentWindow: () => ({isMaximized: async () => false, isVisible: async () => !window.inTray})},
         core: {
           Channel: class {},
           invoke: async (cmd, args) => {
+            if (cmd === 'audio_settings') return [{
+              devices:[{id:'a',name:'HDMI-1'},{id:'b',name:'HDMI-2'}],
+              config: window.audioConfig || {enabled:false,allowed:[],mapping:{}}
+            }, [{id:1,primary:true},{id:2,primary:false}]];
+            if (cmd === 'save_audio') {window.audioConfig = args.config; return;}
             if (cmd === 'check_update') {
               window.checks++;
               if (window.checks === 1) throw '无法连接到 GitHub';
               const available = window.checks > 2;
               return {current:'0.6.0', latest:available ? '0.6.1' : '0.6.0', available};
             }
+            if (cmd === 'prepare_update') {
+              window.downloads.push(args.version);
+              if (window.downloads.length === 1) throw '校验失败';
+              if (window.resumeScan) {
+                window.resumeScan(rows);
+                window.resumeScan = null;
+                await new Promise(resolve => { window.downloadDone = resolve; });
+              }
+              return;
+            }
+            if (cmd === 'discard_update') { window.discards++; return; }
             if (cmd === 'install_update') {
               window.installs.push(args.version);
-              if (window.installs.length === 1) throw '校验失败';
+              if (window.installs.length === 1) throw '无法准备更新';
               return new Promise(resolve => { window.restart = resolve; });
             }
-            if (cmd === 'list_devices') { window.scans++; return rows; }
+            if (cmd === 'list_devices') {
+              window.scans++;
+              if (window.delayRetry) {
+                window.delayRetry = false;
+                return new Promise(resolve => { window.resumeScan = resolve; });
+              }
+              return rows;
+            }
             if (cmd === 'local_desktop') return {name:'Studio-PC', addresses:['192.168.1.102']};
             if (cmd === 'share') return new Promise(resolve => {
               window.finish = resolve;
@@ -121,6 +149,25 @@ async function run() {
     await shot('windows-settings-dark');
     await get('#theme').selectOption('light');
     await shot('windows-settings');
+    await click('#audio-settings');
+    assert.equal(await get('#audio-enabled').isChecked(),false);
+    await click('#audio-enabled');
+    const audioDevices = get('#audio-outputs input'), audioMappings = get('#audio-mappings select');
+    await audioDevices.nth(0).check();
+    await audioDevices.nth(1).check();
+    assert.match(await get('#audio-hint').textContent(),/混合声音/);
+    await audioMappings.nth(0).selectOption('a');
+    await audioMappings.nth(1).selectOption('b');
+    await shot('windows-audio');
+    await click('#audio-save');
+    await get('#audio').waitFor({state:'hidden'});
+    assert.deepEqual(await page.evaluate(() => window.audioConfig),
+        {enabled:true,allowed:['a','b'],mapping:{1:'a',2:'b'}});
+    await click('#audio-settings');
+    assert.equal(await audioMappings.nth(1).inputValue(),'b');
+    await audioDevices.nth(1).uncheck();
+    assert.match(await get('#audio-hint').textContent(),/未共享/);
+    await click('#audio-cancel');
     await click('#out');
     await click('#offline-toggle');
     assert(await get('.offline.device').isHidden());
@@ -156,11 +203,20 @@ async function run() {
     await click('#check-update');
     await click('#install-update');
     assert.match(await get('#update-message').textContent(),/校验失败/);
-    assert.deepEqual(await page.evaluate(() => window.installs),['0.6.1']);
+    assert.deepEqual(await page.evaluate(() => window.downloads),['0.6.1']);
+    assert.deepEqual(await page.evaluate(() => window.installs),[]);
     await click('#dismiss-update');
     await click('#out');
     await click('.device:first-child .quick');
-    assert(await get('#check-update').isDisabled());
+    await click('#settings');
+    await click('#check-update');
+    assert.equal(await get('#install-update').textContent(),'下载更新');
+    await click('#install-update');
+    assert.match(await get('#update-message').textContent(),/断开全部远程连接/);
+    assert(await get('#dismiss-update').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => window.discards === 1);
+    assert.deepEqual(await page.evaluate(() => window.installs),[]);
     assert.equal((await latest()).mode,'trusted');
     await click('#in');
     assert.equal(await get('#hostname').textContent(),'Studio-PC');
@@ -179,7 +235,10 @@ async function run() {
     assert.equal(await page.evaluate(() => window.copied),'192.168.1.102');
     if (process.env.MINI_UI_PREVIEW) await get('#toast').waitFor({state:'hidden'});
     await click('#share');
-    assert(await get('#check-update').isDisabled());
+    await click('#settings');
+    await click('#check-update');
+    await click('#dismiss-update');
+    await click('#in');
     assert.equal(await get('#invite-code').textContent(),'01-234567');
     await shot('windows-share');
     await click('#copy-code');
@@ -188,7 +247,10 @@ async function run() {
     await click('#out');
     assert(await get('#connect').isDisabled());
     await click('#settings');
+    await click('#audio-settings');
+    await get('#audio').waitFor();
     await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code 1'));
+    assert(await get('#audio').isHidden());
     assert(await get('#preferences').isHidden());
     assert(await get('#approval').isVisible());
     assert(await get('#copy-code').isHidden());
@@ -242,6 +304,25 @@ async function run() {
     assert.equal(await get('#peer-list .state').textContent(),'192.168.1.37');
     assert(await get('#share').isVisible());
     await click('#end-share');
+    await get('#end-share').waitFor({state:'hidden'});
+    await click('#share');
+    await page.evaluate(() => window.eventFromWorker('PAIRED 192.168.1.37 2 code'));
+    await click('#settings');
+    await click('#check-update');
+    await click('#install-update');
+    assert.equal(await get('#install-update').textContent(),'断开并安装');
+    assert.deepEqual(await page.evaluate(() => window.installs),[]);
+    await page.evaluate(() => {
+      const finish = window.finish;
+      window.finish = () => { window.completeStop = finish; };
+    });
+    await click('#install-update');
+    assert.deepEqual(await page.evaluate(() => window.installs),[]);
+    await page.evaluate(() => window.completeStop());
+    await get('#dismiss-update:enabled').waitFor();
+    assert.match(await get('#update-message').textContent(),/无法准备更新/);
+    await click('#dismiss-update');
+    await click('#in');
     await get('#in').press('ArrowUp');
     await click('#use-code');
     await click('#manual');
@@ -312,6 +393,37 @@ async function run() {
     await click('#connect');
     assert.match(await get('#info').textContent(),/8 位/);
     await get('#code').press('Escape');
+    await click('.device:nth-child(2) .select');
+    await get('#code').fill('001234');
+    await page.evaluate(() => window.officeIdle(true));
+    await click('#refresh');
+    assert.equal(await get('.idle .state').textContent(),'在线 · 未开启被控');
+    assert(await get('.idle .select').isDisabled());
+    assert(await get('#code-prefix').isHidden() && await get('#ip').isHidden());
+    assert.equal(await get('#code').inputValue(),'');
+    assert.match(await get('#info').textContent(),/设备在线/);
+    await click('.idle .quick');
+    assert.equal(await page.evaluate(() => window.copied),'192.168.1.52');
+    assert.equal(await page.evaluate(() => window.requests.length),4);
+    // A download-only choice during reconnect is never consent to install.
+    await click('.device:first-child .quick');
+    await page.evaluate(() => {
+      window.delayRetry = true;
+      window.finish('lost');
+    });
+    await get('#cancel').waitFor();
+    await click('#settings');
+    await click('#check-update');
+    assert.equal(await get('#install-update').textContent(),'下载更新');
+    await click('#install-update');
+    await page.waitForFunction(() => window.requests.at(-1).retryMs > 0);
+    await page.evaluate(() => window.finish('closed'));
+    await get('#disconnect').waitFor({state:'hidden'});
+    await page.evaluate(() => window.downloadDone());
+    await get('#install-update').waitFor();
+    assert.equal(await get('#install-update').textContent(),'安装并重启');
+    assert.deepEqual(await page.evaluate(() => window.installs),['0.6.1']);
+    await click('#dismiss-update');
     await page.setViewportSize({width:430,height:440});
     for (const tab of ['#out','#in','#settings']) {
       await click(tab);
@@ -319,6 +431,10 @@ async function run() {
       assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth &&
         document.querySelector('main').scrollWidth <= document.querySelector('main').clientWidth));
     }
+    await page.evaluate(() => window.officeIdle(false));
+    await click('#out');
+    await click('.device:nth-child(2) .select');
+    assert.equal(await get('#code-prefix').textContent(),'36-');
     await click('#settings');
     await click('#check-update');
     await shot('windows-update-narrow');

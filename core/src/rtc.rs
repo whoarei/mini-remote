@@ -45,6 +45,7 @@ fn clean_sdp(sdp: &str, ip: Ipv4Addr) -> Result<String> {
     Ok(out)
 }
 pub struct Peer {
+    pub audio: bool,
     // The native adapter keeps one peer on its owning thread.
     _private: std::marker::PhantomData<std::rc::Rc<()>>,
 }
@@ -62,7 +63,8 @@ impl Peer {
     ) -> Result<Self> {
         ensure!(running(), "connection cancelled");
         ensure!(!USED.replace(true), "one peer per thread");
-        let p = Self {
+        let mut p = Self {
+            audio: false,
             _private: std::marker::PhantomData,
         };
         let begin = Instant::now();
@@ -82,10 +84,19 @@ impl Peer {
             let mut b = vec![0; 65536];
             check(unsafe { mini_local(host as i32, b.as_mut_ptr(), b.len() as i32) })?;
             let text = CStr::from_bytes_until_nul(&b)?.to_str()?;
-            s.send(&clean_sdp(text, ip)?)
+            let mut sdp = clean_sdp(text, ip)?;
+            // Older senders ignore this optional attribute. Never extend their strict JSON messages.
+            if !host {
+                if let Some(at) = sdp.find("\r\nm=") {
+                    sdp.insert_str(at + 2, "a=x-mini-opus:1\r\n");
+                }
+            }
+            s.send(&sdp)
         };
-        let remote = |s: &mut Signal| -> Result<()> {
-            let text = CString::new(clean_sdp(&s.recv()?, other)?)?;
+        let mut remote = |s: &mut Signal| -> Result<()> {
+            let sdp = clean_sdp(&s.recv()?, other)?;
+            p.audio = host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
+            let text = CString::new(sdp)?;
             check(unsafe { mini_remote(host as i32, text.as_ptr()) })?;
             Ok(())
         };
@@ -126,6 +137,14 @@ impl Peer {
     }
     pub fn video_drops(&self) -> u32 {
         unsafe { mini_video_drops() }
+    }
+    pub(crate) fn send_audio(&self, data: &[u8]) {
+        // A late or congested packet is expendable.
+        unsafe { mini_send(4, data.as_ptr(), data.len() as i32, 0) };
+    }
+    pub(crate) fn receive_audio(&self, data: &mut [u8; 1100]) -> usize {
+        let mut ts = 0;
+        unsafe { mini_next(4, data.as_mut_ptr(), 1100, &mut ts).max(0) as usize }
     }
     pub fn send(&self, m: &Msg) -> Result<()> {
         let b = serde_json::to_vec(m)?;

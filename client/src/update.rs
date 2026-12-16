@@ -176,12 +176,10 @@ fn extract(asset: &Asset, bytes: &[u8], dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn install(version: &str, app: tauri::AppHandle) -> Result<()> {
-    // Reserve the same slot as incoming invitations and outgoing connections.
-    let session = super::SESSION
-        .try_lock()
-        .map_err(|_| anyhow::anyhow!("正在更新或启动会话"))?;
-    ensure!(session.is_none(), "请先结束配对或会话");
+// Only the backend owns the verified directory. Dropping it cancels the update.
+static PENDING: std::sync::Mutex<Option<(String, tempfile::TempDir)>> = std::sync::Mutex::new(None);
+
+fn prepare(version: &str) -> Result<tempfile::TempDir> {
     let exe = env::current_exe()?;
     let dir = exe.parent().context("无法定位安装目录")?;
     ensure!(
@@ -197,6 +195,21 @@ fn install(version: &str, app: tauri::AppHandle) -> Result<()> {
     let url = format!("{DOWNLOAD}/{}/{}", release.tag_name, asset.name);
     let bytes = fetch(&url, asset.size, "180")?;
     extract(asset, &bytes, stage.path()).context("更新包校验或解压失败，请重新下载")?;
+    Ok(stage)
+}
+
+fn install(version: &str, app: tauri::AppHandle) -> Result<()> {
+    let (prepared, stage) = PENDING
+        .lock()
+        .map_err(|_| anyhow::anyhow!("无法读取更新状态"))?
+        .take()
+        .context("请重新下载更新")?;
+    ensure!(prepared == version, "版本已变化，请重新检查更新");
+    // Reserve the same slot as incoming invitations and outgoing connections.
+    let session = super::SESSION
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("正在更新或启动会话"))?;
+    ensure!(session.is_none(), "请先结束配对或会话");
     // Pass paths as data, never interpolate them into the script.
     let mut helper = system_command(r"WindowsPowerShell\v1.0\powershell.exe")?
         .args([
@@ -230,6 +243,23 @@ pub async fn check_update() -> Result<Update, String> {
     .await
     .map_err(|_| "检查更新时发生异常")?
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn prepare_update(version: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let stage = prepare(&version).map_err(|e| e.to_string())?;
+        *PENDING.lock().map_err(|_| "无法保存更新状态")? = Some((version, stage));
+        Ok(())
+    })
+    .await
+    .map_err(|_| "准备更新时发生异常")?
+}
+
+#[tauri::command]
+pub fn discard_update() -> Result<(), String> {
+    *PENDING.lock().map_err(|_| "无法清理更新")? = None;
+    Ok(())
 }
 
 #[tauri::command]

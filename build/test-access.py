@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import runpy
+import socket
 import subprocess
 import sys
 import time
@@ -38,6 +39,14 @@ def ready():
     wait(lambda: app.child is not None and app.code.get_text() == '等待连接')
 
 
+def check_presence_only():
+    assert app.presence is not None and app.presence.poll() is None and not app.child
+    # In the isolated namespace the control port must still be free.
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        assert probe.connect_ex(('192.168.88.1', 47321)) != 0
+
+
 def controls(container):
     for w in container.get_children():
         yield w
@@ -70,7 +79,8 @@ def set_password():
 
 client = subprocess.Popen([root/'check'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 try:
-    assert not app.child
+    assert m['access_settings'].helper('--nearby') == []
+    check_presence_only()
     app.settings_tab.clicked()
     access = next(w for w in controls(app.preferences)
                   if isinstance(w, gtk.Button) and w.get_label() == '管理权限')
@@ -149,11 +159,12 @@ try:
     app.lock(None, None, 'Lock', None)
     wait(lambda: not app.child)
     app.maintain()
-    assert not app.child
+    check_presence_only()
     app.lock(None, None, 'Unlock', None)
     ready()
     app.pause_access()
     wait(lambda: not app.child)
+    check_presence_only()
     assert not app.settings.enabled()
     app.pause_access()
     ready()
@@ -169,3 +180,4 @@ finally:
     if app.child:
         app.child.kill()
         app.child.wait()
+    app.exit_app()
