@@ -27,7 +27,7 @@ def frames(conn):
             # Simulate MPP not supporting HEVC on this platform.
             return
         try:
-            for _ in range(400):
+            for _ in range(800):
                 conn.sendall(struct.pack('<I', len(frame)) + frame)
                 time.sleep(.05)
         except OSError:
@@ -70,6 +70,9 @@ with subprocess.Popen([os.environ['LAB_BIN'], os.environ['LAB_IP'], '--invite'],
                 if fields[-1] == '1':
                     p.stdin.write('NO 1\n')
                 else:
+                    # Longer than the ICE budget, shorter than the approval deadline.
+                    if fields[-1] == '2' and os.getenv('LAB_SLOW_APPROVAL'):
+                        time.sleep(17)
                     p.stdin.write('YES ' + fields[-1] + '\n')
             elif line.strip() in ('CONNECTED 1', 'REJECTED 1', 'LEFT 1'):
                 cancel_next = line.strip() == 'CONNECTED 1'

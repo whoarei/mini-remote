@@ -249,7 +249,12 @@ fn stream(
                 Msg::Ack { epoch: e }
                     if e == epoch && !format_pending && first.is_none() && video.is_some() =>
                 {
-                    ack_start = None;
+                    if let Some(start) = ack_start.take() {
+                        log(
+                            "first_frame_ack",
+                            json!({"epoch":epoch,"elapsed_ms":start.elapsed().as_millis()}),
+                        );
+                    }
                     enabled = true;
                     peer.send(&Msg::Selected {
                         epoch,

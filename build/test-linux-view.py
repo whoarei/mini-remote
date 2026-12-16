@@ -71,7 +71,7 @@ try:
     wait(lambda: rejected.closed)
     assert v.enabled
     second = join()
-    wait(lambda: second.enabled)
+    wait(lambda: second.enabled, 30 if os.getenv('LAB_SLOW_APPROVAL') else 15)
     assert second.received and second.frame.get_width() == 640 and v.enabled
     wait(lambda: ' FPS · ' in app.session_info.get_text(), 4)
     assert app.session_info.get_text().endswith(' ms')

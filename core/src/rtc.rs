@@ -109,10 +109,13 @@ impl Peer {
         }
         drop(signal);
         log("sdp_ok", json!({"elapsed_ms":begin.elapsed().as_millis()}));
+        // The viewer may wait up to 45 seconds for approval before receiving
+        // the offer. Give ICE/DTLS its own budget after the SDP exchange.
+        let transport_start = Instant::now();
         while check(unsafe { mini_ready() })? == 0 {
             ensure!(running(), "connection cancelled");
             ensure!(
-                begin.elapsed() < Duration::from_secs(15),
+                transport_start.elapsed() < Duration::from_secs(15),
                 "ICE/DTLS timeout"
             );
             std::thread::sleep(Duration::from_millis(20));
