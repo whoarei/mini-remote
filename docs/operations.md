@@ -8,6 +8,14 @@
 - Windows 执行 `build/test-display.ps1`。文字适配测试使用模拟的 SendInput 和剪贴板接口核对 UTF-16 代理对、按键释放和长度限制，不读取系统剪贴板。在隔离调试实例中执行 `build/test-cli-multi.py`，核对单会话订阅、截图、跨会话保护和关闭共享时的响应。给 Windows 调试主程序和调试 CLI 同时设置 `MINI_CLI_LAB=1` 可使用独立管道。
 - `mrctl skill export DIR` 导出后校验文件内容。重复导出到同一位置须返回错误并保留原目录。版本兼容性测试使用 0.14.0 Windows 控制端和 0.13.1 Linux 被控端，原有操作保持可用，新增文本命令返回 `unsupported`。
 
+### 2026-12-16 正式版双机实测
+
+Windows x64 控制端从 0.13.1 升级，Deepin ARM64 被控端从 0.13.0 升级。两端均通过 `mrctl version --json` 确认版本为 0.14.0，使用可信连接在同一会话中完成验证。
+
+- **中文输入**　Windows 通过 `mrctl -s c1 type --stdin` 发送“中文输入验证，测试通过！🌍”。Deepin 上的 GTK 输入框和剪贴板内容均与原文逐字一致。
+- **双向文本剪贴板**　首次手动复制的内容与预期不完全一致。改用两组固定文本复测，每轮先在 Windows 执行 `clipboard pull`，再将 Deepin 剪贴板换成另一段文字，最后从 Windows 执行 `clipboard push`。两轮回传结果均与各自的原文逐字一致，覆盖中文、数字和表情。
+- **关闭共享**　在 Deepin 关闭“共享文本剪贴板”后，同一连接中的 `clipboard pull` 和 `clipboard push` 均返回 `disabled`。恢复 Deepin 原剪贴板文本后，连接仍正常，访问设置、音频设置和会话栏配置的文件校验值与升级前一致。
+
 ## 0.13.1 Windows 更新验收
 
 - 构建候选包后执行 `pwsh -File build/test-windows-update.ps1`。脚本使用临时程序、独立注册表项和测试快捷方式，驱动 Windows PowerShell 更新助手及 NSIS 安装模板。验证安装包篡改、文件占用、静默覆盖、重启、便携文件冲突、中途失败回滚、旧组件清理和个人文件保留。
