@@ -37,6 +37,16 @@ async function run() {
         core: {
           Channel: class {},
           invoke: async (cmd, args) => {
+            if (cmd === 'cli_register') {
+              window.cli = request => new Promise(resolve => {
+                window.resolveCli = resolve;
+                args.channel.onmessage({id:1, request});
+              });
+              return;
+            }
+            if (cmd === 'cli_reply') return window.resolveCli(args.response);
+            if (cmd === 'cli_show') return;
+            if (cmd === 'cancel_invite') return window.eventFromWorker('INVITE_CANCELLED');
             if (cmd === 'audio_settings') return [{
               devices:[{id:'a',name:'HDMI-1'},{id:'b',name:'HDMI-2'}],
               config: window.audioConfig || {enabled:false,allowed:[],mapping:{}}
@@ -95,7 +105,7 @@ async function run() {
               window.requests.push({...args.request});
               return new Promise(resolve => {
                 window.finish = resolve;
-                args.status.onmessage('CONNECTED');
+                args.status.onmessage('CONNECTED ' + (args.request.ip || '192.168.1.52'));
               args.status.onmessage('STATS 58 7');
               });
             }
@@ -431,6 +441,35 @@ async function run() {
     assert.equal(await get('#install-update').textContent(),'安装并重启');
     assert.deepEqual(await page.evaluate(() => window.installs),['0.6.1']);
     await click('#dismiss-update');
+    const cli = (cmd, fields={}) => page.evaluate(q=>window.cli(q),{cmd,...fields});
+    assert.equal((await cli('status')).management,true);
+    await click('#settings');
+    await get('#cli-enabled').uncheck();
+    assert.equal((await cli('status')).management,false);
+    assert.equal((await cli('host.invite')).error,'disabled');
+    await get('#cli-enabled').check();
+    assert.equal((await cli('host.invite',{ip:'192.168.1.102'})).accepted,true);
+    assert.equal((await cli('host.invite.status')).active,true);
+    assert(!JSON.stringify(await cli('status')).includes('01234567'));
+    await page.evaluate(()=>window.eventFromWorker('APPROVE once 192.168.1.36 code 1'));
+    const [pending] = await cli('host.requests');
+    assert.equal(pending.ip,'192.168.1.36');
+    assert.equal((await cli('host.reject',{id:'r0'})).error,'not_found');
+    await click('#allow');
+    const [session] = await cli('host.sessions');
+    assert.equal(session.state,'connected');
+    assert.equal((await cli('host.invite')).accepted,true);
+    assert.equal((await cli('host.invite.cancel')).accepted,true);
+    assert.equal((await cli('host.status')).sessions,1);
+    assert.equal((await cli('host.disconnect',{id:'s0'})).error,'not_found');
+    assert.equal((await cli('host.disconnect',{id:session.id})).accepted,true);
+    await page.evaluate(()=>window.finish());
+    assert.equal((await cli('client.connect',{ip:'192.168.1.52',mode:'code',code:'36000000'})).accepted,true);
+    assert.equal((await cli('client.status')).state,'connected');
+    assert.equal((await cli('host.invite')).error,'busy');
+    assert.equal((await cli('client.disconnect')).accepted,true);
+    await get('#disconnect').waitFor({state:'hidden'});
+    assert.equal((await cli('client.status')).state,'idle');
     await page.setViewportSize({width:430,height:440});
     for (const tab of ['#out','#in','#settings']) {
       await click(tab);

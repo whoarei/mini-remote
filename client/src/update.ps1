@@ -10,7 +10,7 @@ if ($stage.Name -notmatch '^\.mini-update-[a-zA-Z0-9]+$' -or
 $licenses = [IO.Path]::Combine($root, 'licenses')
 [IO.Directory]::CreateDirectory($licenses) | Out-Null
 if ([IO.File]::GetAttributes($licenses) -band [IO.FileAttributes]::ReparsePoint) { exit 1 }
-$files = @('datachannel.dll', 'mini-remote.exe')
+$files = @('datachannel.dll', 'mrctl.exe', 'mini-remote.exe')
 foreach ($file in [IO.Directory]::GetFiles([IO.Path]::Combine($stage.FullName, 'licenses'), '*.txt')) {
     $files += [IO.Path]::Combine('licenses', [IO.Path]::GetFileName($file))
 }

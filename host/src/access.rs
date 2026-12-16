@@ -402,13 +402,20 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 super::windows::remove_peer(s.id);
             }
             let room = sessions.len() < MAX_PEERS;
-            if local.commands.try_recv().as_deref() == Ok("INVITE")
-                && room
-                && !sessions.is_empty()
-                && !invite
-            {
-                invite = true;
-                listener = None;
+            match local.commands.try_recv().as_deref() {
+                Ok("INVITE") if room && !sessions.is_empty() && !invite => {
+                    invite = true;
+                    listener = None;
+                }
+                Ok("CANCEL_INVITE") if invite => {
+                    listener = None;
+                    invite = false;
+                    println!("INVITE_CANCELLED");
+                    if sessions.is_empty() {
+                        return Ok(());
+                    }
+                }
+                _ => {}
             }
             if !room
                 || (!invite

@@ -52,10 +52,18 @@ with subprocess.Popen([os.environ['LAB_BIN'], os.environ['LAB_IP'], '--invite'],
                     return
                 time.sleep(.02)
         threading.Thread(target=disconnect_first, daemon=True).start()
+        cancel_next = cancelled = False
         for line in p.stdout:
             fields = line.split()
             if fields[0] == 'PAIR':
+                if cancel_next:
+                    p.stdin.write('CANCEL_INVITE\n')
+                    cancel_next = False
+                    continue
                 print(fields[1], flush=True)
+            elif fields[0] == 'INVITE_CANCELLED':
+                cancelled = True
+                p.stdin.write('INVITE\n')
             elif fields[0] == 'APPROVE':
                 assert fields[1:4] == ['once', '192.168.88.2', 'code']
                 # Reject once, then approve the next independently issued invitation.
@@ -64,9 +72,11 @@ with subprocess.Popen([os.environ['LAB_BIN'], os.environ['LAB_IP'], '--invite'],
                 else:
                     p.stdin.write('YES ' + fields[-1] + '\n')
             elif line.strip() in ('CONNECTED 1', 'REJECTED 1', 'LEFT 1'):
+                cancel_next = line.strip() == 'CONNECTED 1'
                 p.stdin.write('INVITE\n')
             else:
                 print(line, file=sys.stderr, flush=True)
+        assert cancelled
         sys.exit(p.wait())
     finally:
         if p.poll() is None:

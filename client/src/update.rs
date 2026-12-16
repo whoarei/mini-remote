@@ -17,6 +17,7 @@ const LATEST: &str = "https://api.github.com/repos/whoarei/mini-remote/releases/
 const DOWNLOAD: &str = "https://github.com/whoarei/mini-remote/releases/download";
 const MAX_ZIP: u64 = 64 * 1024 * 1024;
 const EXE: &str = "mini-remote.exe";
+const CLI: &str = "mrctl.exe";
 const DLL: &str = "datachannel.dll";
 
 #[derive(Deserialize)]
@@ -165,14 +166,14 @@ fn extract(asset: &Asset, bytes: &[u8], dir: &Path) -> Result<()> {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
             });
-        ensure!(file.is_file() && (matches!(name, EXE | DLL) || license));
+        ensure!(file.is_file() && (matches!(name, EXE | CLI | DLL) || license));
         let size = file.size();
         ensure!(size > 0 && size <= remaining);
         remaining -= size;
         let mut target = fs::File::create_new(dir.join(name))?;
         ensure!(io::copy(&mut file.take(size + 1), &mut target)? == size);
     }
-    ensure!(dir.join(EXE).is_file() && dir.join(DLL).is_file());
+    ensure!([EXE, CLI, DLL].iter().all(|file| dir.join(file).is_file()));
     Ok(())
 }
 
@@ -310,7 +311,7 @@ mod tests {
             "x.exe",
         ] {
             let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-            for file in [EXE, DLL, extra] {
+            for file in [EXE, CLI, DLL, extra] {
                 zip.start_file(file, SimpleFileOptions::default())?;
                 zip.write_all(b"content")?;
             }
@@ -325,6 +326,7 @@ mod tests {
             if extra == "licenses/lib.txt" {
                 extracted?;
                 assert_eq!(fs::read(stage.path().join(EXE))?, b"content");
+                assert_eq!(fs::read(stage.path().join(CLI))?, b"content");
                 asset.digest = None;
                 assert!(extract(&asset, &bytes, tempfile::tempdir()?.path()).is_err());
             } else {

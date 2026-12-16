@@ -1,6 +1,13 @@
 # mini-remote 运行与验收
 
-当前适配范围按 0.11.2 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+当前适配范围按 0.12.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+
+## 0.12.0 双角色命令行
+
+- 启动主程序后运行 [mrctl](cli.md) 的 `status --json`，确认 `management` 默认为 true。分别从界面和命令行创建连接，再从另一入口断开。手动关闭「命令行管理」后，查询仍可用，管理命令返回 `disabled`。完全退出重开后确认已恢复开启。
+- Windows 运行 `build/verify.ps1` 验证命名管道、参数和凭据处理。用 `node build/test-tabs.cjs` 验证模拟会话的邀请、审批、单独断开、远控和角色互斥。
+- Linux 运行 `sh build/test-access.sh`，在隔离网络和 Xvfb 下用真实 CLI 检查 GTK 的发现、邀请、取消、审批查询和同 IP 多会话。测试将媒体后端替换为桩。运行 `build/test-dual.sh` 时额外将 `LAB_CLI` 设为本机构建的 mrctl 绝对路径，可验证 CLI 发起连接、实际解码合成画面、追加邀请取消和多人协作。
+- 出现 `ipc` 时检查是否已启动新版主程序、是否同一登录用户。Deepin 还需检查 `XDG_RUNTIME_DIR` 的所有者和访问权限。涉及硬件采集或实体桌面输入时仍需专机回归。
 
 ## 0.11.2 光标回显
 

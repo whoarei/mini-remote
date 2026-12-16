@@ -31,6 +31,7 @@ function Invoke-Setup([string]$File, [switch]$ExpectFailure) {
 }
 
 function Test-InstalledFiles {
+    if ((& "$root\mrctl.exe" version --json | ConvertFrom-Json).version -ne $version) { throw 'CLI version mismatch' }
     $registration = Get-ItemProperty -LiteralPath $key
     if ($registration.DisplayVersion -ne $version -or $registration.InstallLocation -ne $root -or
         $registration.UninstallString -ne ('"' + $uninstaller + '"')) { throw 'Bad uninstall registration' }

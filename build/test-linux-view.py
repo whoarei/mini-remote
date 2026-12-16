@@ -39,14 +39,23 @@ def join():
 
 with patch.object(m['access_settings'],'helper',return_value=[]):
     app.remote_tab.clicked()
-app.target_ip.set_text(os.environ['LAB_IP'])
-app.secret.set_text(invite())
-app.start_remote.clicked()
+if os.environ.get('LAB_CLI'):
+    from cli_test import attach
+    cli = attach(m, app, wait)
+    assert cli('status')['management']
+    assert cli('client', 'connect', os.environ['LAB_IP'], '--code-stdin', secret=invite())['accepted']
+else:
+    app.target_ip.set_text(os.environ['LAB_IP'])
+    app.secret.set_text(invite())
+    app.start_remote.clicked()
 v = app.viewer
 assert v, app.remote_hint.get_text()
 second = replacement = None
 try:
     wait(lambda: v.enabled)
+    if os.environ.get('LAB_CLI'):
+        assert cli('client', 'status')['state'] == 'connected'
+        assert cli('host', 'invite', expected=1)['error'] == 'busy'
     assert v.received and v.layout and v.frame.get_width()==640 and v.frame.get_height()==480
     assert not app.child and app.session_action.get_visible()
     assert not v.screens.get_visible() and v.quality.get_visible()

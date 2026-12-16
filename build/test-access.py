@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import time
+from cli_test import attach
 
 root = Path(os.environ['XDG_CONFIG_HOME'])
 assert (root / 'check').is_file() and os.environ['DISPLAY'] != ':0'
@@ -81,6 +82,22 @@ client = subprocess.Popen([root/'check'], stdin=subprocess.PIPE, stdout=subproce
 try:
     assert m['access_settings'].helper('--nearby') == []
     check_presence_only()
+    cli = attach(m, app, wait)
+    assert cli('status')['management']
+    app.cli_enabled.set_active(False)
+    assert not cli('status')['management']
+    assert cli('host', 'invite', expected=1)['error'] == 'disabled'
+    assert cli('host', 'interfaces') == ['192.168.88.1']
+    assert cli('devices') == []
+    app.cli_enabled.set_active(True)
+    assert cli('client', 'connect', '192.168.88.2', '--trusted', expected=1)['error'] == 'unsupported'
+    assert cli('host', 'invite')['accepted']
+    wait(lambda: app.until)
+    assert cli('host', 'invite', 'status')['active']
+    assert app.current_code() not in str(cli('status'))
+    assert cli('host', 'invite', 'cancel')['accepted']
+    wait(lambda: app.child is None)
+    check_presence_only()
     app.settings_tab.clicked()
     access = next(w for w in controls(app.preferences)
                   if isinstance(w, gtk.Button) and w.get_label() == '管理权限')
@@ -111,12 +128,16 @@ try:
     assert client.stdout.readline().strip() == 'true'
     wait(lambda: app.peer_ip)
     assert app.method == 'password' and not app.settings.data['devices']
-    app.disconnect()
+    assert cli('host', 'sessions')[0]['auth'] == 'password'
+    assert cli('host', 'disconnect', '--all')['accepted']
     ready()
-    app.action.clicked()
+    assert cli('host', 'invite', '--ip', '192.168.88.1')['accepted']
     wait(lambda: app.until)
     send('bind', app.code.get_text().replace('-', ''))
     wait(lambda: app.prompt)
+    request = cli('host', 'requests')[0]['id']
+    assert cli('host', 'review', request)['accepted']
+    assert cli('host', 'reject', 'r0', expected=1)['error'] == 'not_found'
     assert not app.peer_ip
     app.prompt.response(gtk.ResponseType.OK)
     assert client.stdout.readline().strip() == 'true'
@@ -147,7 +168,10 @@ try:
     assert app.bar.end_all.get_label() == '断开全部'
     worker = app.child
     first, second = app.members
-    app.bar.rows[first][2].clicked()
+    sessions = cli('host', 'sessions')
+    assert len(sessions) == 2 and sessions[0]['id'] != sessions[1]['id']
+    assert key not in str(sessions)
+    assert cli('host', 'disconnect', sessions[0]['id'])['accepted']
     assert key in app.settings.data['blocked'] and not app.stopping
     assert app.child is worker and app.bar.rows[second][2].get_sensitive()
     send('login')

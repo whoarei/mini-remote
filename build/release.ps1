@@ -42,21 +42,21 @@ try {
     if ((docker context show) -ne 'desktop-linux'){throw 'Select local Docker Desktop Linux engine for SDK builds'}
     Get-BuildArchive libdatachannel-v0.25.0.zip 237bef682765b9cdc455b705618e2bae9468bb68673ce5c4b1c510dad978beff
     if (!$Offline){docker build -t mini-remote-cross:rtc --target rtc -f build/Dockerfile .}
-    cargo build --locked --release --target aarch64-unknown-linux-gnu -p mini-host -j 2
+    cargo build --locked --release --target aarch64-unknown-linux-gnu -p mini-host -p mrctl --lib -j 2
     docker run --rm --network none --cpus 2 --memory 1500m --mount "type=bind,src=$dir,dst=/src,readonly" --mount "type=bind,src=$Sdk,dst=/sdk,readonly" --mount "type=bind,src=$out,dst=/dist" -w /src -e RK_HEADERS=/sdk/include -e RK_LIBS=/sdk/lib -e CXX=aarch64-linux-gnu-g++ -e RTC_PREFIX=/opt/rtc -e HOST_LIB=/src/target/aarch64-unknown-linux-gnu/release/libmini_host.a -e OUT=/work mini-remote-cross:rtc sh -ec 'sh build/package.sh && cp /work/*.deb /dist/'
  }
  if ($Target -ne 'host'){
     Get-BuildArchive nsis-3.13.zip ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13'
     tar -xf .cache/nsis-3.13.zip -C .cache
-    cargo build -p mini-remote --release --locked -j 3
+    cargo build -p mini-remote -p mrctl --release --locked -j 3
     $windowsDir=Join-Path $out 'windows-x64'
     New-Item -ItemType Directory -Path "$windowsDir/licenses" -Force | Out-Null
-    Copy-Item -LiteralPath target/release/mini-remote.exe,"$rtc/bin/datachannel.dll" -Destination $windowsDir
+    Copy-Item -LiteralPath target/release/mini-remote.exe,target/release/mrctl.exe,"$rtc/bin/datachannel.dll" -Destination $windowsDir
     Copy-Item "$rtc/share/licenses/*.txt" -Destination "$windowsDir/licenses"
     Copy-Item -LiteralPath "$rtc/LICENSE" -Destination "$windowsDir/licenses/libdatachannel.txt"
     Copy-Item -LiteralPath build/opus.txt -Destination "$windowsDir/licenses/opus.txt"
     $package=Join-Path $out "mini-remote_${clientVersion}_windows-x64"
-    Compress-Archive -LiteralPath "$windowsDir/mini-remote.exe","$windowsDir/datachannel.dll","$windowsDir/licenses" -DestinationPath "$package.zip" -Force
+    Compress-Archive -LiteralPath "$windowsDir/mini-remote.exe","$windowsDir/mrctl.exe","$windowsDir/datachannel.dll","$windowsDir/licenses" -DestinationPath "$package.zip" -Force
     & ./.cache/nsis-3.13/Bin/makensis.exe /V2 /WX /INPUTCHARSET UTF8 "/DVERSION=$clientVersion" "/DSOURCE=$windowsDir" "/DOUTPUT=$package-setup.exe" build/windows.nsi
  }
  Get-ChildItem -File -Path "$out/mini-remote_*" | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" } | Set-Content -Encoding ascii "$out/SHA256SUMS"

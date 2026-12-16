@@ -1,4 +1,4 @@
-# mini-remote 0.11.2
+# mini-remote 0.12.0
 
 ![Windows 客户端配对示例与 Linux 远控实录。连接成功后，在远端编辑器中拖选、替换文字并保存文件。](docs/demo.gif)
 
@@ -10,10 +10,10 @@ mini-remote 支持 Windows 和 Deepin 电脑在局域网内互相远控，无需
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.11.2_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.11.2_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Windows x64 | 运行 `mini-remote_0.12.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.12.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
 
-系统依赖和旧版升级步骤见[安装与更新说明](docs/usage.md#安装)。
+**Windows 旧版升级到 0.12.0 请手动安装一次。** 旧更新器无法解压新增的 `mrctl.exe`。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 
 ## 第一次连接
 
@@ -24,6 +24,10 @@ mini-remote 支持 Windows 和 Deepin 电脑在局域网内互相远控，无需
 **仅在可信局域网内使用。** 授权后，对方能查看并操作整个已登录桌面。请勿将配对端口映射到公网。
 
 **关闭主窗口会保留连接。** 结束协助时，请在被控端侧边栏点击「断开连接」。多人连接时，可点击「断开全部」。
+
+## 用命令行管理连接
+
+Windows 和 Deepin 均附带 [mrctl](docs/cli.md)。启动 mini-remote 后，在 Windows 程序目录运行 `.\mrctl.exe status --json`，或在 Deepin 运行 `mrctl status --json`。命令行管理默认开启，可在「设置」中临时关闭。配对码和批准操作保留在被控端窗口。
 
 ## 更多用法
 

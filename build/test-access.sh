@@ -3,7 +3,8 @@
 set -eu
 if [ "${1:-}" != isolated ]; then
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/access-test}"
-    cargo build --locked -p mini-core -p mini-host
+    cargo build --locked -p mini-core -p mini-host -p mrctl
+    export LAB_CLI="$CARGO_TARGET_DIR/debug/mrctl"
     exec unshare -Urn sh "$0" isolated
 fi
 test "$(id -u)" = 0

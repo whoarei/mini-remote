@@ -128,6 +128,7 @@ class Viewer:
         self.frames = 0
         self.rtt = None
         self.received = False
+        self.connected = False
         self.input = queue.Queue(128)
         self.output = queue.Queue(8)
         self.window = Gtk.ApplicationWindow(application=app, title='mini-remote · 正在连接')
@@ -442,6 +443,8 @@ class Viewer:
                     self.close(message=data.decode()[:120])
                     return False
                 if tag == b'I':
+                    self.app.viewer_ip = data.decode()
+                    self.connected = True
                     self.window.set_title('mini-remote · '+data.decode())
                 elif tag == b'R':
                     self.rtt = int.from_bytes(data, 'little')

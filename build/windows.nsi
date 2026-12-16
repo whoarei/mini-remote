@@ -62,7 +62,7 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
-; Check both binaries before changing either. Never terminate a live session.
+; Check all binaries before changing any. Never terminate a live session.
 !macro CheckUnlocked file
   ${If} ${FileExists} "$INSTDIR\${file}"
     System::Call 'kernel32::CreateFileW(w "$INSTDIR\${file}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
@@ -81,11 +81,13 @@ FunctionEnd
 
 Section
   !insertmacro CheckUnlocked "mini-remote.exe"
+  !insertmacro CheckUnlocked "mrctl.exe"
   !insertmacro CheckUnlocked "datachannel.dll"
   SetOutPath "$INSTDIR\licenses"
   File "${SOURCE}\licenses\*.txt"
   SetOutPath "$INSTDIR"
   File "${SOURCE}\mini-remote.exe"
+  File "${SOURCE}\mrctl.exe"
   File "${SOURCE}\datachannel.dll"
   ; An explicit opt-out survives repair, upgrade and reinstall.
   ClearErrors
@@ -120,12 +122,14 @@ Section "Uninstall"
     Abort
   ${EndIf}
   !insertmacro CheckUnlocked "mini-remote.exe"
+  !insertmacro CheckUnlocked "mrctl.exe"
   !insertmacro CheckUnlocked "datachannel.dll"
   ReadRegStr $0 HKCU "${RUN_KEY}" "mini-remote"
   ${If} $0 == '"$INSTDIR\mini-remote.exe" --tray'
     DeleteRegValue HKCU "${RUN_KEY}" "mini-remote"
   ${EndIf}
   Delete "$INSTDIR\mini-remote.exe"
+  Delete "$INSTDIR\mrctl.exe"
   Delete "$INSTDIR\datachannel.dll"
   Delete "$INSTDIR\licenses\libdatachannel.txt"
   Delete "$INSTDIR\licenses\opus.txt"

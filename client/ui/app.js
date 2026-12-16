@@ -13,6 +13,7 @@ let scheduled, lastSnapshot;
 const tabs = [...document.querySelectorAll('nav [role=tab]')];
 const disconnect = $('#disconnect'), manual = $('#manual');
 let sharing = false;
+let hostSession, clientSession, lastClientError, lastHostError;
 let sessionTask;
 const addresses = $('#addresses'), share = $('#share'), endShare = $('#end-share');
 const invite = $('#invite-message'), localStatus = $('#sharing'), approval = $('#approval');
@@ -318,6 +319,8 @@ share.onclick = async () => {
   const status = new window.__TAURI__.core.Channel();
   let timer, done = false, summary = '被控会话已结束';
   const peers = new Map();
+  hostSession = {peers, ip:addresses.value, prefix:crypto.getRandomValues(new Uint32Array(1))[0].toString(16)};
+  lastHostError = null;
   const title = $('#invite-title'), value = $('#invite-code');
   const peerList = $('#peer-list');
   function updateDurations() {
@@ -344,7 +347,7 @@ share.onclick = async () => {
     };
     row.append(name, duration, stop);
     peerList.append(row);
-    peers.set(id, {row, duration});
+    peers.set(id, {row, duration, address});
   }
   function showPeers() {
     $('#peers').hidden = !peers.size;
@@ -381,6 +384,8 @@ share.onclick = async () => {
     }
     clearInterval(timer);
     timer = null;
+    hostSession.deadline = null;
+    hostSession.pending = null;
     clearCode();
     share.hidden = true;
     if (fields[0] === 'PAIR') {
@@ -389,6 +394,7 @@ share.onclick = async () => {
       value.classList.add('live');
       remaining.hidden = copyCode.hidden = false;
       const deadline = Date.now() + 120000;
+      hostSession.deadline = deadline;
       const tick = () => {
         if (closingShare) return;
         remaining.value = Math.max(0, Math.ceil((deadline-Date.now())/1000));
@@ -407,6 +413,7 @@ share.onclick = async () => {
       value.textContent = fields[2];
       activate($('#in'));
       requestId = Number(fields.at(-1));
+      hostSession.pending = {id:'r'+hostSession.prefix+'-'+requestId, ip:fields[2]};
       approval.hidden = false;
       hostStatus('待确认','允许后，对方可查看所有显示器、操作键鼠并收听已共享的声音。');
       info.textContent = '请在 45 秒内核对来源地址并确认';
@@ -415,9 +422,11 @@ share.onclick = async () => {
     } else if (fields[0] === 'PAIRED') {
       addPeer(fields[2], fields[1]);
       showPeers();
-    } else if (['EXPIRED','REJECTED','INVITE_FAILED'].includes(fields[0])) {
+    } else if (['EXPIRED','INVITE_CANCELLED','REJECTED','INVITE_FAILED'].includes(fields[0])) {
+      if (fields[0] === 'INVITE_FAILED') lastHostError = 'invite_failed';
       approval.hidden = true;
       if (!peers.size) summary = fields[0] === 'EXPIRED' ? '配对码过期或尝试次数已用完' : '本次请求未获允许';
+      if (fields[0] === 'INVITE_CANCELLED') summary = '已取消邀请';
       showPeers();
       if (fields[0] === 'INVITE_FAILED') invite.textContent = '邀请失败，请检查本机网卡和端口';
     }
@@ -426,7 +435,7 @@ share.onclick = async () => {
     sessionTask = invoke('share',{ip:addresses.value,status});
     await sessionTask;
   }
-  catch (e) { if (!closingShare) summary = String(e); }
+  catch (e) { if (!closingShare) { summary = String(e); lastHostError = 'host_failed'; } }
   finally {
     done = true;
     clearInterval(clock);
@@ -435,6 +444,7 @@ share.onclick = async () => {
     $('#instructions').hidden = false;
     clearInterval(timer);
     sharing = false;
+    hostSession = null;
     localStatus.classList.add('offline');
     $('#in').classList.remove('active');
     hostStatus('', summary);
@@ -740,6 +750,7 @@ disconnect.onclick = async () => {
 };
 
 async function attempt(request) {
+  clientSession = {ip:request.ip, state:'connecting'};
   const status = new window.__TAURI__.core.Channel();
   let active = true;
   status.onmessage = line => {
@@ -750,7 +761,9 @@ async function attempt(request) {
       $('#stats').textContent = fps + ' FPS · ' + rtt + ' ms';
       return;
     }
-    if (line !== 'CONNECTED') return;
+    if (!line.startsWith('CONNECTED ')) return;
+    clientSession.ip = line.slice(10);
+    clientSession.state = 'connected';
     info.textContent = '正在远控 · ' + (request.name || request.ip || '远程设备');
     $('#out').classList.add('active');
     disconnect.hidden = disconnect.disabled = false;
@@ -769,6 +782,7 @@ async function run(request) {
   let result = await attempt(request);
   let deadline;
   while (result !== 'closed' && !cancelled) {
+    clientSession.state = 'reconnecting';
     if (result === 'lost') deadline = Date.now() + 30000;
     cancel.hidden = false;
     info.textContent = '连接中断，正在重新查找并验证可信设备…';
@@ -816,6 +830,10 @@ $('form').onsubmit = async e => {
   }
   const request = {ip:ip.value.trim(), mode:mode === 'code' && remember.checked ? 'enroll' : mode,
     code:mode === 'password' ? password.value : digits, id:selected?.id || '', name:selected?.name || ''};
+  await startClient(request);
+};
+async function startClient(request) {
+  lastClientError = null;
   connecting = true;
   cancelled = false;
   clearTimeout(scheduled);
@@ -829,8 +847,10 @@ $('form').onsubmit = async e => {
     sessionTask = run(request);
     await sessionTask;
   } catch (err) {
+    if (!cancelled) lastClientError = 'connection_failed';
     info.textContent = String(err);
   } finally {
+    clientSession = null;
     cancel.hidden = true;
     connecting = false;
     lockControls(false);
@@ -838,5 +858,117 @@ $('form').onsubmit = async e => {
     lastSnapshot = undefined;
     scan();
   }
-};
+}
 scan();
+
+// Read the same state the tray and the two tabs use. Never serialize a worker
+// request, a pairing code, a saved key, or an unfiltered status line.
+function hostSnapshot() {
+  const h = hostSession;
+  const peers = Array.from(h?.peers || [], ([id, p]) => ({
+    id:'s'+h.prefix+'-'+id, ip:p.address, auth:'code',
+    state:p.connected ? 'connected' : 'connecting',
+    duration_s:p.connected ? Math.floor((performance.now()-p.start)/1000) : 0
+  }));
+  const requests = h?.pending && !approval.hidden ? [h.pending] : [];
+  const expires_in = Math.max(0, Math.ceil(((h?.deadline || 0)-Date.now())/1000));
+  const state = !h ? 'idle' : closingShare ? 'stopping' : peers.length ? 'hosting' :
+    requests.length ? 'pending' : expires_in ? 'inviting' : 'starting';
+  return {state, ip:h?.ip || null, sessions:peers.length, max_sessions:16, peers, requests,
+    invitation:{active:expires_in > 0, expires_in}, last_error:lastHostError || null};
+}
+const cliEnabled = $('#cli-enabled');
+const fail = (error,message) => ({error,message});
+async function cliCommand(q) {
+  const cmd = q.cmd;
+  const host = hostSnapshot();
+  const client = {...(clientSession || {state:'idle', ip:null}), last_error:lastClientError || null};
+  switch (cmd) {
+    case 'status': return {version:await window.__TAURI__.app.getVersion(), platform:'windows',
+      device:(await invoke('local_desktop')).name, management:cliEnabled.checked, client, host};
+    case 'devices': return (await invoke('list_devices')).map(({ip,name,os,idle,temporary_only,password,trusted,saved,offline}) =>
+      ({ip,name,os,idle,temporary_only,password,trusted,saved,offline}));
+    case 'host.interfaces': return (await invoke('local_desktop')).addresses;
+    case 'client.status': return client;
+    case 'host.status': return host;
+    case 'host.sessions': return host.peers;
+    case 'host.requests': return host.requests;
+    case 'host.invite.status': return host.invitation;
+  }
+  const busy = fail('busy','当前会话状态不允许此操作');
+  const disabled = fail('disabled','请在设置中开启命令行管理');
+  const missing = fail('not_found','目标不存在或已结束');
+  if (!cliEnabled.checked) return disabled;
+  if (sharing && closingShare) return busy;
+  if (['client.connect','host.invite'].includes(cmd) && (checking || updateDialog.open || audioDialog.open)) return busy;
+  switch (cmd) {
+    case 'client.connect': {
+      if (sharing || connecting) return busy;
+      const {mode,ip,code} = q;
+      if (typeof ip !== 'string' || !ip || !modes.includes(mode) ||
+          (mode==='code' && !/^[0-9]{8}$/.test(code)) ||
+          (mode==='password' && (typeof code!=='string' || !code))) return fail('invalid_args','连接参数无效');
+      let id = '';
+      if (mode === 'trusted') {
+        const matches = (await invoke('list_devices')).filter(d => d.saved && d.trusted && !d.offline && d.ip===ip);
+        if (matches.length !== 1) return fail('not_found','找不到唯一的已绑定在线设备');
+        id = matches[0].id;
+      }
+      if (!cliEnabled.checked || connecting || sharing || checking || updateDialog.open) return busy;
+      activate($('#out'));
+      void startClient({mode,ip,code:mode==='trusted' ? '' : code,id,name:''});
+      break;
+    }
+    case 'client.disconnect':
+      if (!connecting) return missing;
+      cancelled = true;
+      await invoke('disconnect');
+      break;
+    case 'host.invite': {
+      if (connecting || host.requests.length || host.invitation.active || (sharing && share.hidden)) return busy;
+      if (sharing && q.ip && q.ip !== host.ip) return fail('invalid_args','追加邀请必须使用当前地址');
+      if (!sharing) {
+        await localInfo();
+        if (!cliEnabled.checked || connecting || sharing || checking || updateDialog.open) return busy;
+        if (!q.ip && addresses.length !== 1) return fail('invalid_args','请用 --ip 指定本机地址');
+        if (q.ip && !Array.from(addresses.options).some(o=>o.value===q.ip)) return fail('invalid_args','无此本机地址');
+        if (q.ip) addresses.value = q.ip;
+      }
+      activate($('#in'));
+      void share.onclick();
+      await invoke('cli_show');
+      break;
+    }
+    case 'host.invite.cancel':
+      if (!host.invitation.active) return missing;
+      await invoke('cancel_invite');
+      break;
+    case 'host.review':
+    case 'host.reject':
+      if (!host.requests.some(r=>r.id===q.id)) return missing;
+      if (cmd==='host.reject') await decide(false);
+      else { activate($('#in')); await invoke('cli_show'); }
+      break;
+    case 'host.disconnect':
+      if (!host.peers.some(p=>p.id===q.id)) return missing;
+      await invoke('disconnect_peer',{id:Number(q.id.split('-')[1])});
+      break;
+    case 'host.disconnect_all':
+      if (!host.sessions) return missing;
+      await endShare.onclick();
+      break;
+    default: return fail('invalid_args','未知命令');
+  }
+  return {accepted:true};
+}
+const cliChannel = new window.__TAURI__.core.Channel();
+cliChannel.onmessage = async ({id,request}) => {
+  let response;
+  try { response = await cliCommand(request); }
+  catch { response = fail('failed','操作失败，请检查主窗口'); }
+  await invoke('cli_reply',{id,response});
+};
+invoke('cli_register',{channel:cliChannel}).catch(()=>{
+  cliEnabled.checked = false;
+  cliEnabled.disabled = true;
+});

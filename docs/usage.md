@@ -1,4 +1,4 @@
-# mini-remote 0.11.2 使用指南
+# mini-remote 0.12.0 使用指南
 
 [返回项目首页](../README.md)
 
@@ -15,15 +15,15 @@
 - [远程声音](#远程声音) · [多人共享桌面](#多人共享桌面) · [切换角色](#切换角色)
 - [Deepin 长期访问](#deepin-被控端的长期访问) · [Deepin 托盘](#deepin-托盘与登录启动)
 - [Windows 托盘](#windows-托盘与登录启动) · [画质与缩放](#windows-控制端的画质与显示比例)
-- [工程入口](#工程入口) · [连接与权限](#连接与权限)
+- [命令行管理与脚本示例](cli.md) · [工程入口](#工程入口) · [连接与权限](#连接与权限)
 
 ## 安装
 
 从 [GitHub Releases](https://github.com/whoarei/mini-remote/releases/latest) 下载对应平台的安装包。0.5.0 及更早版本需要手动升级一次。
 
-- **Windows 安装版**　退出旧版，双击 `mini-remote_0.11.2_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`，无需管理员权限。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
-- **Windows 便携版**　如需免安装，解压 `mini-remote_0.11.2_windows-x64.zip` 到可写目录，保留同目录的 `datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
-- **Deepin**　退出旧托盘程序。在安装包所在目录执行 `sudo apt install ./mini-remote_0.11.2_arm64.deb` 后，从菜单打开「mini-remote 远程控制」。安装包依赖 libpulse0、libopus0、GStreamer、H.264 解析和解码组件，离线环境请提前准备相应软件包。被控仍需原有 RK3588 驱动和 video 组权限。此 DEB 仅适用于支持的 ARM64 设备。
+- **Windows 安装版**　退出旧版，双击 `mini-remote_0.12.0_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`，无需管理员权限。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
+- **Windows 便携版**　解压 `mini-remote_0.12.0_windows-x64.zip` 到可写目录，保留同目录的 `mrctl.exe`、`datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
+- **Deepin**　退出旧托盘程序。在安装包所在目录执行 `sudo apt install ./mini-remote_0.12.0_arm64.deb` 后，从菜单打开「mini-remote 远程控制」。安装包依赖 libpulse0、libopus0、GStreamer、H.264 解析和解码组件，离线环境请提前准备相应软件包。被控仍需原有 RK3588 驱动和 video 组权限。此 DEB 仅适用于支持的 ARM64 设备。
 
 两种 Windows 包均需要 WebView2、Visual C++ x64 运行库、系统 Media Foundation H.264 编码器及支持 D3D11 视频处理的驱动。安装包不附带这些系统组件。
 
@@ -34,7 +34,7 @@
 - **Windows**　安装版和便携版都通过 ZIP 更新。退出其他实例，确认「安装并重启」后程序自动替换文件并重启。需要系统自带的 curl 和 Windows PowerShell。便携版在线升级后仍是便携版。如需改用安装版，请退出便携版并运行上面的安装程序。同一 Windows 用户可继续使用原有绑定和显示偏好。
 - **Deepin**　检查和下载期间保留常驻访问。从 0.11.1 开始，确认安装后会请求管理员授权，安装成功自动重启到托盘。取消授权或安装失败时保留托盘。**从 0.11.0 或更早版本升级建议先手动安装一次**，旧版可能在调起系统安装器后退出。
 
-**从 Windows 0.7.0 安装版升级**　建议退出旧程序后运行 0.11.2 安装包覆盖安装，这样卸载时会一并清理自启动项。选择在线更新也可以，首次正常启动新版时会开启「开机自启动」。由于在线更新保留 0.7.0 的卸载程序，日后卸载前请先在托盘菜单取消勾选「开机自启动」。
+**从 Windows 0.11.2 或更早版本升级**　旧更新器的文件白名单不含新增的 `mrctl.exe`。请先从托盘退出旧程序，再用 0.12.0 安装程序覆盖安装，或将新版 ZIP 完整解压到新目录。之后可继续在线更新。
 
 离线环境可手动复制发布包和 `SHA256SUMS`。详见[发布与在线更新设计](updates.md)。
 
@@ -168,6 +168,7 @@ Windows 被控使用 GDI 采集和 Media Foundation 软件编码。暂不支持�
 | [core](../core/src) | 共享消息、配对认证、mDNS、会话日志与 libdatachannel 适配 |
 | [host](../host) | 共享被控会话、Windows 与 Linux 后端、GTK 3 主窗口及 Linux 查看器 |
 | [client](../client) | Tauri 2 双角色主窗口和独立的 Windows 会话进程 |
+| [cli](../cli) | Windows 和 Deepin 共用的 mrctl 命令、参数检查及本机通信 |
 | [native](../native) | WebRTC C 接口封装、DRM/RGA/MPP 采集、Media Foundation/D3D11 窗口 |
 | [build](../build) | Docker 交叉编译、DEB、Windows 分发、回归测试和日志摘要 |
 | [安全设计](security-design.md) | 两端认证、凭据存储、传输保护、采集权限、撤销与安全验收 |

@@ -1,8 +1,8 @@
 [workspace]
-members = ["core", "host", "client"]
+members = ["core", "host", "client", "cli"]
 resolver = "2"
 [workspace.package]
-version = "0.11.2"
+version = "0.12.0"
 edition = "2021"
 [workspace.dependencies]
 anyhow = "1"

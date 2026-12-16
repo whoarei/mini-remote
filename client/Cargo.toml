@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 [dependencies]
 mini-core.workspace = true
+mrctl = { path = "../cli" }
 mini-host = { path = "../host" }
 anyhow.workspace = true
 serde_json.workspace = true

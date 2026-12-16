@@ -13,7 +13,7 @@ unzip -oq ".cache/$rtc-windows-x64.zip" -d .cache
 curl -fsSL --retry 3 https://codeload.github.com/rockchip-linux/mpp/tar.gz/c08762ebfadeb4e986d2fed993bc7a54862d3ebe -o .cache/ci/mpp.tar.gz
 curl -fsSL --retry 3 https://codeload.github.com/airockchip/librga/tar.gz/2b32edcb97b601b25683e2941d888c8515da6d55 -o .cache/ci/rga.tar.gz
 docker build --target ci -t mini-remote-cross:ci -f build/Dockerfile .
-cargo build --locked --release --target aarch64-unknown-linux-gnu -p mini-host
+cargo build --locked --release --target aarch64-unknown-linux-gnu -p mini-host -p mrctl --lib
 docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/dist:/dist" mini-remote-cross:ci sh -ec '
   sh build/package.sh
   bin=/work/stage/usr/lib/mini-remote

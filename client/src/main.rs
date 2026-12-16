@@ -2,6 +2,7 @@
 mod access;
 mod audio;
 mod autostart;
+mod cli;
 mod display;
 mod tray;
 mod update;
@@ -93,7 +94,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 STOP_VIEWER.store(true, Ordering::Release);
             }
         });
-        println!("CONNECTED");
+        println!("CONNECTED {remote}");
     }
     let supported =
         unsafe { viewer_hevc() } && !(smoke && std::env::var_os("MINI_SMOKE_AVC").is_some());
@@ -785,7 +786,7 @@ fn run_worker(
     let reader = std::thread::spawn(move || {
         let mut error = String::new();
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if line == "CONNECTED" {
+            if line.starts_with("CONNECTED ") {
                 let _ = tx.send(());
                 let _ = status.send(line);
             } else if line.starts_with("STATS ") {
@@ -886,6 +887,10 @@ fn main() {
         }))
         .setup(move |app| tray::setup(app, cmd == "--tray"))
         .invoke_handler(tauri::generate_handler![
+            cli::cli_register,
+            cli::cli_reply,
+            cli::cli_show,
+            cli::cancel_invite,
             local_desktop,
             audio::audio_settings,
             audio::save_audio,

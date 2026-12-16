@@ -21,6 +21,7 @@ import access_settings
 import audio_settings
 import remote_view
 import session_bar
+import cli_server
 from gi.repository import Gtk, GLib, Gdk, Gio, GdkPixbuf, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
 
@@ -59,12 +60,24 @@ class Pairing(Gtk.Application):
         self.standby = self.locked = self.editing = False
         self.access_page = None
         self.after_stop = self.method = self.prompt = self.retry = None
+        self.cli = None
+        self.viewer_ip = self.viewer_error = self.host_error = None
+        self.pending_view = self.pending_invite = None
+        self.request_info = None
+        self.session_prefix = ''
 
     def do_command_line(self, command):
         if '--tray' in command.get_arguments():
             self.prepare()
         else:
             self.activate()
+        if self.cli is None:
+            try:
+                self.cli = cli_server.Server(self)
+            except OSError:
+                self.cli_enabled.set_active(False)
+                self.cli_enabled.set_sensitive(False)
+                self.cli_enabled.set_tooltip_text('无法创建当前用户的命令行接口')
         return 0
 
     def do_activate(self):
@@ -223,6 +236,8 @@ class Pairing(Gtk.Application):
         option('display-brightness', '主界面外观', self.theme)
         self.autostart = Gtk.Switch()
         option('system-run', '开机自启动', self.autostart, '登录后自动驻留托盘')
+        self.cli_enabled = Gtk.Switch(active=True)
+        option('utilities-terminal', '命令行管理', self.cli_enabled, '允许当前用户的程序连接、邀请和断开。重启后默认开启')
         self.access_button = Gtk.Button(label='管理权限', name='quick', width_request=108)
         self.access_button.connect('clicked', self.configure)
         option('changes-prevent', '远程访问设置', self.access_button, '管理可信设备和长期密码。进入后会结束当前邀请或被控连接。')
@@ -603,10 +618,16 @@ class Pairing(Gtk.Application):
             self.stop()
             return
         self.secret.set_text('')
+        self.start_viewer(dict(ip=ip, mode=mode, code=value))
+
+    def start_viewer(self, request):
         self.retry = None
+        self.viewer_ip = request['ip']
+        self.viewer_error = None
         try:
-            self.viewer = remote_view.Viewer(self, dict(ip=ip, mode=mode, code=value))
+            self.viewer = remote_view.Viewer(self, request)
         except (ImportError, ValueError, OSError, GLib.Error, RuntimeError):
+            self.viewer_error = 'connection_failed'
             self.remote_hint.set_text('无法启动远控，请检查安装及 GStreamer 组件')
             self.maintain()
             return
@@ -619,6 +640,8 @@ class Pairing(Gtk.Application):
         if self.viewer is not viewer:
             return False
         self.viewer = None
+        if message != '远程会话已结束':
+            self.viewer_error = 'connection_failed'
         self.action.set_sensitive(True)
         self.start_remote.set_label('连接')
         self.remote_hint.set_text(message)
@@ -1189,6 +1212,7 @@ class Pairing(Gtk.Application):
 
     def request_access(self, child, fields):
         kind, ip, key, *names, request = fields
+        self.request_info = dict(id=f'r{self.session_prefix}-{request}', ip=ip)
         self.until = None
         self.add_peer.hide()
         if self.peer_ip:
@@ -1355,6 +1379,8 @@ class Pairing(Gtk.Application):
         self.launch(ip, False)
 
     def launch(self, ip, standby):
+        self.session_prefix = os.urandom(4).hex()
+        self.host_error = None
         self.listen_ip = ip
         self.standby = standby
         self.method = None
@@ -1371,6 +1397,7 @@ class Pairing(Gtk.Application):
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
             self.child.stdin.write(json.dumps(policy).encode()+b'\n')
         except (OSError, ValueError, subprocess.SubprocessError):
+            self.host_error = 'host_failed'
             if self.child:
                 self.child.kill()
                 self.child.wait()
@@ -1445,7 +1472,7 @@ class Pairing(Gtk.Application):
         elif line[0] == 'LEFT':
             self.members.pop(line[1])
             self.show_members()
-        elif line[0] in ('REJECTED', 'EXPIRED', 'INVITE_FAILED'):
+        elif line[0] in ('REJECTED', 'EXPIRED', 'INVITE_CANCELLED', 'INVITE_FAILED'):
             self.until = None
             if self.prompt:
                 self.prompt.destroy()
@@ -1453,6 +1480,7 @@ class Pairing(Gtk.Application):
             if self.members:
                 self.show_members()
                 if line[0] == 'INVITE_FAILED':
+                    self.host_error = 'invite_failed'
                     self.hint.set_text('邀请失败，请检查本机网卡和端口。')
             elif self.standby:
                 self.show_info('常驻访问', '等待连接', '关闭窗口后仍可连接')
@@ -1473,6 +1501,8 @@ class Pairing(Gtk.Application):
     def tick(self):
         if self.child and self.child.poll() is not None:
             failed=not self.stopping and self.child.returncode not in (0,-signal.SIGTERM)
+            if failed:
+                self.host_error = 'host_failed'
             if failed and self.connected_at is not None and self.method in self.settings.data.get('devices', {}):
                 self.retry = self.method
             if self.prompt:
