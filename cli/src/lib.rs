@@ -36,7 +36,7 @@ mrctl [--json] [-s <会话ID|IPv4>] [--record LOG.jsonl] <command>
 
 先启动 mini-remote。命令行管理默认开启，可在设置中临时关闭。
 同时远控多台时，用 -s 或 --session 指定唯一会话。查看编号用 client sessions。
-从标准输入读取一行完整配对码或长期密码。--trusted 仅用于 Windows 已绑定设备。
+从标准输入读取一行完整配对码或长期密码。--trusted 仅用于本机已绑定且在线的设备。
 写操作返回 accepted 后请查询状态。配对码和批准操作保留在被控端界面。";
 
 fn ip(s: &str) -> Result<String> {

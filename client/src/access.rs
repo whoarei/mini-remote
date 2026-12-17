@@ -1,6 +1,6 @@
 use anyhow::{ensure, Context, Result};
 use mini_core::{
-    access::{password_login, valid_key, valid_password, Keys},
+    access::{password_login, valid_key, valid_password, Credential, Keys},
     pairing::*,
 };
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     },
 };
 
-fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>> {
+pub(crate) fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: data.len().try_into()?,
         pbData: data.as_ptr().cast_mut(),
@@ -129,6 +129,7 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
                     idle: false,
                     ip: b.ip,
                     temporary_only: false,
+                    enroll_v2: false,
                     index: String::new(),
                     id: Some(b.id),
                     name: Some(b.name),
@@ -159,16 +160,21 @@ pub struct Request {
 }
 impl Request {
     pub fn open(&self) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
+        if self.mode == "watch" {
+            return mini_core::watch::connect(self.ip.parse()?, &self.code);
+        }
         match self.mode.as_str() {
-            "code" | "enroll" => ensure!(valid(&self.code), "配对码格式错误"),
-            "password" => ensure!(
+            "code" | "enroll" | "enroll_code" => ensure!(valid(&self.code), "配对码格式错误"),
+            "password" | "enroll_password" => ensure!(
                 valid_password(&self.code),
                 "请输入 6 至 128 个字符的长期密码"
             ),
             "trusted" => ensure!(valid_key(&self.id), "请选择已绑定的设备"),
             _ => anyhow::bail!("未知连接方式"),
         }
-        let remote = if self.ip.is_empty() && matches!(self.mode.as_str(), "code" | "enroll") {
+        let remote = if self.ip.is_empty()
+            && matches!(self.mode.as_str(), "code" | "enroll" | "enroll_code")
+        {
             discover(&self.code, 47321)?
         } else {
             self.ip
@@ -203,7 +209,7 @@ impl Request {
                 }
                 link
             }
-            "enroll" => {
+            "enroll" | "enroll_code" | "enroll_password" => {
                 let keys = Keys::new()?;
                 let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
                 let label: String = computer
@@ -211,13 +217,19 @@ impl Request {
                     .filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c))
                     .take(64)
                     .collect();
-                let (link, id) = keys
-                    .enroll(
-                        sock,
-                        &self.code,
-                        if label.is_empty() { "Windows" } else { &label },
-                    )
-                    .context("绑定失败。Windows 被控仅支持临时连接，请取消勾选记住此设备再配对")?;
+                let label = if label.is_empty() { "Windows" } else { &label };
+                let (link, id) = match self.mode.as_str() {
+                    "enroll" => keys
+                        .enroll(sock, &self.code, label)
+                        .map(|(link, id)| (link, Some(id))),
+                    "enroll_code" => keys.request_trust(sock, Credential::Code(&self.code), label),
+                    _ => keys.request_trust(sock, Credential::Password(&self.code), label),
+                }
+                .context("未完成可信设备申请，请检查凭据、对方版本和本机授权")?;
+                let Some(id) = id else {
+                    println!("ACCESS_ONCE");
+                    return Ok((link, local, remote));
+                };
                 let name = if self.name.is_empty() {
                     format!("电脑 · {}", &id[..8])
                 } else {

@@ -12,6 +12,10 @@ async function run() {
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.addInitScript(version => {
+      if (location.search === '?weekly') {
+        const start = Date.now() - 7 * 86400000;
+        Date.now = () => start;
+      }
       Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text => { window.copied = text; }}});
       const rows = [
         {name:'RK3588-01', os:'linux', ip:'192.168.1.36', saved:true, trusted:true, id:'id1'},
@@ -58,6 +62,10 @@ async function run() {
             if (cmd === 'save_audio') {window.audioConfig = args.config; return;}
             if (cmd === 'check_update') {
               window.checks++;
+              if (location.search === '?weekly') {
+                if (window.checks > 1) throw '离线';
+                return {current:version, latest:'99.0.0', available:true, package:'setup'};
+              }
               if (window.checks === 1) throw '无法连接到 GitHub';
               const available = window.checks > 2;
               window.updateKind = window.checks === 3 ? 'zip' : 'setup';
@@ -136,7 +144,8 @@ async function run() {
         }
       };
     }, require('../client/tauri.conf.json').version);
-    await page.goto(pathToFileURL(path.resolve(__dirname, '../client/ui/index.html')).href);
+    const url = pathToFileURL(path.resolve(__dirname, '../client/ui/index.html')).href;
+    await page.goto(url + '?weekly');
     const get = s => page.locator(s);
     const click = s => get(s).click();
     const latest = () => page.evaluate(() => window.requests.at(-1));
@@ -145,6 +154,25 @@ async function run() {
       await page.mouse.move(1,1);
       await page.screenshot({animations:'disabled', path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
     };
+    await get('#version i').waitFor();
+    assert.equal(await get('#version span').textContent(), 'v'+require('../client/tauri.conf.json').version);
+    assert.match(await get('#version').getAttribute('title'), /99\.0\.0/);
+    assert.equal(await page.evaluate(() => window.checks), 1);
+    await page.evaluate(() => {
+      const start = JSON.parse(localStorage.updateCheck).lastCheck;
+      const day = 86400000;
+      Date.now = () => start + 7 * day - 1;
+      window.dispatchEvent(new Event('focus'));
+    });
+    assert.equal(await page.evaluate(() => window.checks), 1);
+    await page.evaluate(() => {
+      const now = Date.now() + 1;
+      Date.now = () => now;
+      window.dispatchEvent(new Event('focus'));
+    });
+    assert.equal(await page.evaluate(() => window.checks), 2);
+    assert(await get('#update').isHidden() && await get('#version i').isVisible());
+    assert.deepEqual(await page.evaluate(() => window.downloads), []);
     await click('#palette');
     await click('#modes input[value=light]');
     await click('#swatches input[aria-label="珊瑚橙"]');
@@ -154,7 +182,7 @@ async function run() {
     assert.equal(orange, await page.evaluate(() => 'rgb(' + window.iconColor.join(', ') + ')'));
     await get('#connect').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
     assert.equal(orange, await get('#connect').evaluate(el => getComputedStyle(el).backgroundColor));
-    await page.reload();
+    await page.goto(url);
     assert.equal(await accent(), orange);
     await click('#palette');
     await click('#modes input[value=system]');
@@ -171,13 +199,16 @@ async function run() {
     await page.emulateMedia({colorScheme:'light'});
     await page.keyboard.press('Escape');
     assert(await get('#appearance').isHidden());
+    await get('#version i').waitFor();
     assert.equal(await page.evaluate(() => window.scans), 0);
     await page.evaluate(() => {
       window.inTray = false;
       window.dispatchEvent(new Event('focus'));
     });
+    await get('.chat-peer').first().waitFor();
+    await click('#out');
     await get('.quick').first().waitFor();
-    assert.equal(await get('header button').count(), 2);
+    assert.equal(await get('header button').count(), 3);
     await click('header #minimize');
     assert.equal(await page.evaluate(() => window.inTray), true);
     await page.evaluate(() => { window.inTray = false; });
@@ -202,8 +233,11 @@ async function run() {
     assert(await get('#preferences').isVisible() && await get('#controller').isHidden());
     assert.equal(await get('dialog[open]').count(), 0);
     await get('#settings').press('ArrowDown');
+    assert(await get('#conversations').isVisible());
+    await get('#chats').press('ArrowDown');
     assert(await get('#controller').isVisible());
     await get('#out').press('ArrowUp');
+    await get('#chats').press('ArrowUp');
     assert(await get('#preferences').isVisible());
     await click('#theme');
     await click('#modes input[value=dark]');
@@ -257,19 +291,22 @@ async function run() {
     await click('#save-rename');
     assert.equal(await get('.identity strong').first().textContent(),'RK3588-01');
     await click('#settings');
-    await click('#check-update');
+    await click('#version');
     assert.match(await get('#update-message').textContent(),/无法连接到 GitHub/);
+    assert(await get('#version i').isVisible());
     assert(await get('#install-update').isHidden());
     await click('#dismiss-update');
     await click('#settings');
     await click('#check-update');
     assert.match(await get('#update-message').textContent(),/0\.6\.0 已是最新/);
+    assert(await get('#version i').isHidden());
     assert(await get('#install-update').isHidden());
     await page.keyboard.press('Escape');
     await click('#settings');
     await click('#check-update');
     assert.match(await get('#update-message').textContent(),/0\.6\.0.*0\.6\.1/);
     assert.match(await get('#update-message').textContent(),/便携版.*ZIP.*清单/);
+    assert(await get('#version i').isVisible());
     await shot('windows-update');
     await click('#dismiss-update');
     assert.deepEqual(await page.evaluate(() => window.installs),[]);
@@ -516,7 +553,7 @@ async function run() {
     assert.equal((await cli('doctor')).lan,true);
     assert.equal((await cli('host.capabilities')).displays,2);
     assert.equal((await cli('host.audio.devices'))[0].id,'a');
-    assert.equal((await cli('host.access.status')).temporary_only,true);
+    assert.equal((await cli('host.access.status')).temporary_only,false);
     assert.equal((await cli('host.access.status')).clipboard,false);
     assert.equal((await cli('host.pause')).accepted,true);
     assert.equal((await cli('host.invite')).error,'busy');

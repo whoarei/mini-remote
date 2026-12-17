@@ -19,6 +19,12 @@ nsenter -t "$ns" -n ip link set lo up
 nsenter -t "$ns" -n ip addr add 192.168.88.2/24 dev mr2
 nsenter -t "$ns" -n ip link set mr2 up
 mkfifo "$dir/pair"
+if [ "${LAB_DEVICES:-}" = 1 ]; then
+    export OTHER_NS="$ns"
+    timeout 45 xvfb-run -a -s '-screen 0 640x480x24' /usr/bin/python3 build/test-linux-peer.py
+    test -s "$dir/encoders"
+    exit
+fi
 if [ "${LAB_TEXT:-}" = 1 ]; then
     test -x "$LAB_CLI"
     export PAIR_FIFO=$dir/pair

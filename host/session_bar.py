@@ -62,7 +62,8 @@ class SessionBar(Gtk.Window):
         tab.set_size_request(30, -1)
         self.count = Gtk.Label()
         self.arrow = Gtk.Label()
-        for item in (Gtk.Label(name='dot', label='●'), Gtk.Label(label='被\n控'), self.count, self.arrow):
+        self.role=Gtk.Label(label='被\n控')
+        for item in (Gtk.Label(name='dot', label='●'), self.role, self.count, self.arrow):
             tab.add(item)
         self.tab = self.handle(tab)
         self.stack.add_named(self.tab, 'tab')
@@ -208,6 +209,10 @@ class SessionBar(Gtk.Window):
         self.count.set_text(str(count))
         self.count.set_visible(count > 1)
         state = '远程控制中' if any(t for _, _, t in members.values()) else '正在连接'
+        viewing=any(method=='watch' for _,method,_ in members.values())
+        self.role.set_text('观\n看' if viewing else '被\n控')
+        if viewing:
+            state='仅观看'
         self.status.set_text(f'{state} · {count} 台设备' if count > 1 else state)
         self.footer.set_visible(count > 1)
         row_height = next(iter(self.rows.values()))[0].get_preferred_height().natural_height

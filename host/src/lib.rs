@@ -81,6 +81,13 @@ fn run() -> Result<()> {
     serve(ip)
 }
 #[cfg(windows)]
+pub fn desktop_available() -> bool {
+    extern "C" {
+        fn win_desktop_unlocked() -> bool;
+    }
+    unsafe { win_desktop_unlocked() }
+}
+#[cfg(windows)]
 pub fn windows_host(ip: Ipv4Addr) -> Result<()> {
     init("host");
     serve(ip)
@@ -103,6 +110,7 @@ fn session(
 ) -> Result<()> {
     log("paired", json!({"display_count":list.len()}));
     let modern = link.modern;
+    let screen = link.screen.clone();
     let running = || active() && !control.cancelled.load(Ordering::Acquire);
     let peer = Peer::connect_while(link, true, ip, remote, running)?;
     control.signaling.lock().unwrap().take();
@@ -115,7 +123,7 @@ fn session(
     #[cfg(windows)]
     windows::connected(id);
     println!("CONNECTED {id}");
-    stream(&peer, d, id, modern, &control.cancelled)
+    stream(&peer, d, id, modern, &control.cancelled, screen)
 }
 fn stream(
     peer: &Peer,
@@ -123,10 +131,15 @@ fn stream(
     user: u64,
     modern: bool,
     cancelled: &AtomicBool,
+    screen: Option<mini_core::Display>,
 ) -> Result<()> {
-    let dual = d.dual();
+    let dual = screen.is_none() && d.dual();
+    let visible = match &screen {
+        Some(m) => vec![mini_core::watch::project(&d.list, m)?],
+        None => d.list.clone(),
+    };
     peer.send(&Msg::Displays {
-        list: d.list.clone(),
+        list: visible,
         dual,
     })?;
     let start = Instant::now();
@@ -188,12 +201,17 @@ fn stream(
         }
         let can_input =
             enabled && !stalled && !format_pending && last_frame.elapsed() < Duration::from_secs(1);
-        text.poll(peer, &mut d, epoch, selected, can_input)?;
+        if screen.is_none() {
+            text.poll(peer, &mut d, epoch, selected, can_input)?;
+        }
         for _ in 0..32 {
             if cancelled.load(Ordering::Acquire) {
                 break;
             }
             let Some(m) = peer.receive()? else { break };
+            if screen.is_some() && !mini_core::watch::allowed(&m) {
+                continue;
+            }
             match m {
                 Msg::Text {
                     epoch: e,
@@ -254,7 +272,10 @@ fn stream(
                         video.as_mut().unwrap().change(quality)?;
                     } else {
                         drop(video.take());
-                        video = Some(Subscription::join(&d.list, id, user, quality, hevc_ok)?);
+                        let capture = screen.as_ref().map_or(id, |m| m.id);
+                        video = Some(Subscription::join(
+                            &d.list, capture, user, quality, hevc_ok,
+                        )?);
                     }
                     format_pending = true;
                     view = id;
@@ -387,7 +408,7 @@ fn stream(
                 Update::Wait => (),
             }
         }
-        if enabled && cursor.due(Instant::now()) {
+        if screen.is_none() && enabled && cursor.due(Instant::now()) {
             if let Some((id, x, y)) = cursor.sample(d.cursor()?, &d.list) {
                 peer.send(&Msg::Cursor { epoch, id, x, y })?;
             }

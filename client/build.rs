@@ -30,6 +30,7 @@ fn main() {
         "gdi32",
         "gdiplus",
         "user32",
+        "wtsapi32",
         "comctl32",
     ] {
         println!("cargo:rustc-link-lib={name}");

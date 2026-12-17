@@ -129,11 +129,17 @@ impl ViewerState {
         ctx.stats["width"] = w.into();
         ctx.stats["height"] = h.into();
         ctx.stats["text_supported"] = ctx.peer.text.into();
+        if ctx.peer.view_only() {
+            ctx.stats["input_ready"] = false.into();
+            if matches!(op, "client.input" | "client.select" | "client.text") {
+                return json!({"error":"read_only","message":"仅观看，不能操作对方桌面"});
+            }
+        }
         if op == "client.stats" {
             return ctx.stats.take();
         }
         if op == "client.displays" {
-            return json!({"displays":ctx.list,"dual":ctx.dual,"view":ctx.stats["view"],"selected":ctx.selected,"input_ready":ctx.ready});
+            return json!({"displays":ctx.list,"dual":ctx.dual,"view":ctx.stats["view"],"selected":ctx.selected,"input_ready":ctx.ready&&!ctx.peer.view_only()});
         }
         if !ctx.ready {
             return json!({"error":"not_ready","message":"等待首帧和选屏确认"});

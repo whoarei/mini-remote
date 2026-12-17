@@ -86,7 +86,12 @@ pub fn advertise(ip: Ipv4Addr, port: u16, code: &str, enroll: bool) -> Result<Di
         &[IpAddr::V4(ip)],
         &crate::desktop::local().name,
         port,
-        &[("index", &code[..2]), ("v", "1"), ("bind", bind)],
+        &[
+            ("index", &code[..2]),
+            ("v", "1"),
+            ("bind", bind),
+            ("enroll", if enroll { "2" } else { "0" }),
+        ],
     )
 }
 pub fn advertise_access(
@@ -104,6 +109,7 @@ pub fn advertise_access(
             ("v", "2"),
             ("id", id),
             ("password", if password { "1" } else { "0" }),
+            ("enroll", if password { "2" } else { "0" }),
             ("trusted", if trusted { "1" } else { "0" }),
         ],
     )
@@ -140,6 +146,8 @@ pub struct Device {
     pub idle: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub temporary_only: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub enroll_v2: bool,
     pub index: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -166,7 +174,7 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
         .filter(|s| crate::access::valid_key(s));
     let id = match info.get_property_val_str("v") {
         Some("3")
-            if ["index", "bind", "id", "password", "trusted"]
+            if ["index", "bind", "id", "password", "trusted", "enroll"]
                 .iter()
                 .all(|k| info.get_property(k).is_none()) =>
         {
@@ -201,6 +209,9 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
                 ip: *ip,
                 idle,
                 temporary_only: !index.is_empty() && info.get_property_val_str("bind") == Some("0"),
+                enroll_v2: info.get_property_val_str("enroll") == Some("2")
+                    && (password
+                        || (!index.is_empty() && info.get_property_val_str("bind") == Some("1"))),
                 index: index.to_owned(),
                 id: id.clone(),
                 password,
@@ -311,6 +322,8 @@ pub fn code_timeout(socket: &TcpStream) -> Result<()> {
 // Fixed record order: two confirmations, optional enrollment request/reply,
 // then the two SDP records. Each step uses a unique nonce per fresh key.
 pub struct Signal {
+    pub(crate) view_only: bool,
+    pub screen: Option<crate::Display>,
     pub modern: bool,
     socket: TcpStream,
     key: AeadBox,
@@ -366,6 +379,8 @@ impl Signal {
             .unwrap();
         let key = AeadBox::new_from_slice(&bytes[..32]).unwrap();
         let mut link = Self {
+            view_only: false,
+            screen: None,
             modern: true,
             socket,
             key,
@@ -488,9 +503,29 @@ mod code_tests {
         );
         assert!(devices(ip, 47321, &[("v", "3")]).is_empty());
         assert!(devices(ip, 0, &[("v", "1"), ("index", "01")]).is_empty());
-        for field in ["index", "bind", "id", "password", "trusted"] {
+        for field in ["index", "bind", "id", "password", "trusted", "enroll"] {
             assert!(devices(ip, 0, &[("v", "3"), (field, "01")]).is_empty());
         }
+    }
+
+    #[test]
+    fn enrollment_requires_a_matching_advertised_method() {
+        let ip = "192.168.1.42";
+        let id = "ab".repeat(32);
+        let access = [("v", "2"), ("id", id.as_str()), ("password", "1")];
+        assert!(!devices(ip, 47321, &access)[0].enroll_v2);
+        let mut extended = access.to_vec();
+        extended.push(("enroll", "2"));
+        assert!(devices(ip, 47321, &extended)[0].enroll_v2);
+        let invitation = |bind| {
+            devices(
+                ip,
+                47321,
+                &[("v", "1"), ("index", "08"), ("enroll", "2"), ("bind", bind)],
+            )
+        };
+        assert!(invitation("1")[0].enroll_v2);
+        assert!(!invitation("0")[0].enroll_v2);
     }
 
     #[test]

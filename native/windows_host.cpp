@@ -1,6 +1,8 @@
 // Windows desktop backend. The worker creates an encoder only after consent.
 #define NOMINMAX
 #include <windows.h>
+#include <wtsapi32.h>
+#pragma comment(lib, "Wtsapi32.lib")
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mferror.h>
@@ -37,9 +39,17 @@ BOOL CALLBACK addScreen(HMONITOR m, HDC, LPRECT, LPARAM arg) {
     return TRUE;
 }
 } // namespace
-extern "C" bool win_available() {
-    if (stopped)
+static bool activeSession() {
+    LPWSTR data = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSConnectState, &data, &bytes))
         return false;
+    const bool active = data && bytes >= sizeof(WTS_CONNECTSTATE_CLASS) &&
+                        *reinterpret_cast<WTS_CONNECTSTATE_CLASS *>(data) == WTSActive;
+    WTSFreeMemory(data);
+    return active;
+}
+static bool defaultDesktop() {
     HDESK d = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
     wchar_t name[128]{};
     DWORD n = 0;
@@ -47,6 +57,22 @@ extern "C" bool win_available() {
               !_wcsicmp(name, L"Default");
     if (d)
         CloseDesktop(d);
+    return ok;
+}
+extern "C" bool win_desktop_unlocked() {
+    return activeSession() && defaultDesktop();
+}
+extern "C" bool win_available() {
+    if (stopped)
+        return false;
+    // The media loop polls frequently. Avoid a WTS round trip for every frame.
+    static thread_local ULONGLONG last = 0;
+    const auto now = GetTickCount64();
+    bool ok = defaultDesktop();
+    if (ok && (!last || now - last >= 100)) {
+        ok = activeSession();
+        last = now;
+    }
     if (!ok)
         stopped = true;
     return ok;

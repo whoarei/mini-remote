@@ -28,6 +28,9 @@ button{cursor:pointer;border:none;border-radius:8px;background:transparent;font:
 button:hover:enabled{background:var(--hover)}
 button:focus-visible,input:focus{outline:2px solid var(--accent);outline-offset:0}
 button:disabled{opacity:.65;cursor:default}
+#version{margin-left:-6px;color:var(--sub);font:600 12px "Segoe UI"}
+#version:hover{color:var(--accent)}
+#version i{width:7px;height:7px;border-radius:50%;background:#ef404e}
 #check-update{margin-left:auto;font-weight:400;white-space:nowrap}
 dialog.box{width:370px;color:inherit;box-shadow:0 12px 40px #192e4b30}
 dialog::backdrop{background:#192e4b50}

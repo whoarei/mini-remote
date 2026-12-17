@@ -65,7 +65,7 @@ try:
         assert not file.exists()
         app.cli_enabled.set_active(True)
         snap = cli('client', 'screenshot', '--region', '40,20,320,240', '--width', '160', '-o', str(file))
-        image = m['GdkPixbuf'].Pixbuf.new_from_file(str(file))
+        image = m['remote_view'].GdkPixbuf.Pixbuf.new_from_file(str(file))
         assert (image.get_width(), image.get_height()) == (160, 120)
         assert cli('wait', 'change', '--timeout', '0', expected=1)['error'] == 'timeout'
         assert cli('click', '160', '0', '--frame', snap['frame'], expected=2)['error'] == 'invalid_args'

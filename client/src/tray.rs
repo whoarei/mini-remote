@@ -98,8 +98,10 @@ pub fn activity(app: &AppHandle, active: Option<Activity>) {
     };
     let (label, tooltip) = match active {
         None => ("断开连接", "mini-remote · 空闲"),
+        Some(Activity::Listening) => ("暂停访问", "mini-remote · 等待连接"),
         Some(Activity::Inviting) => ("停止配对", "mini-remote · 等待配对"),
         Some(Activity::Hosting) => ("断开全部", "mini-remote · 正在被控"),
+        Some(Activity::Sharing) => ("停止分享", "mini-remote · 仅分享画面"),
         Some(Activity::Viewing(1)) => ("断开连接", "mini-remote · 远控"),
         Some(Activity::Viewing(_)) => ("断开全部", "mini-remote · 多个远控会话"),
     };
@@ -208,7 +210,16 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
                     }
                 }
             }
-            "disconnect" if crate::disconnect(None).is_err() => show(app),
+            "disconnect" => {
+                if let Ok(mut state) = SESSION.try_lock() {
+                    if let Some(h) = &mut state.host {
+                        h.pause_on_exit = h.activity == Activity::Listening;
+                    }
+                }
+                if crate::disconnect(None).is_err() {
+                    show(app)
+                }
+            }
             "quit" => exit(app),
             _ => {}
         })

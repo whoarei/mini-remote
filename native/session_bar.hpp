@@ -24,6 +24,7 @@ struct Row {
 };
 
 struct Drawer {
+    bool viewOnly = false;
     std::vector<Row> rows;
     Disconnect disconnect;
     bool right = true, open = true, inside = false, dragging = false;
@@ -81,15 +82,15 @@ struct Drawer {
         g.DrawLine(&arrow, cx + dir, cy, cx - dir, cy + 5);
         if (!open) {
             g.FillEllipse(&red, 10, 8, 10, 10);
-            label(L"被", 0, 32, 30, ui, white);
-            label(L"控", 0, 52, 30, ui, white);
+            label(viewOnly ? L"观" : L"被", 0, 32, 30, ui, white);
+            label(viewOnly ? L"看" : L"控", 0, 52, 30, ui, white);
             if (rows.size() > 1)
                 label(std::to_wstring(rows.size()), 0, 73, 30, ui, white);
             return;
         }
         g.FillEllipse(&red, 12, 13, 11, 11);
         bool live = std::any_of(rows.begin(), rows.end(), [](auto &r) { return r.start != 0; });
-        label(live ? L"远程控制中" : L"正在连接", 27, 18, 80, ui, white);
+        label(live ? (viewOnly ? L"仅观看" : L"远程控制中") : L"正在连接", 27, 18, 80, ui, white);
         if (rows.size() > 1)
             label(L"· " + std::to_wstring(rows.size()) + L" 台设备", 107, 18, 82, ui, blue);
         for (int i = 0; i < visible(); ++i) {
@@ -324,17 +325,18 @@ LRESULT CALLBACK proc(HWND win, UINT msg, WPARAM wp, LPARAM lp) {
 }
 } // namespace session_bar
 
-extern "C" bool win_bar(uint64_t id, uint32_t ip, session_bar::Disconnect disconnect) {
+extern "C" bool win_bar(uint64_t id, uint32_t ip, session_bar::Disconnect disconnect, bool viewOnly) {
     using namespace session_bar;
     if (!window) {
         HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!ready)
             return false;
-        std::thread([ready, disconnect] {
+        std::thread([ready, disconnect, viewOnly] {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             Gdiplus::GdiplusStartupInput input;
             ULONG_PTR token = 0;
             Drawer drawer{};
+            drawer.viewOnly = viewOnly;
             drawer.disconnect = disconnect;
             WNDCLASSW wc{};
             wc.hInstance = GetModuleHandleW(nullptr);

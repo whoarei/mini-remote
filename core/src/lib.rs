@@ -1,9 +1,11 @@
 pub mod access;
 pub mod audio;
+pub mod chat;
 pub mod desktop;
 pub mod pairing;
 pub mod rtc;
 pub mod telemetry;
+pub mod watch;
 use serde::{Deserialize, Serialize};
 
 pub const CONTROL: i32 = 0;

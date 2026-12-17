@@ -1,4 +1,4 @@
-# mrctl 命令行指南 · 0.15.0
+# mrctl 命令行指南 · 0.16.0
 
 [返回首页](../README.md) · [使用指南](usage.md) · [权限说明](security-design.md)
 
@@ -7,7 +7,7 @@
 ## 准备
 
 1. 先在当前桌面启动 mini-remote，驻留托盘即可。帮助、版本查询和 Skill 查看与导出可以独立运行。
-2. 每次启动时「命令行管理」默认开启。当前用户下的程序可发起连接、邀请、拒绝请求、断开会话，也能在已授权的远控会话中截图和操作键鼠。Deepin 还可暂停、恢复已有访问策略，暂停或撤销已绑定设备。CLI 不输出配对码，不能批准控制、添加信任或设置长期密码。
+2. 每次启动时「命令行管理」默认开启。当前用户下的程序可发起连接、邀请、拒绝请求、断开会话，也能在已授权的远控会话中截图和操作键鼠。两端还可暂停、恢复已有访问策略，暂停或撤销已绑定设备。CLI 不输出配对码，不能批准控制、添加信任或设置长期密码。
 3. 在「设置」中关闭「命令行管理」后，本次运行期间仍可查询状态和发现设备，已有连接会保留。关闭窗口驻留托盘会保留开关状态，完全退出并重新启动后恢复开启。
 
 **Windows** 安装版和便携版都附带 `mrctl.exe`，安装程序不改 PATH。在安装目录下运行 `.\mrctl.exe`，或在 PowerShell 中设置当前终端别名后使用下面的通用命令。
@@ -50,7 +50,7 @@ unset code
 mrctl client status --json
 ```
 
-**回到被控电脑**，按本机策略核对请求并在窗口中确认。Windows 每次都要确认，Deepin 依现有访问策略处理。需要确认时，45 秒内未同意会拒绝。确认后，远控电脑的 `client status` 应显示 `connected`。这表示已建连，画面和输入仍需等待首帧与选屏确认。
+**回到被控电脑**，按本机策略核对请求并在窗口中确认。临时邀请和长期访问按被控端策略处理，申请绑定总要在本机确认。需要确认时，45 秒内未同意会拒绝。确认后，远控电脑的 `client status` 应显示 `connected`。这表示已建连，画面和输入仍需等待首帧与选屏确认。
 
 结束时，远控电脑执行 `mrctl client disconnect`。被控电脑也可以执行 `mrctl host sessions --json`，再用返回的完整编号断开指定会话，例如 `mrctl host disconnect s8a13c401-1`。不要缓存上次运行的编号。
 
@@ -91,8 +91,8 @@ mrctl -s c2 client disconnect
 | `status` | 主程序版本、平台、本机名、管理开关与两种角色的状态 |
 | `devices` | 刷新局域网设备。Windows 也可返回已保存的离线设备，注意 `offline` 字段 |
 | `client connect IP --code-stdin` | 从管道读取一行 8 位数字 |
-| `client connect IP --password-stdin` | 对方为已启用长期密码的 Deepin 时可用。读取一行 UTF-8 密码，保留首尾空格 |
-| `client connect IP --trusted` | 仅 Windows 控制端。要求该地址能唯一匹配在线、已绑定且开启可信访问的设备，连接时仍验证密钥 |
+| `client connect IP --password-stdin` | 对方已启用长期密码时可用。读取一行 UTF-8 密码，保留首尾空格 |
+| `client connect IP --trusted` | 要求该地址能唯一匹配在线、已绑定且开启可信访问的设备，连接时仍验证密钥 |
 | `client sessions` | 列出远控会话，默认以表格显示，支持 `--json` |
 | `client status` | 指定会话的状态和对端地址，空闲时可查询最后一次错误 |
 | `client disconnect` | 取消指定会话的连接或重连，或结束该远控 |
@@ -109,7 +109,7 @@ mrctl -s c2 client disconnect
 | `host disconnect ID` | 按会话编号断开一人，支持同 IP 多人 |
 | `host disconnect --all` | 结束本次被控及附带的邀请，断开所有成员。没有成员时用 `host invite cancel` |
 
-Deepin 断开可信成员时会沿用界面的暂停规则，恢复免码访问请进入「远程访问设置」。已配置的常驻监听在临时邀请结束或远控会话退出后按原策略恢复。断开所有成员不会永久关闭长期访问。
+被控端断开可信成员时会沿用界面的暂停规则，恢复免码访问请进入「远程访问设置」。已配置的常驻监听在临时邀请结束或远控会话退出后按原策略恢复。断开所有成员不会永久关闭长期访问。
 
 ## 在已连接的会话中操作桌面
 
@@ -194,10 +194,10 @@ mrctl -s c1 run steps.json --record activity.jsonl --json
 | --- | --- |
 | `host access status`、`host password status` | 查询访问类型、确认策略及密码是否启用，不返回凭据 |
 | `host pause`、`host resume` | 暂停被控、结束当前被控连接，或恢复已有策略。Windows 的暂停只在本次运行有效，Deepin 沿用托盘的持久化设置 |
-| `host stop` | 结束当前被控。Deepin 还会暂时阻止常驻监听自动重启，可执行 `host resume` 或在界面重新发起邀请 |
-| `host access settings` | Deepin 打开本机访问设置页面。需要人工操作 |
-| `host trust list` | 列出被控端保存的可信设备名称、脱敏编号及暂停状态。Windows 返回空列表 |
-| `host trust suspend ID`、`host trust revoke ID` | Deepin 暂停或撤销指定设备的免码访问，需无活动会话或邀请。撤销后需重新绑定，原有长期密码仍有效 |
+| `host stop` | 结束当前被控。还会暂时阻止常驻监听自动重启，可执行 `host resume` 或在界面重新发起邀请 |
+| `host access settings` | 打开本机访问设置页面。需要人工操作 |
+| `host trust list` | 列出被控端保存的可信设备名称、脱敏编号及暂停状态 |
+| `host trust suspend ID`、`host trust revoke ID` | 暂停或撤销指定设备的免码访问，需无活动会话或邀请。撤销后需重新绑定，原有长期密码仍有效 |
 | `host displays`、`host audio devices`、`host capabilities` | 查看本机显示器、音频设备、平台支持的编码格式和共享状态，不启动采集 |
 | `doctor [client或host]` | 查询当前版本、管理开关、地址、角色状态和平台信息。Deepin 还检查 X11、助手程序、访问配置和登录会话 |
 | `client stats` | 当前视图、解码尺寸、格式、帧率、往返时延、码率、画面年龄和输入状态 |

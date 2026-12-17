@@ -25,7 +25,7 @@ async function test() {
     page.setDefaultTimeout(3200);
     const $ = selector => page.locator(selector);
     assert.equal(await $('main section').count(),10);
-    assert.equal(await $('main img').count(),20);
+    assert.equal(await $('main img').count(),22);
     assert.equal(await $('.chapter-links a').count(),17);
     const guide = require('node:fs').readFileSync(path.resolve(__dirname,'../../docs/cli.md'),'utf8').replace(/\r\n/g,'\n');
     const examples = [...guide.matchAll(/^```\w*\n([\s\S]*?)^```/gm)].map(m=>m[1].replaceAll('172.16.0.79','192.168.1.52'));
@@ -40,7 +40,7 @@ async function test() {
       assert(await $('main .shot:visible').count()>0);
       assert(await $('#cli-sessions').isVisible());
     }
-    for(const word of ['配对码','剪贴板','ambiguous_session','CLIPBOARD PUSH','原始比例']){
+    for(const word of ['允许接收会话','仅观看','配对码','剪贴板','ambiguous_session','CLIPBOARD PUSH','原始比例']){
       await $('#search').fill(word);
       assert(await $('#matches a').count()>0);
       assert(await $('main mark').count()>0);

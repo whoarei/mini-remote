@@ -43,6 +43,15 @@ fn main(){
         let (mode,code)=cmd.split_once(' ').unwrap();
         let ok=match mode{
             "password"=>password_login(s,code).is_ok(),
+            "password-bind" | "code-bind" => {
+                let credential=if mode=="password-bind"{Credential::Password(code)}else{Credential::Code(code)};
+                match keys.request_trust(s, credential, "WORK-PC"){
+                    Ok((_,Some(key)))=>{id=key;println!("trusted");}
+                    Ok((_,None))=>println!("once"),
+                    Err(_)=>println!("denied"),
+                }
+                continue;
+            }
             "code"=>Signal::pair(s,code,false).is_ok(),
             "bind"=>keys.enroll(s,code,"WORK-PC").map(|(_,key)|id=key).is_ok(),
             "retry"=>keys.login(s,&id,true).is_ok(),

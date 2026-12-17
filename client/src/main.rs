@@ -3,8 +3,10 @@ mod access;
 mod audio;
 mod autostart;
 mod cli;
+mod conversation;
 mod display;
 mod help;
+mod host_access;
 mod tray;
 mod update;
 mod viewer_cli;
@@ -661,12 +663,16 @@ static EXITING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Activity {
+    Listening,
+    Sharing,
     Inviting,
     Hosting,
     Viewing(usize),
 }
 
 struct Session {
+    pause_on_exit: bool,
+    pending: Option<host_access::Pending>,
     pipe: std::process::ChildStdin,
     activity: Activity,
 }
@@ -741,10 +747,20 @@ async fn share(
     window: tauri::Window,
     ip: std::net::Ipv4Addr,
     clipboard: bool,
+    standby: Option<bool>,
+    watch: Option<serde_json::Value>,
     status: tauri::ipc::Channel<String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        share_worker(window, ip, clipboard, status).map_err(|e| e.to_string())
+        share_worker(
+            window,
+            ip,
+            clipboard,
+            standby.unwrap_or(false),
+            watch,
+            status,
+        )
+        .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -754,6 +770,8 @@ fn share_worker(
     window: tauri::Window,
     ip: std::net::Ipv4Addr,
     clipboard: bool,
+    standby: bool,
+    watch: Option<serde_json::Value>,
     status: tauri::ipc::Channel<String>,
 ) -> Result<()> {
     use std::io::{BufRead, BufReader};
@@ -766,33 +784,82 @@ fn share_worker(
         .map_err(|_| anyhow::anyhow!("正在更新或启动会话，请稍后再试"))?;
     ensure!(session.idle(), "请先结束当前会话");
     ensure!(!EXITING.load(Ordering::SeqCst), "正在退出");
+    let viewing = watch.is_some();
+    let policy = match watch {
+        Some(v) => v,
+        None => host_access::policy(ip, standby)?,
+    };
+    ensure!(mini_host::desktop_available(), "请先解锁本机");
     let mut worker = Command::new(std::env::current_exe()?)
         .arg("--host")
         .arg(ip.to_string())
+        .arg(if viewing {
+            "--watch"
+        } else if standby {
+            "--access"
+        } else {
+            "--invite"
+        })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    if clipboard {
+    writeln!(worker.stdin.as_mut().unwrap(), "{policy}")?;
+    if clipboard && !viewing {
         writeln!(worker.stdin.as_mut().unwrap(), "CLIPBOARD ON")?;
     }
+    let activity = if standby {
+        Activity::Listening
+    } else {
+        Activity::Inviting
+    };
     session.host = Some(Session {
+        pause_on_exit: false,
+        pending: None,
         pipe: worker.stdin.take().unwrap(),
-        activity: Activity::Inviting,
+        activity,
     });
     drop(session);
     let _clear = ClearSession(window.app_handle().clone(), None);
-    tray::activity(window.app_handle(), Some(Activity::Inviting));
-    for line in BufReader::new(worker.stdout.take().unwrap())
+    tray::activity(window.app_handle(), Some(activity));
+    for mut line in BufReader::new(worker.stdout.take().unwrap())
         .lines()
         .map_while(Result::ok)
     {
-        if line.starts_with("APPROVE ") {
-            tray::show(window.app_handle());
-        } else if line.starts_with("PAIRED ") {
-            if let Some(active) = SESSION.lock().unwrap().host.as_mut() {
-                active.activity = Activity::Hosting;
+        if let Some(key) = line.strip_prefix("SUSPEND ") {
+            if host_access::pause(key).is_err() {
+                let _ = status.send("ACCESS_ERROR".to_owned());
             }
-            tray::activity(window.app_handle(), Some(Activity::Hosting));
+            continue;
+        }
+        if line.starts_with("APPROVE ") {
+            if let Some(active) = SESSION.lock().unwrap().host.as_mut() {
+                active.pending = host_access::Pending::parse(&line, ip);
+            }
+            let mut parts: Vec<_> = line.split_whitespace().collect();
+            if parts.len() >= 5 && mini_core::access::valid_key(parts[3]) {
+                parts[3] = &parts[3][..8];
+                line = parts.join(" ");
+            }
+            tray::show(window.app_handle());
+        } else if line.starts_with("REJECTED ") {
+            if let Some(active) = SESSION.lock().unwrap().host.as_mut() {
+                active.pending = None;
+            }
+        } else if line.starts_with("PAIRED ") {
+            if let Some((prefix, key)) = line.rsplit_once(' ') {
+                if mini_core::access::valid_key(key) {
+                    line = format!("{prefix} trusted");
+                }
+            }
+            let activity = if viewing {
+                Activity::Sharing
+            } else {
+                Activity::Hosting
+            };
+            if let Some(active) = SESSION.lock().unwrap().host.as_mut() {
+                active.activity = activity;
+            }
+            tray::activity(window.app_handle(), Some(activity));
         }
         if status.send(line).is_err() {
             if let Ok(mut guard) = SESSION.lock() {
@@ -803,8 +870,18 @@ fn share_worker(
             break;
         }
     }
+    let result = worker.wait()?;
+    if SESSION
+        .lock()
+        .unwrap()
+        .host
+        .as_ref()
+        .is_some_and(|s| s.pause_on_exit)
+    {
+        let _ = status.send("PAUSED".into());
+    }
     ensure!(
-        worker.wait()?.success(),
+        result.success(),
         "被控会话已停止，请检查网卡、端口及系统视频编码支持"
     );
     Ok(())
@@ -826,15 +903,24 @@ fn invite_again() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn approve_share(request: u64, allow: bool) -> Result<(), String> {
+fn approve_share(request: u64, allow: bool, trust: Option<bool>) -> Result<(), String> {
     let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
     let active = session.host.as_mut().ok_or("请求已结束")?;
-    writeln!(
-        active.pipe,
-        "{} {request}",
-        if allow { "YES" } else { "NO" }
-    )
-    .map_err(|_| "请求已结束".into())
+    let decision = if !allow {
+        "NO"
+    } else if let Some(p) = active.pending.as_ref() {
+        if p.id != request {
+            return Err("请求已过期".into());
+        }
+        p.approve(trust.unwrap_or(false))
+            .map_err(|_| "授权过期或无法保存绑定")?
+    } else if trust == Some(true) {
+        return Err("请求不支持信任".into());
+    } else {
+        "YES"
+    };
+    active.pending = None;
+    writeln!(active.pipe, "{decision} {request}").map_err(|_| "请求已结束".into())
 }
 
 #[tauri::command]
@@ -843,7 +929,7 @@ fn disconnect_peer(id: u64) -> Result<(), String> {
     let host = session
         .host
         .as_mut()
-        .filter(|s| s.activity == Activity::Hosting)
+        .filter(|s| matches!(s.activity, Activity::Hosting | Activity::Sharing))
         .ok_or("被控会话已结束")?;
     writeln!(host.pipe, "DISCONNECT {id}").map_err(|_| "无法断开此连接".into())
 }
@@ -977,7 +1063,7 @@ fn run_worker(
             } else if line.starts_with("CONNECTED ") {
                 let _ = tx.send(());
                 let _ = status.send(line);
-            } else if line.starts_with("STATS ") {
+            } else if line.starts_with("STATS ") || line == "ACCESS_ONCE" {
                 let _ = status.send(line);
             } else {
                 error = line;
@@ -1074,6 +1160,7 @@ fn main() {
     }
     init_version("discovery", env!("CARGO_PKG_VERSION"));
     tauri::Builder::default()
+        .manage(Arc::new(mini_core::chat::Hub::default()))
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.get(1).map(String::as_str) != Some("--tray") {
                 tray::show(app);
@@ -1093,6 +1180,11 @@ fn main() {
             audio::save_audio,
             share,
             approve_share,
+            host_access::access_status,
+            host_access::access_change,
+            conversation::chat,
+            conversation::chat_action,
+            conversation::receive_folder,
             invite_again,
             disable_clipboard,
             disconnect_peer,

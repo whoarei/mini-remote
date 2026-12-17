@@ -73,6 +73,8 @@ jobs:
         run: |
           npm install --no-save --ignore-scripts playwright@1.66.0
           node build/test-tabs.cjs
+          node build/test-enrollment.cjs
+          node build/test-conversations.cjs
           node build/help/test.cjs dist/windows-x64/mini-remote.exe
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

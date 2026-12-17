@@ -116,6 +116,7 @@ class Viewer:
     def __init__(self, app, request):
         self.app = app
         self.ip = request['ip']
+        self.watch = request['mode']=='watch'
         self.gst, self.decoder = decoder()
         self.hevc = False
         self.hevc_decoder = next((name for name in ('avdec_h265', 'libde265dec')
@@ -193,6 +194,8 @@ class Viewer:
         threading.Thread(target=self.write, daemon=True).start()
         threading.Thread(target=self.read, daemon=True).start()
         self.window.show_all()
+        if self.watch:
+            self.audio.button.hide()
         self.cursor.hide()
         self.area.grab_focus()
         GLib.timeout_add(12, self.tick)
@@ -235,6 +238,8 @@ class Viewer:
         return False
 
     def send(self, kind, **data):
+        if self.watch and kind in ('key','mouse','release','select','text','audio_select'):
+            return
         if not self.closed:
             try:
                 self.input.put_nowait(dict(t=kind, **data))
@@ -353,7 +358,9 @@ class Viewer:
 
     def event(self, m):
         kind = m['t']
-        if kind == 'text_capability':
+        if kind == 'access_once':
+            self.app.remote_hint.set_text('对方仅允许本次控制，未绑定')
+        elif kind == 'text_capability':
             self.text_supported = m['supported']
         elif kind == 'text_result':
             clipboard_text.finish(self, m['request'], m['status'], m['value'])
@@ -462,7 +469,7 @@ class Viewer:
                     self.app.refresh_viewers()
                     self.connected = True
                     sid = next((key for key, viewer in self.app.viewers.items() if viewer is self), None)
-                    self.window.set_title('mini-remote · '+(sid+' · ' if sid else '')+self.ip)
+                    self.window.set_title('mini-remote · '+('仅观看 · ' if self.watch else '')+(sid+' · ' if sid else '')+self.ip)
                 elif tag == b'R':
                     self.rtt = int.from_bytes(data, 'little')
                 elif tag == b'J':

@@ -9,6 +9,7 @@ import threading
 import socket
 import time
 import sys
+from concurrent.futures import Future
 from pathlib import Path
 import autostart
 import updates
@@ -23,6 +24,7 @@ import remote_view
 import session_bar
 import cli_server
 import clipboard_text
+import conversation
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
 
@@ -49,6 +51,7 @@ class Pairing(Gtk.Application):
                          flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.child = None
         self.presence = None
+        self.watch = None
         self.viewers = {}
         self.next_client = 1
         self.selected_client = None
@@ -63,6 +66,9 @@ class Pairing(Gtk.Application):
         self.connected_at = None
         self.exiting = False
         self.installing = False
+        self.background_check = None
+        self.check_path = Path(GLib.get_user_cache_dir()) / 'mini-remote/update-check.json'
+        self.last_check, self.newer_version = updates.read_check(self.check_path)
         self.last_tray_press = None
         self.fallback = None
         self.settings = access_settings.Settings()
@@ -95,7 +101,7 @@ class Pairing(Gtk.Application):
         self.show_window()
 
     def show_window(self, *_):
-        (self.remote_tab if self.viewer else self.host_tab).set_active(True)
+        (self.remote_tab if self.viewer else self.host_tab if self.child else self.chat_tab).set_active(True)
         if not self.child:
             self.update_ips()
         self.sync_autostart()
@@ -168,6 +174,9 @@ class Pairing(Gtk.Application):
         GLib.timeout_add_seconds(3, self.maintain_presence)
         self.maintain()
         GLib.timeout_add_seconds(3, self.maintain)
+        self.show_version()
+        self.check_if_due()
+        GLib.timeout_add_seconds(3600, self.check_if_due)
 
     def maintain_presence(self):
         # Separate from the control listener, including in tray and viewer mode.
@@ -216,8 +225,17 @@ class Pairing(Gtk.Application):
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         layout.pack_start(content, True, True, 0)
         content.pack_start(self.pages, True, True, 0)
-        self.remote_tab = self.make_tab(rail, '远控', 'controller', None)
-        self.host_tab = self.make_tab(rail, '被控', 'host', self.remote_tab)
+        self.chat_tab = Gtk.RadioButton()
+        chat_box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=5,valign=Gtk.Align.CENTER)
+        self.chat_label=Gtk.Label(label='设备')
+        chat_box.add(appearance.symbol('computer',22))
+        chat_box.add(self.chat_label)
+        self.chat_tab.add(chat_box)
+        self.chat_tab.set_mode(False)
+        self.chat_tab.set_size_request(-1,56)
+        rail.pack_start(self.chat_tab,False,False,0)
+        self.remote_tab = self.make_tab(rail, '连接', 'controller', self.chat_tab)
+        self.host_tab = self.make_tab(rail, '本机', 'host', self.remote_tab)
         self.settings_tab = self.make_tab(rail, '设置', 'settings', self.remote_tab)
         self.help_button = Gtk.Button(tooltip_text='使用帮助 · F1 查看当前页面说明')
         self.help_button.get_accessible().set_name('使用帮助')
@@ -230,6 +248,8 @@ class Pairing(Gtk.Application):
         self.make_preferences()
         self.make_discovery()
         self.make_host()
+        self.chat = conversation.Conversations(self)
+        self.chat_tab.connect('toggled',self.select_chat)
         bottom = Gtk.Box(name='bottom', spacing=10)
         content.pack_end(bottom, False, False, 0)
         self.bottom = bottom
@@ -276,12 +296,15 @@ class Pairing(Gtk.Application):
             caption.add(tip)
             title.add(caption)
             if detail:
-                title.add(Gtk.Label(label=detail, name='detail', xalign=0, wrap=True))
+                description = Gtk.Label(label=detail, name='detail', xalign=0, wrap=True)
+                title.add(description)
             row.pack_start(title, True, True, 0)
             widget.set_valign(Gtk.Align.CENTER)
             widget.get_accessible().set_name(label)
             row.add(widget)
             self.preferences.add(row)
+            if detail:
+                return description
 
         self.theme = Gtk.Button(name='theme')
         self.theme.connect('clicked', self.theme_picker.open)
@@ -302,7 +325,7 @@ class Pairing(Gtk.Application):
         update = Gtk.Button(label='检查更新', name='quick', width_request=108)
         update.set_tooltip_text('从 GitHub 检查新版本，不中断远程连接')
         update.connect('clicked', self.check_update)
-        option('view-refresh', '软件更新', update, '当前版本 ' + updates.CURRENT)
+        self.version_detail = option('view-refresh', '软件更新', update, '当前版本 ' + updates.CURRENT)
         self.preferences_notice = Gtk.Label(name='danger', xalign=0, wrap=True)
         page.add(self.preferences_notice)
 
@@ -445,6 +468,16 @@ class Pairing(Gtk.Application):
         self.local_ip.set_text((ip or '暂无地址') if single else '')
         self.address_view.set_visible_child_name('active' if single else 'choose')
 
+    def select_chat(self, tab):
+        if tab.get_active():
+            if self.access_page is not None:
+                self.finish_access()
+            self.secret.set_text('')
+            self.pages.set_visible_child_name('conversations')
+            if self.chat.current:
+                self.chat.select(self.chat.current)
+            self.chat.refresh()
+
     def make_tab(self, rail, label, page, group):
         button = Gtk.RadioButton.new_from_widget(group)
         button.set_mode(False)
@@ -518,6 +551,11 @@ class Pairing(Gtk.Application):
         form.add(entry)
         options = Gtk.Box(spacing=6)
         self.remote_hint = Gtk.Label(name='detail', xalign=0, wrap=True)
+        self.enroll = Gtk.CheckButton(label='申请成为可信设备', no_show_all=True)
+        self.can_enroll = False
+        self.enroll_password = False
+        self.known = set()
+        options.add(self.enroll)
         options.pack_start(self.remote_hint, True, True, 0)
         self.troubleshoot = Gtk.Button(label='排查问题', no_show_all=True)
         self.troubleshoot.connect('clicked', lambda _: self.open_help('faq'))
@@ -564,6 +602,9 @@ class Pairing(Gtk.Application):
     def entry_changed(self, field=None):
         if field is self.target_ip:
             self.selected_ip = None
+            self.can_enroll = False
+            self.enroll.set_active(False)
+            self.enroll.hide()
             if self.pair_index:
                 self.pair_index = ''
                 self.update_secret_hint()
@@ -581,6 +622,8 @@ class Pairing(Gtk.Application):
         self.start_remote.set_label('下一步' if self.address_entry() else '连接')
 
     def set_auth(self, password):
+        self.enroll.set_active(False)
+        self.enroll.set_visible(self.can_enroll and password == self.enroll_password)
         if password and self.address_entry():
             self.target_ip.set_text(self.secret.get_text().strip())
         self.secret.set_text('')
@@ -639,6 +682,8 @@ class Pairing(Gtk.Application):
         self.secret.set_text('')
         self.target_ip.set_text(device['ip'])
         self.selected_ip = device['ip']
+        self.can_enroll = bool(device.get('enroll_v2') and device.get('id') not in self.known)
+        self.enroll_password = bool(device.get('password'))
         self.pair_index = device.get('index') or ''
         self.set_auth(bool(device.get('password')))
         if not self.password_mode and not self.pair_index:
@@ -724,7 +769,27 @@ class Pairing(Gtk.Application):
             self.stop()
             return
         self.secret.set_text('')
+        if self.enroll.get_visible() and self.enroll.get_active():
+            mode = 'enroll_' + mode
+            self.enroll.set_active(False)
         self.start_viewer(dict(ip=ip, mode=mode, code=value))
+
+    def trusted_view(self, _, device):
+        if self.peer_ip or self.prompt or self.until or self.stopping:
+            self.remote_hint.set_text('请先结束被控连接或配对')
+            return
+        if self.child:
+            self.after_stop = lambda: self.trusted_view(None, device)
+            self.stop()
+            return
+        self.start_viewer(dict(ip=device['ip'], mode='trusted', id=device['id'], code=''))
+
+    def forget_view(self, _, device):
+        try:
+            access_settings.helper('--forget',device['id'])
+            self.discover()
+        except (OSError,ValueError,subprocess.SubprocessError):
+            self.remote_hint.set_text('无法清除绑定')
 
     def start_viewer(self, request, sid=None):
         self.retry = None
@@ -803,6 +868,10 @@ class Pairing(Gtk.Application):
         return False
 
     def show_peers(self, devices, message):
+        try:
+            self.known = set(access_settings.helper('--known')) if devices else set()
+        except (OSError,ValueError,subprocess.SubprocessError,TypeError):
+            self.known = set()
         for child in self.peers.get_children():
             child.destroy()
         self.count.set_text(str(len(devices)))
@@ -829,11 +898,19 @@ class Pairing(Gtk.Application):
                 select.get_accessible().set_name('选择 ' + name + ' ' + device['ip'])
                 select.connect('clicked', self.choose_peer, device)
                 row.pack_start(select, True, True, 0)
-                kind = '待配对' if prefix else '长期密码' if device.get('password') else '仅限可信设备'
+                saved = device.get('id') in self.known
+                trusted = saved and device.get('trusted')
+                kind = '已绑定' if trusted else '待配对' if prefix else '长期密码' if device.get('password') else '仅限可信设备'
                 row.add(Gtk.Label(label='●  ' + kind, name='pending' if prefix else 'online', width_chars=12, xalign=0))
                 choose = Gtk.Button(label='配对' if prefix else '选择', name='quick', valign=Gtk.Align.CENTER)
-                choose.connect('clicked', self.choose_peer, device)
+                if trusted:
+                    choose.set_label('连接')
+                choose.connect('clicked', self.trusted_view if trusted else self.choose_peer, device)
                 row.add(choose)
+                if saved:
+                    forget = Gtk.Button(label='忘记')
+                    forget.connect('clicked',self.forget_view,device)
+                    row.add(forget)
             row.add(self.copy_button('复制 IP', lambda ip=device['ip']: ip))
             self.peers.add(row)
         self.peers.show_all()
@@ -877,6 +954,14 @@ class Pairing(Gtk.Application):
         self.brand = Gtk.Image()
         bar.pack_start(self.brand)
         bar.pack_start(Gtk.Label(label='mini-remote', name='brand'))
+        self.version_button = Gtk.Button(name='version', valign=Gtk.Align.CENTER)
+        version = Gtk.Box(spacing=6)
+        version.add(Gtk.Label(label='v' + updates.CURRENT))
+        self.update_dot = Gtk.Box(name='update-dot', valign=Gtk.Align.CENTER, no_show_all=True)
+        version.add(self.update_dot)
+        self.version_button.add(version)
+        self.version_button.connect('clicked', self.check_update)
+        bar.pack_start(self.version_button)
         for icon, label, action in (
             ('window-close-symbolic', '关闭窗口，取消等待中的配对', self.close),
             ('window-maximize-symbolic', '最大化或还原', self.toggle_maximize),
@@ -910,6 +995,53 @@ class Pairing(Gtk.Application):
         return bool(self.viewer or self.peer_ip or self.prompt or self.until or
                     (self.child and not self.standby))
 
+    def show_version(self):
+        latest = self.newer_version
+        current = '当前版本 ' + updates.CURRENT
+        hint = f'可更新至 v{latest}，点击查看' if latest else '点击检查更新'
+        self.version_button.set_tooltip_text(hint)
+        self.version_button.get_accessible().set_name(current + '，' + hint)
+        self.update_dot.set_visible(bool(latest))
+        self.version_detail.set_text(current + (f' · 可更新至 {latest}' if latest else ''))
+
+    def save_check(self):
+        self.last_check = int(time.time())
+        data = dict(current=updates.CURRENT, checked=self.last_check, latest=self.newer_version)
+        try:
+            self.check_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            GLib.file_set_contents(str(self.check_path), json.dumps(data).encode())
+        except (OSError, GLib.Error):
+            pass  # Keep the in-memory schedule even if the cache is unwritable.
+
+    def record_release(self, release):
+        self.newer_version = release.version if release else None
+        self.save_check()
+        self.show_version()
+
+    def check_if_due(self):
+        if self.exiting:
+            return False
+        if self.editing or self.background_check or 0 <= time.time() - self.last_check < updates.WEEK:
+            return True
+        self.save_check()
+        self.background_check = pending = Future()
+
+        def complete():
+            self.background_check = None
+            if not self.exiting and pending.exception() is None:
+                self.record_release(pending.result())
+            return False
+
+        def worker():
+            try:
+                pending.set_result(updates.check())
+            except Exception as error:
+                pending.set_exception(error)
+            GLib.idle_add(complete)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
     def check_update(self, *_):
         if self.editing or self.exiting or self.stopping:
             return
@@ -925,7 +1057,11 @@ class Pairing(Gtk.Application):
 
         self.editing = True
         try:
-            release = self.update_task('正在从 GitHub 检查更新…', lambda _: updates.check())
+            pending = self.background_check
+            release = self.update_task('正在从 GitHub 检查更新…',
+                                       lambda _: pending.result() if pending else updates.check())
+            if not pending:
+                self.record_release(release)
             if release is None:
                 self.update_notice('已是最新版本', f'当前版本 {updates.CURRENT}')
                 return
@@ -1150,7 +1286,7 @@ class Pairing(Gtk.Application):
         self.access_button.set_sensitive(not self.viewer and not self.stopping)
         if self.viewer:
             self.session_info.set_text('')
-            self.status.set_text(f'●  远控中 · {len(self.viewers)}')
+            self.status.set_text(('●  仅观看' if getattr(self.viewer,'watch',False) else '●  远控中')+f' · {len(self.viewers)}')
             self.session_action.set_label('断开连接')
             self.session_action.set_sensitive(True)
             self.session_action.show()
@@ -1167,8 +1303,8 @@ class Pairing(Gtk.Application):
         self.session_action.set_sensitive(not self.stopping)
         end = '断开全部' if len(self.members) > 1 else '断开连接'
         self.end_item.set_label(end)
-        self.session_action.set_label(end if live else '停止配对')
-        self.add_peer.set_visible(0 < len(self.members) < 16 and self.connected_at is not None
+        self.session_action.set_label('停止分享' if self.watch else end if live else '停止配对')
+        self.add_peer.set_visible(not self.watch and 0 < len(self.members) < 16 and self.connected_at is not None
                                   and not self.stopping and not self.until and not self.prompt)
         status_style = self.status.get_style_context()
         status_style.remove_class('waiting')
@@ -1217,6 +1353,7 @@ class Pairing(Gtk.Application):
 
     def session_changed(self, proxy, changes, invalidated):
         if not self.unlocked():
+            self.chat.stop()
             self.finish_access(resume=False)
             self.close_viewers()
             self.retry = None
@@ -1227,6 +1364,7 @@ class Pairing(Gtk.Application):
     def lock(self, proxy, sender, event, args):
         if event == 'Lock':
             self.locked = True
+            self.chat.stop()
             self.finish_access(resume=False)
             self.close_viewers()
             self.retry = None
@@ -1334,26 +1472,34 @@ class Pairing(Gtk.Application):
 
     def request_access(self, child, fields):
         kind, ip, key, *names, request = fields
+        binding = kind in ('bind', 'bind_code', 'bind_password')
+        allow_once = kind in ('bind_code', 'bind_password')
+        deadline = time.monotonic() + 45
         self.request_info = dict(id=f'r{self.session_prefix}-{request}', ip=ip)
         self.until = None
         self.add_peer.hide()
         if self.peer_ip:
             self.show_info('本机确认', '等待确认', ip)
-        elif kind != 'bind':
+        elif not binding:
             self.show_info('远程访问', '等待确认', ip)
-        binding = kind == 'bind'
         if binding:
             self.until = None
             self.show_info('可信设备申请', '等待确认', ip)
             self.tray_state('等待确认')
-            self.hint.set_text('一次性码已使用，请核对申请绑定的电脑。')
-            title = '允许这台电脑今后免码连接？'
-            detail = f'{names[0]}  ·  {ip}  ·  {key[:8]}\n同意后将开启可信设备访问，登录并解锁时可控制本机。'
+            method = '长期密码' if kind == 'bind_password' else '一次性配对码'
+            self.hint.set_text(f'{method}已验证，请核对申请绑定的电脑。')
+            title = '允许这台电脑控制本机并成为可信设备？'
+            policy = ('以后每次连接仍需你确认。' if self.settings.data.get('confirm') else
+                      '以后登录并解锁时，对方可直接控制本机，无需再次确认。')
+            detail = (f'{names[0]}  ·  {ip}  ·  {key[:8]}\n{method}验证通过。对方可查看并操作所有显示器。'
+                      f'\n允许并信任后，对方无需再输入配对码或密码。{policy}')
         else:
             title = '允许对方加入并共同控制本机？' if self.peer_ip else '允许本次远程控制？'
             source = self.settings.data.get('devices', {}).get(key, '长期密码' if key == 'password' else '一次性配对码')
             detail = f'{source}  ·  {ip}\n对方可查看并控制所有显示器。'
         dialog = access_settings.ask(self.window, title, detail, '允许并信任' if binding else '允许本次')
+        if allow_once:
+            dialog.add_button('仅允许本次控制', Gtk.ResponseType.APPLY)
         self.prompt = dialog
 
         def reply(_, response):
@@ -1363,16 +1509,23 @@ class Pairing(Gtk.Application):
             dialog.destroy()
             if self.child is not child or self.stopping:
                 return
-            ok = response == Gtk.ResponseType.OK and self.unlocked()
+            once = allow_once and response == Gtk.ResponseType.APPLY
+            ok = (once or response == Gtk.ResponseType.OK) and time.monotonic() < deadline and self.unlocked()
             try:
-                if ok and binding:
+                if ok and binding and not once:
                     cfg = self.settings.data
                     devices = dict(cfg.get('devices', {}))
+                    blocked = set(cfg.get('blocked', []))
+                    # Enabling trust for one computer must not reactivate unrelated grants.
+                    if not cfg.get('trust'):
+                        blocked.update(devices)
+                    blocked.discard(key)
                     devices[key] = names[0]
                     interface = self.interfaces()[self.listen_ip]
-                    self.settings.save(dict(cfg, devices=devices, trust=True, interface=interface))
+                    self.settings.save(dict(cfg, devices=devices, blocked=sorted(blocked),
+                                            trust=True, interface=interface))
                     self.method = key
-                decision = 'YES' if ok else 'NO'
+                decision = ('TRUST' if allow_once and not once else 'YES') if ok else 'NO'
                 child.stdin.write(f'{decision} {request}\n'.encode())
             except (OSError, KeyError, subprocess.SubprocessError):
                 self.stop()
@@ -1469,6 +1622,7 @@ class Pairing(Gtk.Application):
             self.window.present()
             return
         self.exiting = True
+        self.chat.stop()
         self.stop_presence()
         if self.viewer:
             self.close_viewers()
@@ -1514,7 +1668,8 @@ class Pairing(Gtk.Application):
             except OSError:
                 self.stop()
 
-    def launch(self, ip, standby):
+    def launch(self, ip, standby, watch=None):
+        self.watch=watch
         self.session_prefix = os.urandom(4).hex()
         self.host_error = None
         self.listen_ip = ip
@@ -1529,12 +1684,15 @@ class Pairing(Gtk.Application):
             if standby:
                 policy["retry"] = self.retry
             self.retry = None
-            self.child = subprocess.Popen([access_settings.HOST, ip, '--access' if standby else '--invite'],
+            if watch:
+                policy=dict(remote=watch['room']['ip'],screen=watch['screen'])
+            self.child = subprocess.Popen([access_settings.HOST, ip, '--watch' if watch else '--access' if standby else '--invite'],
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
             self.child.stdin.write(json.dumps(policy).encode()+b'\n')
-            if self.clipboard_enabled.get_active():
+            if not watch and self.clipboard_enabled.get_active():
                 self.child.stdin.write(b'CLIPBOARD ON\n')
         except (OSError, ValueError, subprocess.SubprocessError):
+            self.watch=None
             self.host_error = 'host_failed'
             if self.child:
                 self.child.kill()
@@ -1550,6 +1708,8 @@ class Pairing(Gtk.Application):
         GLib.timeout_add(250,self.tick)
 
     def invite_again(self, *_):
+        if self.watch:
+            return
         if not self.child or not 0 < len(self.members) < 16 or self.stopping or self.until or self.prompt:
             return
         self.add_peer.hide()
@@ -1565,12 +1725,12 @@ class Pairing(Gtk.Application):
         self.refresh_members()
         label = f'{len(self.members)} 台设备'
         pending = any(not t for _, _, t in self.members.values())
-        state = '正在连接' if pending else '远程控制中'
+        state = '正在连接' if pending else '仅观看' if self.watch else '远程控制中'
         if not self.until and not self.prompt:
             self.show_info('共享桌面', label,
                            '正在建立连接…' if pending else '', 'peer')
             self.hint.set_text('')
-        if not self.bar.is_visible():
+        if not self.watch and not self.bar.is_visible():
             self.window.hide()
         self.bar.update(self.members)
         self.tray_state(state)
@@ -1587,7 +1747,10 @@ class Pairing(Gtk.Application):
         line=raw.split()
         if not line or self.stopping:
             return False
-        if line[0] == 'STATS':
+        if line[0]=='WATCH_READY' and self.watch:
+            self.chat.send('ticket',self.watch['room'],id=self.watch['id'],key=line[1])
+            self.show_info('仅观看','等待连接','等待对方打开画面')
+        elif line[0] == 'STATS':
             _, sid, view, fps, kbps, age, codec = line
             if sid in self.members:
                 self.stream_stats[sid] = dict(view=int(view), fps=int(fps), kbps=int(kbps),
@@ -1647,6 +1810,9 @@ class Pairing(Gtk.Application):
             status = '正在连接' if any(not t for _, _, t in self.members.values()) else '远程控制中'
             self.client_status.set_label(f'{status} · {duration}')
             self.detail.set_text('对方可操作本机所有显示器' if status == '远程控制中' else '正在建立连接…')
+            if self.watch:
+                self.client_status.set_label('仅观看 · '+duration)
+                self.detail.set_text('仅分享显示器 '+str(self.watch['screen']['id']))
 
     def tick(self):
         if self.child and self.child.poll() is not None:
@@ -1661,6 +1827,7 @@ class Pairing(Gtk.Application):
             self.child.stdin.close()
             self.child.stdout.close()
             self.child=None
+            self.watch=None
             self.standby=False
             self.bar.clear()
             self.members.clear()

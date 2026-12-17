@@ -38,12 +38,31 @@ fn input() -> Result<String> {
 #[cfg(unix)]
 pub fn configure(action: &str) -> Result<()> {
     match action {
+        "--conversation" => {
+            let hub = Arc::new(mini_core::chat::Hub::default());
+            let output: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
+                Arc::new(|e| println!("{e}"));
+            while let Ok(line) = input() {
+                let request = serde_json::from_str(&line)?;
+                if hub.command(request, output.clone()).is_err() {
+                    println!(
+                        "{}",
+                        json!({"t":"error","message":"会话不可用，请检查地址或接收开关"})
+                    );
+                }
+            }
+        }
         "--presence" => {
             let _presence = Presence::start()?;
             // GTK owns the write end. EOF also covers an unexpected UI exit.
             let _ = io::stdin().read_line(&mut String::new())?;
         }
         "--nearby" => println!("{}", serde_json::to_string(&mini_core::desktop::nearby()?)?),
+        "--known" => println!("{}", serde_json::to_string(&super::view::known()?)?),
+        "--forget" => {
+            super::view::forget(&serde_json::from_str::<String>(&input()?)?)?;
+            println!("true");
+        }
         "--keys" => println!("{}", serde_json::to_string(&Keys::new()?)?),
         "--password" => {
             let pass: String =
@@ -119,17 +138,26 @@ impl Local {
         }
     }
 
-    fn approve(&mut self, request: &str) -> Result<()> {
+    fn approve(&mut self, request: &str, allow_once: bool) -> Result<Approval> {
         self.request += 1;
         let id = self.request;
         *super::input::PAUSED.lock().unwrap() = true;
         println!("APPROVE {request} {id}");
         let start = Instant::now();
-        let mut accepted = false;
+        let mut accepted = None;
         while active() && start.elapsed() < Duration::from_secs(45) {
             if let Ok(command) = self.commands.recv_timeout(Duration::from_millis(50)) {
+                // Old UIs may interpret new request types as ordinary logins.
+                if allow_once && command == format!("TRUST {id}") {
+                    accepted = Some(Approval::Trust);
+                    break;
+                }
                 if command == format!("YES {id}") {
-                    accepted = true;
+                    accepted = Some(if request.starts_with("bind ") {
+                        Approval::Trust // Legacy two-field enrollment.
+                    } else {
+                        Approval::Once
+                    });
                     break;
                 }
                 if command == format!("NO {id}") {
@@ -138,11 +166,11 @@ impl Local {
             }
         }
         *super::input::PAUSED.lock().unwrap() = false;
-        if !accepted {
+        if accepted.is_none() {
             println!("REJECTED {id}");
         }
-        ensure!(accepted && active(), "未获本机授权");
-        Ok(())
+        ensure!(active(), "本机不可用");
+        accepted.context("未获本机授权")
     }
 }
 
@@ -189,10 +217,15 @@ impl Policy {
         retry: &HashMap<String, Instant>,
     ) -> Result<(Signal, String)> {
         let (link, kind) = match method(&s)? {
-            PASSWORD => {
+            tag @ (PASSWORD | PASSWORD_ENROLL) => {
                 let file = self.password.as_ref().context("password disabled")?;
                 limits.check(ip)?;
-                (file.accept(s)?, "password".to_owned())
+                if tag == PASSWORD_ENROLL {
+                    ensure!(self.keys.is_some(), "trust disabled");
+                    (file.accept_enrollment(s)?, "bind_password".to_owned())
+                } else {
+                    (file.accept(s)?, "password".to_owned())
+                }
             }
             tag @ (TRUSTED | RETRY) => {
                 let eligible: Vec<_>;
@@ -249,7 +282,7 @@ impl Session {
         });
         CONTROLS.lock().unwrap().insert(id, control.clone());
         #[cfg(windows)]
-        super::windows::add_peer(id, remote)?;
+        super::windows::add_peer(id, remote, link.screen.is_some())?;
         println!("PAIRED {remote} {id} {method}");
         let live = control.clone();
         let worker = thread::spawn(move || {
@@ -352,26 +385,56 @@ impl Listener {
     }
 }
 
+#[derive(Deserialize)]
+struct Watch {
+    remote: Ipv4Addr,
+    screen: mini_core::Display,
+}
+
+fn publish_screen(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
+    let Watch { remote, screen } = serde_json::from_str(&input()?)?;
+    mini_core::watch::project(&displays, &screen)?;
+    ensure!(local_peer(remote) && !mini_core::desktop::local().addresses.contains(&remote));
+    let listener = TcpListener::bind((ip, mini_core::watch::PORT))?;
+    listener.set_nonblocking(true)?;
+    let _local = Local::watch(true);
+    let token = mini_core::watch::token();
+    println!("WATCH_READY {token}");
+    let start = Instant::now();
+    while active() && start.elapsed() < Duration::from_secs(25) {
+        match listener.accept() {
+            Ok((s, addr)) if addr.ip() == IpAddr::V4(remote) => {
+                drop(listener);
+                s.set_nonblocking(false)?;
+                let link = mini_core::watch::accept(s, &token, screen)?;
+                ensure!(active());
+                let session = Session::start(1, "watch".into(), ip, remote, link, displays)?;
+                return session
+                    .worker
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("view failed")));
+            }
+            Err(e) if e.kind() != io::ErrorKind::WouldBlock => return Err(e.into()),
+            _ => thread::sleep(Duration::from_millis(40)),
+        }
+    }
+    Ok(())
+}
 pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
-    #[cfg(unix)]
-    let mode = std::env::args().nth(2);
-    #[cfg(unix)]
+    let mode = std::env::args().nth(if cfg!(windows) { 3 } else { 2 });
+    if mode.as_deref() == Some("--watch") {
+        return publish_screen(ip, displays);
+    }
     let standby = mode.as_deref() == Some("--access");
-    #[cfg(unix)]
-    let policy = if mode.is_some() {
+    let policy = if matches!(mode.as_deref(), Some("--access" | "--invite")) {
         serde_json::from_str::<Policy>(&input()?)
             .map_err(|_| anyhow::anyhow!("invalid access policy"))?
     } else {
-        Policy::default()
-    };
-    #[cfg(windows)]
-    let (standby, policy) = (
-        false,
         Policy {
-            confirm: true,
+            confirm: cfg!(windows),
             ..Policy::default()
-        },
-    );
+        }
+    };
     let mut local = Local::watch(cfg!(windows) || std::env::args().nth(2).is_some());
     let mut policy = policy;
     let mut sessions = Vec::<Session>::new();
@@ -383,8 +446,16 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     let mut next_id = 0;
     let mut invite = !standby;
     let mut listener = None;
+    let mut last_network_check = Instant::now();
     let result = (|| -> Result<()> {
         while active() {
+            if last_network_check.elapsed() >= Duration::from_secs(2) {
+                ensure!(
+                    mini_core::desktop::local().addresses.contains(&ip),
+                    "interface changed"
+                );
+                last_network_check = Instant::now();
+            }
             if let Some(i) = sessions.iter().position(|s| s.worker.is_finished()) {
                 let s = sessions.remove(i);
                 CONTROLS.lock().unwrap().remove(&s.id);
@@ -392,6 +463,10 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     .worker
                     .join()
                     .unwrap_or_else(|_| Err(anyhow::anyhow!("session panicked")));
+                #[cfg(windows)]
+                if s.control.cancelled.load(Ordering::Acquire) && valid_key(&s.method) {
+                    println!("SUSPEND {}", s.method);
+                }
                 if sessions.is_empty() {
                     // GTK restores its current policy and retry window after the last exit.
                     return result;
@@ -504,19 +579,39 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             if !active() {
                 break;
             }
-            let link = if kind == "bind" {
-                policy
-                    .keys
-                    .as_ref()
-                    .context("trust disabled")?
-                    .trust(link, |key, name| {
-                        local.approve(&format!("bind {remote} {key} {name}"))?;
-                        kind = key.to_owned();
-                        Ok(())
-                    })?
+            let link = if matches!(kind.as_str(), "bind" | "bind_password") {
+                let password = kind == "bind_password";
+                let method = if password { "password" } else { "code" };
+                let reviewed = policy.keys.as_ref().context("trust disabled")?.review(
+                    link,
+                    password,
+                    |key, name, allow_once| {
+                        let prompt = if !allow_once {
+                            "bind"
+                        } else if password {
+                            "bind_password"
+                        } else {
+                            "bind_code"
+                        };
+                        let decision = local
+                            .approve(&format!("{prompt} {remote} {key} {name}"), allow_once)?;
+                        kind = match decision {
+                            Approval::Once => method.to_owned(),
+                            Approval::Trust => key.to_owned(),
+                        };
+                        Ok(decision)
+                    },
+                );
+                match reviewed {
+                    Ok(link) => link,
+                    Err(_) if standby || !sessions.is_empty() => continue,
+                    Err(e) => return Err(e),
+                }
             } else {
                 if (policy.confirm || (kind == "code" && !sessions.is_empty()))
-                    && local.approve(&format!("once {remote} {kind}")).is_err()
+                    && local
+                        .approve(&format!("once {remote} {kind}"), false)
+                        .is_err()
                 {
                     if !standby && sessions.is_empty() {
                         return Ok(());
@@ -549,9 +644,16 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
         }
         Ok(())
     })();
+    #[cfg(windows)]
+    let stopped_by_user = super::STOP.load(Ordering::Acquire);
     super::STOP.store(true, Ordering::Release);
     drop(listener);
     for s in sessions {
+        #[cfg(windows)]
+        if valid_key(&s.method) && (s.control.cancelled.load(Ordering::Acquire) || stopped_by_user)
+        {
+            println!("SUSPEND {}", s.method);
+        }
         let _ = s.worker.join();
     }
     result

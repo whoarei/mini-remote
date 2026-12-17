@@ -1,0 +1,1306 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src blob:">
+<title>mini-remote · 设备会话原型</title>
+<style>
+:root{
+ color-scheme:light dark;
+ --bg:light-dark(#eaf0f9,#0f1621);--paper:light-dark(white,#1c2330);--rail:light-dark(#f5f7fb,#171d27);
+ --ink:light-dark(#17273e,#edf3ff);--sub:light-dark(#60718a,#afc1dc);--line:light-dark(#e6ebf3,#323f53);
+ --blue:light-dark(#2059dc,#96baff);--tint:light-dark(#e7efff,#243c63);--green:light-dark(#087859,#69dfbd);
+ --soft:light-dark(#e2f8f1,#163f3a);--warn:light-dark(#af6100,#ffbf69);--red:light-dark(#bd3c51,#ff93a0);
+ --sky:light-dark(#f3f8ff,#1b2c46);--dash:light-dark(#98baff,#496699)
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
+#app{width:min(1050px,96vw);height:clamp(600px,91dvh,750px);display:grid;grid-template:54px minmax(0,1fr)/78px minmax(0,1fr);background:var(--paper);border-radius:16px;overflow:hidden;box-shadow:0 20px 60px #142e5e19,0 3px 10px #182d5110,0 0 0 1px #7586a51c;position:relative}
+svg:not(.art){width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg{pointer-events:none}
+button,input,textarea,select{font:inherit;color:inherit}
+button,.row,header,.entry,.tile,.avatar{display:flex;align-items:center;gap:8px}
+button,.tile,.avatar{justify-content:center}
+button{font-size:13px;border:none;background:transparent;border-radius:8px;cursor:pointer;color:var(--sub);padding:7px 10px;white-space:nowrap;transition:background .15s,color .15s}
+button:hover:enabled,button.on{background:var(--tint);color:var(--blue)}
+button:focus-visible,select:focus-visible{outline:2px solid #4584ff;outline-offset:1px}
+button:disabled{cursor:default;opacity:.48}
+button.primary{background:#225de9;color:white;font-weight:600;padding:9px 19px}
+button.primary:enabled:hover{background:#134bd2;color:white}
+button.neutral{background:var(--rail);color:var(--ink);padding:9px 15px}
+button.link{color:var(--blue)}
+button.danger{color:var(--red)}
+button.square{padding:7px}
+button:active:enabled{transform:translateY(1px)}
+h1,h2,h3,p{margin:0}
+h1{font-size:23px;letter-spacing:.3px}h2{font-size:16px}h3{font-size:14px}
+small,.sub,time{color:var(--sub);font-size:12px}
+.grow{flex:1;min-width:0}
+.cut{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;min-width:0}
+header{grid-column:1/-1;border-bottom:1px solid var(--line);padding:0 18px;gap:10px}
+header strong{font-size:17px}
+svg.brand:not(.art){width:29px;height:29px;background:#225de9;color:white;border-radius:8px;padding:5px}
+#demo{font-size:12px;padding:4px 8px;background:var(--rail);gap:5px}
+#demo svg,.tiny svg:not(.art){height:14px;width:14px}
+.dot{display:inline-block;width:7px;height:7px;background:#16bd87;border-radius:50%;flex:none}
+.divider{height:16px;border-left:1px solid var(--line);margin:0 2px 0 9px}
+nav{background:var(--rail);display:flex;flex-direction:column;padding:18px 9px;gap:9px}
+nav button{flex-flow:column;min-height:65px;gap:5px;border-radius:10px}
+nav svg:not(.art){width:23px;height:23px}
+nav .on{font-weight:600}
+.tile,.avatar{border-radius:10px;background:var(--tint);color:var(--blue);height:38px;width:38px;flex:none}
+.tile svg:not(.art),.avatar svg:not(.art){width:21px;height:21px}
+.tile.pdf{color:light-dark(#e84b50,#ff9390);background:light-dark(#fff0f0,#482d39)}
+.tile.text,.avatar.linux{color:var(--green);background:var(--soft)}
+.tile.zip{color:var(--warn);background:light-dark(#fff4dd,#463a24)}
+.tile.image{color:light-dark(#8251df,#c1a1ff);background:light-dark(#f2edff,#3d315b)}
+dialog{position:fixed;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:22px 24px 24px;width:min(445px,94vw);box-shadow:0 18px 70px #0a214931;max-height:90dvh;overflow:auto}
+dialog::backdrop{background:#10264745;backdrop-filter:blur(2px)}
+dialog.wide{width:min(675px,94vw)}
+dialog h2{font-size:18px}
+dialog p,#other p{color:var(--sub);line-height:1.8;font-size:13px;margin:12px 0 16px}
+dialog h3{margin:18px 0 6px}
+dialog .close{margin-right:-6px}
+.end{justify-content:flex-end;flex-wrap:wrap;margin-top:20px}
+.option{width:100%;text-align:left;justify-content:flex-start;color:var(--ink);padding:12px;gap:12px;font-size:14px}
+.option strong,.option small{display:block}
+.option small{margin-top:3px}
+.option>.avatar{background:var(--tint);color:var(--blue)}
+.option.selected{background:var(--sky)}
+.option.selected>svg{color:var(--blue)}
+.box{padding:14px;background:var(--rail);border-radius:10px;margin:14px 0;overflow-wrap:anywhere}
+.box .entry{padding:0;min-height:40px}
+.preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:36vh;overflow:auto;user-select:text}
+select{padding:7px;border-radius:7px;border:1px solid var(--line);background:var(--paper);font-size:13px;max-width:100%}
+#toast{position:fixed;bottom:7%;z-index:4;left:50%;transform:translateX(-50%);max-width:92vw;white-space:nowrap;border-radius:10px;padding:10px 17px;background:#18273e;color:white;font-size:13px;box-shadow:0 6px 28px #10244235}
+.empty{padding:34px 0;text-align:center;color:var(--sub)}
+
+*{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+nav{padding-inline:8px;border-right:1px solid var(--line)}
+nav button{min-height:62px}
+nav [data-do=home]{position:relative}
+nav .badge{position:absolute;top:0;right:3px}
+main{display:grid;grid-template-columns:clamp(216px,24vw,262px) minmax(0,1fr);min-height:0}
+aside{border-right:1px solid var(--line);display:flex;flex-direction:column;padding:18px 12px;min-height:0}
+aside h1{font-size:20px;margin-left:6px}
+aside .square{background:var(--rail);color:var(--blue);margin-right:4px}
+#searchBox{background:var(--rail);padding:9px 11px;color:var(--sub);border-radius:9px;margin:15px 4px 18px}
+#search{border:0;font-size:13px;outline:none;min-width:0;background:none;color:var(--ink);width:100%}
+#searchBox:focus-within{box-shadow:0 0 0 2px var(--dash)}
+input::placeholder,textarea::placeholder{color:var(--sub);opacity:.88}
+#peers{overflow:auto}
+.peer{width:100%;padding:14px 11px;gap:11px;text-align:left;margin-bottom:4px;border-radius:11px}
+.peer:not(.on):hover{background:var(--rail)}
+.peer strong{font-size:14px;font-weight:600;color:var(--ink)}
+.peer time{font-size:11px}
+.peer .row+.row{margin-top:4px}
+.peer.on strong{color:var(--blue)}
+.badge{background:#2868ef;color:white;border-radius:20px;min-width:17px;padding:0 4px;text-align:center;font:600 11px/17px "Segoe UI",sans-serif}
+.avatar{width:40px;height:40px;border-radius:12px;position:relative}
+.avatar svg:not(.art){width:23px;height:23px}
+.avatar.d0{background:light-dark(#cbdfff,#204d8a);color:var(--blue)}
+.avatar.d1{background:var(--soft);color:var(--green)}
+.avatar.d2{background:light-dark(#eee9ff,#392c58);color:light-dark(#7955db,#beadff)}
+.avatar.d3,.offline{background:var(--rail);color:var(--sub)}
+.avatar .dot{position:absolute;bottom:0;right:0;height:10px;width:10px;box-shadow:0 0 0 2px var(--paper)}
+.on .avatar .dot{box-shadow:0 0 0 2px var(--tint)}
+.dot.off{background:#a4afc1}
+#chat{display:grid;grid-template-rows:auto minmax(0,1fr) auto;position:relative;background:var(--rail);min-height:0}
+#bar{padding:14px 20px 14px 24px;gap:10px;background:var(--paper);border-bottom:1px solid var(--line)}
+#bar h2{font-size:17px}
+#bar small{display:block;margin-top:2px}
+#bar .info{font-size:12px;font-weight:400;color:var(--green);gap:5px}
+#bar .info.off{color:var(--sub)}
+#bar .square{padding:6px}
+#back{display:none}
+#thread{padding:18px 26px;overflow:auto;overflow-wrap:anywhere}
+.stamp{display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--sub);margin:1px 0 16px}
+.message{display:flex;gap:6px;align-items:center;margin-top:10px}
+.message.me{flex-direction:row-reverse}
+.message.me+.message:not(.me),.message:not(.me)+.message.me{margin-top:20px}
+.message .square{opacity:0}
+.message:hover .square,.message .square:focus-visible{opacity:1}
+.bubble,.transfer,.picture{box-shadow:0 1px 4px #213b5e09;border-radius:4px 14px 14px 14px;background:var(--paper);border:1px solid var(--line);max-width:min(84%,480px)}
+.me>:first-child{border-radius:14px 4px 14px 14px}
+.bubble{font-size:14px;padding:10px 15px;white-space:pre-wrap;line-height:1.65}
+.me .bubble{background:#2763ee;border-color:#2763ee;color:#fff}
+.url{text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px}
+.picture{padding:0;overflow:hidden;width:min(280px,65%);border:none}
+.picture svg,.picture img,.large{width:100%;display:block}
+.picture img,.large{max-height:50dvh;object-fit:contain}
+.picture img{max-height:160px}
+.picture:hover{filter:brightness(1.06)}
+.transfer{width:292px;padding:13px 14px 10px}
+.transfer .row{gap:12px}
+.transfer strong{font-size:14px;font-weight:600}
+.transfer small{display:block;margin-top:3px}
+.transfer .bottom{padding-top:10px;margin-top:12px;border-top:1px solid var(--line);gap:7px}
+.bottom button{font-size:12px;padding:5px 13px}
+.bottom .primary{background:#225de9}
+.bottom span{font-size:12px;color:var(--sub)}
+.bottom .green{color:var(--green)}
+.bottom progress{width:40%;height:5px;border:0;border-radius:5px;overflow:hidden}
+progress::-webkit-progress-bar{background:var(--line)}progress::-webkit-progress-value{background:#316ff7}
+.transfer .tile{height:42px;width:40px}
+#composer{margin:0 18px 18px;border-radius:14px;border:1px solid light-dark(#dce3ee,#384760);background:var(--paper);padding:12px 13px 11px;box-shadow:0 2px 5px #23457d05}
+#composer:focus-within{border-color:var(--dash);box-shadow:0 0 0 2px var(--tint)}
+textarea{resize:none;width:100%;background:transparent;height:50px;border:0;outline:none;display:block;line-height:1.6;padding:2px 4px}
+#actions{gap:3px;margin-top:6px}
+#actions .square svg{width:20px;height:20px}
+#actions small{margin-right:10px;font-size:12px}
+#send{padding:8px 18px;gap:7px}
+#send:disabled{background:light-dark(#7199ef,#2d519f);opacity:1}
+#attachments{display:flex;gap:8px;overflow:auto;padding-bottom:7px}
+.chip{display:flex;gap:7px;align-items:center;max-width:220px;flex:none;background:var(--rail);padding:5px;border-radius:8px;font-size:12px}
+.chip .tile,.chip img{width:30px;height:30px;object-fit:cover;border-radius:6px}
+#drag{position:absolute;inset:10px;background:var(--sky);border:2px dashed var(--dash);border-radius:12px;display:grid;place-items:center;color:var(--blue);font-size:16px;pointer-events:none;z-index:2}
+#moreFiles{font-size:13px}
+#moreFiles .option{padding:10px 4px}
+#moreFiles .option+.option{border-top:1px solid var(--line)}
+dialog .option .cut{min-width:0} dialog .option small{white-space:normal}
+#jump{position:absolute;bottom:148px;right:28px;border:1px solid var(--line);background:var(--paper);box-shadow:0 2px 10px #183d7621;border-radius:50%}
+@media(max-width:910px),(max-height:810px){
+ #app{width:100vw;height:100dvh;border-radius:0;grid-template:48px minmax(0,1fr)/65px minmax(0,1fr)}
+ nav{padding:14px 6px;gap:5px;overflow:auto}
+ main{grid-template-columns:206px minmax(0,1fr)}
+ aside{padding:13px 8px}
+ aside h1{font-size:18px}
+ .peer{padding:12px 7px;gap:8px}
+ .avatar{width:35px;height:35px;border-radius:10px}
+ .peer time{font-size:10px}
+ #searchBox{margin:10px 3px 13px}
+ #bar{padding:9px 14px}
+ #thread{padding:12px 17px}
+ .stamp{margin:0 0 9px}
+ .message{margin-top:7px}
+ .message.me+.message:not(.me),.message:not(.me)+.message.me{margin-top:12px}
+ .bubble{padding:8px 12px}
+ .picture{width:clamp(196px,36vh,276px)}
+ .transfer{padding:10px 12px 9px;width:265px}
+ .transfer .bottom{margin-top:8px;padding-top:7px}
+ #composer{margin:0 12px 12px;padding:9px}
+ textarea{height:37px}
+ #actions{margin-top:3px}
+ #jump{bottom:120px}
+}
+@media(min-width:911px) and (max-height:810px){
+ #app{width:min(1050px,96vw);height:min(100dvh,730px);border-radius:14px;grid-template-columns:76px minmax(0,1fr)}
+ main{grid-template-columns:245px minmax(0,1fr)}
+ aside{padding:15px 12px}
+ .peer{padding:13px 10px}
+ #thread{padding:15px 24px}
+ #bar{padding:11px 18px 11px 24px}
+ #composer{margin:0 18px 15px;padding:12px}
+}
+@media(max-width:685px){
+ main{grid-template-columns:minmax(0,1fr)}
+ aside,main.list #chat,header .sub,.divider{display:none}
+ main.list aside,#back{display:flex}
+ #app{grid-template-columns:57px minmax(0,1fr)}
+ #bar{padding:9px 8px;gap:3px}
+ .peer{padding-inline:13px}
+ #thread{padding:12px}
+ #actions small,#filesLabel{display:none}
+ #bar h2{font-size:15px}
+ #bar small{font-size:11px}
+ header{padding:0 10px;gap:6px}
+ header strong{font-size:15px}
+ .transfer{max-width:96%}
+ #send{padding:7px 12px}
+ dialog{padding:15px}
+}
+@media(max-height:520px){
+ nav{padding-block:5px}
+ nav button{min-height:53px}
+ #composer{padding:5px 8px;margin-bottom:7px}
+ #bar{padding-block:5px}
+}
+@media(max-width:410px){#bar .info{display:none}#bar .square{padding:4px}.message .square{opacity:1}}
+.thumb{padding:0;overflow:hidden}
+.thumb img{width:45px;height:45px;object-fit:cover}
+[data-do=more] svg:not(.art){stroke-width:3.3}
+
+#toast{pointer-events:none}
+#actions .screenAction{color:var(--ink);padding:7px 9px;gap:6px;font-weight:500}
+#actions .screenAction:hover:enabled{color:var(--blue)}
+#actions .screenAction svg{width:20px;height:20px;color:var(--blue)}
+#actions .divider{margin-inline:5px}
+#actions .screenAction.current{background:var(--tint);color:var(--blue)}
+#sessions{font-size:12px;padding:5px 9px;color:var(--blue);background:var(--tint)}
+#sessions.hosting{color:var(--red);background:light-dark(#fff0f2,#502933)}
+#sessions svg{width:16px;height:16px}
+#chat{grid-template-rows:auto auto minmax(0,1fr) auto}
+#sessionBar{grid-row:2;min-width:0;gap:8px;font-size:13px;background:var(--tint);color:var(--blue);padding:7px 20px}
+#thread{grid-row:3}
+#composer{grid-row:4;min-width:0}
+#sessionBar button{font-size:12px;padding:5px 9px}
+#sessionBar .danger,.stop{color:var(--red);background:var(--paper)}
+#sessionBar .danger:hover,.stop:hover:enabled{background:var(--red);color:var(--paper)}
+#sessionBar.local{background:light-dark(#ffedef,#4c2632);color:var(--red)}
+#sessionBar .neutral{background:var(--paper)}
+#chat{grid-template-columns:minmax(0,1fr)}
+.peer .sessionLabel{color:var(--blue);font-weight:600}
+.peer .sessionLabel.local{color:var(--red)}
+.request{width:325px;max-width:98%}
+.request .tile{color:var(--blue);background:var(--tint)}
+.request .tile svg{width:23px;height:23px}
+.request .bottom{justify-content:flex-end}
+.request .bottom button{padding-inline:10px}
+.request small{white-space:normal}
+#modal .targetLine{margin:14px 0 20px;gap:12px}
+#modal .targetLine small{display:block}
+#modal p.note{font-size:12px;line-height:1.7;margin:10px 0}
+.displays{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0 18px}
+.display{min-width:0;text-align:center;padding:5px 5px 8px;border:1px solid var(--line);border-radius:11px;cursor:pointer;font-size:13px}
+.display:has(:checked){border-color:var(--blue);background:var(--sky);color:var(--blue);box-shadow:0 0 0 1px var(--blue)}
+.display input,.permission input{accent-color:#225de9;margin:0 5px 0 0;vertical-align:-1px}
+.display .desktop{margin-bottom:6px}
+.desktop{position:relative;overflow:hidden;aspect-ratio:16/9;background:linear-gradient(135deg,#272d5b,#437dea 50%,#83d2ff);border-radius:7px;container-type:inline-size;color:white}
+.desktop svg.art{width:100%;height:100%;object-fit:cover;display:block}
+#modal.wide:has(.desktop){width:min(675px,94vw,calc((90dvh - 225px) * 1.77 + 50px))}
+.event{display:flex;align-items:center;justify-content:center;gap:6px;margin:18px 0 5px;font-size:12px;color:var(--sub)}
+.event svg:not(.art){width:16px;height:16px}
+.desktop.second:before,.desktop.second:after{content:"";position:absolute;inset:-50% 22% 5% -35%;background:linear-gradient(120deg,#22348a,#698bfe 65%,#99d2fa);transform:rotate(24deg);border-radius:45%}
+.desktop.second:after{inset:-70% 37% 15% -45%;background:linear-gradient(140deg,#2258cc,#91c4ff)}
+.desktop .dock{position:absolute;z-index:1;bottom:3%;left:50%;transform:translateX(-50%);background:#1e20337a;backdrop-filter:blur(8px);padding:1cqw 1.5cqw;display:flex;gap:1cqw;border-radius:1.4cqw}
+.dock i{background:#609aff;width:3.8cqw;height:3.8cqw;border-radius:1cqw}
+.dock i:nth-child(2){background:#ffd677}.dock i:nth-child(3){background:#b787fc}.dock i:nth-child(4){background:#f67883}.dock i:nth-child(5){background:#56d8c9}
+.permission{display:flex;align-items:center;gap:5px;cursor:pointer;padding:10px 0;font-weight:600}
+.permission input{height:16px;width:16px}
+#modal .warning{color:var(--red)}
+#modal .deskNote{margin:15px 0 10px;font-size:13px}
+#modal .end{gap:8px}
+#modal .stop{background:light-dark(#ffedef,#4c2632)}
+#modal .screenList{gap:4px;display:grid}
+#modal .screenList .row{padding:9px 0}
+#modal .screenList small{display:block}
+#modal .screenList .row+.row{border-top:1px solid var(--line)}
+@media(max-width:1020px){#actions small{display:none}}
+@media(max-width:830px){
+ #actions .screenAction{padding:6px;gap:4px;font-size:12px}
+ #actions .divider{margin-inline:2px}
+ #sessionBar{padding:6px 12px}
+ #actions #send{padding-inline:13px}
+ header:has(#sessions:not([hidden])) .sub,header:has(#sessions:not([hidden])) .divider{display:none}
+}
+@media(max-width:505px),(min-width:686px) and (max-width:719px){
+ #actions{gap:1px}
+ #actions .screenAction{padding:5px}
+ #actions .screenAction svg{width:18px;height:18px}
+ #actions .square{padding:5px}
+ #actions #send svg{display:none}
+ #actions #send{padding-inline:10px}
+ #actions .divider{margin-inline:0}
+ #sessions{gap:4px}
+ #sessionBar{font-size:12px;gap:4px;padding:6px 8px}
+ #sessionBar button{padding:5px}
+}
+@media(max-width:442px){
+ #actions .screenAction{flex-direction:column;gap:1px;font-size:11px;padding:3px 5px}
+ header:has(#sessions:not([hidden])) strong{display:none}
+ #actions .square{padding:6px}
+ #actions .divider{margin-inline:4px}
+}
+@media(max-width:382px){
+ #actions .divider{margin-inline:1px}
+ #actions .square{padding:3px}
+ #actions .screenAction{padding:3px 2px}
+ #actions #send{padding-inline:6px}
+}
+
+#peers{min-height:0}
+#localTools{margin-top:auto;padding:14px 5px 0;border-top:1px solid var(--line)}
+#localTools .row{gap:6px}
+#localTools .row small{margin-left:auto}
+#localTools button{background:var(--tint);color:var(--blue);width:100%;font-weight:600;padding:9px;margin-top:10px}
+#localTools button:hover{box-shadow:inset 0 0 0 1px var(--dash)}
+#localTools b{font-size:13px}
+#localHeader{color:var(--sub);padding:6px 8px;gap:6px;font-size:12px}
+#localHeader:hover{color:var(--blue)}
+#localHeader svg{width:16px;height:16px}
+.trustIcon{display:inline-flex;color:var(--green);vertical-align:middle;margin-left:4px}
+.trustIcon svg:not(.art){height:15px;width:15px;stroke-width:2}
+.authTabs{display:flex;gap:3px;border-radius:10px;padding:4px;background:var(--rail);margin:6px 0 16px}
+.authTabs button{flex:1;padding:7px 4px;border-radius:7px}
+.authTabs button.on{background:var(--paper);box-shadow:0 1px 4px #1536641c;font-weight:600}
+.authInput{border:1px solid var(--line);background:var(--paper);border-radius:9px;width:100%;padding:10px 12px;min-width:0}
+.authInput:focus,.codeBox:focus-within{outline:2px solid var(--dash)}
+.codeBox{display:flex;align-items:center;border:1px solid var(--line);border-radius:10px;background:var(--rail);padding:0 4px}
+.codeBox input,.prefix{font:600 19px/1.4 Consolas,monospace;letter-spacing:4px}
+.codeBox input{outline:none;background:none;border:0;min-width:0;flex:1;padding:11px 9px}
+.codeBox input::placeholder{font:14px "Microsoft YaHei UI",sans-serif;letter-spacing:0}
+.prefix{color:var(--blue);padding:0 12px;border-right:1px solid var(--dash)}
+.demoFill{font-size:12px;color:var(--blue);padding:6px 3px}
+#modal .hint{font-size:12px;line-height:1.6;color:var(--sub);margin:7px 0 9px}
+#modal .error{color:var(--red);font-size:13px;margin-top:7px}
+#modal .success{color:var(--green)}
+#modal .panel{padding:16px;background:var(--sky);border-radius:12px;margin:12px 0}
+#modal .panel b{font-size:14px}
+#modal .panel p{margin:6px 0 0}
+#modal .pin{font:600 30px/1.4 Consolas,monospace;letter-spacing:2px;color:var(--blue)}
+#modal .settingRow{padding:14px 0;border-top:1px solid var(--line);gap:8px}
+.settingRow small{display:block;margin-top:4px}
+#timeLeft{width:100%;height:5px;border:none;overflow:hidden;border-radius:5px;background:var(--line)}
+#modal .permission{padding:4px 0;font-weight:400;font-size:13px}
+#modal .permission input{flex:none}
+#modal .right{margin-left:auto}
+#modal .compactText{font-size:12px}
+#modal .authOption{padding:10px 0}
+@media(max-width:910px){
+ #localTools{padding-top:9px}
+ #localTools .row small{font-size:11px}
+ #localTools button{margin-top:6px;padding:7px}
+}
+@media(max-width:685px){
+ #localHeader{font-size:12px;padding-inline:4px}
+ header{gap:5px}
+ #localHeader svg{display:none}
+ header:has(#sessions:not([hidden])) strong{display:none}
+}
+@media(max-width:510px){#localHeader+ .divider,#localHeader .dot{display:none}header:has(#sessions:not([hidden])) #localHeader{display:none}}
+@media(max-width:395px){header strong{display:none}}
+#modal .panel .primary{margin-top:14px}
+#modal .grant{padding:8px 0}
+#modal .grant b{font-weight:500}
+#modal .grant button{padding-inline:6px}
+#modal .settingRow select{min-width:145px}
+#modal #policyNote.warning{color:var(--red)}
+#modal .settingRow{padding:12px 0}
+#modal #passwordTools{margin-top:4px}
+#clearAccess{padding-inline:0}
+#modal .policyActions{position:sticky;bottom:-24px;margin-top:0;padding:12px 0;background:var(--paper);border-top:1px solid var(--line)}
+#modal .end+.settingRow{margin-top:14px}
+@media(max-width:685px){#modal .policyActions{bottom:-15px}}
+@media(max-height:520px){
+ #modal:has(#savePolicy) .targetLine{margin:8px 0}
+ #modal:has(#savePolicy) .settingRow{padding:6px 0}
+ #modal .policyActions{padding:8px 0}
+}
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+ <svg class="brand" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m-4-10 3-3 2 4 3-3"/></svg>
+ <strong>mini-remote</strong>
+ <button id="demo" data-do="demo" aria-haspopup="dialog">交互原型 <i data-icon="down"></i></button>
+ <span class="grow"></span>
+ <button id="sessions" data-do="sessions" hidden></button>
+ <button id="localHeader" data-do="local" aria-label="本机访问"><i data-icon="shield"></i><span>本机访问</span></button><span class="divider"></span>
+ <button class="square" data-do="theme" aria-label="切换明暗主题" title="切换明暗主题"><i data-icon="sun"></i></button>
+</header>
+<nav aria-label="主导航">
+ <button data-do="home" class="on"><i data-icon="devices"></i>设备<span class="badge" hidden></span></button>
+ <span class="grow"></span>
+ <button data-do="help"><i data-icon="help"></i>帮助</button>
+ <button data-do="settings"><i data-icon="settings"></i>设置</button>
+</nav>
+
+<main>
+ <aside>
+  <div class="row"><h1 class="grow">设备会话</h1><button class="square" data-do="new" title="选择设备" aria-label="选择设备"><i data-icon="plus"></i></button></div>
+  <label class="row" id="searchBox"><i data-icon="search"></i><input id="search" type="search" placeholder="搜索设备名或 IP" aria-label="搜索设备"></label>
+  <div id="peers"></div>
+  <div id="localTools"><div class="row"><i class="dot"></i><b>Studio-PC</b><small>192.168.1.20</small></div>
+   <button id="localButton" data-do="localButton">生成配对码</button></div>
+ </aside>
+ <section id="chat">
+  <div class="row" id="bar">
+   <button class="square" id="back" data-do="list" aria-label="返回会话"><i data-icon="prev"></i></button>
+   <div class="grow" id="identity"></div>
+   <button data-do="files" aria-label="会话文件" title="会话文件"><i data-icon="folder"></i><span id="filesLabel">会话文件</span></button>
+   <button class="square" data-do="more" aria-label="会话选项" title="会话选项"><i data-icon="more"></i></button>
+  </div>
+  <div class="row" id="sessionBar" hidden></div>
+  <div id="thread" role="log" aria-label="分享记录"></div>
+  <button id="jump" data-do="latest" class="square" aria-label="回到最新消息" hidden><i data-icon="down"></i></button>
+  <div id="composer">
+   <div id="attachments" hidden></div>
+   <textarea aria-label="消息" id="input" placeholder="输入消息，或拖放文件到这里…"></textarea>
+   <div class="row" id="actions">
+    <button class="square" data-do="attach" aria-label="添加文件" title="添加文件"><i data-icon="clip"></i></button>
+    <button class="square" data-do="image" aria-label="添加图片" title="添加图片"><i data-icon="image"></i></button>
+    <span class="divider"></span>
+    <button class="screenAction" data-do="share"><i data-icon="share"></i>分享屏幕</button>
+    <button class="screenAction" data-do="control"><i data-icon="control"></i>请求控制</button>
+    <span class="grow"></span><small>Shift + Enter 换行</small>
+    <button id="send" class="primary" data-do="send"><i data-icon="send"></i>发送</button>
+   </div>
+  </div>
+  <input type="file" id="picker" multiple hidden>
+  <div id="drag" hidden></div>
+ </section>
+</main>
+</div>
+<dialog id="modal" aria-labelledby="title"></dialog>
+<div id="toast" role="status" hidden></div>
+
+<template id="art">
+<svg class="art large" viewBox="0 0 560 288" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="暮色中的山湖与帆船">
+ <defs>
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#5663ac"/><stop offset=".52" stop-color="#fe9a85"/><stop offset="1" stop-color="#ffda8e"/></linearGradient>
+  <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#f7ad93"/><stop offset=".44" stop-color="#8e88b2"/><stop offset="1" stop-color="#394d86"/></linearGradient>
+  <radialGradient id="glow"><stop stop-color="#ffefad"/><stop offset="1" stop-color="#ffd189" stop-opacity="0"/></radialGradient>
+  <path id="fir" d="M0 0 -6 21 -3 20 -10 36 -6 34 -14 52 -9 50 -18 68H18L9 50 14 52 6 34 10 36 3 20 6 21Z"/>
+ </defs>
+ <path fill="url(#sky)" d="M0 0H560V185H0Z"/>
+ <circle cx="337" cy="124" r="119" fill="url(#glow)"/>
+ <circle cx="337" cy="124" r="35" fill="#fff4c2"/>
+ <path d="M0 72 55 68 84 76 126 79H0M560 52 508 56 484 63 445 66H560" fill="#ffd5bd" opacity=".45"/>
+ <path fill="#cf7e8d" d="M0 109 94 62 142 101 172 82 238 123 263 111 339 154 434 96 469 108 560 53V190H0"/>
+ <path fill="#8f6793" d="M0 71 83 121 120 105 252 152 295 139 355 157 452 129 505 88 560 105V190H0"/>
+ <path fill="#524e85" d="M0 109 61 143 139 134 205 151 308 182 358 166 425 154 470 128 560 92V190H0"/>
+ <path fill="url(#lake)" d="M0 179H560V288H0"/>
+ <path fill="#ffda9c" d="m278 180 105 1-46 4 19 3-62 2 35-5Zm15 17 69-1-24 4Zm28 13 35 1-58 4Zm-9 15h32l-16 3Zm11 15h17l-9 2"/>
+ <path fill="#31396b" d="M0 130 58 150 118 160 174 181 217 188 0 204M560 121 463 157 404 180 560 190"/>
+ <path stroke="#ffd2ad" opacity=".8" stroke-width="2" d="M151 202h83m-36 23h72m113-23h72m-73 20h31m-176 30h42"/>
+ <path fill="#fff2d3" d="m269 219 19-39v39Zm23-24 10 24h-10"/>
+ <path fill="#262e54" d="M263 222h43l-9 6h-26Z"/>
+ <path fill="none" stroke="#383252" stroke-width="2.5" stroke-linecap="round" d="M213 52q7-3 13 4 3-7 12-7m-60 17q6-1 9 4 4-5 10-4m48-31q6-3 10 3 3-6 9-6"/>
+ <g fill="#192651">
+  <path d="m0 166 98 62 53 5 81 55H0M560 175l-61 37-44 15-70 61h175"/>
+  <use href="#fir" transform="translate(19 64) scale(2.7)"/><use href="#fir" transform="translate(53 119) scale(1.6)"/>
+  <use href="#fir" transform="translate(84 162) scale(1.2)"/><use href="#fir" transform="translate(111 184) scale(.9)"/>
+  <use href="#fir" transform="translate(137 213) scale(.6)"/><use href="#fir" transform="translate(532 81) scale(2.5)"/>
+  <use href="#fir" transform="translate(492 138) scale(1.6)"/><use href="#fir" transform="translate(464 186) scale(.85)"/>
+  <use href="#fir" transform="translate(445 204) scale(.62)"/>
+ </g>
+</svg>
+</template>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const icons = {
+ desktop:'M8 21h8m-4-4v4 M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2Z',
+ share:'M4 8h16l-5-5m5 13H4l5 5',help:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9a3 3 0 1 1 4.5 2.6Q12 12.4 12 14m0 3h.01',
+ settings:'M9 4 10 2h4l1 2 2 1 2-.2 2.1 3.6L20 10v4l1.1 1.6-2.1 3.6-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2.1-3.6L4 14v-4L2.9 8.4 5 4.8 7 5ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
+ sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
+ folder:'M2 7V6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM2 10h20',
+ text:'M4 8V5h16v3m-8-3v15m-4 0h8', link:'M10 13a5 5 0 0 0 7 .2l3-3a5 5 0 0 0-7-7l-1.6 1.6M14 11a5 5 0 0 0-7-.2l-3 3a5 5 0 0 0 7 7l1.6-1.6',
+ down:'m6 9 6 6 6-6',next:'m9 6 6 6-6 6',inbox:'m2 13 4-9h12l4 9v6q0 1-1 1H3q-1 0-1-1ZM2 13h6l2 3h4l2-3h6',
+ send:'M22 2 2 10l8 4 4 8ZM10 14 22 2',plus:'M12 4v16M4 12h16', close:'m6 6 12 12M6 18 18 6',
+ file:'M5 2h9l5 5v15H5ZM14 2v6h5',image:'M3 3h18v18H3ZM3 17l6-6 4 4 3-3 5 5M16 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+ zip:'M5 2h14v20H5ZM11 3h1m0 3h1m-2 3h1m0 3h1m-3 3h4v3h-4Z',
+ arrow:'M4 12h16l-6-6m6 6-6 6',back:'M20 12H4l6-6m-6 6 6 6',
+ copy:'M8 8h13v13H8ZM4 16q-1 0-1-2V5q0-2 2-2h9q2 0 2 2',
+ check:'m5 12 5 5L20 7',ok:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7.5 12l3 3 6-6',
+ redo:'M4 11a8 8 0 1 1 2 7M4 5v6h6', pause:'M8 5v14m8-14v14', play:'m6 4 13 8-13 8Z',
+ clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+ laptop:'M4 16V5h16v11M2 17h20l-2 3H4Z'
+};
+icons.out=icons.desktop+'M12 13V7m-3 3 3-3 3 3';
+icons.in=icons.desktop+'M12 7v6m-3-3 3 3 3-3';
+icons.pdf=icons.file+'M9 12h6m-6 4h4';
+Object.assign(icons,{
+ clip:'M21 11 12 20a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 1 1-2.8-2.8l8-8',
+ prev:'m15 6-6 6 6 6',search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6',
+ more:'M5 12h.3m6.6 0h.3m6.5 0h.3'
+});
+icons.devices='M11 16H4q-2 0-2-2V5q0-2 2-2h14q2 0 2 2v1M6 20h5m-2-4v4M15 9h6q1 0 1 1v10q0 1-1 1h-6q-1 0-1-1V10q0-1 1-1ZM18 18h.1';
+icons.shield='M12 2 3 6v5q0 7 9 11 9-4 9-11V6ZM8 12l3 3 5-6';
+icons.key='M14 12a5.5 5.5 0 1 0-2-2L2 20v2h4l1-3h3v-3Z M17 7h.1';
+icons.share=icons.out;
+icons.control='M10 17H4q-2 0-2-2V5q0-2 2-2h16q2 0 2 2v7M7 21h5m-2-4v4m3-11 9 5-4 1 3 5-2 1-3-5-2 3Z';
+const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[key]}"/></svg>`;
+document.querySelectorAll('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon));
+const devices=[
+ {name:'RK3588-01',ip:'192.168.1.36',os:'Deepin',state:'在线'},
+ {name:'Office-PC',ip:'192.168.1.52',os:'Windows',state:'在线'},
+ {name:'ThinkPad',ip:'192.168.1.28',os:'Windows',state:'在线'},
+ {name:'RK3588-02',ip:'192.168.1.38',os:'Deepin',state:'离线'}
+];
+const esc = s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const size = n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':n<1073741824?(n/1048576).toFixed(1)+' MB':(n/1073741824).toFixed(1)+' GB';
+
+const fileType = name=>/\.(png|gif|jpe?g|webp|svg)$/i.test(name)?'image':/\.(zip|7z|tar|gz)$/i.test(name)?'zip':/\.pdf$/i.test(name)?'pdf':'file';
+const tile = key=>`<span class="tile ${key}">${icon(key)}</span>`;
+const btn = (action,label,key,id='')=>`<button class="square" title="${label}" aria-label="${label}" data-do="${action}" data-id="${id}">${icon(key)}</button>`;
+const time = (minutesAgo=0)=>new Date(Date.now()-minutesAgo*60000).toTimeString().slice(0,5);
+const modal=$('#modal');
+let toastTimer;
+function notify(message){
+ clearTimeout(toastTimer);
+ const toast=$('#toast');
+ (modal.open?modal:document.body).append(toast);
+ toast.textContent=message;
+ toast.hidden=false;
+ toastTimer=setTimeout(()=>toast.hidden=true,2400);
+}
+function openBox(title,body,wide=false){
+ const toast=$('#toast');
+ toast.hidden=true;
+ document.body.append(toast);
+ modal.classList.toggle('wide',wide);
+ modal.innerHTML=`<div class="row"><h2 class="grow" id="title">${title}</h2>${btn('close','关闭','close')}</div>${body}`;
+ if(!modal.open)modal.showModal();
+ modal.scrollTop=0;
+}
+modal.addEventListener('click',e=>{
+ if(e.target!==modal)return;
+ const r=modal.getBoundingClientRect();
+ if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close();
+});
+
+let target=0,folder='下载 / mini-remote',enterSends=true;
+const threads=[
+ [
+  {text:'这张壁纸放在会议室的大屏上怎么样？',at:time(3)},
+  {art:true,name:'湖畔暮色 · 预览图',at:time(3)},
+  {text:'挺合适的，发一下 4K 原图吧。',me:true,at:time(2)},
+  {name:'湖畔暮色-4K.png',size:13421773,state:'pending',at:time(1)}
+ ],
+ [{text:'这是更新后的计划，时间有调整。',at:time(11)},{name:'项目计划.pdf',size:2550023,state:'pending',at:time(10)}],
+ [{text:'https://example.com/demo',me:true,at:time(22)},{text:'收到，我先试一下。',at:time(18)}],
+ [{name:'调试日志.zip',size:1937248,me:true,state:'done',at:'昨天'}],
+ []
+];
+devices.push({name:'Studio-Laptop',ip:'192.168.1.62',os:'Deepin',state:'在线'});
+devices.forEach((d,i)=>Object.assign(d,{
+ saved:i===0||i===3,grants:new Map(i===0||i===3?[[-1,true]]:[]),confirm:true,
+ password:i!==2,examplePassword:'Demo-Access',sample:['28546173','36528104','42302518','82053249','67525016'][i]
+}));
+const drafts=devices.map(()=>({text:'',files:[]}));
+const draft=()=>drafts[target], messages=()=>threads[target];
+const thread=$('#thread'),input=$('#input');
+const order=[0,1,2,4,3];
+const offline=i=>devices[i].state==='离线';
+const avatar=i=>`<span class="avatar d${i}">${icon(i===2||i===4?'laptop':'desktop')}<i class="dot ${offline(i)?'off':''}"></i></span>`;
+const status={waiting:'等待确认',pending:'待接收',cancelled:'已取消',refused:'已拒绝',running:'传输中',paused:'已暂停',done:'已完成'};
+const pending=i=>threads[i].filter(m=>m.state==='pending').length;
+
+// Each device has an independent request. No capture or network APIs are used.
+const sessions=devices.map(()=>null);
+const isLive=s=>s&&(s.phase==='active'||s.phase==='waiting');
+const current=()=>sessions[target];
+const actionName=s=>s.kind==='share'?'分享屏幕':'请求控制';
+function phaseText(s){
+ if(s.phase==='active'){
+  if(s.local)return s.control?'对方正在控制本机':'正在分享本机屏幕';
+  return s.control?'正在控制对方':'正在观看对方屏幕';
+ }
+ if(s.phase==='waiting')return s.me?'等待对方确认':s.kind==='share'?'对方邀请你观看屏幕':'对方请求控制本机';
+ return {cancelled:'已取消',refused:'已拒绝',expired:'确认超时',ended:'已结束'}[s.phase];
+}
+function sessionSummary(s){
+ if(!isLive(s))return actionName(s)+' · '+phaseText(s);
+ if(s.phase==='waiting'&&s.me)return actionName(s)+' · 等待确认';
+ return phaseText(s);
+}
+function screenButton(s){
+ return s.phase==='active'?(s.local?'查看权限':'打开画面'):(s.me?'模拟对方响应':'查看请求');
+}
+function endLabel(s){
+ if(s.phase==='waiting')return s.me?'取消请求':'拒绝';
+ if(s.local)return '停止分享';
+ return s.control?'结束控制':'退出观看';
+}
+function sessionActions(s){
+ return `<button class="${s.phase==='active'?'neutral':'primary'}" data-do="inspect">${screenButton(s)}</button>
+ <button class="danger" data-do="endSession">${endLabel(s)}</button>`;
+}
+function sessionMessage(s,i){
+ const from=s.me?'我':devices[target].name;
+ const heading=s.kind==='share'?(s.me?'分享我的屏幕':'邀请你观看屏幕'):(s.me?'请求控制对方设备':'请求控制本机');
+ if(s.phase!=='waiting'){
+  const note=s.phase==='active'?'已连接 · 显示器 '+s.display+' · '+(s.control?'允许操作键鼠':'仅观看')+(s.enroll?(s.enrolled?' · 已绑定':' · 仅本次'):''):phaseText(s);
+  return `<div class="event" data-mid="${i}">${icon(s.kind)}${s.at}　${heading} · ${note}</div>`;
+ }
+ return `<div class="message ${s.me?'me':''}" data-mid="${i}" title="${from} · ${s.at}">
+ <div class="transfer request"><div class="row">${tile(s.kind)}<div class="grow"><strong>${heading}</strong>
+ <small>${phaseText(s)} · ${s.control?'允许操作键鼠':'仅观看'}</small></div></div>
+ <div class="row bottom">${sessionActions(s)}</div></div></div>`;
+}
+function paintSessions(){
+ const s=current(),live=isLive(s);
+ const bar=$('#sessionBar');
+ bar.hidden=s?.phase!=='active';
+ bar.classList.toggle('local',!!(live&&s.local&&s.phase==='active'));
+ bar.innerHTML=bar.hidden?'':`${icon(s.kind)}<strong class="grow cut">${phaseText(s)}</strong>${sessionActions(s)}`;
+ const active=sessions.filter(isLive);
+ const local=active.some(x=>x.local&&x.phase==='active');
+ const global=$('#sessions');
+ global.hidden=!active.length;
+ global.classList.toggle('hosting',local);
+ global.innerHTML=icon('desktop')+(local?'本机共享中':'屏幕会话 · '+active.length);
+ global.title='管理全部屏幕会话（'+active.length+'）';
+ for(const b of document.querySelectorAll('.screenAction')){
+  const selected=live&&b.dataset.do===s.kind;
+  b.classList.toggle('current',!!selected);
+  b.disabled=offline(target)||(live&&!selected);
+  b.title=offline(target)?'设备已离线':live?(selected?'查看会话':'请先结束当前会话'):b.dataset.do==='share'?'让对方查看我的屏幕':'申请查看并操作对方的电脑';
+ }
+}
+function screenList(){
+ openBox('屏幕会话',`<p>选择设备返回会话。结束屏幕连接后仍可传文件和消息。</p>
+ <div class="screenList">${sessions.map((s,i)=>!isLive(s)?'':`<div class="row">${avatar(i)}<span class="grow"><strong>${devices[i].name}</strong>
+ <small>${sessionSummary(s)}</small></span><button class="link" data-do="select" data-id="${i}">进入</button>
+ <button class="stop" data-do="stopOne" data-id="${i}">${endLabel(s)}</button></div>`).join('')}</div>`);
+}
+function desktop(n){
+ const landscape=art(true).replace('class="art large"','class="art" preserveAspectRatio="xMidYMid slice"');
+ return `<div class="desktop ${n===2?'second':''}">${n===1?landscape:''}<div class="dock"><i></i><i></i><i></i><i></i><i></i></div></div>`;
+}
+function targetLine(i=target){
+ const d=devices[i];
+ return `<div class="row targetLine">${avatar(i)}<div><strong>${d.name}</strong><small>${d.os} · ${d.ip}</small></div></div>`;
+}
+function selectScreen(){
+ return `<h3>选择本机显示器</h3><div class="displays">${[1,2].map(n=>`<label class="display">${desktop(n)}
+ <input type="radio" name="monitor" value="${n}" ${n===1?'checked':''}>显示器 ${n}</label>`).join('')}</div>`;
+}
+const screenChoice=()=>Number($('input[name="monitor"]:checked')?.value||1);
+
+// Mock access data is confined to this page. Never put a credential in a message.
+const localIP='192.168.1.20';
+const trustIcon='<span class="trustIcon" title="已绑定，可免码请求控制" aria-label="已绑定">'+icon('shield')+'</span>';
+// -1 identifies this computer. A grant belongs to the host, not the conversation.
+const localHost={name:'Studio-PC',ip:localIP,os:'Windows',confirm:true,password:false,grants:new Map()};
+const bound=i=>devices[i].saved&&devices[i].grants.get(-1);
+const controlsLocal=()=>sessions.some(s=>isLive(s)&&s.local);
+const controlsRemote=()=>sessions.some(s=>isLive(s)&&!s.local);
+let invite=null;
+const seconds=()=>invite?Math.max(0,Math.ceil((invite.until-Date.now())/1000)):0;
+function tick(){
+ const left=seconds();
+ if(!left&&invite){invite=null;if(modal.open&&$('#timeLeft'))localAccess(true)}
+ const clock=Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
+ const label=left?'查看配对码 · '+clock:controlsLocal()?'邀请更多人':'生成配对码';
+ if($('#localButton').textContent!==label||!$('#localButton svg'))$('#localButton').innerHTML=icon('key')+label;
+ $('#localHeader span').textContent=left?'配对中 '+clock:'本机访问';
+ if($('#timeLeft')&&invite){
+  $('#timeLeft').value=left;
+  $('#remaining').textContent=clock+' 后失效';
+ }
+}
+function generateCode(){
+ if(controlsRemote())return directionNotice();
+ invite={pin:String(Math.floor(Math.random()*1e8)).padStart(8,'0'),until:Date.now()+120000};
+ localAccess();
+}
+function localAccess(expired=false){
+ const n=[...localHost.grants.values()].filter(Boolean).length;
+ openBox('本机访问',`<div class="row targetLine"><span class="avatar d0">${icon('desktop')}</span>
+ <span class="grow"><strong>Studio-PC</strong><small>Windows · ${localIP}</small></span>${btn('copyIP','复制本机 IP','copy')}</div>
+ ${invite?`<div class="panel"><div class="row"><b>一次性配对码</b><small class="right" id="remaining"></small></div>
+ <div class="row"><span class="pin">${invite.pin.slice(0,2)} ${invite.pin.slice(2,5)} ${invite.pin.slice(5)}</span>${btn('copyPin','复制配对码','copy')}</div>
+ <progress id="timeLeft" max="120"></progress></div>
+ <p>只向信任的人提供配对码。配对结束后恢复长期访问设置。</p>
+ <div class="row end"><button class="danger" data-do="stopInvite">停止配对</button><button class="neutral" data-do="useInvite">模拟对方使用</button></div>`:
+ `<div class="panel"><b>${expired?'配对码已过期':'临时协助'}</b><p>生成一次性 8 位配对码，有效期 120 秒。</p>
+ <button class="primary" data-do="generate">${icon('key')}${controlsLocal()?'邀请更多人':'生成配对码'}</button></div>`}
+ <div class="row settingRow"><span class="grow"><strong>长期访问</strong>
+ <small>长期密码${localHost.password?'已开启':'已关闭'} · ${n} 台可信设备可用</small>
+ <small>${localHost.confirm?'每次连接均需本机确认':'长期访问无需逐次确认'}</small></span>
+ <button class="link" data-do="policy">管理权限 ${icon('next')}</button></div>
+ ${!invite&&(localHost.password||n)?'<button class="neutral" data-do="simulateAccess">模拟长期访问</button>':''}`);
+ tick();
+}
+function simulateAccess(pair=false){
+ if(controlsRemote())return directionNotice();
+ if(pair&&!seconds())return localAccess(true);
+ if(!pair&&seconds())return localAccess();
+ const eligible=devices.map((d,i)=>i).filter(i=>!offline(i)&&!isLive(sessions[i])&&(pair||localHost.password||localHost.grants.get(i)));
+ if(!eligible.length)return openBox('模拟对方连接','<p>没有其他符合条件的在线设备。</p><button class="neutral" data-do="local">返回本机访问</button>');
+ openBox('模拟对方连接',`<p>选择一台电脑，模拟它向 Studio-PC 请求控制。</p>
+ <label class="row settingRow">来源设备<select class="right" id="source">${eligible.map(i=>`<option value="${i}">${devices[i].name}</option>`).join('')}</select></label>
+ <label class="row settingRow">验证方式<select class="right" id="method"></select></label>
+ <label class="permission" id="enrollment"><input type="checkbox" id="incomingTrust">申请成为可信设备</label>
+ <div class="row end"><button class="neutral" data-do="local">返回</button><button id="simulateRequest" class="primary">模拟验证通过</button></div>`);
+ const source=()=>Number($('#source').value);
+ function showEnrollment(){
+  $('#incomingTrust').checked=false;
+  $('#enrollment').hidden=localHost.grants.has(source())||controlsLocal();
+ }
+ function showMethods(){
+  const choices=pair?['code']:[...(localHost.grants.get(source())?['trusted']:[]),...(localHost.password?['password']:[])];
+  $('#method').innerHTML=choices.map(k=>`<option value="${k}">${methods[k]}</option>`).join('');
+  showEnrollment();
+ }
+ $('#source').onchange=showMethods;
+ $('#method').onchange=showEnrollment;
+ $('#simulateRequest').onclick=()=>{
+  if(pair&&!seconds())return localAccess(true);
+  const i=source(),mode=$('#method').value,enroll=!$('#enrollment').hidden&&$('#incomingTrust').checked;
+  invite=null;tick();select(i);
+  requestSession('control',false,{mode,enroll});
+  if(enroll||localHost.confirm||pair)inspectSession();else approveSession();
+ };
+ showMethods();
+}
+function directionNotice(){
+ openBox('当前方向暂不可用','<p>同一窗口一次只能发起远控或接受被控。请先结束相反方向的屏幕会话或停止配对。文字和文件传输不受影响。</p><div class="row end">'+
+ (invite?'<button class="neutral" data-do="local">查看本机配对</button>':'')+
+ (sessions.some(isLive)?'<button class="primary" data-do="sessions">管理屏幕会话</button>':'')+'</div>');
+}
+function manualEntry(){
+ openBox('通过 IP 或配对码连接',`<p>手动指定 IPv4，或输入完整的 8 位配对码查找目标设备。</p>
+ <input class="authInput" id="manual" placeholder="设备 IP 或完整配对码" autocomplete="off" aria-label="设备 IP 或完整配对码">
+ <p class="hint">示例设备 Office-PC · 192.168.1.52 · 演示码 36528104</p>
+ <div class="error" id="manualError" role="alert"></div>
+ <div class="row end"><button class="neutral" data-do="new">返回</button><button class="primary" data-do="lookup">下一步</button></div>`);
+ $('#manual').focus();
+ $('#manual').onkeydown=e=>{if(e.key==='Enter')lookup()};
+}
+function lookup(){
+ const val=$('#manual').value.trim().replaceAll(' ','');
+ const i=devices.findIndex(d=>d.ip===val||d.sample===val);
+ if(i<0||offline(i))return $('#manualError').textContent='未找到在线演示设备，请核对 IP 或配对码。';
+ select(i);
+ if(isLive(current()))return inspectSession();
+ authorize(devices[i].sample===val?'code':undefined,true);
+ if($('#secret')&&devices[i].sample===val)$('#secret').value=val;
+}
+const methods={trusted:'可信设备',code:'配对码',password:'长期密码'};
+function authorize(mode,manual=false){
+ if(controlsLocal()||seconds())return directionNotice();
+ const d=devices[target],trusted=bound(target);
+ const options=[...(trusted?['trusted']:[]),'code',...(d.password?['password']:[])];
+ if(!options.includes(mode))mode=options[0];
+ const code=mode==='code',pwd=mode==='password';
+ const tabs=options.length>1?`<div class="authTabs">${options.map(k=>`<button class="${k===mode?'on':''}" data-do="method" data-mode="${k}" aria-pressed="${k===mode}">${methods[k]}</button>`).join('')}</div>`:'';
+ const prompt=code?(manual?'输入完整 8 位配对码':'输入后 6 位或粘贴完整配对码'):'输入演示长期密码';
+ const canEnroll=!trusted&&d.grants.get(-1)!==false&&(code||pwd);
+ const hint=canEnroll?'默认仅连接本次。对方同意信任后，下次可免输配对码或密码。':pwd?'密码仅用于本次验证。':d.grants.get(-1)===false?'对方已暂停免码访问。可用配对码申请本次控制。':'请向对方获取当前的一次性配对码。';
+ const fields=mode==='trusted'?
+ `<div class="panel"><div class="row success">${icon('shield')}<b>已绑定这台设备</b></div><p>本次免输配对码。${d.confirm?'仍需对方确认。':'对方允许免确认连接。'}</p></div>`:
+ `<div class="codeBox">${code&&!manual?'<b class="prefix">'+d.sample.slice(0,2)+'</b>':''}
+ <input aria-label="${methods[mode]}" id="secret" type="${pwd?'password':'text'}" inputmode="${pwd?'text':'numeric'}" maxlength="${pwd?128:16}" autocomplete="off" placeholder="${prompt}"></div>
+ <div class="row"><small>请勿输入真实${pwd?'密码':'配对码'}</small><button class="demoFill right" data-do="fillDemo">填入演示${pwd?'密码':'码'}</button></div>
+ <div class="error" role="alert" id="authError"></div>
+ ${canEnroll?'<label class="permission"><input id="remember" type="checkbox" aria-describedby="authHint">申请成为可信设备</label>':''}
+ <p class="hint" id="authHint">${hint}</p>`;
+ openBox('请求控制',targetLine()+`<div id="authForm" data-mode="${mode}" data-manual="${manual}">${tabs}${fields}
+ <div class="row end"><button class="neutral" data-do="close">取消</button><button class="primary" data-do="verify">${icon('control')}${mode==='trusted'&&!d.confirm?'连接并控制':'发送控制请求'}</button></div></div>`);
+ if($('#secret')){
+  $('#secret').focus();
+  $('#secret').onkeydown=e=>{
+   if(e.key==='Enter'&&!e.isComposing){e.preventDefault();verify()}
+  };
+  $('#secret').oninput=()=>{
+   $('#authError').textContent='';
+   const full=$('#secret').value.replace(/\s/g,'');
+   if(code&&!manual&&full.length===8&&full.startsWith(d.sample.slice(0,2)))$('#secret').value=full.slice(2);
+  };
+ }
+ if(canEnroll)$('#remember').onchange=e=>{
+  $('#authHint').textContent=e.target.checked?'对方需选择「允许并信任」。下次免输配对码或密码，仍遵循对方的确认设置。':hint;
+  $('#authForm [data-do=verify]').innerHTML=icon('control')+(e.target.checked?'申请控制并绑定':'发送控制请求');
+ };
+}
+function verify(){
+ const d=devices[target],form=$('#authForm');
+ const mode=form.dataset.mode,manual=form.dataset.manual==='true';
+ const val=$('#secret')?.value||'';
+ const code=val.replace(/\s/g,'');
+ if(mode==='code'&&code!==d.sample&&(manual||code!==d.sample.slice(2))){
+  $('#authError').textContent='配对码不匹配，请使用演示码。';return;
+ }
+ if(mode==='password'&&val!==d.examplePassword){
+  $('#authError').textContent='密码不匹配，请使用演示密码。';return;
+ }
+ const enroll=!!$('#remember')?.checked;
+ if($('#secret'))$('#secret').value='';
+ requestSession('control',true,{mode,enroll});
+ if(current()?.phase==='waiting'){
+  if(!d.confirm&&!enroll&&mode!=='code')approveSession();
+  else inspectSession();
+ }
+}
+// Host permissions and controller credentials are intentionally independent.
+function policy(host=-1){
+ const d=host===-1?localHost:devices[host];
+ const source=key=>key===-1?localHost:devices[key];
+ const grants=new Map(d.grants);
+ let password=d.password?d.examplePassword:'';
+ openBox('远程访问设置',`<div class="row targetLine"><span class="avatar d0">${icon('desktop')}</span>
+ <span class="grow"><strong>${d.name}</strong><small>${d.os} · ${d.ip}</small></span><small>${host===-1?'本机':'模拟对方设置'}</small></div>
+ <div class="settingRow"><label class="permission"><input id="confirmEach" type="checkbox" ${d.confirm?'checked':''}>每次连接均需在本机确认</label>
+ <small id="policyNote"></small></div>
+ <div class="settingRow"><label class="permission"><input id="usePassword" type="checkbox" ${d.password?'checked':''}>允许长期密码连接</label>
+ <div class="row" id="passwordTools"><small class="grow" id="mockPass"></small><button class="link" id="rotate">生成演示密码</button></div></div>
+ <div class="settingRow"><strong>可信设备</strong>
+ <div id="grants"></div></div>
+ <div class="row end policyActions"><button class="danger" id="clearAccess">撤销全部访问</button><span class="grow"></span><button class="neutral" data-do="close">取消</button><button class="primary" id="savePolicy">保存</button></div>`);
+ function updatePolicy(){
+  const confirm=$('#confirmEach').checked;
+  $('#policyNote').classList.toggle('warning',!confirm);
+  $('#policyNote').textContent=confirm?'验证通过后，由本机决定是否允许控制。':'可信设备和持有长期密码的人可直接控制本机。新增信任仍需确认。';
+  $('#passwordTools').hidden=!$('#usePassword').checked;
+  $('#mockPass').textContent=password===d.examplePassword?'已设置演示密码':password;
+  $('#grants').innerHTML=Array.from(grants,([key,enabled])=>`<div class="row grant">
+   <span class="grow"><b class="cut">${source(key).name}</b><small>${source(key).os} · ${enabled?'已信任':'已暂停'}</small></span>
+   <button class="link" data-grant="${key}">${enabled?'暂停':'恢复'}</button><button class="danger" data-remove="${key}">移除</button></div>`).join('')||'<small>暂无可信设备。首次连接时，可选择「允许并信任」。</small>';
+  $('#clearAccess').disabled=!grants.size&&!$('#usePassword').checked;
+ }
+ function rotate(){
+  password='Demo-'+Math.random().toString(36).slice(2);
+  updatePolicy();
+ }
+ $('#grants').onclick=e=>{
+  const b=e.target.closest('button');
+  if(!b)return;
+  if(b.hasAttribute('data-grant')){
+   const key=Number(b.dataset.grant);
+   grants.set(key,!grants.get(key));
+  }else grants.delete(Number(b.dataset.remove));
+  updatePolicy();
+ };
+ $('#confirmEach').onchange=updatePolicy;
+ $('#usePassword').onchange=()=>$('#usePassword').checked&&!password?rotate():updatePolicy();
+ $('#rotate').onclick=rotate;
+ $('#clearAccess').onclick=()=>{
+  grants.clear();$('#usePassword').checked=false;password='';$('#confirmEach').checked=true;
+  updatePolicy();$('#grants').innerHTML='<small class="warning">保存后将移除全部可信设备并停用长期密码。</small>';
+ };
+ $('#savePolicy').onclick=()=>{
+  const passwordChanged=d.password&&(!$('#usePassword').checked||password!==d.examplePassword);
+  d.confirm=$('#confirmEach').checked;
+  d.grants=grants;
+  d.password=$('#usePassword').checked;
+  d.examplePassword=d.password?password:'';
+  let stopped=0;
+  sessions.forEach((s,i)=>{
+   if(!isLive(s)||(host===-1?!s.local:s.local||i!==host))return;
+   const key=host===-1?i:-1;
+   if((s.mode==='trusted'&&!grants.get(key))||(s.mode==='password'&&passwordChanged)){
+    s.phase=s.phase==='active'?'ended':'cancelled';
+    stopped++;
+   }
+  });
+  modal.close();refreshBinding();paintSessions();renderThread(false);
+  notify(d.name+' · 已保存访问设置'+(stopped?'，已停止相关连接':''));
+ };
+ updatePolicy();
+}
+function forgetAccess(){
+ openBox('忘记绑定？','<p>仅删除 Studio-PC 上的本地凭据。会话记录保留，对方的授权需在其访问设置中另行移除。</p><div class="row end"><button class="neutral" data-do="close">取消</button><button class="stop" data-do="confirmForget">确认忘记</button></div>');
+}
+function refreshBinding(){
+ renderPeers();
+ renderIdentity();
+}
+modal.addEventListener('close',()=>{if(!modal.open&&$('#secret'))$('#secret').value=''});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&$('#secret'))$('#secret').value=''});
+setInterval(tick,500);
+
+function composeSession(kind){
+ if(isLive(current()))return inspectSession();
+ if(kind==='control')return authorize();
+ if(controlsRemote())return directionNotice();
+ openBox('分享我的屏幕',targetLine()+selectScreen()+`<p class="note">对方只能观看所选屏幕，包括屏幕上的通知。需要对方操作键鼠时，请使用一次性配对码并在本机确认。</p>
+ <div class="row end"><button class="link" data-do="localButton">${icon('key')}${seconds()?'查看配对码':'生成配对码'}</button><span class="grow"></span><button class="primary" data-do="issue" data-kind="share">邀请观看</button></div>`);
+}
+function requestSession(kind,me,auth={}){
+ const local=kind==='share'?me:!me;
+ if(local?controlsRemote():controlsLocal()||seconds())return directionNotice();
+ if(offline(target)||isLive(current()))return;
+ const s={kind,me,phase:'waiting',at:time(),display:screenChoice(),control:kind==='control',
+  local,...auth};
+ modal.close();
+ $('main').classList.remove('list');
+ sessions[target]=s;
+ if(kind==='control'){
+  const i=target;
+  setTimeout(()=>{
+   if(s.phase!=='waiting')return;
+   s.phase='expired';
+   if(i===target){
+    if(modal.open&&$('#modal [data-do="approve"]'))modal.close();
+    renderThread(true);
+   }
+   if(modal.open&&$('.screenList'))modal.close();
+   renderPeers();paintSessions();
+   notify(devices[i].name+' · 控制请求确认超时');
+  },45000);
+ }
+ messages().push(s);
+ moveFirst();
+ paintSessions();
+ renderThread(true);
+}
+function inspectSession(){
+ const s=current();
+ if(!isLive(s))return;
+ const name=devices[target].name;
+ if(s.phase==='active'){
+  const desc=s.local?name+(s.control?' 可以查看屏幕并操作本机键鼠。':' 只能观看所选屏幕，不能操作本机。'):
+   (s.control?'你可以查看并操作对方的桌面。':'你只能观看对方共享的屏幕。');
+  openBox(phaseText(s),`<div class="row deskNote"><strong class="grow">${s.local?'Studio-PC':name} · 显示器 ${s.display}</strong><small>模拟画面</small></div>
+  ${desktop(s.display)}<p>${desc}</p>
+  <div class="row end"><button class="neutral" data-do="close">返回会话</button>
+  <button class="stop" data-do="endSession">${endLabel(s)}</button></div>`,!s.local);
+  return;
+ }
+ const peer=s.me?'Studio-PC':name;
+ const sharing=s.kind==='share';
+ const trust=s.enroll;
+ const host=s.local?localHost:devices[target];
+ const info=sharing?`${peer} 邀请你观看显示器 ${s.display}。${s.control?'你还可操作对方的键盘和鼠标。':'本次仅允许观看。'}`:
+  `${peer} 申请查看你的屏幕并操作你的键盘和鼠标。对方可以切换窗口和修改文件。`;
+ openBox(s.me?'模拟对方响应':sharing?'收到屏幕邀请':'收到控制请求',
+ (s.me?`<p>当前模拟 <strong>${name}</strong> 看到的确认窗口。</p>`:targetLine())+
+ `<div class="box">${info}</div>
+ ${s.mode?`<p class="hint">${peer} · ${s.me?localIP:devices[target].ip} · ${methods[s.mode]}验证通过 · 45 秒内确认</p>`:''}
+ ${trust?`<div class="panel"><div class="row">${icon('shield')}<b>${peer} 申请成为可信设备</b></div>
+ <p>允许并信任后，这台电脑下次无需输入配对码或密码。${host.confirm?'每次连接仍需你确认。':'按当前设置，它可以直接控制本机，无需你再次确认。'}</p></div>`:''}`+(!s.me&&!sharing&&!s.mode?selectScreen():'')+
+ `<div class="row end"><button class="neutral" data-do="endSession" data-answer="refuse">拒绝</button>
+ <button class="${trust?'neutral':'primary'}" data-do="approve">${sharing?'接受邀请':'允许本次控制'}</button>
+ ${trust?'<button class="primary" data-do="approveTrust">允许并信任</button>':''}</div>`);
+}
+function finishSession(i,refuse=false){
+ const s=sessions[i];
+ if(!isLive(s))return;
+ if(s.local&&s.mode==='trusted'&&s.phase==='active'&&localHost.grants.has(i))localHost.grants.set(i,false);
+ s.phase=s.phase==='active'?'ended':refuse||!s.me?'refused':'cancelled';
+ modal.close();
+ renderPeers();paintSessions();
+ if(i===target)renderThread(true);
+ notify(devices[i].name+' · '+sessionSummary(s));
+}
+function approveSession(enroll=false){
+ const s=current();
+ if(s?.phase!=='waiting')return;
+ if(enroll&&s.enroll){
+  s.enrolled=true;
+  if(s.local)localHost.grants.set(target,true);
+  else{
+   devices[target].saved=true;
+   devices[target].grants.set(-1,true);
+   renderIdentity();
+  }
+ }
+ if(!s.me&&s.local)s.display=screenChoice();
+ s.phase='active';
+ modal.close();
+ renderPeers();paintSessions();renderThread(true);
+ if(!s.local)inspectSession();
+}
+
+function renderPeers(){
+ const q=$('#search').value.toLowerCase().trim();
+ const peers=(q?devices.map((_,i)=>i):order).filter(i=>(devices[i].name+' '+devices[i].ip).toLowerCase().includes(q));
+ $('#peers').innerHTML=peers.map(i=>{
+  const m=threads[i].at(-1),d=drafts[i],n=pending(i);
+  const last=m?.phase?sessionSummary(m):m?.text||(m?.name?(m.art?'[图片]':'[文件] '+m.name):'开始分享');
+  const live=isLive(sessions[i]);
+  const preview=live?sessionSummary(sessions[i]):d.text||d.files.length?'[草稿] '+(d.text||d.files[0].name):last;
+  return `<button class="peer ${target===i?'on':''}" data-do="select" data-id="${i}">
+  ${avatar(i)}<span class="grow">
+   <span class="row"><strong class="grow cut">${devices[i].name}${bound(i)?trustIcon:''}</strong><time>${m?.at||''}</time></span>
+   <span class="row"><small class="cut grow ${live?'sessionLabel':''} ${live&&sessions[i].local&&sessions[i].phase==='active'?'local':''}">${esc(preview)}</small>${n&&i!==target?'<span class="badge">'+n+'</span>':''}</span>
+  </span></button>`;
+ }).join('')||'<div class="empty">未找到设备</div>';
+ const others=order.reduce((n,i)=>n+(i===target?0:pending(i)),0);
+ $('nav .badge').hidden=!others;
+ $('nav .badge').textContent=others;
+}
+function moveFirst(){
+ order.splice(order.indexOf(target),1);
+ order.unshift(target);
+ renderPeers();
+}
+function renderIdentity(){
+ const i=target;
+ const d=devices[i];
+ $('#identity').innerHTML=`<h2 class="row">${d.name}<span class="row info ${offline(i)?'off':''}"><i class="dot ${offline(i)?'off':''}"></i>${d.state}${bound(i)?trustIcon+' 已绑定':''}</span></h2>
+ <small>${d.os} · ${d.ip}</small>`;
+}
+function select(i){
+ modal.close();
+ $('main').classList.remove('list');
+ if(!order.includes(i))order.unshift(i);
+ target=i;
+ $('#search').value='';
+ renderIdentity();
+ input.value=draft().text;
+ input.placeholder=offline(i)?'设备已离线，暂时无法发送':'输入消息，或拖放文件到这里…';
+ input.disabled=offline(i);
+ document.querySelectorAll('#actions .square').forEach(b=>b.disabled=offline(i));
+ paintSessions();
+ renderDraft();
+ renderThread(true);
+}
+function art(large=false){
+ const svg=$('#art').innerHTML;
+ return large?svg.replaceAll(/(sky|glow|lake|fir)\b/g,'$1Zoom'):svg;
+}
+function fileActions(m,i){
+ const action=(name,label,style='')=>`<button class="${style}" data-do="${name}" data-id="${i}">${label}</button>`;
+ if(m.state==='pending')return '<span class="grow">待接收</span>'+action('reject','拒绝')+action('accept','接收','primary');
+ if(m.state==='running'||m.state==='paused')return `<progress class="grow" max="100" value="${m.progress}"></progress><span>${m.progress}%</span>`+
+ (m.state==='paused'?action('resume','继续','link'):action('pause','暂停','link'))+action('cancel','取消');
+ if(m.state==='waiting')return '<span class="grow">等待对方接收</span>'+action('cancel','取消');
+ if(m.state==='done')return `<span class="grow green">${m.me?'已发送':'已接收'}</span>`+
+ (m.url?action('zoom','查看图片','link'):'')+action('info','详情','link');
+ return `<span class="grow">${status[m.state]}</span>`+(m.me&&!offline(target)?action('retry','重新发送','link'):'');
+}
+function message(m,i){
+ if(m.phase)return sessionMessage(m,i);
+ let html;
+ if(m.text){
+  const link=/^https?:\/\/\S+$/i.test(m.text.trim());
+  html=`<div class="bubble ${link?'url':''}">${esc(m.text)}</div>`+btn('copy',link?'复制链接':'复制文本','copy',i);
+ }else if(m.art){
+  html=`<button class="picture" data-do="zoom" data-id="${i}" aria-label="查看大图">${art()}</button>`;
+ }else{
+  const thumb=m.url?`<button class="thumb" data-do="zoom" data-id="${i}" aria-label="查看图片"><img src="${m.url}" alt=""></button>`:tile(fileType(m.name));
+  html=`<div class="transfer"><div class="row">${thumb}<div class="grow"><strong class="cut" title="${esc(m.name)}">${esc(m.name)}</strong><small>${size(m.size)}</small></div></div>
+   <div class="row bottom">${fileActions(m,i)}</div></div>`;
+ }
+ return `<div class="message ${m.me?'me':''}" data-mid="${i}" title="${m.at}">${html}</div>`;
+}
+function latest(){
+ thread.scrollTop=thread.scrollHeight;
+ $('#jump').hidden=true;
+}
+const nearBottom=()=>thread.scrollHeight-thread.scrollTop-thread.clientHeight<35;
+thread.onscroll=()=>$('#jump').hidden=nearBottom();
+function renderThread(scroll){
+ let last=0;
+ thread.innerHTML=messages().map((m,i)=>{
+  const [h,min]=m.at.split(':').map(Number);
+  const minutes=h*60+min;
+  const stamp=(!i||minutes-last>=5||minutes<last)
+   ?'<div class="stamp">'+(m.at==='昨天'?'昨天':'今天　'+m.at)+'</div>':'';
+  last=minutes;
+  return stamp+message(m,i);
+ }).join('')||'<div class="empty">发送第一条消息，或拖入文件开始分享</div>';
+ if(scroll)latest();
+}
+function renderDraft(){
+ $('#attachments').hidden=!draft().files.length;
+ $('#attachments').innerHTML=draft().files.map((f,i)=>`<div class="chip">
+ ${f.url?'<img alt="" src="'+f.url+'">':tile(fileType(f.name))}
+ <span class="cut" title="${esc(f.name)}">${esc(f.name)}</span>${btn('remove','移除','close',i)}</div>`).join('');
+ syncDraft();
+}
+function syncDraft(){
+ draft().text=input.value;
+ $('#send').disabled=offline(target)||(!input.value.trim()&&!draft().files.length);
+ renderPeers();
+}
+function stage(files){
+ if(!files.length||offline(target))return;
+ const scroll=nearBottom();
+ for(const f of files){
+  const preview=f instanceof File&&/^image\/(png|jpeg|webp|gif)$/i.test(f.type)&&f.size<=15*1024*1024;
+  draft().files.push({name:f.name,size:f.size,url:preview?URL.createObjectURL(f):undefined});
+ }
+ renderDraft();
+ $('#attachments').scrollLeft=$('#attachments').scrollWidth;
+ if(scroll)latest();
+ input.focus();
+}
+function refreshFile(m){
+ const i=messages().indexOf(m);
+ if(i<0)return;
+ const bottom=thread.querySelector('[data-mid="'+i+'"] .bottom');
+ const follow=nearBottom();
+ bottom.innerHTML=fileActions(m,i);
+ if(follow)latest();
+ if(modal.open&&$('#moreFiles'))fileList();
+}
+function transfer(m){
+ m.progress=0;
+ m.state='running';
+ refreshFile(m);
+ const timer=setInterval(()=>{
+  if(m.state==='paused')return;
+  if(m.state!=='running'){clearInterval(timer);return}
+  m.progress=Math.min(100,m.progress+2);
+  if(m.progress===100){
+   clearInterval(timer);
+   m.state='done';
+   refreshFile(m);
+  }else{
+   const bar=thread.querySelector('[data-mid="'+messages().indexOf(m)+'"] progress');
+   if(bar){bar.value=m.progress;bar.nextElementSibling.textContent=m.progress+'%'}
+  }
+ },150);
+}
+function send(){
+ if($('#send').disabled)return;
+ const at=time();
+ if(input.value.trim())messages().push({text:input.value,at,me:true});
+ for(const f of draft().files){
+  const m={...f,at,me:true,state:'waiting'};
+  messages().push(m);
+  setTimeout(()=>{if(m.state==='waiting')transfer(m)},1400);
+ }
+ input.value='';
+ draft().files=[];
+ moveFirst();
+ renderDraft();
+ renderThread(true);
+ input.focus();
+}
+input.oninput=syncDraft;
+input.onkeydown=e=>{
+ if(!e.isComposing&&e.key==='Enter'&&!e.shiftKey&&(enterSends||e.ctrlKey||e.metaKey)){
+  e.preventDefault();send();
+ }
+};
+$('#picker').onchange=e=>{stage(e.target.files);e.target.value=''};
+$('#search').oninput=renderPeers;
+document.addEventListener('paste',e=>{
+ if(modal.open||e.target===$('#search')||$('main').classList.contains('list')||offline(target))return;
+ if(e.clipboardData.files.length){e.preventDefault();stage(e.clipboardData.files)}
+ else if(e.target!==input){
+  input.focus();input.setRangeText(e.clipboardData.getData('text/plain'),input.selectionStart,input.selectionEnd,'end');syncDraft();e.preventDefault();
+ }
+});
+window.ondragover=e=>{
+ if(!Array.from(e.dataTransfer.types).includes('Files'))return;
+ e.preventDefault();
+ $('#drag').textContent='松开以添加到与 '+devices[target].name+' 的会话';
+ $('#drag').hidden=modal.open||offline(target)||!$('#chat').contains(e.target);
+};
+window.ondragleave=e=>{if(!e.relatedTarget)$('#drag').hidden=true};
+window.ondrop=e=>{
+ e.preventDefault();$('#drag').hidden=true;
+ if(modal.open||!$('#chat').contains(e.target))return;
+ if(Array.from(e.dataTransfer.items).some(item=>item.webkitGetAsEntry?.()?.isDirectory))return notify('请先将文件夹压缩');
+ stage(e.dataTransfer.files);
+};
+
+function fileList(){
+ const rows=messages().map((m,i)=>({m,i})).reverse().filter(({m})=>m.name).map(({m,i})=>
+ `<button class="option" data-do="locate" data-id="${i}">${tile(m.art?'image':fileType(m.name))}
+ <span class="grow"><strong class="cut">${esc(m.name)}</strong><small>${m.me?'发出':'收到'} · ${m.at} · ${m.art?'预览图':size(m.size)+' · '+status[m.state]}</small></span>${icon('next')}</button>`).join('');
+ openBox('会话文件','<p>'+devices[target].name+' · 选择文件回到对应消息</p><div id="moreFiles">'+(rows||'<div class="empty">暂无文件</div>')+'</div>');
+}
+function devicePicker(){
+ const ids=[0,1,2,4,3];
+ openBox('选择设备','<button class="option" data-do="manual">'+tile('key')+'输入配对码或 IP'+icon('next')+'</button><h3>局域网设备</h3>'+
+ ids.map(i=>`<button class="option" data-do="select" data-id="${i}">${avatar(i)}<span class="grow"><strong>${devices[i].name}</strong>
+ <small>${devices[i].os} · ${devices[i].ip}</small></span><small>${devices[i].state}</small></button>`).join(''));
+}
+function demo(){
+ openBox('交互原型',`<p>仅本地模拟，不采集屏幕或操作键鼠，不传输文件。点击「模拟对方响应」体验邀请的另一端。</p>
+ <button class="option" data-do="peerPolicy">${tile('shield')}模拟 ${devices[target].name} 的访问设置</button>
+ <button class="option" data-do="askControl" ${offline(target)||isLive(current())?'disabled':''}>${tile('control')}模拟对方请求控制本机</button>
+ <button class="option" data-do="offerScreen" ${offline(target)||isLive(current())?'disabled':''}>${tile('share')}模拟对方分享屏幕</button>
+ <button class="option" data-do="sample">${tile('folder')}添加示例文件</button>
+ <button class="option" data-do="incoming">${tile('inbox')}模拟对方发来文件</button>
+ <button class="option" data-do="reply">${tile('text')}模拟对方回复消息</button>
+ <button class="option" data-do="reset">${tile('redo')}重置演示</button>`);
+}
+function settings(){
+ openBox('会话设置',`<button class="option authOption" data-do="local">${tile('key')}本机访问与配对码${icon('next')}</button><p>会话内的文字直接显示。文件需手动接收，链接不会自动打开。</p>
+ <label class="row">接收目录（模拟）<span class="grow"></span><select id="folder">${['下载 / mini-remote','桌面','文档'].map(f=>'<option '+(f===folder?'selected':'')+'>'+f+'</option>').join('')}</select></label>
+ <label class="row" style="margin-top:16px">发送快捷键<span class="grow"></span><select id="key"><option>Enter</option><option ${!enterSends?'selected':''}>Ctrl + Enter</option></select></label>
+ <div class="row end"><button class="neutral" data-do="close">取消</button><button class="primary" data-do="save">保存</button></div>`);
+}
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('button');
+ if(!b||b.disabled)return;
+ const action=b.dataset.do,i=Number(b.dataset.id),m=messages()[i];
+ switch(action){
+  case 'select':select(i);break;
+  case 'home':case 'list':
+   if(matchMedia('(max-width:685px)').matches)$('main').classList.add('list');
+   else $('#search').focus();
+   break;
+  case 'local':localAccess();break;
+  case 'localButton':if(seconds())localAccess();else generateCode();break;
+  case 'generate':generateCode();break;
+  case 'stopInvite':invite=null;tick();localAccess();break;
+  case 'useInvite':simulateAccess(true);break;
+  case 'simulateAccess':simulateAccess();break;
+  case 'copyIP':case 'copyPin':
+   if(action==='copyPin'&&!seconds())return localAccess(true);
+   try{await navigator.clipboard.writeText(action==='copyIP'?localIP:invite.pin);notify('已复制到本机剪贴板')}
+   catch{notify('请手动选择并复制')}
+   break;
+  case 'manual':manualEntry();break;
+  case 'lookup':lookup();break;
+  case 'method':authorize(b.dataset.mode,$('#authForm').dataset.manual==='true');break;
+  case 'fillDemo':{
+   const form=$('#authForm'),d=devices[target];
+   $('#secret').value=form.dataset.mode==='password'?d.examplePassword:d.sample.slice(form.dataset.manual==='true'?0:2);
+   $('#authError').textContent='';$('#secret').focus();break;
+  }
+  case 'verify':verify();break;
+  case 'approveTrust':approveSession(true);break;
+  case 'forget':forgetAccess();break;
+  case 'confirmForget':devices[target].saved=false;modal.close();refreshBinding();notify('已清除本地绑定');break;
+  case 'policy':policy();break;
+  case 'peerPolicy':policy(target);break;
+  case 'new':devicePicker();break;
+  case 'share':case 'control':composeSession(action);break;
+  case 'issue':requestSession(b.dataset.kind,true);break;
+  case 'askControl':if(controlsRemote())return directionNotice();if(!seconds()&&(localHost.password||[...localHost.grants.values()].some(Boolean)))simulateAccess();
+   else{if(!seconds())generateCode();simulateAccess(true)}
+   break;
+  case 'offerScreen':requestSession('share',false);break;
+  case 'inspect':inspectSession();break;
+  case 'approve':approveSession();break;
+  case 'endSession':finishSession(target,b.dataset.answer==='refuse');break;
+  case 'sessions':screenList();break;
+  case 'stopOne':finishSession(i);break;
+  case 'attach':case 'image':
+   $('#picker').accept=action==='image'?'image/*':'';
+   $('#picker').click();break;
+  case 'remove':{
+   const f=draft().files.splice(i,1)[0];
+   if(f.url&&!messages().some(m=>m.url===f.url))URL.revokeObjectURL(f.url);
+   renderDraft();break;
+  }
+  case 'send':send();break;
+  case 'copy':
+   try{await navigator.clipboard.writeText(m.text);notify('已复制到本机剪贴板')}
+   catch{window.getSelection().selectAllChildren(b.previousElementSibling);notify('请按 Ctrl + C 复制')}
+   break;
+  case 'accept':m.folder=folder;transfer(m);renderPeers();break;
+  case 'reject':m.state='refused';refreshFile(m);renderPeers();break;
+  case 'pause':m.state='paused';refreshFile(m);break;
+  case 'resume':m.state='running';refreshFile(m);break;
+  case 'cancel':m.state='cancelled';refreshFile(m);break;
+  case 'retry':draft().files.push({name:m.name,size:m.size,url:m.url});renderDraft();input.focus();break;
+  case 'info':openBox('文件详情',`<div class="box">${esc(m.name)}<br>${size(m.size)} · ${m.at}</div>
+   <p>${m.me?'发送至':'来自'} ${devices[target].name}${m.folder?'<br>保存位置（模拟） · '+m.folder:''}</p>`);break;
+  case 'files':fileList();break;
+  case 'locate':{
+   modal.close();
+   const row=thread.querySelector('[data-mid="'+i+'"]');
+   row.scrollIntoView({block:'center'});
+   row.firstElementChild.animate([{boxShadow:'0 0 0 3px #699efc'},{boxShadow:'none'}],1500);break;
+  }
+  case 'latest':latest();break;
+  case 'zoom':openBox(esc(m.name),'<div style="margin-top:14px">'+(m.art?art(true):'<img alt="图片预览" class="large" src="'+m.url+'">')+'</div>',true);break;
+  case 'more':openBox('会话信息',`<p>${devices[target].name} · ${devices[target].os} · ${devices[target].ip}</p>
+   ${devices[target].saved?'<button class="option" data-do="forget">'+icon('shield')+'忘记本机绑定</button>':''}
+   <button class="option" data-do="files">${icon('folder')}会话文件</button>
+   <button class="option" data-do="settings">${icon('settings')}会话设置</button>
+   <button class="option" data-do="demo">${icon('play')}模拟收发</button>`);break;
+  case 'settings':settings();break;
+  case 'save':
+   folder=$('#folder').value;enterSends=$('#key').selectedIndex===0;
+   $('#actions small').textContent=enterSends?'Shift + Enter 换行':'Ctrl + Enter 发送';
+   modal.close();break;
+  case 'help':openBox('设备帮助','<p>「本机访问」可生成一次性配对码。选中设备后点「请求控制」，可用方式随目标设备变化。绿色盾牌表示已绑定。</p><p>「分享屏幕」邀请对方查看本机，默认仅观看。「请求控制」申请操作对方的电脑。点击顶部的屏幕会话可随时结束连接。</p><p>拖入文件、粘贴截图或网址，输入文字后一起发送。点击图片可放大，悬停消息可复制。</p><p>在会话文件中选择一项即可定位原消息。切换设备时草稿会保留。</p><button class="primary" data-do="demo">试用示例</button>');break;
+  case 'theme':{
+   const style=document.documentElement.style;
+   const current=style.colorScheme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+   style.colorScheme=current==='dark'?'light':'dark';break;
+  }
+  case 'demo':demo();break;
+  case 'reply':case 'incoming':case 'sample':
+   modal.close();
+   if(offline(target)){notify('请先选择在线设备');break}
+   $('main').classList.remove('list');
+   if(action==='sample'){stage([{name:'演示方案.pdf',size:3412204},{name:'设计素材.zip',size:19912231}]);break}
+   messages().push(action==='reply'?{text:'收到，稍后我再确认一下。',at:time()}:{name:'项目资料.zip',size:8514432,at:time(),state:'pending'});
+   moveFirst();renderThread(true);break;
+  case 'reset':location.reload();break;
+  case 'close':modal.close();break;
+ }
+});
+matchMedia('(max-width:685px)').addEventListener('change',()=>{$('main').classList.remove('list');latest()});
+tick();
+select(0);
+</script>
+</body>
+</html>

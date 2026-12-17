@@ -45,6 +45,8 @@ fn clean_sdp(sdp: &str, ip: Ipv4Addr) -> Result<String> {
     Ok(out)
 }
 pub struct Peer {
+    view_only: bool,
+    host: bool,
     pub text: bool,
     pub audio: bool,
     // The native adapter keeps one peer on its owning thread.
@@ -52,6 +54,9 @@ pub struct Peer {
 }
 thread_local! { static USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 impl Peer {
+    pub fn view_only(&self) -> bool {
+        self.view_only
+    }
     pub fn connect(signal: Signal, host: bool, ip: Ipv4Addr, other: Ipv4Addr) -> Result<Self> {
         Self::connect_while(signal, host, ip, other, || true)
     }
@@ -65,6 +70,8 @@ impl Peer {
         ensure!(running(), "connection cancelled");
         ensure!(!USED.replace(true), "one peer per thread");
         let mut p = Self {
+            host,
+            view_only: signal.view_only,
             text: false,
             audio: false,
             _private: std::marker::PhantomData,
@@ -88,7 +95,7 @@ impl Peer {
             let text = CStr::from_bytes_until_nul(&b)?.to_str()?;
             let mut sdp = clean_sdp(text, ip)?;
             // Older senders ignore this optional attribute. Never extend their strict JSON messages.
-            if let Some(at) = sdp.find("\r\nm=") {
+            if let Some(at) = sdp.find("\r\nm=").filter(|_| !s.view_only) {
                 sdp.insert_str(at + 2, "a=x-mini-text:1\r\n");
                 if !host {
                     sdp.insert_str(at + 2, "a=x-mini-opus:1\r\n");
@@ -98,8 +105,8 @@ impl Peer {
         };
         let mut remote = |s: &mut Signal| -> Result<()> {
             let sdp = clean_sdp(&s.recv()?, other)?;
-            p.text = sdp.lines().any(|line| line == "a=x-mini-text:1");
-            p.audio = host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
+            p.text = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-text:1");
+            p.audio = !s.view_only && host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
             let text = CString::new(sdp)?;
             check(unsafe { mini_remote(host as i32, text.as_ptr()) })?;
             Ok(())
@@ -154,6 +161,9 @@ impl Peer {
         unsafe { mini_next(4, data.as_mut_ptr(), 1100, &mut ts).max(0) as usize }
     }
     pub fn send(&self, m: &Msg) -> Result<()> {
+        if self.view_only && !self.host && !crate::watch::allowed(m) {
+            return Ok(());
+        }
         let b = serde_json::to_vec(m)?;
         let ch = matches!(m, Msg::Mouse { button: 0, .. } | Msg::Cursor { .. }) as i32;
         check(unsafe { mini_send(ch, b.as_ptr(), b.len() as i32, 0) })?;
@@ -169,6 +179,9 @@ impl Peer {
                     .ok()
                     .context("invalid message")?;
                 ensure!(ch == 0 || matches!(m, Msg::Mouse { button: 0, .. } | Msg::Cursor { .. }));
+                if self.view_only && self.host {
+                    ensure!(crate::watch::allowed(&m), "read-only session")
+                }
                 return Ok(Some(m));
             }
         }

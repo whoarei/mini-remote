@@ -11,6 +11,7 @@ from pathlib import Path
 import socket
 import stat
 import struct
+import subprocess
 import threading
 import time
 from concurrent.futures import Future, TimeoutError
@@ -37,7 +38,7 @@ def host_status(app):
     peers = []
     for sid, (ip, method, start) in app.members.items():
         peers.append(dict(id=f's{app.session_prefix}-{sid}', ip=ip,
-                          auth=method if method in ('code', 'password') else 'trusted',
+                          auth=method if method in ('code', 'password','watch') else 'trusted',
                           state='connected' if start else 'connecting',
                           duration_s=int(now-start) if start else 0))
     requests = [app.request_info] if app.prompt and app.request_info else []
@@ -140,10 +141,13 @@ def viewer_command(v, q):
     gen = f'{v.generation:x}-{v.epoch}'
     age = round((time.monotonic()-v.last)*1000)
     ready = bool(v.enabled and v.received and not v.busy and v.frame and age < 1000)
+    watch = getattr(v,'watch',False)
+    if watch and cmd in ('client.select','client.input','client.text'):
+        return error('read_only','仅观看，不能操作对方桌面')
     if cmd == 'client.displays':
-        return dict(displays=v.displays, dual=v.dual, view=v.view, selected=v.target, input_ready=ready)
+        return dict(displays=v.displays, dual=v.dual, view=v.view, selected=v.target, input_ready=ready and not watch)
     if cmd == 'client.stats':
-        return dict(view=v.view, selected=v.target, generation=gen, input_ready=ready, text_supported=v.text_supported,
+        return dict(view=v.view, selected=v.target, generation=gen, input_ready=ready and not watch, text_supported=v.text_supported,
                     width=getattr(v, 'w', 0), height=getattr(v, 'h', 0), frame_age_ms=age,
                     codec='h265' if v.hevc else 'h264', quality=v.quality.get_active_id(),
                     fps=v.fps, kbps=v.kbps, rtt_ms=v.rtt)
@@ -345,15 +349,18 @@ def dispatch(app, q):
         if app.members or (app.child and not app.standby):
             return BUSY
         mode, code = q.get('mode'), q.get('code')
-        if mode == 'trusted':
-            return error('unsupported', 'Deepin 控制端支持配对码或长期密码')
-        if mode not in ('code', 'password') or not isinstance(code, str):
+        if mode == 'trusted' and not q.get('_resolved'):
+            return error('not_found', '找不到唯一的已绑定在线设备')
+        if mode not in ('code', 'password', 'trusted') or not isinstance(code or '', str):
             return INVALID
+        code = code or ''
         if mode == 'code' and not (len(code) == 8 and code.isascii() and code.isdigit()):
             return INVALID
         if mode == 'password' and (not 6 <= len(code) <= 128 or not code.strip()):
             return INVALID
         app.pending_view = dict(ip=str(ipaddress.IPv4Address(q.get('ip'))), mode=mode, code=code)
+        if mode=='trusted':
+            app.pending_view['id']=q['_resolved']
         app.pending_sid = app.new_client_id()
     elif cmd == 'host.invite':
         if app.viewers or host['paused']:
@@ -498,6 +505,16 @@ class Server:
             except Exception:
                 result = FAILED
         else:
+            q.pop('_resolved',None)
+            if q.get('cmd')=='client.connect' and q.get('mode')=='trusted':
+                try:
+                    known=set(access_settings.helper('--known'))
+                    matches=[d['id'] for d in access_settings.helper('--nearby')
+                             if d.get('ip')==q.get('ip') and d.get('trusted') and d.get('id') in known]
+                    if len(matches)==1:
+                        q['_resolved']=matches[0]
+                except (ValueError, OSError,subprocess.SubprocessError):
+                    pass
             future = Future()
             GLib.idle_add(self.on_main, q, future)
             try:

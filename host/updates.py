@@ -1,4 +1,4 @@
-"""User-initiated checks for the official mini-remote ARM64 release."""
+"""Checks and user-confirmed installation of the official mini-remote ARM64 release."""
 from dataclasses import dataclass
 import hashlib
 import json
@@ -28,6 +28,19 @@ def running_version():
 
 
 CURRENT = running_version()
+WEEK = 7 * 24 * 60 * 60
+
+
+def read_check(path):
+    try:
+        data = json.loads(path.read_text(encoding='ascii'))
+        if data['current'] == CURRENT and type(data['checked']) is int:
+            latest = data['latest']
+            if not latest or version_number(latest) > version_number(CURRENT):
+                return data['checked'], latest
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return 0, None
 
 
 class GitHubRedirect(HTTPRedirectHandler):

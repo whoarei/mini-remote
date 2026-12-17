@@ -90,6 +90,7 @@ def check_idle():
 
 with TemporaryDirectory() as config:
     os.environ['XDG_CONFIG_HOME'] = config
+    os.environ['XDG_CACHE_HOME'] = config
     host = Path(__file__).resolve().parents[1] / 'host'
     sys.path.insert(0, str(host))
     module = runpy.run_path(str(host / 'mini-remote.py'), run_name='session_test')
@@ -103,7 +104,19 @@ with TemporaryDirectory() as config:
     helper.write_text('#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] == ["--presence"]\nassert not sys.stdin.read()\n')
     helper.chmod(0o700)
     with patch('socket.gethostname', return_value='Studio-PC'), patch.object(module['access_settings'], 'HOST', helper):
-        app.prepare()
+        updates = module['updates']
+        with patch.object(updates, 'check', return_value=updates.Release('99.0.0', 1024, '0'*64)) as query:
+            app.prepare()
+            wait(lambda: app.background_check is None)
+            assert app.update_dot.get_visible() and '99.0.0' in app.version_button.get_tooltip_text()
+            assert updates.read_check(app.check_path) == (app.last_check, '99.0.0')
+            app.check_if_due()
+            query.assert_called_once()
+            app.last_check -= updates.WEEK
+            query.side_effect = OSError('offline')
+            app.check_if_due()
+            wait(lambda: app.background_check is None)
+            assert query.call_count == 2 and app.update_dot.get_visible()
         initial = app.presence
         assert initial.poll() is None and app.child is None
         app.maintain_presence()
@@ -123,6 +136,11 @@ with TemporaryDirectory() as config:
     paired = f'PAIR 12345678 1\nPAIRED {ip} 1 code'
     try:
         check_idle()
+        screenshot('update-available')
+        with patch.object(updates, 'check', return_value=None), patch.object(app, 'update_notice') as notice:
+            app.version_button.clicked()
+            notice.assert_called_once()
+            assert not app.update_dot.get_visible()
         assert app.pages.get_visible_child_name() == 'host'
         picker = app.theme_picker
         app.palette.clicked()
@@ -184,6 +202,43 @@ with TemporaryDirectory() as config:
             {'name': 'RK3588-01', 'ip': '192.168.1.36', 'password': True, 'os': 'linux'},
             {'name': 'RK3588-02', 'ip': '192.168.1.38', 'trusted': True},
             {'name': 'Idle-PC', 'ip': '192.168.1.40', 'idle': True, 'os': 'windows'}]
+        with patch.object(app.chat,'refresh'), patch.object(app.chat,'send') as send:
+            app.chat_tab.clicked()
+            chat=app.chat
+            chat.found(devices)
+            chat.select(devices[0])
+            assert not chat.editor.get_sensitive()
+            chat.event(dict(t='verify',sid='r1',ip=ip,local='192.168.1.2',code='AABBC 12345',out=True))
+            assert not chat.editor.get_sensitive()
+            chat.approve()
+            send.assert_called_with('approve')
+            chat.event(dict(t='ready',sid='r1'))
+            assert chat.editor.get_sensitive()
+            chat.editor.get_buffer().set_text('第一台的草稿')
+            chat.event(dict(t='verify',sid='r2',ip='192.168.1.36',local='192.168.1.2',code='12345 67890',out=True))
+            assert not chat.text()
+            chat.select(chat.rooms['r1'])
+            assert chat.text()=='第一台的草稿'
+            chat.submit()
+            send.assert_called_with('text',text='第一台的草稿')
+            chat.event(dict(t='text',sid='r1',out=False,text='请发一下最新的测试计划。'))
+            chat.event(dict(t='text',sid='r1',out=True,text='好的，发给你了。'))
+            chat.event(dict(t='file',sid='r1',out=True,name='测试计划.pdf',size=124629,id='3'))
+            chat.event(dict(t='started',sid='r1',id='3'))
+            chat.event(dict(t='done',sid='r1',id='3'))
+            chat.event(dict(t='screen',sid='r1',id='screen',screen=1,out=False))
+            screenshot('devices')
+            chat.filter.set_active(True)
+            assert len(chat.messages.get_children())==1
+            chat.event(dict(t='closed',sid='r1'))
+            assert not chat.editor.get_sensitive()
+            chat.event(dict(t='closed',sid='r2'))
+        app.choose_peer(None,dict(devices[1],enroll_v2=True))
+        assert app.enroll.get_visible()
+        app.enroll.set_active(True)
+        app.target_ip.set_text('')
+        app.set_auth(False)
+        assert not app.enroll.get_active() and not app.enroll.get_visible()
         with patch.object(module['access_settings'], 'helper', return_value=devices):
             app.remote_tab.clicked()
             wait(lambda: app.refresh.get_sensitive())

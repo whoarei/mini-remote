@@ -41,6 +41,10 @@ def capture():
 
 
 threading.Thread(target=capture, daemon=True).start()
+if os.environ.get('LAB_DEVICES') == '1':
+    import runpy
+    runpy.run_path('build/test-device-flow.py', run_name='device_flow')
+    sys.exit(0)
 if os.environ.get('LAB_TEXT') == '1':
     import runpy
     runpy.run_path('build/test-text.py', run_name='text_host')

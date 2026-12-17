@@ -1,4 +1,4 @@
-//! Per-invitation Windows worker. No unattended access, one fresh local decision per session.
+//! Windows desktop capture and input for a single host worker.
 use super::{active, input::Held};
 use anyhow::{ensure, Result};
 use mini_core::{Display, Quality, MAX_VIDEO};
@@ -15,7 +15,7 @@ use std::{
 
 extern "C" {
     fn win_available() -> bool;
-    fn win_bar(id: u64, ip: u32, disconnect: extern "C" fn(u64)) -> bool;
+    fn win_bar(id: u64, ip: u32, disconnect: extern "C" fn(u64), view_only: bool) -> bool;
     fn win_bar_update(id: u64, connected: bool);
     fn win_monitors(out: *mut [i32; 5], count: i32) -> i32;
     fn win_cursor(x: *mut i32, y: *mut i32) -> bool;
@@ -28,9 +28,9 @@ extern "C" {
 pub fn available() -> bool {
     unsafe { win_available() }
 }
-pub fn add_peer(id: u64, ip: Ipv4Addr) -> Result<()> {
+pub fn add_peer(id: u64, ip: Ipv4Addr, view_only: bool) -> Result<()> {
     ensure!(
-        unsafe { win_bar(id, u32::from(ip), super::access::disconnect) },
+        unsafe { win_bar(id, u32::from(ip), super::access::disconnect, view_only) },
         "cannot show local disconnect control"
     );
     Ok(())

@@ -1,6 +1,20 @@
 # mini-remote 运行与验收
 
-当前适配范围按 0.15.0 代码说明。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+0.16.0 增加[设备会话与双向授权](device-sessions.md)。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+
+## 2026-12-17 设备会话开发版验收
+
+本节记录 0.16.0 发布前的本地预览验证，预览包沿用 0.15.0 内部版本号。正式包由 GitHub Actions 从版本提交重新构建。
+
+| 检查 | 实测范围 |
+| --- | --- |
+| Rust | `build/verify.ps1` 的 56 项测试通过，含协议、凭据、分块传输、图片校验、单屏授权和 CLI。专用局域网发现实测与交互式 WebView2 托盘图标测试按原配置跳过。Windows 与 ARM64 的 Clippy 检查通过 |
+| 界面 | Edge 运行 `build/test-tabs.cjs`、`build/test-enrollment.cjs` 和 `build/test-conversations.cjs`，使用模拟 IPC，覆盖默认入口、窄窗口、草稿隔离、文件操作、只读邀请与访问设置。GTK 在独立 D-Bus 和 Xvfb 运行 `build/test-session.py` |
+| 授权 | WSL 隔离网络运行 `sh build/test-access.sh`，验证密码限流、审批、仅本次、绑定、重连、暂停、撤销和旧流程。该脚本使用媒体替身 |
+| 真实传输 | 编译原生 Linux x64 mini-host，使用 libdatachannel、独立网络命名空间、Xvfb 与合成 H.264 帧。分别以 `LAB_DEVICES=1`、`LAB_TEXT=1` 和普通模式运行 `unshare -Urn sh build/test-dual.sh`。验证双方核对、文件字节一致、单屏观看首帧和结束后继续聊天、Linux 绑定和免码重连、多人键鼠、文本剪贴板与 CLI 截图 |
+| 包和手册 | 构建 Windows x64 便携 ZIP 和 Deepin ARM64 DEB。核对 ZIP 清单、DEB 会话模块及两端离线手册。手册含 22 张图，离线搜索、平台过滤和帮助跳转测试通过 |
+
+以下项目仍需使用 Windows 和 Deepin RK3588 真机交叉验证，尤其是 Windows 安全桌面与锁屏、RDP 切换、双屏热插拔、长时间多文件传输、网卡变化和防火墙提示。虚拟桌面测试没有使用真实屏幕采集，也未对用户桌面注入输入。
 
 ## 0.15.0 离线帮助验收
 

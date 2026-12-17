@@ -1,0 +1,135 @@
+//! A one-use viewer receives its ticket only through a confirmed conversation.
+//! The published monitor always appears as #1. Input has no wire permission.
+use crate::{
+    pairing::{code_timeout, Signal},
+    Display, Msg,
+};
+use anyhow::{ensure, Result};
+use std::{
+    net::{Ipv4Addr, TcpStream},
+    time::Duration,
+};
+
+pub const PORT: u16 = 47323;
+pub fn token() -> String {
+    hex::encode(rand::random::<[u8; 32]>())
+}
+pub fn accept(stream: TcpStream, ticket: &str, screen: Display) -> Result<Signal> {
+    let mut signal = exchange(stream, ticket, true)?;
+    signal.screen = Some(screen);
+    Ok(signal)
+}
+pub fn connect(ip: Ipv4Addr, ticket: &str) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
+    ensure!(crate::pairing::local_peer(ip) && !crate::desktop::local().addresses.contains(&ip));
+    let stream = TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(5))?;
+    let std::net::IpAddr::V4(local) = stream.local_addr()?.ip() else {
+        anyhow::bail!("IPv4 required")
+    };
+    Ok((exchange(stream, ticket, false)?, local, ip))
+}
+fn exchange(stream: TcpStream, ticket: &str, server: bool) -> Result<Signal> {
+    ensure!(crate::access::valid_key(ticket));
+    code_timeout(&stream)?;
+    let mut signal = Signal::confirm(stream, &hex::decode(ticket)?, server, false)?;
+    signal.view_only = true;
+    Ok(signal)
+}
+pub fn allowed(m: &Msg) -> bool {
+    matches!(
+        m,
+        Msg::View { id: 1, .. }
+            | Msg::Ack { .. }
+            | Msg::Ping { .. }
+            | Msg::Stop
+            | Msg::Feedback { .. }
+            | Msg::Capabilities { .. }
+            | Msg::Fallback { .. }
+    )
+}
+pub fn project(layout: &[Display], screen: &Display) -> Result<Display> {
+    ensure!(layout.contains(screen) && screen.id > 0, "screen changed");
+    Ok(Display {
+        id: 1,
+        x: 0,
+        y: 0,
+        primary: true,
+        ..screen.clone()
+    })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Quality, TextOp};
+    #[test]
+    fn only_the_shared_monitor_and_transport_controls() {
+        let view = |id| Msg::View {
+            id,
+            quality: Quality::High,
+        };
+        assert!(allowed(&view(1)) && allowed(&Msg::Stop));
+        for m in [
+            view(0),
+            view(2),
+            Msg::Key {
+                epoch: 1,
+                id: 1,
+                scan: 2,
+                down: true,
+            },
+            Msg::Select { epoch: 1, id: 1 },
+            Msg::Mouse {
+                epoch: 1,
+                id: 1,
+                x: 1,
+                y: 2,
+                seq: 1,
+                button: 1,
+                down: true,
+            },
+            Msg::AudioSelect {
+                mode: "auto".into(),
+                volume: 100,
+            },
+            Msg::Release,
+        ] {
+            assert!(!allowed(&m));
+        }
+        for op in [TextOp::Input, TextOp::Push, TextOp::Pull] {
+            assert!(!allowed(&Msg::Text {
+                epoch: 1,
+                id: 1,
+                request: 1,
+                op,
+                value: "secret".into()
+            }));
+        }
+        let screen = Display {
+            id: 2,
+            x: 1920,
+            y: 0,
+            w: 1024,
+            h: 768,
+            primary: false,
+        };
+        let hidden = project(std::slice::from_ref(&screen), &screen).unwrap();
+        assert_eq!((hidden.id, hidden.x, hidden.w), (1, 0, 1024));
+        assert!(project(&[hidden], &screen).is_err());
+    }
+    #[test]
+    fn ticket_is_required() {
+        for valid in [false, true] {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = server.local_addr().unwrap();
+            let secret = token();
+            let key = if valid { secret.clone() } else { token() };
+            let t = std::thread::spawn(move || {
+                exchange(server.accept().unwrap().0, &secret, true).is_ok()
+            });
+            assert_eq!(
+                exchange(TcpStream::connect(addr).unwrap(), &key, false).is_ok(),
+                valid
+            );
+            assert_eq!(t.join().unwrap(), valid);
+        }
+    }
+}

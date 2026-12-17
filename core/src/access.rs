@@ -1,10 +1,11 @@
 //! Long-lived access methods. Each produces a fresh authenticated Signal.
-//! Only an explicitly marked SPAKE2 exchange can bind a new device.
+//! Enrollment is explicit and separate from an ordinary code/password login.
 use crate::pairing::{code_timeout, Signal};
 use anyhow::{ensure, Result};
 use opaque_ke::{
-    argon2::Argon2, CipherSuite, ClientLogin, ClientRegistration, CredentialFinalization,
-    CredentialRequest, CredentialResponse, ServerLogin, ServerRegistration, ServerSetup,
+    argon2::Argon2, CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration,
+    CredentialFinalization, CredentialRequest, CredentialResponse, ServerLogin,
+    ServerLoginParameters, ServerRegistration, ServerSetup,
 };
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,8 @@ use std::{
 
 pub const ENROLL: u8 = b'E';
 pub const PASSWORD: u8 = b'P';
+pub const PASSWORD_ENROLL: u8 = b'Q';
+const ENROLL_CONTEXT: &[u8] = b"mini-remote/password/enroll/v1";
 pub const TRUSTED: u8 = b'T';
 pub const RETRY: u8 = b'R';
 const ACCOUNT: &[u8] = b"mini-remote/password/v2";
@@ -67,7 +70,13 @@ impl PasswordFile {
             record: hex::encode(record.serialize()),
         })
     }
-    pub fn accept(&self, mut s: TcpStream) -> Result<Signal> {
+    pub fn accept(&self, s: TcpStream) -> Result<Signal> {
+        self.authenticate(s, false)
+    }
+    pub fn accept_enrollment(&self, s: TcpStream) -> Result<Signal> {
+        self.authenticate(s, true)
+    }
+    fn authenticate(&self, mut s: TcpStream, enroll: bool) -> Result<Signal> {
         code_timeout(&s)?;
         let setup = ServerSetup::<Suite>::deserialize(&hex::decode(&self.setup)?)?;
         let record = ServerRegistration::<Suite>::deserialize(&hex::decode(&self.record)?)?;
@@ -78,20 +87,26 @@ impl PasswordFile {
             Some(record),
             request,
             ACCOUNT,
-            Default::default(),
+            ServerLoginParameters {
+                context: enroll.then_some(ENROLL_CONTEXT),
+                ..Default::default()
+            },
         )?;
         send(&mut s, &login.message.serialize())?;
         let result = login.state.finish(
             CredentialFinalization::deserialize(&recv(&mut s)?)?,
             Default::default(),
         )?;
-        Signal::confirm(s, &result.session_key, true, false)
+        Signal::confirm(s, &result.session_key, true, enroll)
     }
 }
-pub fn password_login(mut s: TcpStream, password: &str) -> Result<Signal> {
+pub fn password_login(s: TcpStream, password: &str) -> Result<Signal> {
+    password_exchange(s, password, false)
+}
+fn password_exchange(mut s: TcpStream, password: &str, enroll: bool) -> Result<Signal> {
     ensure!(valid_password(password), "密码需要 6 至 128 个字符");
     code_timeout(&s)?;
-    s.write_all(&[PASSWORD])?;
+    s.write_all(&[if enroll { PASSWORD_ENROLL } else { PASSWORD }])?;
     let login = ClientLogin::<Suite>::start(&mut OsRng, password.as_bytes())?;
     send(&mut s, &login.message.serialize())?;
     let response = CredentialResponse::deserialize(&recv(&mut s)?)?;
@@ -99,10 +114,33 @@ pub fn password_login(mut s: TcpStream, password: &str) -> Result<Signal> {
         &mut OsRng,
         password.as_bytes(),
         response,
-        Default::default(),
+        ClientLoginFinishParameters {
+            context: enroll.then_some(ENROLL_CONTEXT),
+            ..Default::default()
+        },
     )?;
     send(&mut s, &result.message.serialize())?;
-    Signal::confirm(s, &result.session_key, false, false)
+    Signal::confirm(s, &result.session_key, false, enroll)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Approval {
+    Once,
+    Trust,
+}
+
+pub enum Credential<'a> {
+    Code(&'a str),
+    Password(&'a str),
+}
+
+// Old clients only understand a public key as the reply. The third item
+// explicitly opts in to a session-only grant inside the encrypted exchange.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Enrollment {
+    Legacy(String, String),
+    Current(String, String, String),
 }
 
 pub fn valid_key(s: &str) -> bool {
@@ -140,10 +178,50 @@ impl Keys {
     }
     pub fn trust(
         &self,
-        mut link: Signal,
+        link: Signal,
         approve: impl FnOnce(&str, &str) -> Result<()>,
     ) -> Result<Signal> {
-        let (key, name): (String, String) = serde_json::from_str(&link.recv()?)?;
+        self.review(link, false, |key, name, _| {
+            approve(key, name)?;
+            Ok(Approval::Trust)
+        })
+    }
+    pub fn request_trust(
+        &self,
+        mut socket: TcpStream,
+        credential: Credential<'_>,
+        name: &str,
+    ) -> Result<(Signal, Option<String>)> {
+        let (mut link, method) = match credential {
+            Credential::Code(code) => {
+                code_timeout(&socket)?;
+                socket.write_all(&[ENROLL])?;
+                (Signal::spake(socket, code, false, true)?, "code")
+            }
+            Credential::Password(pass) => (password_exchange(socket, pass, true)?, "password"),
+        };
+        link.send(&serde_json::to_string(&(&self.public, name, method))?)?;
+        let host = link.recv()?;
+        if host == "once" {
+            return Ok((link, None));
+        }
+        ensure!(valid_key(&host), "未获得本机授权");
+        Ok((link, Some(host)))
+    }
+    pub fn review(
+        &self,
+        mut link: Signal,
+        password: bool,
+        approve: impl FnOnce(&str, &str, bool) -> Result<Approval>,
+    ) -> Result<Signal> {
+        let (key, name, allow_once) = match serde_json::from_str(&link.recv()?)? {
+            Enrollment::Legacy(k, n) if !password => (k, n, false),
+            Enrollment::Current(k, n, method) => {
+                ensure!(method == if password { "password" } else { "code" });
+                (k, n, true)
+            }
+            _ => anyhow::bail!("invalid enrollment"),
+        };
         ensure!(
             valid_key(&key)
                 && !name.is_empty()
@@ -152,8 +230,13 @@ impl Keys {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
         );
-        approve(&key, &name)?;
-        link.send(&self.public)?;
+        match approve(&key, &name, allow_once)? {
+            Approval::Once => {
+                ensure!(allow_once);
+                link.send("once")?;
+            }
+            Approval::Trust => link.send(&self.public)?,
+        }
         Ok(link)
     }
     pub fn login(&self, mut s: TcpStream, host: &str, retry: bool) -> Result<Signal> {
@@ -267,6 +350,77 @@ mod tests {
                 expected
             );
             assert_eq!(server.join().unwrap().is_ok(), expected);
+        }
+        Ok(())
+    }
+    #[test]
+    fn enrollment_requires_explicit_trust_for_both_credentials() -> Result<()> {
+        let host = Keys::new()?;
+        let client = Keys::new()?;
+        let pass = "test password";
+        let file = PasswordFile::register(pass)?;
+        for password in [false, true] {
+            for decision in [None, Some(Approval::Once), Some(Approval::Trust)] {
+                let (c, mut s) = sockets();
+                std::thread::scope(|scope| -> Result<()> {
+                    let server = scope.spawn(|| -> Result<()> {
+                        let link = if password {
+                            assert_eq!(tag(&mut s), PASSWORD_ENROLL);
+                            file.accept_enrollment(s)?
+                        } else {
+                            assert_eq!(tag(&mut s), ENROLL);
+                            accept_enrollment(s, "12345678")?
+                        };
+                        let link = host.review(link, password, |key, name, once| {
+                            assert_eq!(key, client.public);
+                            assert_eq!(name, "WORK-PC");
+                            assert!(once);
+                            decision.ok_or_else(|| anyhow::anyhow!("denied"))
+                        })?;
+                        exchange(link, true)
+                    });
+                    let auth = if password {
+                        Credential::Password(pass)
+                    } else {
+                        Credential::Code("12345678")
+                    };
+                    let result = client.request_trust(c, auth, "WORK-PC");
+                    if let Some(grant) = decision {
+                        let (link, saved) = result?;
+                        assert_eq!(
+                            saved.as_ref(),
+                            (grant == Approval::Trust).then_some(&host.public)
+                        );
+                        exchange(link, false)?;
+                        server.join().unwrap()?;
+                    } else {
+                        assert!(result.is_err());
+                        assert_eq!(server.join().unwrap().unwrap_err().to_string(), "denied");
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn ordinary_password_and_enrollment_are_not_interchangeable() -> Result<()> {
+        let pass = "sample-password";
+        let file = PasswordFile::register(pass)?;
+        for (caller, receiver, value) in [
+            (true, false, pass),
+            (false, true, pass),
+            (true, true, "wrong-password"),
+        ] {
+            let (c, mut s) = sockets();
+            std::thread::scope(|scope| {
+                let server = scope.spawn(|| {
+                    assert_eq!(tag(&mut s), if caller { PASSWORD_ENROLL } else { PASSWORD });
+                    file.authenticate(s, receiver)
+                });
+                assert!(password_exchange(c, value, caller).is_err());
+                assert!(server.join().unwrap().is_err());
+            });
         }
         Ok(())
     }

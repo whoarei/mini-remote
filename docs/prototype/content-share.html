@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src blob:">
+<title>mini-remote · 内容分享交互原型</title>
+<style>
+:root{
+ color-scheme:light dark;
+ --bg:light-dark(#eaf0f9,#0f1621);--paper:light-dark(white,#1c2330);--rail:light-dark(#f5f7fb,#171d27);
+ --ink:light-dark(#17273e,#edf3ff);--sub:light-dark(#60718a,#afc1dc);--line:light-dark(#e6ebf3,#323f53);
+ --blue:light-dark(#2059dc,#96baff);--tint:light-dark(#e7efff,#243c63);--green:light-dark(#087859,#69dfbd);
+ --soft:light-dark(#e2f8f1,#163f3a);--warn:light-dark(#af6100,#ffbf69);--red:light-dark(#bd3c51,#ff93a0);
+ --sky:light-dark(#f3f8ff,#1b2c46);--dash:light-dark(#98baff,#496699)
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
+#app{width:min(906px,96vw);height:clamp(600px,90dvh,700px);display:grid;grid-template:54px minmax(0,1fr)/84px minmax(0,1fr);background:var(--paper);border-radius:16px;overflow:hidden;box-shadow:0 20px 60px #142e5e19,0 3px 10px #182d5110,0 0 0 1px #7586a51c;position:relative}
+svg:not(.art){width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg{pointer-events:none}
+button,input,textarea,select{font:inherit;color:inherit}
+button,.row,header,.entry,.tile,.avatar{display:flex;align-items:center;gap:8px}
+button,.tile,.avatar{justify-content:center}
+button{font-size:13px;border:none;background:transparent;border-radius:8px;cursor:pointer;color:var(--sub);padding:7px 10px;white-space:nowrap;transition:background .15s,color .15s}
+button:hover:enabled,button.on{background:var(--tint);color:var(--blue)}
+button:focus-visible,select:focus-visible{outline:2px solid #4584ff;outline-offset:1px}
+button:disabled{cursor:default;opacity:.48}
+button.primary{background:#225de9;color:white;font-weight:600;padding:9px 19px}
+button.primary:enabled:hover{background:#134bd2;color:white}
+button.neutral{background:var(--rail);color:var(--ink);padding:9px 15px}
+button.link{color:var(--blue)}
+button.danger{color:var(--red)}
+button.square{padding:7px}
+button:active:enabled{transform:translateY(1px)}
+h1,h2,h3,p{margin:0}
+h1{font-size:23px;letter-spacing:.3px}h2{font-size:16px}h3{font-size:14px}
+small,.sub,time{color:var(--sub);font-size:12px}
+.grow{flex:1;min-width:0}
+.cut{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;min-width:0}
+header{grid-column:1/-1;border-bottom:1px solid var(--line);padding:0 18px;gap:10px}
+header strong{font-size:17px}
+svg.brand:not(.art){width:29px;height:29px;background:#225de9;color:white;border-radius:8px;padding:5px}
+#demo{font-size:12px;padding:4px 8px;background:var(--rail);gap:5px}
+#demo svg,.tiny svg:not(.art){height:14px;width:14px}
+.dot{display:inline-block;width:7px;height:7px;background:#16bd87;border-radius:50%;flex:none}
+.divider{height:16px;border-left:1px solid var(--line);margin:0 2px 0 9px}
+nav{background:var(--rail);display:flex;flex-direction:column;padding:18px 9px;gap:9px}
+nav button{flex-flow:column;min-height:65px;gap:5px;border-radius:10px}
+nav svg:not(.art){width:23px;height:23px}
+nav .on{font-weight:600}
+main{padding:26px 36px 14px;overflow:auto;scrollbar-width:thin}
+#home{height:100%;display:flex;flex-direction:column;gap:19px;min-height:500px}
+#inbox{border:1px solid var(--line);padding:7px 12px;font-weight:500;color:var(--ink)}
+#inbox:hover{color:var(--blue);border-color:var(--dash)}
+.badge{display:inline-grid;place-items:center;border-radius:20px;background:#255fe8;font:600 11px "Segoe UI";color:white;min-width:18px;height:18px;padding:0 5px}
+#tools{justify-content:space-between}
+.tabs{display:flex;background:var(--rail);border-radius:10px;padding:4px;gap:2px}
+.tabs button{padding:6px 17px;font-weight:500;gap:6px;font-size:14px;border-radius:7px}
+.tabs .on,.tabs .on:hover:enabled{background:var(--paper);color:var(--blue);box-shadow:0 1px 5px #1536641c;font-weight:600}
+#target{color:var(--ink);border:1px solid var(--line);gap:9px;padding:8px 12px;font-size:14px;font-weight:600}
+#target svg:last-child{color:var(--sub);width:15px}
+#to{font-size:13px;color:var(--sub);gap:11px}
+.mini{position:relative;display:flex;color:var(--blue)}
+.mini i{position:absolute;right:-2px;bottom:0;box-shadow:0 0 0 2px var(--paper)}
+#compose{display:flex;flex-direction:column;min-height:166px;flex:1;position:relative}
+#drop,#drag{width:100%;flex:1;flex-direction:column;gap:0;border:1.5px dashed var(--dash);border-radius:14px;background:linear-gradient(110deg,var(--sky),color-mix(in srgb,var(--sky),var(--paper) 45%),var(--sky));color:var(--ink);font-size:16px;font-weight:600}
+#drop:hover{background:var(--sky);border-color:var(--blue)}
+#drop b{color:var(--blue)}
+#drop small{font-weight:400;margin-top:6px;font-size:13px}
+.art{width:245px;height:114px;margin:-8px 0 6px;transition:transform .25s}
+#drop:hover .art{transform:translateY(-3px)}
+#drag{display:grid;place-items:center;position:absolute;inset:0;background:var(--sky);border-color:var(--blue);z-index:2;color:var(--blue);pointer-events:none}
+#editor{flex:1;min-height:0;display:flex;flex-direction:column;border:1px solid var(--dash);border-radius:13px;padding:14px 16px;gap:10px}
+#editor:focus-within{border-color:#598cf7;box-shadow:0 0 0 3px var(--tint)}
+textarea,#url{background:transparent;width:100%;border:0;outline:none;resize:none;flex:1;min-height:0;line-height:1.7;padding:2px}
+#url{font-size:16px}
+#files{overflow-y:auto;overflow-x:hidden;flex:1;scrollbar-width:thin}
+#files .entry{min-height:51px}
+#files .square{margin-right:0}
+.actions{border-top:1px solid var(--line);padding-top:12px}
+#hint{font-size:12px;color:var(--sub)}
+#recent{margin-top:2px}
+#recent>div:first-child{margin-bottom:4px}
+#all{gap:3px;margin-right:-9px}
+.entry{min-height:62px;gap:13px;font-size:13px;padding:8px 0}
+.entry+.entry{border-top:1px solid var(--line)}
+.entry strong{font-size:14px;font-weight:500}
+.record{display:block;text-align:left;color:var(--ink);padding:3px 6px;margin:-3px -6px;overflow:hidden}
+.compact{display:none}
+.entry small{display:block;margin-top:2px}
+.entry .square{margin-right:-6px}
+.tile,.avatar{border-radius:10px;background:var(--tint);color:var(--blue);height:38px;width:38px;flex:none}
+.tile svg:not(.art),.avatar svg:not(.art){width:21px;height:21px}
+.tile.pdf{color:light-dark(#e84b50,#ff9390);background:light-dark(#fff0f0,#482d39)}
+.tile.text,.avatar.linux{color:var(--green);background:var(--soft)}
+.tile.zip{color:var(--warn);background:light-dark(#fff4dd,#463a24)}
+.tile.image{color:light-dark(#8251df,#c1a1ff);background:light-dark(#f2edff,#3d315b)}
+.peer{width:28%;gap:5px;color:var(--sub)}
+.peer svg:not(.art){width:15px;height:15px}
+.status{min-width:73px;justify-content:flex-start;color:var(--green);font-size:13px;gap:5px}
+.status svg:not(.art){width:15px;height:15px}
+.status.running{min-width:34px}
+.wait{color:var(--warn)}.running{color:var(--blue)}.stopped{color:var(--sub)}
+progress{display:block;width:100%;margin-top:5px;height:5px;border:0;border-radius:5px;overflow:hidden;accent-color:#225de9}
+progress::-webkit-progress-bar{background:var(--line)}progress::-webkit-progress-value{background:#225de9}
+dialog{position:fixed;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:22px 24px 24px;width:min(445px,94vw);box-shadow:0 18px 70px #0a214931;max-height:90dvh;overflow:auto}
+dialog::backdrop{background:#10264745;backdrop-filter:blur(2px)}
+dialog.wide{width:min(675px,94vw)}
+dialog h2{font-size:18px}
+dialog p,#other p{color:var(--sub);line-height:1.8;font-size:13px;margin:12px 0 16px}
+dialog h3{margin:18px 0 6px}
+dialog .close{margin-right:-6px}
+.end{justify-content:flex-end;flex-wrap:wrap;margin-top:20px}
+.option{width:100%;text-align:left;justify-content:flex-start;color:var(--ink);padding:12px;gap:12px;font-size:14px}
+.option strong,.option small{display:block}
+.option small{margin-top:3px}
+.option>.avatar{background:var(--tint);color:var(--blue)}
+.option.selected{background:var(--sky)}
+.option.selected>svg{color:var(--blue)}
+.box{padding:14px;background:var(--rail);border-radius:10px;margin:14px 0;overflow-wrap:anywhere}
+.box .entry{padding:0;min-height:40px}
+.preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:36vh;overflow:auto;user-select:text}
+select{padding:7px;border-radius:7px;border:1px solid var(--line);background:var(--paper);font-size:13px;max-width:100%}
+#toast{position:fixed;bottom:7%;z-index:4;left:50%;transform:translateX(-50%);max-width:92vw;white-space:nowrap;border-radius:10px;padding:10px 17px;background:#18273e;color:white;font-size:13px;box-shadow:0 6px 28px #10244235}
+.empty{padding:34px 0;text-align:center;color:var(--sub)}
+#other h2{margin:28px 0 10px}
+#other .entry{min-height:76px}
+#other .entry strong{font-size:15px}
+@media(max-width:800px),(max-height:665px){
+ #app{width:100%;height:100dvh;border-radius:0;grid-template:50px minmax(0,1fr)/82px minmax(0,1fr)}
+ main{padding:22px 32px 10px}#home{gap:14px;min-height:511px}
+ .entry{min-height:57px}h1{font-size:22px}.art{height:98px;margin-bottom:4px}
+ .tabs button{padding:6px 13px}
+}
+@media(max-height:565px){
+ #home{min-height:435px;gap:10px}
+ main{padding-top:14px}#compose{min-height:145px}.art{height:78px}
+ #rows .entry:nth-child(3){display:none}
+ nav{gap:2px;padding-block:8px;overflow:auto}nav button{min-height:56px}
+}
+@media(max-width:690px){
+ main{padding-inline:17px}#app{grid-template-columns:65px minmax(0,1fr)}
+ nav{padding-inline:5px}.tabs button{padding:6px 10px}.peer{width:auto;font-size:12px}
+ .entry{gap:8px}.entry .status{min-width:60px}#to>span,.entry time{display:none}
+}
+@media(max-width:565px){
+ header{padding:0 11px;gap:6px}header strong{font-size:15px}header .sub,.divider{display:none}
+ #app{grid-template-columns:58px minmax(0,1fr)}
+ main{padding-inline:13px}.tabs button svg:not(.art),.peer{display:none}
+ .compact{display:inline}
+ .tabs button{padding:5px 8px;font-size:13px}#target{gap:5px;padding:7px 8px;font-size:12px}
+ .entry{gap:6px}.entry strong{font-size:13px}.tile{width:32px;height:34px}
+ #home{gap:12px}#drop{font-size:14px}#drop small{font-size:12px}
+ .status.running{min-width:36px}
+ #editor{padding:10px}.actions{gap:4px}.actions button{padding:7px 9px}
+ .actions .primary svg:not(.art){display:none}
+ #hint{font-size:11px}
+ .status{font-size:12px}dialog{padding:17px}dialog .peer{display:flex}
+ dialog .entry .peer{display:none}
+ h1{font-size:19px}
+}
+@media(max-width:420px){
+ #tools{flex-wrap:wrap;gap:8px}#to>span{display:inline}#home{min-height:580px}
+}
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+ <svg class="brand" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m-4-10 3-3 2 4 3-3"/></svg>
+ <strong>mini-remote</strong>
+ <button id="demo" data-do="demo" aria-haspopup="dialog">交互原型 <i data-icon="down"></i></button>
+ <span class="grow"></span>
+ <span class="row sub"><i class="dot"></i> 本机 · Studio-PC</span><span class="divider"></span>
+ <button class="square" data-do="theme" aria-label="切换明暗主题" title="切换明暗主题"><i data-icon="sun"></i></button>
+</header>
+<nav aria-label="主导航">
+ <button data-do="remote"><i data-icon="out"></i>远控</button>
+ <button data-do="host"><i data-icon="in"></i>被控</button>
+ <button data-do="home" class="on"><i data-icon="share"></i>分享</button>
+ <span class="grow"></span>
+ <button data-do="help"><i data-icon="help"></i>帮助</button>
+ <button data-do="settings"><i data-icon="settings"></i>设置</button>
+</nav>
+<main>
+ <section id="home">
+  <div class="row"><h1 class="grow">内容分享</h1><button id="inbox" data-do="inbox"><i data-icon="inbox"></i>接收箱 <span class="badge">1</span></button></div>
+  <div class="row" id="tools">
+   <div class="tabs" aria-label="内容类型">
+    <button data-kind="file" class="on"><i data-icon="folder"></i>文件</button>
+    <button data-kind="text"><i data-icon="text"></i>文本</button>
+    <button data-kind="link"><i data-icon="link"></i>链接</button>
+   </div>
+   <div class="row" id="to"><span>发送至</span><button id="target" data-do="devices" aria-haspopup="dialog"></button></div>
+  </div>
+  <div id="compose">
+   <button id="drop" data-do="browse">
+    <svg class="art" viewBox="0 0 248 114" fill="none" aria-hidden="true">
+     <defs>
+      <linearGradient id="back" x2=".1" y2="1"><stop stop-color="#71b5ff"/><stop offset="1" stop-color="#2062f2"/></linearGradient>
+      <linearGradient id="front" x1=".2" x2=".7" y2="1"><stop stop-color="#86cbff"/><stop offset=".4" stop-color="#569fff"/><stop offset="1" stop-color="#2160f3"/></linearGradient>
+      <linearGradient id="photo" x2="1" y2="1"><stop stop-color="#b6a4ff"/><stop offset="1" stop-color="#7252e7"/></linearGradient>
+      <linearGradient id="doc" x2=".2" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#d7e9ff"/></linearGradient>
+      <radialGradient id="shadow"><stop stop-color="#2a65ee" stop-opacity=".23"/><stop offset="1" stop-color="#3f83ff" stop-opacity="0"/></radialGradient>
+     </defs>
+     <ellipse cx="124" cy="100" rx="71" ry="11" fill="url(#shadow)"/>
+     <path d="M18 70C36 87 66 74 55 63S34 89 81 84M165 69Q210 75 210 40" stroke="#86b7ff" stroke-width="1.6" stroke-dasharray="3 5" stroke-linecap="round"/>
+     <path d="M188 31 229 13 215 47 207 35Z" fill="#7bb6ff"/><path d="m188 31 41-18-26 21Z" fill="#a1d0ff"/><path d="m203 34 26-21-22 23-4 9Z" fill="#306ee9"/><path d="m203 45 4-9 4 5Z" fill="#589aff"/>
+     <path d="M46 31v10m-5-5h10m132 49v8m-4-4h8" stroke="#83b3ff" stroke-width="2.4" stroke-linecap="round"/>
+     <circle cx="70" cy="18" r="3" fill="#badbff"/><circle cx="229" cy="68" r="2.5" fill="#8cbcff"/>
+     <path d="M73 87 68 40Q67 32 75 32H98Q102 32 106 37L111 42H165Q173 42 172 50L169 91Q168 99 161 99H82Q74 99 73 87Z" fill="url(#back)"/>
+     <g transform="rotate(-13 109 49)">
+      <rect x="87" y="16" width="49" height="61" rx="6" fill="url(#doc)" stroke="#c0ddff"/>
+      <path d="M96 28h25m-25 7h18m-18 7h25m-25 7h26" stroke="#80b4ff" stroke-width="3.3" stroke-linecap="round"/>
+     </g>
+     <g transform="rotate(12 148 49)">
+      <rect x="124" y="24" width="46" height="43" rx="6" fill="url(#photo)" stroke="white" stroke-width="2"/>
+      <circle cx="155" cy="35" r="4" fill="#fff"/>
+      <path d="m128 55 12-15 10 10 6-6 10 11v6h-38Z" fill="#eeeaff"/>
+     </g>
+     <path d="M74 90 79 58Q80 52 87 52H174Q180 52 179 59L172 92Q171 99 163 99H82Q73 99 74 90" fill="url(#front)"/>
+     <path d="M79 58Q80 52 87 52H174Q178 52 179 56" stroke="#bcdeff" stroke-width="1.6"/>
+     <path d="M125 85 128 65m-9 8 9-8 7 8" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span>拖放文件到这里，或<b>点击选择</b></span>
+    <small>支持多选，也可按 Ctrl + V 粘贴图片</small>
+   </button>
+   <input type="file" multiple hidden id="picker">
+   <div id="editor" hidden>
+    <div id="files" hidden></div>
+    <textarea id="text" aria-label="分享文本" placeholder="输入或粘贴文本，保留换行…" hidden></textarea>
+    <input type="url" id="url" aria-label="分享链接" placeholder="粘贴网址，如 https://example.com" hidden>
+    <div class="row actions">
+     <button class="link" data-do="browse" id="more"><i data-icon="plus"></i>添加文件</button>
+     <span class="grow cut" id="hint"></span>
+     <button data-do="clear">清空</button>
+     <button data-do="send" id="send" class="primary"><i data-icon="send"></i>发送</button>
+    </div>
+   </div>
+   <div id="drag" hidden>松开以添加文件</div>
+  </div>
+  <div id="recent">
+   <div class="row"><h2 class="grow">最近传输</h2><button id="all" data-do="history" class="tiny">全部记录<i data-icon="next"></i></button></div>
+   <div id="rows"></div>
+  </div>
+ </section>
+ <section id="other" hidden></section>
+</main>
+</div>
+<dialog id="modal" aria-labelledby="title"></dialog>
+<div id="toast" role="status" hidden></div>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const icons = {
+ desktop:'M8 21h8m-4-4v4 M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2Z',
+ share:'M4 8h16l-5-5m5 13H4l5 5',help:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9a3 3 0 1 1 4.5 2.6Q12 12.4 12 14m0 3h.01',
+ settings:'M9 4 10 2h4l1 2 2 1 2-.2 2.1 3.6L20 10v4l1.1 1.6-2.1 3.6-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2.1-3.6L4 14v-4L2.9 8.4 5 4.8 7 5ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
+ sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
+ folder:'M2 7V6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM2 10h20',
+ text:'M4 8V5h16v3m-8-3v15m-4 0h8', link:'M10 13a5 5 0 0 0 7 .2l3-3a5 5 0 0 0-7-7l-1.6 1.6M14 11a5 5 0 0 0-7-.2l-3 3a5 5 0 0 0 7 7l1.6-1.6',
+ down:'m6 9 6 6 6-6',next:'m9 6 6 6-6 6',inbox:'m2 13 4-9h12l4 9v6q0 1-1 1H3q-1 0-1-1ZM2 13h6l2 3h4l2-3h6',
+ send:'M22 2 2 10l8 4 4 8ZM10 14 22 2',plus:'M12 4v16M4 12h16', close:'m6 6 12 12M6 18 18 6',
+ file:'M5 2h9l5 5v15H5ZM14 2v6h5',image:'M3 3h18v18H3ZM3 17l6-6 4 4 3-3 5 5M16 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+ zip:'M5 2h14v20H5ZM11 3h1m0 3h1m-2 3h1m0 3h1m-3 3h4v3h-4Z',
+ arrow:'M4 12h16l-6-6m6 6-6 6',back:'M20 12H4l6-6m-6 6 6 6',
+ copy:'M8 8h13v13H8ZM4 16q-1 0-1-2V5q0-2 2-2h9q2 0 2 2',
+ check:'m5 12 5 5L20 7',ok:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7.5 12l3 3 6-6',
+ redo:'M4 11a8 8 0 1 1 2 7M4 5v6h6', pause:'M8 5v14m8-14v14', play:'m6 4 13 8-13 8Z',
+ clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+ laptop:'M4 16V5h16v11M2 17h20l-2 3H4Z'
+};
+icons.out=icons.desktop+'M12 13V7m-3 3 3-3 3 3';
+icons.in=icons.desktop+'M12 7v6m-3-3 3 3 3-3';
+icons.pdf=icons.file+'M9 12h6m-6 4h4';
+const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[key]}"/></svg>`;
+document.querySelectorAll('[data-icon]').forEach(el=>el.outerHTML=icon(el.dataset.icon));
+const devices=[
+ {name:'RK3588-01',ip:'192.168.1.36',os:'Deepin',state:'远控中'},
+ {name:'Office-PC',ip:'192.168.1.52',os:'Windows',state:'在线'},
+ {name:'ThinkPad',ip:'192.168.1.28',os:'Windows',state:'正在控制本机'},
+ {name:'RK3588-02',ip:'192.168.1.38',os:'Deepin',state:'离线'}
+];
+const esc = s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const size = n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':n<1073741824?(n/1048576).toFixed(1)+' MB':(n/1073741824).toFixed(1)+' GB';
+const total = files=>files.reduce((n,f)=>n+f.size,0);
+const fileType = name=>/\.(png|gif|jpe?g|webp|svg)$/i.test(name)?'image':/\.(zip|7z|tar|gz)$/i.test(name)?'zip':/\.pdf$/i.test(name)?'pdf':'file';
+const tile = key=>`<span class="tile ${key}">${icon(key)}</span>`;
+const btn = (action,label,key,id='')=>`<button class="square" title="${label}" aria-label="${label}" data-do="${action}" data-id="${id}">${icon(key)}</button>`;
+const time = (minutesAgo=0)=>new Date(Date.now()-minutesAgo*60000).toTimeString().slice(0,5);
+const modal=$('#modal');
+let toastTimer;
+function notify(message){
+ clearTimeout(toastTimer);
+ const toast=$('#toast');
+ (modal.open?modal:document.body).append(toast);
+ toast.textContent=message;
+ toast.hidden=false;
+ toastTimer=setTimeout(()=>toast.hidden=true,2400);
+}
+function openBox(title,body,wide=false){
+ const toast=$('#toast');
+ toast.hidden=true;
+ document.body.append(toast);
+ modal.classList.toggle('wide',wide);
+ modal.innerHTML=`<div class="row"><h2 class="grow" id="title">${title}</h2>${btn('close','关闭','close')}</div>${body}`;
+ if(!modal.open)modal.showModal();
+ modal.scrollTop=0;
+}
+modal.addEventListener('click',e=>{
+ if(e.target!==modal)return;
+ const r=modal.getBoundingClientRect();
+ if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close();
+});
+let target=0,kind='file',folder='下载 / mini-remote',view='home',filter='all';
+const drafts=devices.map(()=>({files:[],text:'',link:''}));
+const draft=()=>drafts[target];
+const historyRows=[
+ {peer:0,kind:'file',files:[{name:'产品设计方案.pdf',size:2516582}],state:'done',time:time(4)},
+ {peer:1,kind:'text',value:'测试环境已更新，可以联调了。',incoming:true,state:'done',time:time(10)},
+ {peer:0,kind:'file',files:[{name:'项目素材.zip',size:19503514}],incoming:true,state:'done',time:time(18),folder},
+ {peer:2,kind:'link',value:'https://example.com/design',state:'done',time:time(41)}
+];
+const requests=[{peer:1,kind:'file',files:[{name:'会议纪要.pdf',size:876544}],incoming:true,state:'pending',time:time(1)}];
+const nameOf=r=>r.files?r.files[0].name+(r.files.length>1?' 等 '+r.files.length+' 个文件':''):r.value;
+const typeOf=r=>r.files?fileType(r.files[0].name):r.kind;
+const describe=r=>r.files?size(total(r.files)):r.kind==='text'?'文本 · '+(r.refusedLength??Array.from(r.value).length)+' 字':'链接';
+const avatar=i=>`<span class="avatar ${devices[i].os==='Deepin'?'linux':''}">${icon(i===2?'laptop':'desktop')}</span>`;
+function chooseDevice(i){
+ if(devices[i].state==='离线')return;
+ target=i;
+ modal.close();
+ navigate('home');
+ renderEditor();
+}
+function devicePicker(){
+ openBox('选择接收设备',`<p>仅向选中的设备发送，无需开启屏幕远控。</p>`+
+ devices.map((d,i)=>`<button class="option ${target===i?'selected':''}" data-do="pick" data-id="${i}" ${i===3?'disabled':''}>
+ ${avatar(i)}<span class="grow"><strong>${d.name}</strong><small>${d.os} · ${d.ip}</small></span><small>${d.state}</small>${target===i?icon('check'):''}</button>`).join(''));
+}
+function renderEditor(){
+ const file=kind==='file', empty=file&&!draft().files.length;
+ const d=devices[target];
+ $('#target').innerHTML=`<span class="mini">${icon(target===2?'laptop':'desktop')}<i class="dot"></i></span>${d.name}${icon('down')}`;
+ $('#target').title='发送至 '+d.name+' · '+d.ip+' · '+d.state;
+ document.querySelectorAll('[data-kind]').forEach(el=>{
+  el.classList.toggle('on',el.dataset.kind===kind);
+  el.setAttribute('aria-pressed',el.dataset.kind===kind);
+ });
+ $('#editor').hidden=empty;
+ $('#drop').hidden=!empty;
+ $('#more').hidden=$('#files').hidden=!file;
+ $('#text').hidden=kind!=='text';
+ $('#url').hidden=kind!=='link';
+ $('#text').value=draft().text;
+ $('#url').value=draft().link;
+ $('#files').innerHTML=draft().files.map((f,i)=>`<div class="entry">${tile(fileType(f.name))}<span class="grow cut" title="${esc(f.name)}">${esc(f.name)}</span><small>${size(f.size)}</small>${btn('remove','移除','close',i)}</div>`).join('');
+ updateHint();
+}
+function updateHint(){
+ const {files,text,link}=draft();
+ let valid=files.length>0,hint=files.length+' 个文件 · '+size(total(files));
+ if(kind==='text'){
+  valid=!!text.trim();
+  hint=Array.from(text).length+' 字 · Ctrl + Enter 发送';
+ }
+ if(kind==='link'){
+  valid=false;
+  try{valid=/^https?:\/\//i.test(link.trim())&&!!new URL(link).hostname&&!/\s/.test(link.trim())}catch{}
+  hint=valid?'接收后可复制网址':'请输入 http 或 https 链接';
+ }
+ $('#send').disabled=!valid;
+ $('#hint').textContent=hint;
+ $('#hint').title=hint;
+}
+$('#text').oninput=e=>{draft().text=e.target.value;updateHint()};
+$('#url').oninput=e=>{draft().link=e.target.value;updateHint()};
+function addFiles(files){
+ if(!files.length)return;
+ kind='file';
+ // Retain only metadata for this simulation.
+ draft().files.push(...Array.from(files,f=>({name:f.name,size:f.size})));
+ renderEditor();
+ $('#files').scrollTop=$('#files').scrollHeight;
+}
+$('#picker').onchange=e=>{addFiles(e.target.files);e.target.value=''};
+const dragging=e=>Array.from(e.dataTransfer.types).includes('Files');
+window.addEventListener('dragover',e=>{
+ if(!dragging(e))return;
+ e.preventDefault();
+ $('#drag').hidden=modal.open||view!=='home';
+});
+window.addEventListener('dragleave',e=>{if(!e.relatedTarget)$('#drag').hidden=true});
+window.addEventListener('drop',e=>{
+ e.preventDefault();
+ $('#drag').hidden=true;
+ if(!modal.open&&view==='home'){
+  if(Array.from(e.dataTransfer.items).some(item=>item.webkitGetAsEntry?.()?.isDirectory))return notify('请选择文件，文件夹可先压缩再发送');
+  addFiles(e.dataTransfer.files);
+ }
+});
+document.addEventListener('paste',e=>{
+ if(modal.open||view!=='home')return;
+ const data=e.clipboardData;
+ if(data.files.length){e.preventDefault();addFiles(data.files)}
+ else if(kind==='file'&&data.getData('text/plain')){
+  e.preventDefault();
+  const value=data.getData('text/plain');
+  kind=/^https?:\/\/\S+$/i.test(value.trim())&&!draft().link?'link':'text';
+  draft()[kind]+=value;
+  renderEditor();
+  $(kind==='text'?'#text':'#url').focus();
+ }
+});
+document.addEventListener('keydown',e=>{
+ if(view==='home'&&!modal.open&&(e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!e.isComposing){
+  e.preventDefault();$('#send').click();
+ }
+});
+function send(){
+ updateHint();
+ if($('#send').disabled)return;
+ const r={kind,peer:target,time:time(),state:'waiting',progress:0};
+ if(kind==='file')r.files=draft().files;
+ else r.value=kind==='text'?draft().text:draft().link.trim();
+ historyRows.unshift(r);
+ clearDraft();
+ renderRows();
+ // A simulated peer confirms the request before any progress is shown.
+ setTimeout(()=>{if(r.state==='waiting')start(r)},1800);
+}
+function clearDraft(){
+ if(kind==='file')draft().files=[];
+ else draft()[kind]='';
+ renderEditor();
+}
+function start(r){
+ r.state='running';
+ r.progress ||= 0;
+ renderRows();
+ const timer=setInterval(()=>{
+  if(r.state==='paused')return;
+  if(r.state!=='running'){clearInterval(timer);return}
+  r.progress=Math.min(100,r.progress+(r.files?3:35));
+  if(r.progress===100){
+   clearInterval(timer);
+   r.state='done';
+   notify((r.incoming?'已接收来自 ':'已发送至 ')+devices[r.peer].name+(r.incoming?' 的分享':'')+'（模拟）');
+   renderRows();
+  }else{
+   const index=historyRows.indexOf(r);
+   document.querySelectorAll('[data-row="'+index+'"]').forEach(el=>{
+    el.querySelector('progress').value=r.progress;
+    el.querySelector('.status').textContent=r.progress+'%';
+   });
+  }
+ },220);
+}
+function renderRow(r){
+ const i=historyRows.indexOf(r), running=r.state==='running',active=running||r.state==='paused';
+ const state={waiting:'等待确认',running:r.progress+'%',paused:'已暂停',done:r.incoming?'已接收':'已发送',cancelled:'已取消',refused:'已拒绝'}[r.state];
+ let actions='';
+ if(active)actions+=running?btn('pause','暂停','pause',i):btn('resume','继续','play',i);
+ if(active||r.state==='waiting')actions+=btn('cancel','取消传输','close',i);
+ else if(r.state==='done'&&!r.files)actions=btn('copy','复制','copy',i);
+ else if(!r.incoming)actions=btn('resend','重新发送','redo',i);
+ else actions=btn('details','查看详情',r.state==='done'?'folder':'next',i);
+ const peer=devices[r.peer].name;
+ const title=esc(nameOf(r));
+ const direction=(r.incoming?'来自 ':'发往 ')+peer;
+ return `<div class="entry" data-row="${i}">
+ ${tile(typeOf(r))}
+ <button class="grow record" data-do="details" data-id="${i}" title="${title}">
+ <strong class="cut">${title}</strong><small class="cut">${describe(r)}<span class="compact"> · ${direction}</span></small>
+ ${active?'<progress max="100" value="'+r.progress+'"></progress>':''}</button>
+ <span class="peer row" title="${direction}">${icon(r.incoming?'back':'arrow')}${peer}</span>
+ <time>${r.time}</time>
+ <span class="row status ${r.state==='done'?'':active?'running':r.state==='waiting'?'wait':'stopped'}">${r.state==='done'?icon('ok'):''}${state}</span>
+ ${actions}</div>`;
+}
+function renderRows(){
+ $('#rows').innerHTML=historyRows.slice(0,3).map(renderRow).join('');
+ $('.badge').textContent=requests.length;
+ $('.badge').hidden=!requests.length;
+ const list=$('#history');
+ if(list){
+  const rows=historyRows.filter(r=>filter==='all'||Boolean(r.incoming)===(filter==='in'));
+  list.innerHTML=rows.map(renderRow).join('')||'<p class="empty">暂无记录</p>';
+ }
+}
+function historyBox(){
+ openBox('传输记录',`<div class="row" style="margin:16px 0 10px"><div class="tabs">
+ ${['全部','发送','接收'].map((label,i)=>`<button data-do="filter" data-id="${i}">${label}</button>`).join('')}
+ </div></div><div id="history"></div>`,true);
+ setFilter(0);
+}
+function setFilter(i){
+ filter=['all','out','in'][i];
+ modal.querySelectorAll('[data-do="filter"]').forEach(el=>el.classList.toggle('on',Number(el.dataset.id)===i));
+ renderRows();
+}
+function content(r){
+ return r.files?r.files.map(f=>`<div class="entry">${tile(fileType(f.name))}<span class="grow">${esc(f.name)}</span><small>${size(f.size)}</small></div>`).join(''):`<div class="preview">${esc(r.value)}</div>`;
+}
+function details(i){
+ const r=historyRows[i];
+ openBox('传输详情',`<p>${r.incoming?'来自':'发送至'} ${devices[r.peer].name} · ${r.time} · ${describe(r)}</p>
+ <div class="box">${content(r)}</div>
+ ${r.folder?'<p>接收目录（模拟）<br>'+r.folder+'</p>':''}
+ <div class="row end"><button class="neutral" data-do="close">关闭</button>
+ ${r.state==='done'&&!r.files?`<button class="primary" data-do="copy" data-id="${i}">复制</button>`:''}
+ ${!r.incoming&&['done','cancelled'].includes(r.state)?`<button class="primary" data-do="resend" data-id="${i}">重新发送</button>`:''}</div>`);
+}
+async function copy(i){
+ try{await navigator.clipboard.writeText(historyRows[i].value);notify('已复制到本机剪贴板')}
+ catch{details(i);const selection=window.getSelection();selection.selectAllChildren($('.preview'));notify('请按 Ctrl + C 复制所选文本')}
+}
+function inbox(){
+ openBox('接收箱',`<p>确认来源后再接收。接收文本不会改动剪贴板。</p>`+
+ (requests.map((r,i)=>`<button class="option" data-do="review" data-id="${i}">${tile(typeOf(r))}
+ <span class="grow"><strong class="cut">${r.files?esc(nameOf(r)):r.kind==='text'?'一段文本':'一条链接'}</strong>
+ <small>来自 ${devices[r.peer].name} · ${describe(r)}</small></span><span class="wait">待确认</span>${icon('next')}</button>`).join('')||'<div class="empty">没有待接收的内容</div>')+
+ '<div class="row end"><button class="link" data-do="simulate">模拟收到分享</button><button class="neutral" data-do="history">传输记录</button></div>');
+}
+const folders=['下载 / mini-remote','桌面','文档'];
+const folderSelect=()=>`<select id="folder" aria-label="接收目录">${folders.map(f=>`<option ${f===folder?'selected':''}>${f}</option>`).join('')}</select>`;
+function review(i){
+ const r=requests[i],d=devices[r.peer];
+ openBox('收到分享请求',`<div class="row" style="margin-top:18px">${avatar(r.peer)}<div><strong>${d.name}</strong><small class="cut">${d.os} · ${d.ip}</small></div></div>
+ <div class="box">${r.files?content(r):'对方发来'+(r.kind==='text'?'一段文本':'一条链接')+' · '+describe(r)}</div>
+ ${r.files?'<label class="row">保存到 <span class="grow"></span>'+folderSelect()+'</label>':''}
+ <p>${r.files?'仅模拟保存，不会写入本机。':'接收后可查看和复制，不会自动打开链接或覆盖剪贴板。'}</p>
+ <div class="row end"><button data-do="inbox">稍后处理</button><span class="grow"></span><button class="danger" data-do="reject" data-id="${i}">拒绝</button><button class="primary" data-do="accept" data-id="${i}">接收</button></div>`);
+}
+function decide(i,accept){
+ const [r]=requests.splice(i,1);
+ r.time=time();
+ historyRows.unshift(r);
+ if(accept&&r.files)r.folder=$('#folder').value;
+ modal.close();
+ navigate('home');
+ if(accept&&r.files)start(r);
+ else{
+  r.state=accept?'done':'refused';
+  if(!accept&&!r.files){
+   r.refusedLength=Array.from(r.value).length;
+   r.value=r.kind==='text'?'文本分享':'链接分享';
+  }
+  renderRows();
+  if(accept)details(0);
+  else notify('已拒绝该请求');
+ }
+}
+
+function simulate(){
+ openBox('模拟收到分享',`<p>选择 Office-PC 发来的内容。</p>`+
+ ['文件','文本','链接'].map((name,i)=>`<button class="option" data-do="mock" data-id="${i}">${tile(['image','text','link'][i])}${name}</button>`).join(''));
+}
+function mock(i){
+ const samples=[
+  {kind:'file',files:[{name:'主页效果图.png',size:4231142},{name:'交互说明.pdf',size:214500}]},
+  {kind:'text',value:'会议改到周四下午三点，地点在 302 会议室。'},
+  {kind:'link',value:'https://example.com/meeting'}
+ ];
+ requests.unshift({...samples[i],peer:1,incoming:true,state:'pending',time:time()});
+ renderRows();
+ review(0);
+}
+function demo(){
+ openBox('交互原型',`<p>所有设备和传输均为模拟。选择文件只使用名称和大小。点击复制会写入本机剪贴板，刷新页面会清空本次操作。</p>
+ <button class="option" data-do="sample">${tile('folder')}添加示例文件</button>
+ <button class="option" data-do="simulate">${tile('inbox')}模拟收到分享</button>
+ <button class="option" data-do="reset">${tile('redo')}重置演示</button>`);
+}
+function navigate(next){
+ view=next;
+ document.querySelectorAll('nav button').forEach(el=>el.classList.toggle('on',el.dataset.do===view));
+ $('#home').hidden=view!=='home';
+ $('#other').hidden=view==='home';
+ $('main').scrollTop=0;
+ if(view==='home')return;
+ const host=view==='host';
+ $('#other').innerHTML=`<h1>${host?'允许控制本机':'控制其他设备'}</h1>
+ <p>此处演示从${host?'被控连接':'远控设备列表'}直接分享内容。选择设备后，分享页会自动填入接收方。</p>
+ <h2>${host?'当前连接':'局域网设备'}</h2>
+ ${(host?[2]:[0,1,3]).map(i=>{
+  const d=devices[i];
+  return `<div class="entry">${avatar(i)}<span class="grow"><strong>${d.name}</strong><small>${d.ip}</small></span>
+  <span class="sub">${d.state}</span>
+  <button class="link" data-do="pick" data-id="${i}" ${i===3?'disabled':''}>${icon('share')}分享</button></div>`;
+ }).join('')}`;
+}
+function help(){
+ openBox('分享帮助',`<h3>发送内容</h3><p>先选择局域网中的一台设备。无需开启远控或共享剪贴板。每台设备保留独立草稿，按 Ctrl + Enter 发送。</p>
+ <h3>接收内容</h3><p>在接收箱确认来源，选择接收或拒绝。接收后可以从传输记录复制文本和链接。</p>
+ <h3>体验原型</h3><p>点击左上角「交互原型」添加示例文件或模拟接收。发送时模拟对方在约 2 秒后同意。</p>
+ <div class="row end"><button class="primary" data-do="demo">试用示例</button></div>`);
+}
+function settings(){
+ openBox('分享设置',`<p>仅影响本次演示。每次收到分享都需要确认。</p>
+ <label class="row">默认接收目录<span class="grow"></span>${folderSelect()}</label>
+ <div class="row end"><button class="neutral" data-do="close">取消</button><button class="primary" data-do="save">保存</button></div>`);
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');
+ if(!b||b.disabled)return;
+ if(b.dataset.kind){
+  kind=b.dataset.kind;
+  renderEditor();
+  if(kind!=='file')$(kind==='text'?'#text':'#url').focus();
+  return;
+ }
+ const action=b.dataset.do,i=Number(b.dataset.id),r=historyRows[i];
+ switch(action){
+  case 'theme':{
+   const style=document.documentElement.style;
+   const current=style.colorScheme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+   style.colorScheme=current==='dark'?'light':'dark';
+   break;
+  }
+  case 'home':case 'remote':case 'host':navigate(action);break;
+  case 'demo':demo();break;
+  case 'reset':location.reload();break;
+  case 'sample':modal.close();navigate('home');addFiles([{name:'品牌手册.pdf',size:3145728},{name:'首页设计.png',size:825721}]);break;
+  case 'devices':devicePicker();break;
+  case 'pick':chooseDevice(i);break;
+  case 'close':modal.close();break;
+  case 'browse':$('#picker').click();break;
+  case 'remove':draft().files.splice(i,1);renderEditor();break;
+  case 'clear':clearDraft();break;
+  case 'send':send();break;
+  case 'pause':r.state='paused';renderRows();break;
+  case 'resume':r.state='running';renderRows();break;
+  case 'cancel':r.state='cancelled';renderRows();notify('已取消传输');break;
+  case 'resend':
+   if(!r.files&&drafts[r.peer][r.kind]&&drafts[r.peer][r.kind]!==r.value){
+    openBox('替换当前草稿？',`<p>${devices[r.peer].name} 还有未发送的草稿。替换后可以编辑并再次确认发送。</p>
+     <div class="row end"><button class="neutral" data-do="close">取消</button>
+     <button class="primary" data-do="replace" data-id="${i}">替换草稿</button></div>`);
+    break;
+   }
+   // The draft is empty or already contains this item.
+  case 'replace':
+   chooseDevice(r.peer);
+   kind=r.kind;
+   if(r.files)addFiles(r.files);
+   else{draft()[kind]=r.value;renderEditor()}
+   notify('已放入草稿，请确认后发送');break;
+  case 'copy':copy(i);break;
+  case 'details':details(i);break;
+  case 'history':historyBox();break;
+  case 'filter':setFilter(i);break;
+  case 'inbox':inbox();break;
+  case 'review':review(i);break;
+  case 'simulate':simulate();break;
+  case 'mock':mock(i);break;
+  case 'accept':case 'reject':decide(i,action==='accept');break;
+  case 'help':help();break;
+  case 'settings':settings();break;
+  case 'save':folder=$('#folder').value;modal.close();notify('已保存分享设置');break;
+ }
+});
+renderEditor();
+renderRows();
+</script>
+</body>
+</html>

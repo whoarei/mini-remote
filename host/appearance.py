@@ -39,6 +39,8 @@ CSS = """
     box-shadow:none; text-shadow:none; border-radius:8px; font-size:13px; }
 #main button:hover, #caption button:hover { background:@hover; }
 #caption button { color:@ink; min-width:28px; min-height:30px; }
+#caption #version { color:@subtle; font-size:12px; font-weight:600; padding:0 6px; }
+#caption #version:hover { color:@accent; }
 #caption #palette, #caption #palette #symbol { color:@accent; }
 #main #theme { background:@tint; min-width:92px; min-height:24px; }
 #appearance { background:@paper; color:@ink; border:1px solid @line; border-radius:14px; }
@@ -51,6 +53,7 @@ CSS = """
     border-color:alpha(@ink,0.18); }
 #appearance #swatches #color0 { background:linear-gradient(to right,#cbd5e5 50%,white 50%); }
 #appearance #swatches .selected { box-shadow:0 0 0 4px @accent, 0 0 0 3px @paper; }
+#caption #update-dot { background:#ef404e; border-radius:50%; min-width:7px; min-height:7px; }
 #rail { padding:18px 8px; background:@canvas; }
 #main #rail button { min-width:65px; min-height:66px; padding:0; color:@subtle; }
 #main #rail #symbol { color:inherit; }
@@ -73,6 +76,11 @@ CSS = """
 #main #badge.linux { background:alpha(@online,0.11); }
 #main #quick { background:@canvas; min-width:54px; }
 #main #quick:hover { background:@hover; }
+#main #conversation { background:@canvas; border:1px solid @line; border-radius:12px; }
+#main #chat-in, #main #chat-out { background:@paper; padding:9px 13px; border-radius:12px; }
+#main #chat-out { background:@tint; }
+#main #message-box { border:1px solid @line; border-radius:10px; padding:5px; }
+#main #message-box text, #main #message-box textview { background:@paper; color:@ink; }
 #main #status.live, #main #online { color:@online; }
 #main #status.waiting, #main #pending { color:@pending; }
 #main #danger { color:@danger; }

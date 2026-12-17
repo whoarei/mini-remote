@@ -95,7 +95,7 @@ try:
     assert cli('host', 'stats') == []
     assert cli('devices') == []
     app.cli_enabled.set_active(True)
-    assert cli('client', 'connect', '192.168.88.2', '--trusted', expected=1)['error'] == 'unsupported'
+    assert cli('client', 'connect', '192.168.88.2', '--trusted', expected=1)['error'] == 'not_found'
     events = root / 'watch.jsonl'
     with events.open('w') as output:
         watcher = subprocess.Popen([os.environ['LAB_CLI'], 'host', 'watch', '--json'], stdout=output)
@@ -153,6 +153,44 @@ try:
     assert cli('host', 'sessions')[0]['auth'] == 'password'
     assert cli('host', 'disconnect', '--all')['accepted']
     ready()
+    # Temporary consent must never create a binding, even when the caller asked.
+    for source in ('password', 'code'):
+        credential = 'long-password-for-test'
+        if source == 'code':
+            assert cli('host', 'invite', '--ip', '192.168.88.1')['accepted']
+            wait(lambda: app.until)
+            credential = app.code.get_text().replace('-', '')
+        send(source+'-bind', credential)
+        wait(lambda: app.prompt)
+        assert app.prompt.get_widget_for_response(gtk.ResponseType.APPLY)
+        app.prompt.response(gtk.ResponseType.APPLY)
+        assert client.stdout.readline().strip() == 'once'
+        wait(lambda: app.peer_ip)
+        assert app.method == source and not app.settings.data['devices']
+        app.stop()
+        ready()
+    send('password-bind', 'long-password-for-test')
+    wait(lambda: app.prompt)
+    app.prompt.response(gtk.ResponseType.CANCEL)
+    assert client.stdout.readline().strip() == 'denied'
+    assert not app.settings.data['devices']
+    ready()
+    previous = 'ab' * 32
+    app.settings.save(dict(app.settings.data, trust=False, devices={previous:'OLD-PC'}))
+    time.sleep(1.1)
+    send('password-bind', 'long-password-for-test')
+    wait(lambda: app.prompt)
+    app.prompt.response(gtk.ResponseType.OK)
+    assert client.stdout.readline().strip() == 'trusted'
+    wait(lambda: app.peer_ip)
+    assert app.settings.data['devices'][app.method] == 'WORK-PC'
+    assert previous in app.settings.data['blocked']
+    app.stop()
+    ready()
+    for grant in cli('host', 'trust', 'list'):
+        assert cli('host', 'trust', 'revoke', grant['id'])['accepted']
+        ready()
+    assert not app.settings.data['devices']
     assert cli('host', 'invite', '--ip', '192.168.88.1')['accepted']
     wait(lambda: app.until)
     send('bind', app.code.get_text().replace('-', ''))
