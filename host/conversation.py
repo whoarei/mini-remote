@@ -11,14 +11,15 @@ import time
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango
 from chat_transfers import Transfers, bitmap, tool
 import access_settings
+import appearance
 
 LISTEN_FAILED = '暂时无法接收会话，请检查端口 47322，稍后自动重试'
 SERVICE_FAILED = '会话服务已停止，稍后自动重试'
 SCAN_FAILED = '查找失败，请检查网络后刷新'
 
 
-def button(label, callback):
-    b = Gtk.Button(label=label)
+def button(label, callback, **kwargs):
+    b = Gtk.Button(label=label, **kwargs)
     b.connect('clicked', lambda _: callback())
     return b
 
@@ -40,11 +41,11 @@ class Conversations:
         self.offers = {}
         self.nearby = []
         self.temp = tempfile.TemporaryDirectory(prefix='mini-chat-')
-        self.page = Gtk.Box(spacing=12, margin=12)
+        self.page = Gtk.Box(name='chatpage', spacing=16, margin=14)
         app.pages.add_named(self.page, 'conversations')
-        self.side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, width_request=194)
+        self.side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, width_request=208)
         self.page.add(self.side)
-        top = Gtk.Box(spacing=3)
+        top = Gtk.Box(name='chat-tools', spacing=3)
         top.pack_start(label('设备会话', name='heading'), True, True, 0)
         self.reload = button('刷新', self.refresh)
         top.add(self.reload)
@@ -53,15 +54,15 @@ class Conversations:
         self.search = Gtk.SearchEntry(placeholder_text='搜索设备或 IP', width_chars=12)
         self.search.connect('changed', lambda _: self.list_devices())
         self.side.add(self.search)
-        self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         self.scroll(self.side, self.list)
         inbox = tool('folder', '打开接收目录', self.transfers.inbox, self.transfers.folder)
         inbox.set_label('默认接收位置')
         self.side.add(inbox)
-        self.side.add(button('本机访问与配对码', lambda: app.host_tab.set_active(True)))
+        self.side.add(button('本机访问与配对码', lambda: app.host_tab.set_active(True), name='chatlocal'))
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
         self.page.pack_start(body, True, True, 0)
-        top = Gtk.Box(spacing=4)
+        top = Gtk.Box(name='chat-tools', spacing=4)
         self.title = label('选择设备', name='heading')
         self.title.set_ellipsize(Pango.EllipsizeMode.END)
         top.pack_start(self.title, True, True, 0)
@@ -69,7 +70,7 @@ class Conversations:
         self.filter.connect('toggled', lambda _: self.draw())
         top.add(self.filter)
         top.add(tool('folder', '打开接收目录', self.transfers.inbox, self.transfers.folder))
-        top.add(button('结束会话', lambda: self.send('close') if self.current else None))
+        top.add(button('结束会话', lambda: self.send('close') if self.current else None, name='endchat'))
         body.add(top)
         self.messages = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9, margin=6)
         self.timeline = self.scroll(body, self.messages)
@@ -180,14 +181,28 @@ class Conversations:
             if q not in (name+' '+r['ip']).lower():
                 continue
             state = '已结束' if r.get('closed') else '已连接' if r.get('ready') else '连接中' if r.get('busy') else r['ip']
-            b = button(('● ' if r.get('unread') else '')+name+'\n'+state, lambda r=r: self.select(r))
-            b.get_child().set_ellipsize(Pango.EllipsizeMode.END)
-            b.set_name('action' if self.current is r else 'quick')
-            self.list.add(b)
+            self.list.add(self.device_row(r, name, state))
         if not self.list.get_children():
             self.list.add(label('没有匹配的设备' if q else '未发现设备，可点 ＋ 输入 IP', name='detail'))
         self.list.show_all()
         self.app.chat_label.set_text('设备 •' if any(r.get('unread') for r in self.rooms.values()) else '设备')
+
+    def device_row(self, room, name, state):
+        row = Gtk.Button(name='chatrow')
+        row.connect('clicked', lambda _: self.select(room))
+        if room is self.current:
+            row.get_style_context().add_class('active')
+        unread = room.get('unread')
+        row.get_accessible().set_name(('未读，' if unread else '') + name + '，' + state)
+        title = ('● ' if unread else '') + name
+        line = Gtk.Box(spacing=11)
+        line.add(appearance.symbol('computer', 18))
+        caption = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
+        for text, role in [(title, 'chatname'), (state, 'detail')]:
+            caption.add(Gtk.Label(label=text, name=role, xalign=0, ellipsize=Pango.EllipsizeMode.END))
+        line.pack_start(caption, True, True, 0)
+        row.add(line)
+        return row
 
     def dial(self):
         box = Gtk.Dialog(title='添加设备', transient_for=self.app.window, modal=True)

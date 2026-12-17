@@ -65,7 +65,9 @@ async function run() {
     assert.equal(await page.evaluate(()=>window.last.utf8Name),true);
     assert.equal(await page.evaluate(()=>window.last.name),'好奇的水獭');
     assert.match(await page.textContent('#toast'),/未绑定/);
-    // On a narrow screen the transient message can overlap the next device.
+    // A transient status must leave device controls readable and clickable.
+    assert(await page.locator('#toast').evaluate(el=>
+      el.getBoundingClientRect().top>=document.querySelector('main').getBoundingClientRect().bottom));
     assert.equal(await page.locator('#toast').evaluate(el=>getComputedStyle(el).pointerEvents),'none');
     await remember.check();
     await page.evaluate(()=>{window.rows[0].enroll_v2=false});

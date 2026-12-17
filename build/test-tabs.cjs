@@ -315,6 +315,8 @@ async function run() {
     assert.deepEqual((await get('nav [role=tab]').allTextContents()).map(s=>s.trim()),contract.tabs);
     assert.deepEqual(await get('.preference .topic').evaluateAll(nodes=>nodes.map(b=>
       [b.parentElement.firstChild.textContent,b.dataset.help])),contract.settings);
+    assert(await get('.preference .topic').evaluateAll(nodes=>nodes.every(b=>
+      b.offsetWidth>=24 && b.offsetHeight>=24)));
     for (const [name] of contract.settings) await click('[aria-label="'+name+'帮助"]');
     assert.deepEqual(await page.evaluate(n=>window.helpTopics.slice(-n),contract.settings.length+1),
       ['settings',...contract.settings.map(([,topic])=>topic)]);

@@ -334,15 +334,15 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
 
         def option(icon, label, widget, detail=None):
             row = Gtk.Box(name='option', spacing=14, height_request=58)
-            row.add(appearance.symbol(icon, 20))
+            row.add(appearance.symbol(icon, 18))
             title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
-            caption = Gtk.Box(spacing=5)
+            caption = Gtk.Box(spacing=1)
             caption.add(Gtk.Label(label=label, name='heading', xalign=0))
             topic = {'主界面外观':'tray', '设备名称':'host', '开机自启动':'tray', '命令行管理':'cli-setup',
                      '共享文本剪贴板':'share', '远程访问设置':'trust', '远程声音':'allow-sound',
                      '软件更新':'update'}[label]
             tip = Gtk.Button(name='topic', tooltip_text=label+'帮助')
-            tip.add(appearance.symbol('dialog-information', 16))
+            tip.add(appearance.symbol('dialog-information', 14))
             tip.get_accessible().set_name(label+'帮助')
             tip.connect('clicked', lambda _: self.open_help(topic))
             caption.add(tip)
@@ -568,7 +568,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
                 fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="{paths[page]}"/></svg>"""
             try:
-                icon.set_from_pixbuf(appearance.render_svg(svg, 24))
+                icon.set_from_pixbuf(appearance.render_svg(svg, 21))
             except GLib.Error:
                 icon.set_from_icon_name('computer-symbolic', Gtk.IconSize.LARGE_TOOLBAR)
         def switch(tab):

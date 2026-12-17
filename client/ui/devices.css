@@ -1,32 +1,38 @@
 #conversations{height:100%;min-height:340px;display:grid;grid-template-columns:clamp(192px,25vw,250px) minmax(0,1fr);max-width:none;padding:0}
 #conversations aside,.chat-body{display:flex;flex-direction:column;min-height:0;min-width:0}
-#conversations aside{padding:10px;border-right:1px solid var(--border)}
+#conversations aside{padding:10px 12px;border-right:1px solid var(--border)}
 .chat-head,.chat-actions,#grants>div,#pass-tools,#staged{display:flex;align-items:center;gap:4px}
 .chat-head{min-height:48px}
 .chat-head h2,#chat-title,#grants span{flex:1;min-width:0}
-.chat-head h2{padding-left:5px;font-size:17px}
+.chat-head h2{padding-left:5px;font-size:16px}
 #chat-title b,#chat-title small,.chat-peer small,.chat-peer b,#staged span span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #chat-search,#draft,#conversation-box input,#conversation-box select,#access-policy select,#new-password{border:none;padding:9px 10px;background:var(--bg);color:inherit;border-radius:8px;font:inherit;min-width:0}
-#chat-search{font-size:13px;margin:3px 0 12px}
+#chat-search{font-size:13px;margin:3px 0 12px;border-radius:7px}
 #chat-storage{margin:6px 0;padding:9px 5px;justify-content:flex-start;text-align:left;gap:8px;border-top:1px solid var(--border);border-radius:0}
-#chat-storage small{display:block;color:var(--sub);font-size:10px;margin-top:1px}
-#chat-list{overflow:auto;flex:1;scrollbar-width:thin;font-size:13px;color:var(--sub)}
-.chat-peer{display:flex;margin:3px 0;justify-content:flex-start;gap:10px;padding:12px 8px;text-align:left;width:100%;border-radius:10px;color:var(--ink)}
-.chat-peer.current,#chat-local,#chat-files.selected,#access-open{color:var(--accent);background:var(--tint)}
+#chat-storage small{display:block;color:var(--sub);font-size:12px;margin-top:1px;overflow-wrap:anywhere}
+#chat-local{margin-block:6px}
+#chat-local,#chat-add,#chat-refresh,#chat-files{color:var(--sub)}
+#chat-files.selected{color:var(--accent);background:var(--tint)}
+#chat-list{overflow:auto;flex:1;margin:2px 0;scrollbar-width:thin;font-size:13px;color:var(--sub)}
+.chat-peer{display:flex;margin:3px 0;justify-content:flex-start;gap:10px;padding:12px 8px;text-align:left;width:100%;border-radius:7px;color:var(--ink)}
+.chat-peer.current{background:var(--tint);box-shadow:inset 3px 0 var(--accent)}
+.chat-peer:focus-visible{outline-offset:-2px}
 .chat-peer span{min-width:0;flex:1}
-.chat-peer b{font-size:14px}
-.chat-peer i{display:grid;place-items:center;color:var(--accent);background:var(--tint);width:34px;height:34px;border-radius:10px;position:relative;flex:none}
-.chat-peer i:not(.offline):after{content:"";position:absolute;right:0;bottom:0;border:2px solid var(--paper);border-radius:50%;width:7px;height:7px;background:#10bd87}
+.chat-peer b,#chat-title b{font-size:14px;font-weight:500}
+.chat-peer.current b{font-weight:600}
+.chat-peer i{display:grid;place-items:center;color:var(--sub);width:28px;height:34px;position:relative;flex:none}
+.chat-peer.current i{color:var(--accent)}
+.chat-peer i:not(.offline):after{content:"";position:absolute;right:-1px;bottom:3px;border:2px solid var(--paper);border-radius:50%;width:7px;height:7px;background:#10bd87}
 .chat-peer em{color:var(--accent)}
 .chat-peer small,#chat-title small{font-weight:400;margin-top:3px}
-.chat-body{background:var(--bg)}
-.chat-body .chat-head{background:var(--paper);padding:10px 15px;border-bottom:1px solid var(--border)}
+.chat-body{background:var(--rail)}
+.chat-body .chat-head{background:var(--paper);padding:10px 20px;border-bottom:1px solid var(--border)}
 #chat-back{display:none}
 #messages{flex:1;overflow:auto;padding:15px 18px;scrollbar-width:thin}
 .chat-empty,.chat-ended{display:flex;flex-direction:column;align-items:center;text-align:center;font-size:13px;color:var(--sub);gap:12px;line-height:1.8;padding:18px 0}
-.chat-empty{min-height:100%;justify-content:center}
-.chat-empty>svg{height:42px;width:42px;color:var(--accent);stroke-width:1.4}
-.chat-empty b{color:var(--ink);font-size:16px}
+.chat-empty{min-height:100%;justify-content:center;gap:10px}
+.chat-empty>svg{height:34px;width:34px;color:var(--faint);stroke-width:1.4}
+.chat-empty b{font-size:14px;font-weight:400}
 .chat-empty strong{font:600 23px Consolas;color:var(--accent);letter-spacing:2px}
 .chat-empty>div,.file-card:not(.transfer-card)>div{display:flex;justify-content:flex-end;gap:10px}
 .main-action,#trust-once{background:var(--accent);color:var(--paper);padding:9px 15px;font-weight:600}
@@ -34,16 +40,16 @@
 .chat-message{display:flex;align-items:center;gap:6px;margin:9px 0;overflow-wrap:anywhere}
 .chat-message.sent{flex-direction:row-reverse}
 .chat-message>span,.file-card{max-width:85%;border-radius:4px 13px 13px 13px;border:1px solid var(--border);background:var(--paper);padding:10px 14px;white-space:pre-wrap}
-.sent>span{background:var(--accent);color:var(--paper);border-color:var(--accent);border-radius:13px 4px 13px 13px}
+.sent>span{background:var(--tint);border-color:transparent;border-radius:13px 4px 13px 13px}
 .chat-message>button{opacity:.6}
 .file-card{min-width:min(250px,95%);max-width:95%;white-space:normal}
 .file-card b{display:flex;gap:8px;align-items:center}
 .file-card svg{color:var(--accent)}
 .file-card small{display:block;margin-top:7px}
 .file-card progress{width:100%;height:6px;accent-color:var(--accent)}
-#compose{margin:0 12px 12px;padding:9px;border-radius:12px;border:1px solid var(--border);background:var(--paper)}
+#compose{margin:0 16px 16px;padding:9px;border-radius:9px;border:1px solid var(--edge);background:var(--paper)}
 #compose:focus-within{border-color:var(--accent)}
-#draft{background:none;outline:0;resize:none;display:block;width:100%;height:55px;padding:5px 7px}
+#draft{background:none;outline:0;resize:none;display:block;width:100%;height:55px;padding:5px 7px;font-size:13px}
 #staged{overflow:auto}
 #staged>span{display:flex;align-items:center;flex:none;max-width:150px;padding-left:7px;gap:2px;font-size:12px;background:var(--bg);border-radius:7px}
 #staged .transfer-tool{width:24px;min-height:26px;padding:2px;flex:none}
@@ -52,7 +58,6 @@
 .chat-actions svg{color:var(--accent)}
 .chat-actions .main-action{margin-left:auto;padding:8px 15px;color:var(--paper)}
 .chat-actions .main-action svg{color:inherit}
-.access-line{font-size:13px;color:var(--sub);margin-top:15px}
 #conversation-box,#access-policy{width:min(420px,96vw);max-height:92vh;overflow:auto;color:var(--ink);background:var(--paper)}
 #conversation-box input,#conversation-box select,#access-policy select,#new-password{width:100%;display:block;margin:9px 0}
 #conversation-box small,#access-policy small{display:block;font-weight:400;line-height:1.6}
@@ -64,7 +69,9 @@
 #conversations .transfer-tool[data-icon=pause] svg{stroke-width:2.5}
 :is(#conversations,#conversation-box) .transfer-tool:is(:hover,:focus-visible):enabled{background:light-dark(#f0f0f0,#393939);color:light-dark(#111,white);outline-color:currentColor}
 :is(#conversations,#conversation-box) .transfer-tool:active:enabled{background:light-dark(#dedede,#515151)}
+#conversations .chat-actions .transfer-tool{color:var(--sub)}
 #conversations #chat-send{margin-left:auto;width:40px}
+#conversations #chat-send:enabled{color:var(--accent)}
 #conversations #chat-send:disabled{opacity:.37}
 #conversations #chat-storage{width:100%;padding:8px 4px}
 :is(#conversations,#conversation-box) .file-tools{display:flex;align-items:center;justify-content:flex-end;gap:3px;flex:none}
@@ -129,9 +136,12 @@
  #chat-back{display:flex}
  #messages{padding:10px}
 }
+@media(max-width:620px){
+ #conversations{min-height:0}
+ #chat-storage small{font-size:11px}
+}
 @media(max-width:500px){
- nav{padding:8px 5px;gap:2px;overflow:auto}
- nav button{min-height:55px;margin-bottom:1px}
+ nav{gap:2px}
  .chat-actions svg{width:16px;height:16px}
  .chat-actions button,.chat-actions .main-action{font-size:12px;padding:6px 4px;gap:3px}
  .chat-actions i{display:none}
@@ -139,9 +149,9 @@
  #conversations .file-tools .transfer-tool{width:28px}
  .transfer-main{gap:6px}
  .file-type{width:27px;height:34px;font-size:9px}
- #compose{margin:0 6px 6px;padding:6px}
+ #compose{padding:6px}
  #draft{height:43px}
- .chat-body .chat-head{padding:7px}
+ .chat-body .chat-head{padding-block:7px}
  #chat-files{font-size:0;gap:0}
  #access-policy .row{flex-wrap:wrap}
 }

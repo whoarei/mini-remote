@@ -17,7 +17,7 @@ class ViewerControls:
         self.pages.add_named(page, 'controller')
         title = Gtk.Box(spacing=8)
         title.pack_start(Gtk.Label(label='控制其他设备', name='title', xalign=0), True, True, 0)
-        self.login_windows = Gtk.Button(label='登录 Windows', name='quick',
+        self.login_windows = Gtk.Button(label='登录 Windows', name='login',
                                         tooltip_text='通过系统远程桌面登录已开启该功能的电脑')
         self.login_windows.connect('clicked', lambda _: login_screen.windows(self))
         title.add(self.login_windows)
@@ -418,9 +418,13 @@ class ViewerControls:
         self.count.set_visible(bool(devices))
         if not devices:
             self.peers.add(Gtk.Label(label=message, name='detail', height_request=90))
+        # Keep status labels aligned when a device has extra actions or none.
+        action_widths = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
         for device in devices:
             row = Gtk.Box(name='peer', spacing=10)
             row.add(appearance.device_icon(device.get('os')))
+            actions = Gtk.Box(spacing=10)
+            action_widths.add_widget(actions)
             identity = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.CENTER)
             name = device.get('name') or '远程电脑'
             identity.add(Gtk.Label(label=name, name='heading', xalign=0, tooltip_text=name,
@@ -431,7 +435,7 @@ class ViewerControls:
             if device.get('idle'):
                 identity.set_name('select-peer')
                 row.pack_start(identity, True, True, 0)
-                row.add(Gtk.Label(label='●  在线 · 未开启被控', name='online'))
+                kind = '在线 · 未开启被控'
             else:
                 select = Gtk.Button(name='select-peer')
                 select.add(identity)
@@ -441,17 +445,19 @@ class ViewerControls:
                 saved = device.get('id') in self.known
                 trusted = saved and device.get('trusted')
                 kind = '已绑定' if trusted else '待配对' if prefix else '长期密码' if device.get('password') else '仅限可信设备'
-                row.add(Gtk.Label(label='●  ' + kind, name='pending' if prefix else 'online', width_chars=12, xalign=0))
                 choose = Gtk.Button(label='配对' if prefix else '选择', name='quick', valign=Gtk.Align.CENTER)
                 if trusted:
                     choose.set_label('连接')
                     select.connect('button-press-event', self.trusted_double_click, device)
                 choose.connect('clicked', self.trusted_view if trusted else self.choose_peer, device)
-                row.add(choose)
+                actions.add(choose)
                 if saved:
-                    forget = Gtk.Button(label='忘记')
+                    forget = Gtk.Button(label='忘记', valign=Gtk.Align.CENTER)
                     forget.connect('clicked',self.forget_view,device)
-                    row.add(forget)
+                    actions.add(forget)
+            status = 'pending' if prefix and not device.get('idle') else 'online'
+            row.add(Gtk.Label(label='●  ' + kind, name=status, width_chars=17, xalign=0))
+            row.add(actions)
             row.add(self.copy_button('复制 IP', lambda ip=device['ip']: ip))
             self.peers.add(row)
         self.peers.show_all()

@@ -10,11 +10,11 @@ PRESETS = {'#63758e': '雾灰', '#225de9': '蓝色', '#00b89c': '青绿', '#ffcc
            '#f75da2': '粉色', '#ff8066': '珊瑚橙', '#a25bff': '紫色', '#101010': '黑白'}
 DEFAULT = '#225de9'
 PALETTE = {
-    'canvas': ('#f5f7fb', '#131821'),
-    'paper': ('#ffffff', '#1e2531'),
-    'ink': ('#18263c', '#edf3ff'),
-    'subtle': ('#596c86', '#abbcd2'),
-    'line': ('#e3e9f2', '#323e50'),
+    'canvas': ('#f5f6f8', '#171c23'),
+    'paper': ('#ffffff', '#20252d'),
+    'ink': ('#1b2430', '#f1f3f7'),
+    'subtle': ('#596676', '#b0bdcb'),
+    'line': ('#e9ecf0', '#313945'),
     'online': ('#08765d', '#64dbba'),
     'pending': ('#a85905', '#ffc174'),
     'danger': ('#bb3346', '#ff93a0'),
@@ -22,28 +22,31 @@ PALETTE = {
 }
 
 CSS = """
-@define-color tint mix(@paper, @accent, 0.11);
+@define-color tint mix(@paper, @accent, 0.09);
 @define-color hover mix(@paper, @accent, 0.07);
+@define-color surface mix(@paper, @ink, 0.032);
+@define-color neutral mix(@paper, @ink, 0.059);
+@define-color edge mix(@paper, @ink, 0.15);
 #main, #main stack, #main viewport { background:@paper; color:@ink; font-size:14px; }
 #main label, #caption label { color:inherit; }
 #caption, #bottom, #rail, #main .card { background:@paper; color:@ink; }
 #caption { min-height:49px; padding:0 8px 0 18px; border-bottom:1px solid @line; }
-#caption #brand { font-size:17px; font-weight:bold; }
+#caption #brand { font-size:16px; font-weight:600; }
 #main #count { color:@subtle; font-size:13px; }
 #main #detail, #main #hint, #main #local, #main #elapsed,
 #main #status, #main #explanation { color:@subtle; font-size:13px; }
-#main #title { font-size:22px; font-weight:bold; }
-#main #heading { font-size:15px; font-weight:bold; }
-#main #machine { font-size:15px; font-weight:bold; }
+#main #title { font-size:19px; font-weight:bold; }
+#main #heading, #main #machine { font-size:14px; font-weight:600; }
 #main button, #caption button {
     background:transparent; color:@accent; border:0; padding:6px 8px; min-height:20px; min-width:0;
     box-shadow:none; text-shadow:none; border-radius:8px; font-size:13px; }
 #main button:hover, #caption button:hover { background:@hover; }
+#main button:focus { outline-color:@accent; }
 #caption button { color:@ink; min-width:28px; min-height:30px; }
-#caption #version { color:@subtle; font-size:12px; font-weight:600; padding:0 6px; }
+#caption #version { color:@subtle; font-size:12px; font-weight:normal; padding:0 6px; }
 #caption #version:hover { color:@accent; }
-#caption #palette, #caption #palette #symbol { color:@accent; }
-#main #theme { background:@tint; min-width:92px; min-height:24px; }
+#caption #palette, #caption #palette #symbol, #main #symbol { color:@subtle; }
+#main #theme { background:@neutral; min-width:92px; border-radius:6px; }
 #appearance { background:@paper; color:@ink; border:1px solid @line; border-radius:14px; }
 #appearance label, #appearance image { color:inherit; }
 #appearance button { background:@paper; color:@ink; border:1px solid @line; padding:6px 12px;
@@ -55,29 +58,29 @@ CSS = """
 #appearance #swatches #color0 { background:linear-gradient(to right,#cbd5e5 50%,white 50%); }
 #appearance #swatches .selected { box-shadow:0 0 0 4px @accent, 0 0 0 3px @paper; }
 #caption #update-dot { background:#ef404e; border-radius:50%; min-width:7px; min-height:7px; }
-#rail { padding:18px 8px; background:@canvas; }
-#main #rail button { min-width:65px; min-height:66px; padding:0; color:@subtle; }
+#rail { padding:16px 7px 12px; background:@canvas; border-right:1px solid @line; }
+#main #rail button { min-width:57px; min-height:60px; padding:0; color:@subtle; }
 #main #rail #symbol { color:inherit; }
-#main #rail button:checked { color:@accent; background:@tint; font-weight:bold; }
+#main #rail button:checked { color:@accent; background:@tint; font-weight:600; }
 #bottom { min-height:41px; padding:0 18px; border-top:1px solid @line; }
-#main #info { background:@canvas; border-radius:14px; padding:24px; }
-#main #info #heading { font-size:16px; }
-#main #form button:not(#action), #main #refresh #symbol, #main #preferences #symbol,
-#main #help #symbol { color:@subtle; }
+#main #info { background:@surface; border:1px solid @line; border-radius:9px; padding:24px; }
+#main #info #heading { font-size:15px; }
+#main #form button:not(#action) { color:@subtle; }
 #main #form button:not(#action):hover, #main #refresh:hover #symbol { color:@accent; }
 #main #select-peer { color:@ink; padding:0; }
-#main #select-peer label { font-size:15px; }
-#main #select-peer #detail { font-size:13px; }
+#main #select-peer #detail, #main #option #detail { font-size:12px; }
 #main #info stack, #main .card viewport { background:transparent; color:@ink; }
-#main #peer { padding:10px 0; min-height:50px; }
+#main #peer { padding:6px 0; min-height:54px; }
+#main #peer #online, #main #peer #pending { font-size:13px; }
 #main #peer + #peer, #main #member + #member { border-top:1px solid @line; }
 #main #member { padding:4px 0; }
 #main #member #elapsed { font-family:monospace; }
-#main #badge { padding:9px; background:@tint; border-radius:10px; color:@accent; }
-#main #badge.linux { background:alpha(@online,0.11); }
-#main #quick { background:@canvas; min-width:54px; }
-#main #quick:hover { background:@hover; }
-#main #preferences button#quick, #main button#diagnose { background:@tint; min-height:24px; }
+#main #badge { padding:7px; min-height:22px; background:@canvas; border-radius:7px; color:@subtle; }
+#main #quick { background:@neutral; color:@ink; min-width:54px; border-radius:6px; }
+#main #diagnose, #main #login, #main #peers #quick {
+    background:@paper; color:@ink; border:1px solid @edge; padding:5px 10px; border-radius:6px; }
+#main #theme:hover, #main #quick:hover, #main #diagnose:hover, #main #login:hover,
+#main #peers #quick:hover { background:@hover; }
 #diagnostics, #diagnostics viewport, #device-name { background:@paper; color:@ink; font-size:13px; }
 #diagnostics label, #device-name label { color:inherit; }
 #diagnostics #diag-checks { background:@canvas; padding:14px; border-radius:10px; font-weight:bold; }
@@ -89,7 +92,20 @@ CSS = """
 #diagnostics button#diag-copy, #device-name button#save-name { color:@paper; background:@accent; font-weight:bold; }
 #diagnostics button:disabled, #device-name button:disabled { opacity:0.5; }
 #device-name #name-error { color:@danger; }
-#main #conversation { background:@canvas; border:1px solid @line; border-radius:12px; }
+#main #chatpage #heading { font-size:15px; }
+#main #chatpage entry { font-size:13px; min-height:36px; background:@canvas; border:0; }
+#main #chat-tools button:not(#transfer-tool) { color:@subtle; }
+#main #chat-tools button#endchat { color:@danger; }
+#main #chatlocal { color:@ink; background:@neutral; }
+#main #chatlocal:hover { background:@hover; }
+#main #chatrow { padding:7px 9px; min-height:44px; border-radius:7px; }
+#main #chatrow #chatname { color:@ink; font-size:14px; font-weight:500; }
+#main #chatrow #detail { font-size:12px; }
+#main #chatrow.active { background:@tint; box-shadow:inset 3px 0 @accent; }
+#main #chatrow.active #chatname { font-weight:600; }
+#main #chatrow.active #symbol { color:@accent; }
+#main #chatrow:hover { background:@hover; }
+#main #conversation { background:@surface; border:1px solid @line; border-radius:9px; }
 #main #chat-in, #main #chat-out { background:@paper; padding:9px 13px; border-radius:12px; }
 #main #chat-out { background:@tint; }
 #main #conversation viewport { background:transparent; }
@@ -108,23 +124,25 @@ CSS = """
 #main #file-type.ext-ZIP, #main #file-type.ext-RAR { background:#c37714; }
 #main #file-type.ext-XLS, #main #file-type.ext-XLSX { background:#138267; }
 #main #file-type.ext-DOC, #main #file-type.ext-DOCX { background:#4079d6; }
-#main #message-box { border:1px solid @line; border-radius:10px; padding:5px; }
+#main #message-box { border:1px solid @edge; border-radius:9px; padding:5px; }
 #main #message-box text, #main #message-box textview { background:@paper; color:@ink; }
 #main #status.live, #main #online { color:@online; }
 #main #status.waiting, #main #pending { color:@pending; }
 #main #danger { color:@danger; }
-#main #action { background:@accent; color:@paper; font-size:14px; font-weight:bold; min-height:32px; padding:6px 16px; }
+#main #action { background:@accent; color:@paper; font-size:14px; font-weight:600; min-height:32px; padding:6px 16px; border-radius:7px; }
 #main #action:hover { background:mix(@accent,@ink,0.15); }
 #main switch:checked, #main check:checked { background:@accent; color:@paper; border-color:@accent; }
 #main button:disabled { opacity:0.55; }
 #main entry, #main combobox button, #device-name entry {
     min-height:40px; border:1px solid @line; border-radius:8px; background:@paper;
     color:@ink; padding:0 12px; box-shadow:none; }
-#main #form entry { background:@canvas; border-color:transparent; min-height:44px; }
+#main #form entry { border-color:@edge; min-height:44px; border-radius:7px; }
+#main #form entry, #main #chatpage entry { caret-color:@ink; }
 #main #form entry.prefixed { padding-left:44px; }
 #main #code-prefix { color:@subtle; font:bold 16px monospace; }
 #main #form entry:focus, #main entry:focus, #device-name entry:focus { background:@paper; border-color:@accent; box-shadow:0 0 0 3px alpha(@accent,0.14); }
 #main entry image, #main entry placeholder, #device-name entry placeholder { color:@subtle; }
+#main #form entry placeholder, #main #chatpage entry placeholder { opacity:1; }
 #main combobox button { min-height:32px; padding:0 8px; }
 #main separator { background:@line; min-height:1px; }
 #main #code { color:@accent; font-size:23px; font-weight:bold; }
@@ -133,9 +151,13 @@ CSS = """
 #main progressbar trough, #main progressbar progress {
     border:none; min-height:5px; background:@line; border-radius:4px; }
 #main progressbar progress { background:@accent; }
-#main #symbol { color:@accent; }
 #main #option + #option { border-top:1px solid @line; }
-#main #option #topic { min-width:20px; min-height:20px; padding:0; }
+#main #option #heading { font-weight:500; }
+#main #option #topic { min-width:24px; min-height:24px; padding:0; }
+#main #option #topic:hover #symbol, #main #option #topic:focus #symbol { color:@accent; }
+#main #option switch { padding:3px; border:0; min-height:16px; min-width:33px; border-radius:16px; }
+#main #option switch:not(:checked) { background:mix(@subtle, @paper, 0.3); }
+#main #option switch slider { margin:0; min-width:16px; min-height:16px; border:0; border-radius:16px; background:white; box-shadow:none; }
 #main #access-form { padding:0 2px; }
 #main #access-form checkbutton { color:@ink; }
 #viewer-tools { background:@paper; padding:6px 12px; }
@@ -332,12 +354,12 @@ def refresh_button(label):
 def device_icon(system):
     paths = {
         'windows': '<path fill="currentColor" stroke="none" d="M2 5l8-1v7H2zM12 4l10-2v9H12zM2 13h8v7l-8-1zM12 13h10v9l-10-2z"/>',
-        'linux': '<path stroke="#1ca17e" d="M6 16c-1-3 2-5 2-9 0-6 8-7 8 0 0 4 3 6 2 9M8 20q4 2 8 0M8 14q-4 0-5 5l5 2q3-2 0-7Zm8 0q4 0 5 5l-5 2q-3-2 0-7ZM10.5 7v.3m3-.3v.3M10 10l2-1 2 1-2 1Z"/>',
+        'linux': '<path stroke="currentColor" d="M6 16c-1-3 2-5 2-9 0-6 8-7 8 0 0 4 3 6 2 9M8 20q4 2 8 0M8 14q-4 0-5 5l5 2q3-2 0-7Zm8 0q4 0 5 5l-5 2q-3-2 0-7ZM10.5 7v.3m3-.3v.3M10 10l2-1 2 1-2 1Z"/>',
     }
     icon = symbol('computer', 21)
     icon.set_name('badge')
+    icon.set_valign(Gtk.Align.CENTER)
     if system in paths:
-        icon.get_style_context().add_class(system)
         svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">{paths[system]}</svg>'
         def draw(widget):
             color = widget.get_style_context().get_color(Gtk.StateFlags.NORMAL)
@@ -347,6 +369,5 @@ def device_icon(system):
             except GLib.Error:
                 pass
         draw(icon)
-        if system == 'windows':
-            icon.connect('style-updated', draw)
+        icon.connect('style-updated', draw)
     return icon

@@ -469,7 +469,14 @@ with TemporaryDirectory() as config:
             assert '好奇的水獭' in chat.title.get_text()
             chat.found(devices)
             assert devices[0]['name'] in chat.title.get_text()
-            chat.select(devices[0])
+            rows = chat.list.get_children()
+            assert rows[0].get_style_context().has_class('active')
+            assert devices[1]['ip'] in rows[1].get_accessible().get_name()
+            rows[1].clicked()
+            assert devices[1]['name'] in chat.title.get_text()
+            rows = chat.list.get_children()
+            assert [r for r in rows if r.get_style_context().has_class('active')] == [rows[1]]
+            rows[0].clicked()
             assert chat.editor.get_sensitive()
             chat.editor.get_buffer().set_text('第一条消息')
             chat.submit()
@@ -485,7 +492,10 @@ with TemporaryDirectory() as config:
             chat.event(dict(t='ready',sid='r2',ip='192.168.1.36',local='192.168.1.2',out=False))
             chat.event(dict(t='text',sid='r2',text='直接接收',out=False))
             assert chat.rooms['r2']['items'][0]['text']=='直接接收'
-            chat.select(chat.rooms['r2'])
+            unread = chat.list.get_children()[0]
+            assert '未读' in unread.get_accessible().get_name()
+            unread.clicked()
+            assert chat.current is chat.rooms['r2'] and not chat.current['unread']
             assert not chat.text()
             import base64
             night=(Path(__file__).parent/'fixtures/chat-night.png').read_bytes()
@@ -531,9 +541,11 @@ with TemporaryDirectory() as config:
             wait(lambda: app.refresh.get_sensitive())
         assert app.count.get_text() == '4'
         idle = app.peers.get_children()[-1].get_children()
-        assert '在线 · 未开启被控' in idle[-2].get_text()
-        assert [w for w in idle if isinstance(w, module['Gtk'].Button)] == [idle[-1]]
-        idle[-1].clicked()
+        status, actions, copy_ip = idle[-3:]
+        assert '在线 · 未开启被控' in status.get_text()
+        assert not actions.get_children()
+        assert [w for w in idle if isinstance(w, module['Gtk'].Button)] == [copy_ip]
+        copy_ip.clicked()
         assert clipboard.wait_for_text() == devices[-1]['ip']
         assert not app.manual.get_visible()
         screenshot('remote')
@@ -616,10 +628,10 @@ with TemporaryDirectory() as config:
             app.start_remote.clicked()
             assert '8 位' in app.remote_hint.get_text()
             viewer.assert_not_called()
-        password_row = app.peers.get_children()[1]
-        password_row.get_children()[-1].clicked()
+        actions, copy_ip = app.peers.get_children()[1].get_children()[-2:]
+        copy_ip.clicked()
         assert clipboard.wait_for_text() == devices[1]['ip']
-        password_row.get_children()[-2].clicked()
+        actions.get_children()[0].clicked()
         assert app.password_mode and not app.secret.get_visibility()
         assert app.target_ip.get_text() == devices[1]['ip']
         app.secret.set_text('not-saved')
