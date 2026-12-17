@@ -1,0 +1,11 @@
+#!/bin/sh
+# The packaged GTK tests use fixtures. Real listeners run only inside
+# test-access.sh's new network namespace with a dummy interface.
+set -eu
+cd "$(dirname "$0")/.."
+export NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory PYTHONDONTWRITEBYTECODE=1
+dbus-run-session -- xvfb-run -a /usr/bin/python3 -B build/test-session.py --package-layout
+if [ "${1:-}" != --ui-only ]; then
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/mini-remote/acceptance}"
+    timeout 300 sh build/test-access.sh
+fi

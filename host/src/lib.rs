@@ -120,6 +120,7 @@ fn session(
         "pairing stopped or display list changed"
     );
     control.connected.store(true, Ordering::Release);
+    log("session_connected", json!({}));
     #[cfg(windows)]
     windows::connected(id);
     println!("CONNECTED {id}");
@@ -446,10 +447,12 @@ pub extern "C" fn mini_host() -> i32 {
     unsafe {
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
     }
-    init(if std::env::args().nth(1).as_deref() == Some("--view") {
-        "viewer"
-    } else {
-        "host"
+    init(match std::env::args().nth(1).as_deref() {
+        Some("--view") => "viewer",
+        Some("--conversation") => "conversation",
+        Some("--nearby" | "--presence") => "discovery",
+        Some("--diagnostics") => return if run().is_ok() { 0 } else { 1 },
+        _ => "host",
     });
     match run() {
         Ok(()) => {
@@ -457,7 +460,7 @@ pub extern "C" fn mini_host() -> i32 {
             0
         }
         Err(e) => {
-            log("failure", json!({"error":format!("{e:#}")}));
+            mini_core::telemetry::failure("failure", &e);
             1
         }
     }

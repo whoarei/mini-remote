@@ -2,6 +2,8 @@ pub mod access;
 pub mod audio;
 pub mod chat;
 pub mod desktop;
+pub mod diagnostics;
+pub mod host_policy;
 pub mod pairing;
 pub mod rtc;
 pub mod telemetry;

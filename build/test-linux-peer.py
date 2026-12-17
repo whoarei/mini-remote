@@ -75,14 +75,14 @@ with subprocess.Popen([os.environ['LAB_BIN'], os.environ['LAB_IP'], '--invite'],
             elif fields[0] == 'APPROVE':
                 assert fields[1:4] == ['once', '192.168.88.2', 'code']
                 # Reject once, then approve the next independently issued invitation.
-                if fields[-1] == '1':
-                    p.stdin.write('NO 1\n')
+                if fields[-1] == '2':
+                    p.stdin.write('NO 2\n')
                 else:
                     # Longer than the ICE budget, shorter than the approval deadline.
-                    if fields[-1] == '2' and os.getenv('LAB_SLOW_APPROVAL'):
+                    if fields[-1] == '3' and os.getenv('LAB_SLOW_APPROVAL'):
                         time.sleep(17)
                     p.stdin.write('YES ' + fields[-1] + '\n')
-            elif line.strip() in ('CONNECTED 1', 'REJECTED 1', 'LEFT 1') and not os.getenv('LAB_SINGLE_VIEW'):
+            elif line.strip() in ('CONNECTED 1', 'REJECTED 2', 'LEFT 1') and not os.getenv('LAB_SINGLE_VIEW'):
                 cancel_next = line.strip() == 'CONNECTED 1'
                 p.stdin.write('INVITE\n')
             else:

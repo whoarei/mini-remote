@@ -13,6 +13,7 @@ m = runpy.run_path('host/mini-remote.py', run_name='text_test')
 m['access_settings'].HOST = Path(os.environ['LAB_BIN'])
 gtk, glib = m['Gtk'], m['GLib']
 app = m['Pairing']()
+app.unlocked = lambda: not app.locked
 app.set_application_id('com.mini.Remote.TextTest')
 assert app.register()
 app.activate()
@@ -36,6 +37,8 @@ def host():
     app.launch(os.environ['LAB_IP'], False)
     wait(lambda: app.until)
     print(app.current_code(), flush=True)
+    wait(lambda: app.prompt)
+    app.prompt.response(gtk.ResponseType.OK)
     wait(lambda: app.connected_at)
     win = gtk.Window()
     entry = gtk.Entry()

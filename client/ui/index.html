@@ -8,7 +8,10 @@
 <link rel="stylesheet" href="devices.css">
 <script defer src="appearance.js"></script>
 <script defer src="app.js"></script>
+<script defer src="host.js"></script>
+<script defer src="cli.js"></script>
 <script defer src="access.js"></script>
+<script defer src="diagnostics.js"></script>
 <script defer src="devices.js"></script>
 </head>
 <body>
@@ -19,7 +22,7 @@
   <button id="palette" popovertarget="appearance" title="主题与配色" aria-label="主题与配色">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0 0 20c3 0 1-3 1-4.5s1-2.5 2.5-2.5H18c6 0 5-13-6-13Z"/><path stroke-width="3" d="M6.5 12h.01M9 7.5h.01M14 6.5h.01M18 10h.01"/></svg>
   </button>
-  <button id="minimize" title="最小化到托盘" aria-label="最小化到托盘"><svg viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button>
+  <button id="minimize" title="最小化到托盘，保留配对码或当前连接" aria-label="最小化到托盘"><svg viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button>
 </header>
 <div id="appearance" popover role="dialog" aria-label="主题与配色">
   <span>主题</span>
@@ -112,6 +115,7 @@
       </div>
     </div>
     <div class="row access-line"><span id="access-summary">长期访问默认关闭</span><button id="access-open">管理权限</button></div>
+    <div id="host-recovery" hidden role="status"><span></span><button id="host-retry">立即重试</button></div>
     <div class="notice">
       <div id="peers" hidden><h2>当前连接</h2><div id="peer-list"></div></div>
       <div id="instructions">
@@ -121,13 +125,20 @@
     </div>
   </section>
   <section id="preferences" role="tabpanel" aria-labelledby="settings" hidden>
-    <h1>设置</h1>
+    <div class="row settings-heading"><h1>设置</h1>
+      <button id="diagnose" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>运行诊断</button>
+    </div>
     <div>
       <div class="preference">
         <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></svg>
         <span>主界面外观</span>
         <button id="theme" popovertarget="appearance"></button>
       </div>
+      <label class="preference" for="login-enabled">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v9M6 6a9 9 0 1 0 12 0"/></svg>
+        <span>开机自启动<small>登录后自动驻留托盘</small></span>
+        <input id="login-enabled" type="checkbox" disabled>
+      </label>
       <label class="preference" for="cli-enabled">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></svg>
         <span>命令行管理<small>允许本机程序管理连接、截取远端画面和操作键鼠。重启后开启</small></span>
@@ -139,8 +150,13 @@
         <input id="clipboard-enabled" type="checkbox">
       </label>
       <div class="preference">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
+        <span>远程访问设置<small>管理可信设备和长期密码。配对或被控期间需先确认断开。</small></span>
+        <button id="settings-access" aria-haspopup="dialog">管理权限</button>
+      </div>
+      <div class="preference">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></svg>
-        <span>远程声音<small>被控时共享本机声音</small></span>
+        <span>远程声音<small>选择允许共享的输出设备，并为显示器绑定音源。</small></span>
         <button id="audio-settings" aria-haspopup="dialog">管理音源</button>
       </div>
       <div class="preference">
@@ -151,6 +167,14 @@
     </div>
   </section>
 </main>
+<dialog class="box" id="diagnostics" aria-labelledby="diag-title">
+  <div class="row"><h2 id="diag-title">运行诊断</h2><button id="diag-refresh">重新检查</button></div>
+  <div id="diag-checks"></div>
+  <h3>最近 24 小时的事件</h3>
+  <div id="diag-events"></div>
+  <p id="diag-info" role="status"></p>
+  <div class="options"><button id="diag-close">关闭</button><button id="diag-copy" class="main-action">复制摘要</button></div>
+</dialog>
 <dialog class="box" id="access-policy" aria-label="远程访问设置"></dialog>
 <dialog class="box" id="conversation-box" aria-label="设备会话"></dialog>
 <footer><span class="state offline" id="sharing"></span>

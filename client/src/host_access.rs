@@ -1,11 +1,13 @@
 //! Local Windows inbound grants. Never import a controller's outbound bindings.
 use super::access::dpapi;
 use anyhow::{ensure, Context, Result};
-use mini_core::access::{valid_key, Keys, PasswordFile};
+use mini_core::{
+    access::{Keys, PasswordFile},
+    host_policy::{fingerprint, DeviceAction, DeviceEdit, Permissions},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, io::Write, net::Ipv4Addr, path::PathBuf, time::Instant};
+use std::{collections::BTreeMap, fs, io::Write, net::Ipv4Addr, path::PathBuf};
 
 #[derive(Serialize, Deserialize)]
 struct Grant {
@@ -18,17 +20,23 @@ struct Store {
     ip: Option<Ipv4Addr>,
     password: Option<PasswordFile>,
     confirm: bool,
+    #[serde(default)]
+    paused: bool,
+    // Pre-existing Windows profiles implicitly enabled saved device grants.
+    #[serde(default = "legacy_trust")]
+    trust: bool,
     devices: BTreeMap<String, Grant>,
 }
+fn legacy_trust() -> bool {
+    true
+}
+
 fn path() -> Result<PathBuf> {
     Ok(
         PathBuf::from(std::env::var_os("LOCALAPPDATA").context("profile unavailable")?)
             .join("mini-remote")
             .join("host-access.bin"),
     )
-}
-fn fingerprint(key: &str) -> String {
-    format!("{:x}", Sha256::digest(key.as_bytes()))[..16].to_owned()
 }
 impl Store {
     fn new() -> Result<Self> {
@@ -37,6 +45,8 @@ impl Store {
             ip: None,
             password: None,
             confirm: true,
+            paused: false,
+            trust: false,
             devices: BTreeMap::new(),
         })
     }
@@ -45,7 +55,11 @@ impl Store {
     }
     fn read(source: &std::path::Path) -> Result<Self> {
         match fs::read(source) {
-            Ok(data) => Ok(serde_json::from_slice(&dpapi(&data, false)?)?),
+            Ok(data) => {
+                let store: Self = serde_json::from_slice(&dpapi(&data, false)?)?;
+                store.permissions().validate()?;
+                Ok(store)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::new(),
             Err(e) => Err(e.into()),
         }
@@ -62,15 +76,50 @@ impl Store {
         file.persist(dest)?;
         Ok(())
     }
+    fn permissions(&self) -> Permissions {
+        Permissions {
+            confirm: self.confirm,
+            paused: self.paused,
+            trust: self.trust,
+            devices: self
+                .devices
+                .iter()
+                .map(|(k, g)| (k.clone(), g.name.clone()))
+                .collect(),
+            blocked: self
+                .devices
+                .iter()
+                .filter(|(_, g)| g.paused)
+                .map(|(k, _)| k.clone())
+                .collect(),
+        }
+    }
+
+    fn apply(&mut self, rules: Permissions) {
+        self.trust = rules.trust;
+        self.devices = rules
+            .devices
+            .into_iter()
+            .map(|(key, name)| {
+                let paused = rules.blocked.contains(&key);
+                (key, Grant { name, paused })
+            })
+            .collect();
+    }
+
     fn snapshot(&self) -> Value {
         let devices: Vec<_> = self
             .devices
             .iter()
             .map(|(key, g)| json!({"name":g.name,"id":fingerprint(key),"suspended":g.paused}))
             .collect();
-        json!({"ip":self.ip,"confirm":self.confirm,"password":self.password.is_some(),
-    "enabled": self.ip.is_some()&&(self.password.is_some()||self.devices.values().any(|d|!d.paused)),
-    "devices":devices})
+        json!({
+            "ip":self.ip,"confirm":self.confirm,"password":self.password.is_some(),
+            "paused":self.paused,"trust_enabled":self.trust,
+            "enabled": !self.paused && self.ip.is_some() &&
+                (self.password.is_some() || !self.permissions().allowed().is_empty()),
+            "devices":devices
+        })
     }
     fn update(&mut self, change: Change) -> Result<()> {
         match change {
@@ -78,9 +127,12 @@ impl Store {
                 ip,
                 confirm,
                 enabled,
+                trust,
+                edits,
                 password,
             } => {
                 ensure!(mini_core::desktop::local().addresses.contains(&ip));
+                self.apply(self.permissions().edited(edits)?);
                 if !enabled {
                     self.password = None
                 } else if !password.is_empty() {
@@ -88,27 +140,16 @@ impl Store {
                 } else {
                     ensure!(self.password.is_some())
                 }
+                if let Some(trust) = trust {
+                    self.trust = trust;
+                }
                 self.confirm = confirm;
                 self.ip = Some(ip);
             }
             Change::Device { id, action } => {
-                let matches: Vec<_> = self
-                    .devices
-                    .keys()
-                    .filter(|k| fingerprint(k) == id)
-                    .cloned()
-                    .collect();
-                ensure!(matches.len() == 1);
-                let key = &matches[0];
-                match action.as_str() {
-                    "remove" => {
-                        self.devices.remove(key);
-                    }
-                    "pause" | "resume" => {
-                        self.devices.get_mut(key).unwrap().paused = action == "pause"
-                    }
-                    _ => anyhow::bail!("invalid action"),
-                }
+                let mut rules = self.permissions();
+                rules.edit(&id, action)?;
+                self.apply(rules);
             }
             Change::Reset => *self = Self::new()?,
         }
@@ -122,11 +163,14 @@ pub enum Change {
         ip: Ipv4Addr,
         confirm: bool,
         enabled: bool,
+        trust: Option<bool>,
+        #[serde(default)]
+        edits: Vec<DeviceEdit>,
         password: String,
     },
     Device {
         id: String,
-        action: String,
+        action: DeviceAction,
     },
     Reset,
 }
@@ -140,18 +184,32 @@ pub fn access_status() -> Result<Value, String> {
 pub async fn access_change(change: Change) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let guard = super::SESSION.try_lock().map_err(|_| "会话繁忙")?;
-        if guard.host.is_some() {
-            return Err("请先停止被控或配对".to_owned());
+        if !guard.idle() {
+            return Err("请先结束配对或远控会话".to_owned());
         }
-        let mut s = Store::load().map_err(|_| "本机访问配置损坏，未覆盖原文件")?;
-        s.update(change)
-            .map_err(|_| "请确认网卡、设备和密码（6 至 128 个字符）")?;
+        let s = if matches!(change, Change::Reset) {
+            Store::new().map_err(|_| "无法重置访问配置")?
+        } else {
+            let mut s = Store::load().map_err(|_| "本机访问配置损坏，未覆盖原文件")?;
+            s.update(change)
+                .map_err(|_| "请确认网卡、设备和密码（6 至 128 个字符）")?;
+            s
+        };
         s.save().map_err(|_| "无法保存本机访问设置")?;
+        crate::host_session::clear_retry();
         Ok(s.snapshot())
     })
     .await
     .map_err(|_| "设置任务失败")?
 }
+pub fn check_enabled() -> Result<()> {
+    ensure!(
+        !Store::load().context("无法读取被控配置")?.paused,
+        "远程访问已暂停"
+    );
+    Ok(())
+}
+
 pub fn policy(ip: Ipv4Addr, standby: bool) -> Result<Value> {
     let s = Store::load().context("无法读取被控配置")?;
     if standby {
@@ -160,77 +218,86 @@ pub fn policy(ip: Ipv4Addr, standby: bool) -> Result<Value> {
     if !path()?.exists() {
         s.save()?;
     }
-    let allowed: Vec<_> = s
-        .devices
-        .iter()
-        .filter(|(_, g)| !g.paused && standby)
-        .map(|(k, _)| k)
-        .collect();
+    ensure!(!s.paused, "远程访问已暂停");
+    let permissions = s.permissions();
     ensure!(
-        !standby || !allowed.is_empty() || s.password.is_some(),
+        !standby || !permissions.allowed().is_empty() || s.password.is_some(),
         "未开启长期访问"
     );
-    Ok(
-        json!({"keys":s.keys,"allowed":allowed,"confirm":!standby||s.confirm,"password":if standby{s.password}else{None}}),
-    )
+    Ok(json!({
+        "keys":s.keys,"permissions":permissions,
+        "password":if standby {s.password} else {None}
+    }))
 }
+
 pub fn pause(key: &str) -> Result<()> {
     let mut s = Store::load()?;
-    if let Some(g) = s.devices.get_mut(key) {
-        g.paused = true;
-        s.save()?
+    let mut rules = s.permissions();
+    if rules.suspend(key) {
+        s.apply(rules);
+        s.save()?;
     }
     Ok(())
 }
-pub struct Pending {
-    pub id: u64,
-    pub ip: Ipv4Addr,
-    at: Instant,
-    key: String,
-    name: String,
-    legacy: bool,
+
+pub fn grant(ip: Ipv4Addr, key: &str, name: &str) -> Result<()> {
+    ensure!(mini_host::desktop_available() && mini_core::desktop::local().addresses.contains(&ip));
+    let mut s = Store::load()?;
+    let mut rules = s.permissions();
+    rules.grant(key, name)?;
+    s.apply(rules);
+    s.ip = Some(ip);
+    s.save()
 }
-impl Pending {
-    pub fn parse(line: &str, ip: Ipv4Addr) -> Option<Self> {
-        let a: Vec<_> = line.split_whitespace().collect();
-        if a.len() != 6
-            || !matches!(a[1], "bind" | "bind_code" | "bind_password")
-            || !valid_key(a[3])
-        {
-            return None;
-        }
-        Some(Self {
-            id: a[5].parse().ok()?,
-            ip,
-            at: Instant::now(),
-            key: a[3].into(),
-            name: a[4].into(),
-            legacy: a[1] == "bind",
-        })
-    }
-    pub fn approve(&self, trust: bool) -> Result<&'static str> {
-        ensure!(self.at.elapsed().as_secs() < 44 && mini_host::desktop_available());
-        if !trust {
-            ensure!(!self.legacy);
-            return Ok("YES");
-        }
-        let mut s = Store::load()?;
-        s.devices.insert(
-            self.key.clone(),
-            Grant {
-                name: self.name.clone(),
-                paused: false,
-            },
-        );
-        s.ip = Some(self.ip);
+
+pub fn save_pause(paused: bool) -> Result<()> {
+    crate::host_session::clear_retry();
+    let mut s = Store::load()?;
+    if s.paused != paused {
+        s.paused = paused;
         s.save()?;
-        Ok(if self.legacy { "YES" } else { "TRUST" })
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_access_paused(paused: bool) -> Result<(), String> {
+    let guard = super::SESSION.try_lock().map_err(|_| "会话繁忙")?;
+    if guard.host.is_some() {
+        return Err("请先结束当前被控会话".into());
+    }
+    save_pause(paused).map_err(|_| "无法保存暂停状态".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_profiles_keep_explicit_consent_and_device_suspensions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("profile");
+        let key = Keys::new()?.public;
+        let old = json!({
+            "keys":Keys::new()?, "ip":"192.168.1.22","confirm":false,
+            "password":null, "devices":{(key.clone()):{"name":"old","paused":true}}
+        });
+        fs::write(&path, dpapi(&serde_json::to_vec(&old)?, true)?)?;
+        let mut store = Store::read(&path)?;
+        assert!(!store.confirm && store.trust && !store.paused);
+        assert!(store.permissions().allowed().is_empty());
+        store.update(Change::Device {
+            id: fingerprint(&key),
+            action: DeviceAction::Resume,
+        })?;
+        assert_eq!(store.permissions().allowed(), vec![key]);
+        store.paused = true;
+        store.write(&path)?;
+        let restored = Store::read(&path)?;
+        assert!(
+            restored.paused && !restored.confirm && restored.permissions().allowed().is_empty()
+        );
+        Ok(())
+    }
     #[test]
     fn encrypted_storage_survives_restart_and_reset_invalidates_identity() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -262,18 +329,18 @@ mod tests {
         assert!(store.confirm);
         let key = Keys::new()?.public;
         store.ip = Some(Ipv4Addr::LOCALHOST);
-        store.devices.insert(
-            key.clone(),
-            Grant {
-                name: "test".into(),
-                paused: false,
-            },
-        );
+        let mut rules = store.permissions();
+        rules.grant(&key, "test")?;
+        store.apply(rules);
         assert!(!store.snapshot().to_string().contains(&key));
-        for (action, enabled) in [("pause", false), ("resume", true), ("remove", false)] {
+        for (action, enabled) in [
+            (DeviceAction::Pause, false),
+            (DeviceAction::Resume, true),
+            (DeviceAction::Remove, false),
+        ] {
             store.update(Change::Device {
                 id: fingerprint(&key),
-                action: action.into(),
+                action,
             })?;
             assert_eq!(store.snapshot()["enabled"], enabled);
         }

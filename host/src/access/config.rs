@@ -1,0 +1,98 @@
+//! Unix helper actions. Credentials only cross anonymous pipes.
+use super::input;
+use anyhow::{bail, Result};
+use mini_core::{
+    access::{Keys, PasswordFile},
+    host_policy::{DeviceAction, DeviceEdit, Permissions},
+    pairing::Presence,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{io, sync::Arc};
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Edit {
+    Grant { key: String, name: String },
+    Device { id: String, action: DeviceAction },
+    Batch { edits: Vec<DeviceEdit> },
+    Suspend { keys: Vec<String> },
+}
+
+fn edit_permissions() -> Result<()> {
+    let (mut permissions, edit): (Permissions, Edit) = serde_json::from_str(&input()?)?;
+    permissions.validate()?;
+    match edit {
+        Edit::Grant { key, name } => permissions.grant(&key, &name)?,
+        Edit::Device { id, action } => permissions.edit(&id, action)?,
+        Edit::Batch { edits } => permissions = permissions.edited(edits)?,
+        Edit::Suspend { keys } => {
+            for key in keys {
+                permissions.suspend(&key);
+            }
+        }
+    }
+    println!("{}", serde_json::to_string(&permissions)?);
+    Ok(())
+}
+
+pub fn configure(action: &str) -> Result<()> {
+    match action {
+        "--diagnostics" => {
+            let state = serde_json::from_str(&input()?)?;
+            println!("{}", mini_core::diagnostics::report(state));
+        }
+        "--permissions" => edit_permissions()?,
+        "--conversation" => {
+            let hub = Arc::new(mini_core::chat::Hub::default());
+            let output: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
+                Arc::new(|e| println!("{e}"));
+            let mut request = json!({"op":"listen","on":true});
+            let mut retrying = false;
+            loop {
+                let listening = request["op"] == "listen";
+                let dial = request["op"] == "connect";
+                let ip = request["ip"].clone();
+                if hub.command(request, output.clone()).is_err() {
+                    if listening {
+                        retrying = true;
+                        output(json!({"t":"listen_failed"}));
+                    } else if dial {
+                        output(json!({"t":"closed","sid":"","ip":ip,"out":true,"failed":true}));
+                    } else {
+                        output(
+                            json!({"t":"error","message":"会话不可用，请检查局域网地址或会话状态"}),
+                        );
+                    }
+                } else if listening {
+                    output(json!({"t":if retrying {"listen_restored"} else {"listen_ready"}}));
+                    retrying = false;
+                }
+                let Ok(line) = input() else { break };
+                request = serde_json::from_str(&line)?;
+            }
+        }
+        "--presence" => {
+            let _presence = Presence::start()?;
+            // GTK owns the write end. EOF also covers an unexpected UI exit.
+            let _ = io::stdin().read_line(&mut String::new())?;
+        }
+        "--nearby" => println!("{}", serde_json::to_string(&mini_core::desktop::nearby()?)?),
+        "--known" => println!("{}", serde_json::to_string(&crate::view::known()?)?),
+        "--forget" => {
+            crate::view::forget(&serde_json::from_str::<String>(&input()?)?)?;
+            println!("true");
+        }
+        "--keys" => println!("{}", serde_json::to_string(&Keys::new()?)?),
+        "--password" => {
+            let pass: String =
+                serde_json::from_str(&input()?).map_err(|_| anyhow::anyhow!("invalid request"))?;
+            println!(
+                "{}",
+                serde_json::to_string(&PasswordFile::register(&pass)?)?
+            );
+        }
+        _ => bail!("unknown setting"),
+    }
+    Ok(())
+}

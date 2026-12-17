@@ -75,7 +75,23 @@ section{max-width:860px;margin:0 auto;padding:32px clamp(16px,5vw,46px)}
 .row{justify-content:space-between;gap:10px;margin-bottom:14px}
 h1,h2{margin:0;font-size:22px}
 #controller h1{margin-bottom:22px}
-#preferences h1{margin-bottom:12px}
+#preferences{padding-block:20px}
+.settings-heading{margin-bottom:6px}
+#diagnose,#settings-access{background:var(--tint);min-height:36px;min-width:108px}
+#diagnostics{width:min(440px,96vw);max-height:90vh;overflow:auto}
+#diagnostics h2{font-size:18px}
+#diagnostics h3{font-size:14px;margin:18px 0 8px}
+#diag-checks{padding:8px 14px;border-radius:10px;background:var(--bg)}
+#diag-checks div,#diag-events div{display:flex;gap:12px;padding:6px 0;align-items:baseline;font-size:13px}
+#diag-checks div{justify-content:space-between}
+#diag-checks span,#diag-events time,#diag-info,#diag-events{color:var(--sub);font-size:13px}
+#diag-events time{min-width:72px;font-size:12px;flex:none}
+#diag-events span{color:var(--ink)}
+#diag-checks strong{font-weight:600}
+#diag-checks .warning,#diag-info.warning,#host-recovery{color:var(--orange)}
+#diag-info{margin:16px 0 0}
+#host-recovery:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px}
+#host-retry{flex:none}
 h2{font-size:15px}
 .box{border:1px solid var(--border);border-radius:14px;padding:18px 20px;box-shadow:0 2px 4px #16284f04}
 .entry{gap:10px;flex-wrap:wrap}
@@ -112,6 +128,7 @@ h2{font-size:15px}
 .detail{font-size:13px;color:var(--sub)}
 .state{gap:7px;color:var(--green);font-size:13px;white-space:nowrap}
 .offline .state,.state.offline{color:var(--sub)}
+#sharing.waiting{color:var(--orange)}
 .select .state{margin-left:auto;min-width:94px}
 .quick{width:68px;flex:none;background:var(--bg)}
 .quick:hover:enabled{background:var(--hover)}
@@ -144,7 +161,14 @@ footer button{flex:none}
 #settings{margin-bottom:0}
 .preference .topic{display:inline-flex;align-items:center;justify-content:center;margin-left:7px;width:17px;height:17px;vertical-align:1px;border:1px solid currentColor;border-radius:50%;padding:0;font:600 12px Georgia,serif}
 #troubleshoot{padding:3px}
-.preference{display:flex;align-items:center;gap:14px;min-height:84px}
+.preference{display:flex;align-items:center;gap:14px;min-height:65px;padding-block:5px}
+.preference>button,.preference>input{flex:none}
+.preference input[type=checkbox]{appearance:none;position:relative;border-radius:18px;background:var(--sub);width:46px;height:26px;margin:0;cursor:pointer}
+.preference input[type=checkbox]:checked{background:var(--accent)}
+.preference input[type=checkbox]:disabled{opacity:.45;cursor:default}
+.preference input[type=checkbox]::after{content:"";display:block;position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:var(--paper)}
+.preference input[type=checkbox]:checked::after{left:23px}
+@media(forced-colors:active){.preference input[type=checkbox]{appearance:auto}.preference input[type=checkbox]::after{display:none}}
 .preference+.preference{border-top:1px solid var(--border)}
 .preference svg{width:20px;height:20px;color:var(--sub)}
 .preference span{font-size:15px;font-weight:600;margin-right:auto}

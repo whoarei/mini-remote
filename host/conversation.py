@@ -13,6 +13,8 @@ from gi.repository import Gtk, GLib, Gdk, Gio, Pango, GdkPixbuf
 import access_settings
 
 LISTEN_FAILED = '暂时无法接收会话，请检查端口 47322，稍后自动重试'
+SERVICE_FAILED = '会话服务已停止，稍后自动重试'
+SCAN_FAILED = '查找失败，请检查网络后刷新'
 
 
 def button(label, callback):
@@ -29,6 +31,8 @@ class Conversations:
     def __init__(self, app):
         self.app = app
         self.child = self.current = None
+        self.receiver = 'stopped'
+        self.scanning = False
         self.rooms = {}
         self.pending = {}
         self.offers = {}
@@ -40,7 +44,8 @@ class Conversations:
         self.page.add(self.side)
         top = Gtk.Box(spacing=3)
         top.pack_start(label('设备会话', name='heading'), True, True, 0)
-        top.add(button('刷新', self.refresh))
+        self.reload = button('刷新', self.refresh)
+        top.add(self.reload)
         top.add(button('＋', self.dial))
         self.side.add(top)
         self.search = Gtk.SearchEntry(placeholder_text='搜索设备或 IP', width_chars=12)
@@ -106,17 +111,41 @@ class Conversations:
         return sc
 
     def refresh(self):
+        if self.scanning or self.app.exiting or self.app.locked:
+            return
+        self.scanning = True
+        self.reload.set_sensitive(False)
         def scan():
             try:
                 rows = access_settings.helper('--nearby')
             except (OSError, ValueError, subprocess.SubprocessError):
-                rows = []
+                rows = None
             GLib.idle_add(self.found, rows)
         threading.Thread(target=scan, daemon=True).start()
 
     def found(self, rows):
-        self.nearby = [next((old for old in self.nearby if old.get('ip')==d['ip']
-                            and old.get('name')==d.get('name') and not old.get('sid')),d) for d in rows]
+        self.scanning = False
+        self.reload.set_sensitive(True)
+        if self.app.exiting:
+            return
+        if rows is None:
+            self.hint.set_text(SCAN_FAILED)
+            return
+        if self.hint.get_text() == SCAN_FAILED:
+            self.hint.set_text('')
+        nearby = []
+        for d in rows:
+            old = next((item for item in self.nearby if not item.get('sid') and
+                        all(item.get(k) == d.get(k) for k in ('ip','name','id'))), None)
+            if old and old is not d:
+                for k in ('index','password','trusted','idle','enroll_v2','temporary_only'):
+                    old.pop(k, None)
+                old.update(d)
+            nearby.append(old or d)
+        self.nearby = nearby
+        if not self.current and nearby:
+            self.select(nearby[0])
+            return
         self.list_devices()
 
     def list_devices(self):
@@ -133,6 +162,8 @@ class Conversations:
             b.get_child().set_ellipsize(Pango.EllipsizeMode.END)
             b.set_name('action' if self.current is r else 'quick')
             self.list.add(b)
+        if not self.list.get_children():
+            self.list.add(label('没有匹配的设备' if q else '未发现设备，可点 ＋ 输入 IP', name='detail'))
         self.list.show_all()
         self.app.chat_label.set_text('设备 •' if any(r.get('unread') for r in self.rooms.values()) else '设备')
 
@@ -171,7 +202,7 @@ class Conversations:
         return buf.get_text(*buf.get_bounds(), True)
 
     def when_connected(self,r,run):
-        if not r or r.get('closed') or r.get('busy'):
+        if not r or r.get('closed') or r.get('busy') or r.get('ip') in self.pending:
             return
         if r.get('ready'):
             run(r)
@@ -186,7 +217,7 @@ class Conversations:
         pending=self.pending.pop(ip,None)
         if pending:
             pending[0]['busy']=False
-            self.hint.set_text('连接失败，请确认双方均已更新且位于同一局域网')
+            self.hint.set_text('连接失败，请确认对方也已打开新版 mini-remote')
             self.list_devices()
             self.draw()
 
@@ -202,9 +233,11 @@ class Conversations:
         try:
             self.child = subprocess.Popen([access_settings.HOST, '--conversation'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+            self.receiver = 'starting'
             GLib.io_add_watch(self.child.stdout, GLib.IO_IN | GLib.IO_HUP, self.read, self.child)
         except OSError:
-            self.hint.set_text('会话服务不可用，请检查安装。')
+            self.receiver = 'retrying'
+            self.hint.set_text(SERVICE_FAILED)
 
     def send(self, op, room=None, **fields):
         room = room or self.current or {}
@@ -218,13 +251,18 @@ class Conversations:
             self.hint.set_text('会话服务不可用，请检查安装。')
 
     def stop(self):
+        self.receiver = 'stopped'
         if self.child:
-            self.child.stdin.close()
+            try:
+                self.child.stdin.close()
+            except OSError:
+                pass
             try:
                 self.child.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 self.child.kill()
                 self.child.wait()
+            self.child.stdout.close()
             self.child = None
         for r,_ in self.pending.values():
             r['busy']=False
@@ -237,25 +275,32 @@ class Conversations:
     def read(self, stream, _, child):
         if child is not self.child:
             return False
-        raw = stream.readline()
-        if not raw:
-            self.child = None
-            self.hint.set_text('会话服务已停止，稍后自动重试')
+        try:
+            event = json.loads(stream.readline())
+            if not isinstance(event, dict) or not isinstance(event.get('t'), str):
+                raise ValueError()
+            self.event(event)
+        except (OSError, ValueError, KeyError, TypeError):
             self.stop()
+            if self.app.watch:
+                self.app.stop()
+            self.receiver = 'retrying'
+            self.hint.set_text(SERVICE_FAILED)
             return False
-        self.event(json.loads(raw))
         return True
 
     def event(self, e):
         kind = e['t']
-        if kind == 'listen_restored':
-            if self.hint.get_text() == LISTEN_FAILED:
+        if kind in ('listen_ready','listen_restored'):
+            self.receiver = 'ready'
+            if self.hint.get_text() in (LISTEN_FAILED, SERVICE_FAILED):
                 self.hint.set_text('')
             return
         if kind == 'listen_failed':
+            self.receiver = 'retrying'
             self.hint.set_text(LISTEN_FAILED)
             def retry(child):
-                if self.child is child and child is not None:
+                if self.child is child and child is not None and self.receiver == 'retrying':
                     self.send('listen', on=True)
                 return False
             GLib.timeout_add_seconds(15, retry, self.child)
@@ -422,15 +467,17 @@ class Conversations:
             self.hint.set_text('每条消息最多 8 KiB，请分段发送')
             return
         def deliver(room):
-            if text.strip():
-                self.send('text',room,text=text)
-            for path in room['files']:
-                self.send('file',room,path=path)
-            room['files'].clear()
+            if text.strip() and not self.send('text',room,text=text):
+                return
             room['draft']=''
             if self.current is room:
                 self.editor.get_buffer().set_text('')
                 self.filter.set_active(False)
+            for path in room['files'][:]:
+                if not self.send('file',room,path=path):
+                    break
+                room['files'].remove(path)
+            if self.current is room:
                 self.draw()
                 self.editor.grab_focus()
         self.when_connected(r,deliver)

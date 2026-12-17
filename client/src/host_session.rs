@@ -1,0 +1,448 @@
+//! Reserve the host synchronously before submitting any blocking startup work.
+//! A stop during startup cancels that reservation. Only the worker releases it.
+mod approval;
+use crate::{host_access, tray, Activity, ClearSession, EXITING, SESSION};
+use anyhow::{ensure, Result};
+use approval::Review;
+use mini_core::{desktop, host_policy::RETRY_TTL};
+use std::{
+    io::Write,
+    process::{ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::Instant,
+};
+use tauri::Manager;
+
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+// Only a worker that reached CONNECTED can issue a bounded restart ticket.
+// Neither the key nor the ticket crosses the WebView boundary.
+static RETRY: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+pub fn clear_retry() {
+    RETRY.lock().unwrap().take();
+}
+
+enum Input {
+    Starting,
+    Running(ChildStdin),
+    Stopped,
+}
+
+pub struct Session {
+    pub activity: Activity,
+    pub pause_on_exit: bool,
+    input: Input,
+    clipboard_disabled: bool,
+    pending: Option<Review>,
+    closing: bool,
+}
+
+impl Session {
+    pub(crate) fn new(activity: Activity) -> Self {
+        Self {
+            activity,
+            pause_on_exit: false,
+            input: Input::Starting,
+            clipboard_disabled: false,
+            pending: None,
+            closing: false,
+        }
+    }
+
+    pub fn pipe(&mut self) -> Result<&mut ChildStdin, String> {
+        match &mut self.input {
+            Input::Running(pipe) => Ok(pipe),
+            _ => Err("会话正在启动或已结束".into()),
+        }
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        matches!(self.input, Input::Stopped)
+    }
+
+    pub fn listening(&self) -> bool {
+        self.activity == Activity::Listening && self.pending.is_none()
+    }
+
+    pub fn stop(&mut self, disconnect: bool) -> std::io::Result<()> {
+        if let Input::Running(pipe) = &mut self.input {
+            let command = if disconnect { "DISCONNECT_ALL" } else { "STOP" };
+            writeln!(pipe, "{command}")?;
+        }
+        self.pending = None;
+        self.input = Input::Stopped;
+        Ok(())
+    }
+
+    fn close_window(&mut self) -> std::io::Result<()> {
+        if self.activity == Activity::Inviting && !self.closing {
+            if let Input::Running(pipe) = &mut self.input {
+                writeln!(pipe, "CLOSE_WINDOW")?;
+                self.closing = true;
+            } else {
+                self.input = Input::Stopped;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+
+pub fn close_window(expected: u64) -> Result<(), String> {
+    let mut sessions = SESSION.lock().map_err(|_| "无法读取会话状态")?;
+    // A delayed system-close request must never cancel the next invitation.
+    if expected == generation() {
+        if let Some(host) = sessions.host.as_mut() {
+            host.close_window()
+                .map_err(|_| "无法撤销邀请，请检查会话状态")?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn share(
+    window: tauri::Window,
+    ip: std::net::Ipv4Addr,
+    clipboard: bool,
+    standby: Option<bool>,
+    watch: Option<serde_json::Value>,
+    status: tauri::ipc::Channel<String>,
+) -> Result<(), String> {
+    let standby = standby.unwrap_or(false);
+    if standby && watch.is_some() {
+        return Err("屏幕分享不能作为常驻访问启动".into());
+    }
+    let activity = if standby {
+        Activity::Listening
+    } else {
+        Activity::Inviting
+    };
+    {
+        let mut sessions = SESSION
+            .try_lock()
+            .map_err(|_| "正在更新或启动会话，请稍后再试")?;
+        if !sessions.idle() || EXITING.load(Ordering::SeqCst) {
+            return Err("请先结束当前会话或等待退出".into());
+        }
+        sessions.host = Some(Session::new(activity));
+        GENERATION.fetch_add(1, Ordering::Release);
+    }
+    let clear = ClearSession(window.app_handle().clone(), None);
+    tray::activity(window.app_handle(), Some(activity));
+    let events = status.clone();
+    let worker = tauri::async_runtime::spawn_blocking(move || {
+        let _clear = clear;
+        let result = share_worker(window, ip, clipboard, standby, watch, &events);
+        if SESSION
+            .lock()
+            .unwrap()
+            .host
+            .as_ref()
+            .is_some_and(|s| s.pause_on_exit)
+        {
+            let event = if host_access::save_pause(true).is_ok() {
+                "PAUSED"
+            } else {
+                "ACCESS_ERROR"
+            };
+            let _ = events.send(event.to_owned());
+        }
+        result
+    });
+    // Keep notifications, including completion, ordered on one channel.
+    tauri::async_runtime::spawn(async move {
+        let end = match worker.await {
+            Ok(Ok(())) => "HOST_ENDED".to_owned(),
+            Ok(Err(e)) => format!("HOST_ERROR {e}"),
+            Err(_) => "HOST_ERROR 被控任务异常结束".to_owned(),
+        };
+        let _ = status.send(end);
+    });
+    Ok(())
+}
+
+fn share_worker(
+    window: tauri::Window,
+    ip: std::net::Ipv4Addr,
+    clipboard: bool,
+    standby: bool,
+    watch: Option<serde_json::Value>,
+    status: &tauri::ipc::Channel<String>,
+) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    ensure!(
+        desktop::local().addresses.contains(&ip),
+        "请重新选择本机局域网地址"
+    );
+    let viewing = watch.is_some();
+    let mut policy = match watch {
+        Some(v) => {
+            host_access::check_enabled()?;
+            v
+        }
+        None => host_access::policy(ip, standby)?,
+    };
+    let ticket = RETRY.lock().unwrap().take();
+    ensure!(mini_host::desktop_available(), "请先解锁本机");
+    if standby {
+        if let Some((key, at)) = ticket {
+            let remaining = RETRY_TTL.saturating_sub(at.elapsed()).as_millis() as u64;
+            if remaining > 0 {
+                policy["retry"] = key.into();
+                policy["retry_ms"] = remaining.into();
+            }
+        }
+    }
+    if SESSION.lock().unwrap().host.as_ref().unwrap().stopped() {
+        return Ok(());
+    }
+    let mut worker = Command::new(std::env::current_exe()?)
+        .arg("--host")
+        .arg(ip.to_string())
+        .arg(if viewing {
+            "--watch"
+        } else if standby {
+            "--access"
+        } else {
+            "--invite"
+        })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut pipe = worker.stdin.take().unwrap();
+    let prepare = || -> Result<bool> {
+        writeln!(pipe, "{policy}")?;
+        let mut guard = SESSION.lock().unwrap();
+        let host = guard.host.as_mut().unwrap();
+        if host.stopped() {
+            return Ok(false);
+        }
+        if clipboard && !viewing && !host.clipboard_disabled {
+            writeln!(pipe, "CLIPBOARD ON")?;
+        }
+        host.input = Input::Running(pipe);
+        Ok(true)
+    };
+    match prepare() {
+        Ok(true) => {}
+        result => {
+            let _ = worker.kill();
+            let _ = worker.wait();
+            return result.map(|_| ());
+        }
+    }
+    for mut line in BufReader::new(worker.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+    {
+        if let Some(key) = line.strip_prefix("RETRY_ALLOWED ") {
+            if standby && mini_core::access::valid_key(key) && mini_host::desktop_available() {
+                *RETRY.lock().unwrap() = Some((key.to_owned(), Instant::now()));
+            }
+            continue;
+        }
+        if let Some(grant) = line.strip_prefix("PERSIST ") {
+            let mut guard = SESSION.lock().unwrap();
+            let host = guard.host.as_mut().unwrap();
+            let fields: Vec<_> = grant.split_whitespace().collect();
+            let [id, key, name] = fields.as_slice() else {
+                let _ = host.stop(false);
+                continue;
+            };
+            let expected = !host.closing
+                && !host.stopped()
+                && host
+                    .pending
+                    .take()
+                    .is_some_and(|p| id.parse().is_ok_and(|i| p.matches_grant(i, key, name)));
+            let saved = expected
+                && matches!(worker.try_wait(), Ok(None))
+                && host_access::grant(ip, key, name).is_ok();
+            let reply = if saved { "SAVED" } else { "NO" };
+            if let Ok(pipe) = host.pipe() {
+                if writeln!(pipe, "{reply} {id}").is_err() {
+                    let _ = host.stop(false);
+                }
+            }
+            drop(guard);
+            let _ = status.send(if saved { "GRANTED" } else { "GRANT_FAILED" }.to_owned());
+            continue;
+        }
+        if let Some(key) = line.strip_prefix("SUSPEND ") {
+            if host_access::pause(key).is_err() {
+                let _ = status.send("ACCESS_ERROR".to_owned());
+            } else {
+                let _ = status.send("ACCESS_CHANGED".to_owned());
+            }
+            continue;
+        }
+        if line == "CLOSING" {
+            continue;
+        }
+        if line.starts_with("APPROVE ") {
+            if let Some(active) = SESSION.lock().unwrap().host.as_mut() {
+                if active.stopped() || active.closing {
+                    continue;
+                }
+                let Ok(review) = Review::parse(&line) else {
+                    let _ = active.stop(false);
+                    continue;
+                };
+                active.pending = Some(review);
+            }
+            let mut parts: Vec<_> = line.split_whitespace().collect();
+            if parts.len() >= 5 && mini_core::access::valid_key(parts[3]) {
+                parts[3] = "trusted";
+                line = parts.join(" ");
+            }
+            tray::show(window.app_handle());
+        } else if line == "REJECTED" || line.starts_with("REJECTED ") {
+            if let Some(active) = SESSION.lock().unwrap().host.as_mut() {
+                active.pending = None;
+            }
+        } else if line.starts_with("PAIRED ") {
+            if let Some((prefix, key)) = line.rsplit_once(' ') {
+                if mini_core::access::valid_key(key) {
+                    line = format!("{prefix} trusted");
+                }
+            }
+            let activity = if viewing {
+                Activity::Sharing
+            } else {
+                Activity::Hosting
+            };
+            if let Some(active) = SESSION.lock().unwrap().host.as_mut() {
+                active.activity = activity;
+                active.pending = None;
+                active.closing = false;
+            }
+            tray::activity(window.app_handle(), Some(activity));
+        }
+        if status.send(line).is_err() {
+            if let Ok(mut guard) = SESSION.lock() {
+                if let Some(active) = guard.host.as_mut() {
+                    let _ = active.stop(false);
+                }
+            }
+            break;
+        }
+    }
+    // EOF or a failed channel write leaves no way to review incoming
+    // requests. Reap a stuck worker before releasing its session slot.
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let result = loop {
+        if let Some(result) = worker.try_wait()? {
+            break result;
+        }
+        if Instant::now() >= deadline {
+            let _ = worker.kill();
+            worker.wait()?;
+            mini_core::telemetry::log("host_unresponsive", serde_json::json!({}));
+            anyhow::bail!("被控进程未响应，已停止。请重新连接");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
+    ensure!(
+        result.success(),
+        "被控会话已停止，请检查网卡、端口及系统视频编码支持"
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn disable_clipboard() -> Result<(), String> {
+    if let Some(active) = SESSION.lock().map_err(|_| "无法读取会话")?.host.as_mut() {
+        active.clipboard_disabled = true;
+        if let Input::Running(pipe) = &mut active.input {
+            writeln!(pipe, "CLIPBOARD OFF").map_err(|_| "无法通知被控会话")?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn invite_again() -> Result<(), String> {
+    let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
+    let active = session.host.as_mut().ok_or("会话已结束")?;
+    writeln!(active.pipe()?, "INVITE").map_err(|_| "无法发出邀请".into())
+}
+
+#[tauri::command]
+pub fn approve_share(request: u64, allow: bool, trust: Option<bool>) -> Result<(), String> {
+    let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
+    let active = session.host.as_mut().ok_or("请求已结束")?;
+    if active.closing || active.stopped() || allow && !mini_host::desktop_available() {
+        return Err("请求已结束或桌面已锁定".into());
+    }
+    let review = active.pending.as_ref().ok_or("请求已结束")?;
+    let decision = review
+        .decision(request, allow, trust.unwrap_or(false))
+        .map_err(|_| "请求已过期或不支持该授权")?;
+    writeln!(active.pipe()?, "{decision} {request}").map_err(|_| "请求已结束")?;
+    active.pending.as_mut().unwrap().mark_sent(decision);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn disconnect_peer(id: u64) -> Result<(), String> {
+    let mut session = SESSION.try_lock().map_err(|_| "会话繁忙，请重试")?;
+    let host = session
+        .host
+        .as_mut()
+        .filter(|s| matches!(s.activity, Activity::Hosting | Activity::Sharing))
+        .ok_or("被控会话已结束")?;
+    writeln!(host.pipe()?, "DISCONNECT {id}").map_err(|_| "无法断开此连接".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_only_cancels_the_first_invitation() {
+        let mut invite = Session::new(Activity::Inviting);
+        invite.close_window().unwrap();
+        assert!(invite.stopped());
+        for activity in [Activity::Listening, Activity::Hosting, Activity::Sharing] {
+            let mut host = Session::new(activity);
+            host.close_window().unwrap();
+            assert!(!host.stopped());
+            host.stop(false).unwrap();
+            assert!(host.stopped());
+        }
+    }
+
+    #[test]
+    fn close_waits_for_a_busy_session_and_ignores_stale_requests() {
+        let mut guard = SESSION.lock().unwrap();
+        assert!(guard.idle());
+        guard.host = Some(Session::new(Activity::Inviting));
+        let current = generation();
+        let pending = std::thread::spawn(move || close_window(current));
+        drop(guard);
+        pending.join().unwrap().unwrap();
+        let mut guard = SESSION.lock().unwrap();
+        assert!(guard.host.take().unwrap().stopped());
+        guard.host = Some(Session::new(Activity::Inviting));
+        GENERATION.fetch_add(1, Ordering::Release);
+        drop(guard);
+        close_window(current).unwrap();
+        assert!(!SESSION.lock().unwrap().host.take().unwrap().stopped());
+    }
+
+    #[test]
+    fn an_approval_is_not_an_idle_listener() {
+        let mut host = Session::new(Activity::Listening);
+        assert!(host.listening());
+        host.pending = Some(Review::parse("APPROVE once 192.168.1.2 code 1").unwrap());
+        assert!(!host.listening());
+    }
+}

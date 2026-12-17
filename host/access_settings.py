@@ -1,4 +1,5 @@
 """Per-desktop-user access policy. The GTK process owns all mutations."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,10 +12,13 @@ import appearance
 
 HOST = Path(__file__).resolve().with_name('mini-host')
 
+def fingerprint(key):
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
 
 def helper(action, value=None):
     output = subprocess.check_output([HOST, action], input=json.dumps(value).encode()+b'\n',
-                                     timeout=10, stderr=subprocess.DEVNULL)
+                                     timeout=3 if action in ('--permissions','--diagnostics') else 10, stderr=subprocess.DEVNULL)
     return json.loads(output)
 
 
@@ -26,7 +30,11 @@ class Settings:
         try:
             if self.path.exists():
                 data = json.loads(self.path.read_text(encoding='utf-8'))
-                if not isinstance(data, dict) or not isinstance(data.get('devices', {}), dict):
+                if (not isinstance(data, dict) or not isinstance(data.get('devices', {}), dict)
+                        or not isinstance(data.get('blocked', []), list)
+                        or not all(isinstance(k, str) for k in data.get('blocked', []))
+                        or not all(isinstance(n, str) for n in data.get('devices', {}).values())
+                        or not all(isinstance(data.get(k, False), bool) for k in ('confirm', 'paused', 'trust'))):
                     raise ValueError()
                 self.data = data
         except (ValueError, OSError):
@@ -46,17 +54,26 @@ class Settings:
         self.data = data
         self.error = False
 
+    def permissions(self):
+        # The shared Rust rules need no password record, private key or interface.
+        return {k: self.data[k] for k in ('confirm', 'trust', 'paused', 'devices', 'blocked')
+                if k in self.data}
+
+    def edit(self, change, **fields):
+        if self.error:
+            raise ValueError('access settings unreadable')
+        rules = helper('--permissions', [self.permissions(), change])
+        self.save(dict(self.data, **rules, **fields))
+
     def policy(self, standby):
         cfg = self.data
-        enabled = standby and not cfg.get('paused')
-        allowed = [key for key in cfg.get('devices', {}) if key not in cfg.get('blocked', [])]
-        return dict(keys=cfg.get('keys'), confirm=cfg.get('confirm', False),
-                    password=cfg.get('password') if enabled else None,
-                    allowed=allowed if enabled and cfg.get('trust') else [])
+        return dict(keys=cfg.get('keys'), permissions=self.permissions(),
+                    password=cfg.get('password') if standby and not cfg.get('paused') else None)
 
     def enabled(self):
-        policy = self.policy(True)
-        return bool(policy['allowed'] or policy['password'])
+        cfg = self.data
+        return bool(not self.error and not cfg.get('paused') and (cfg.get('password') or
+                    (cfg.get('trust') and set(cfg.get('devices', {})).difference(cfg.get('blocked', [])))))
 
 
 def ask(parent, message, detail, accept):
@@ -96,7 +113,7 @@ def editor(app):
     password = Gtk.CheckButton(label='允许长期密码连接')
     password.set_active(bool(cfg.get('password')))
     confirm = Gtk.CheckButton(label='每次连接均需在本机确认')
-    confirm.set_active(bool(cfg.get('confirm')))
+    confirm.set_active(cfg.get('confirm', True))
     entry = Gtk.Entry(visibility=False, max_length=128)
     page.connect('destroy', lambda _: entry.set_text(''))
     entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
@@ -138,14 +155,18 @@ def editor(app):
         for child in rows.get_children():
             child.destroy()
         if not devices:
-            rows.add(Gtk.Label(label='首次配对时，在 Windows 端勾选「记住此设备」。', name='detail', xalign=0))
+            rows.add(Gtk.Label(label='首次连接时，在控制端勾选「申请成为可信设备」。', name='detail', xalign=0))
         for key, name in devices.items():
             line = Gtk.Box(spacing=6)
-            line.pack_start(Gtk.Label(label=f'{name[:20]} · {key[:8]}', xalign=0), True, True, 0)
+            line.pack_start(Gtk.Label(label=f'{name[:20]} · {fingerprint(key)[:8]}', xalign=0), True, True, 0)
             if key in blocked:
                 resume = Gtk.Button(label='恢复连接')
                 resume.connect('clicked', lambda _, k=key: (blocked.discard(k), redraw()))
                 line.add(resume)
+            else:
+                pause = Gtk.Button(label='暂停')
+                pause.connect('clicked', lambda _, k=key: (blocked.add(k), redraw()))
+                line.add(pause)
             remove = Gtk.Button(label='移除')
             remove.connect('clicked', remove_device, key)
             line.add(remove)
@@ -161,9 +182,18 @@ def editor(app):
 
     redraw()
     def save(_):
+        if app.settings.error:
+            warning.set_text('无法读取原配置，请先撤销全部访问再重新设置。')
+            return
         if (password.get_active() or trust.get_active()) and not interface.get_active_id():
             warning.set_text('请选择允许连接的网卡。')
             return
+        if cfg.get('confirm', True) and not confirm.get_active():
+            if not app.confirm_action('关闭长期访问的本机确认？',
+                                      '持有长期密码或可信凭据的设备可在桌面解锁后直接控制本机。', '关闭确认'):
+                return
+            if app.access_page is not page or app.locked:
+                return
         changes = dict(cfg)
         try:
             if password.get_active():
@@ -177,8 +207,23 @@ def editor(app):
                 changes.pop('password', None)
             if (trust.get_active() or password.get_active()) and not changes.get('keys'):
                 changes['keys'] = helper('--keys')
+            edits = []
+            for key in cfg.get('devices', {}):
+                if key not in devices:
+                    action = 'remove'
+                elif (key in blocked) != (key in cfg.get('blocked', [])):
+                    action = 'pause' if key in blocked else 'resume'
+                else:
+                    continue
+                edits.append(dict(id=fingerprint(key), action=action))
+            if edits:
+                changes.update(helper('--permissions', [app.settings.permissions(), dict(op='batch', edits=edits)]))
+            else:
+                changes.update(devices=devices, blocked=sorted(blocked))
             changes.update(trust=trust.get_active(), confirm=confirm.get_active(),
-                           interface=interface.get_active_id(), devices=devices, blocked=sorted(blocked))
+                           interface=interface.get_active_id())
+            if app.access_page is not page or app.locked:
+                return
             app.settings.save(changes)
         except (OSError, ValueError, subprocess.SubprocessError):
             warning.set_text('设置未保存，请检查配置目录权限和程序版本。')

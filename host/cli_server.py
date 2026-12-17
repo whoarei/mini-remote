@@ -1,10 +1,8 @@
 """Current-user CLI bridge. GTK owns all session state and policy changes."""
 import base64
 import fcntl
-import hashlib
 import ipaddress
 import json
-import math
 import os
 import queue
 from pathlib import Path
@@ -20,6 +18,8 @@ from gi.repository import GLib, Gtk
 import access_settings
 import clipboard_text
 import updates
+import diagnostics
+from host_session import host_status
 
 
 def error(code, message):
@@ -31,34 +31,6 @@ BUSY = error('busy', '当前会话状态不允许此操作')
 MISSING = error('not_found', '目标不存在或已结束')
 INVALID = error('invalid_args', '命令或参数无效')
 FAILED = error('failed', '操作失败，请检查主窗口')
-
-
-def host_status(app):
-    now = time.monotonic()
-    peers = []
-    for sid, (ip, method, start) in app.members.items():
-        peers.append(dict(id=f's{app.session_prefix}-{sid}', ip=ip,
-                          auth=method if method in ('code', 'password','watch') else 'trusted',
-                          state='connected' if start else 'connecting',
-                          duration_s=int(now-start) if start else 0))
-    requests = [app.request_info] if app.prompt and app.request_info else []
-    left = max(0, math.ceil((app.until or 0)-now))
-    if app.stopping:
-        state = 'stopping'
-    elif peers:
-        state = 'hosting'
-    elif requests:
-        state = 'pending'
-    elif left:
-        state = 'inviting'
-    elif app.pending_invite or (app.child and not app.standby):
-        state = 'starting'
-    else:
-        state = 'standby' if app.child else 'idle'
-    return dict(state=state, paused=bool(app.settings.data.get('paused') or app.cli_stopped),
-                ip=app.pending_invite or (app.listen_ip if app.child else None),
-                sessions=len(peers), max_sessions=16, peers=peers, requests=requests,
-                invitation=dict(active=bool(left), expires_in=left), last_error=app.host_error)
 
 
 def client_sessions(app):
@@ -123,6 +95,7 @@ def start_pending(app):
         app.remote_tab.set_active(True)
         return dict(accepted=True, session=sid) if app.start_viewer(view, sid) else FAILED
     if invitation:
+        app.host_tab.set_active(True)
         app.show_window()
         if not app.addr.set_active_id(invitation):
             app.host_error = 'host_failed'
@@ -207,10 +180,6 @@ def encode_frame(frame, result, probe):
     return result
 
 
-def trust_id(key):
-    return hashlib.sha256(key.encode()).hexdigest()[:16]
-
-
 def dispatch(app, q):
     cmd = q.get('cmd')
     if cmd == 'client.route':
@@ -232,8 +201,12 @@ def dispatch(app, q):
     cfg = app.settings.data
     devices = cfg.get('devices', {})
     if cmd == 'doctor':
-        addresses = sorted(app.interfaces())
+        try:
+            addresses = sorted(app.interfaces())
+        except (OSError, ValueError, subprocess.SubprocessError):
+            addresses = []
         return dict(version=updates.CURRENT, platform='linux', role=q.get('role', 'both'),
+                    diagnostics=diagnostics.snapshot(app),
                     management=app.cli_enabled.get_active(), addresses=addresses, lan=bool(addresses),
                     client=client_status(app)['state'], host=host['state'], paused=host['paused'],
                     helper=os.access(access_settings.HOST, os.X_OK), x11=bool(os.getenv('DISPLAY')),
@@ -241,13 +214,13 @@ def dispatch(app, q):
     if cmd == 'host.stats':
         return [dict(id=f's{app.session_prefix}-{sid}', stats=app.stream_stats.get(sid)) for sid in app.members]
     if cmd == 'host.access.status':
-        return dict(temporary_only=False, paused=host['paused'], confirm=bool(cfg.get('confirm')), clipboard=app.clipboard_enabled.get_active(),
+        return dict(temporary_only=False, paused=host['paused'], confirm=cfg.get('confirm', True), clipboard=app.clipboard_enabled.get_active(),
                     password=bool(cfg.get('password')), trusted_devices=len(devices),
                     trust_enabled=bool(cfg.get('trust')), policy_readable=not app.settings.error)
     if cmd == 'host.password.status':
         return dict(supported=True, enabled=bool(cfg.get('password')))
     if cmd == 'host.trust.list':
-        return [dict(id=trust_id(key), name=name, suspended=key in cfg.get('blocked', []))
+        return [dict(id=access_settings.fingerprint(key), name=name, suspended=key in cfg.get('blocked', []))
                 for key, name in devices.items()]
     if cmd == 'host.status':
         return host
@@ -281,6 +254,7 @@ def dispatch(app, q):
     if cmd in ('host.stop', 'host.pause', 'host.resume'):
         if cmd == 'host.stop':
             app.cli_stopped = True
+            app.listener_recovered()
             app.stop()
         elif app.settings.error:
             return FAILED
@@ -302,18 +276,11 @@ def dispatch(app, q):
         if cmd == 'host.access.settings':
             app.configure()
             return ACCEPTED
-        matches = [key for key in devices if trust_id(key) == q.get('id')]
+        matches = [key for key in devices if access_settings.fingerprint(key) == q.get('id')]
         if len(matches) != 1 or app.settings.error:
             return MISSING
-        key = matches[0]
-        blocked = set(cfg.get('blocked', []))
-        updated = dict(devices)
-        if cmd == 'host.trust.suspend':
-            blocked.add(key)
-        else:
-            updated.pop(key)
-            blocked.discard(key)
-        app.settings.save(dict(cfg, devices=updated, blocked=sorted(blocked)))
+        action = 'pause' if cmd == 'host.trust.suspend' else 'remove'
+        app.settings.edit(dict(op='device', id=q['id'], action=action))
         app.retry = None
         app.stop()
         app.sync_access()
@@ -368,6 +335,7 @@ def dispatch(app, q):
         if app.members:
             if len(app.members) >= 16 or q.get('ip', app.listen_ip) != app.listen_ip:
                 return BUSY
+            app.host_tab.set_active(True)
             app.show_window()
             app.invite_again()
             return ACCEPTED
@@ -522,6 +490,8 @@ class Server:
             except TimeoutError:
                 future.cancel()
                 result = error('ipc', '主窗口未响应，请检查状态后再试')
+        if q.get('cmd') == 'doctor' and isinstance(result, dict) and 'diagnostics' in result:
+            result['diagnostics'] = diagnostics.collect(result['diagnostics'])
         if isinstance(result, tuple):
             result = encode_frame(*result, q.get('operation', q['cmd']) == 'client.probe')
         conn.sendall(json.dumps(result, ensure_ascii=False).encode()+b'\n')

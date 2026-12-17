@@ -1,4 +1,4 @@
-# mrctl 命令行指南 · 0.16.0
+# mrctl 命令行指南 · 0.17.0
 
 [返回首页](../README.md) · [使用指南](usage.md) · [权限说明](security-design.md)
 
@@ -50,7 +50,7 @@ unset code
 mrctl client status --json
 ```
 
-**回到被控电脑**，按本机策略核对请求并在窗口中确认。临时邀请和长期访问按被控端策略处理，申请绑定总要在本机确认。需要确认时，45 秒内未同意会拒绝。确认后，远控电脑的 `client status` 应显示 `connected`。这表示已建连，画面和输入仍需等待首帧与选屏确认。
+**回到被控电脑**，核对请求并在窗口中确认。临时邀请和新增信任总要在本机确认。长期密码、可信登录及重连遵循本机逐次确认设置。需要确认时，45 秒内未同意会拒绝。确认后，远控电脑的 `client status` 应显示 `connected`。这表示已建连，画面和输入仍需等待首帧与选屏确认。
 
 结束时，远控电脑执行 `mrctl client disconnect`。被控电脑也可以执行 `mrctl host sessions --json`，再用返回的完整编号断开指定会话，例如 `mrctl host disconnect s8a13c401-1`。不要缓存上次运行的编号。
 
@@ -193,13 +193,13 @@ mrctl -s c1 run steps.json --record activity.jsonl --json
 | 命令 | 行为 |
 | --- | --- |
 | `host access status`、`host password status` | 查询访问类型、确认策略及密码是否启用，不返回凭据 |
-| `host pause`、`host resume` | 暂停被控、结束当前被控连接，或恢复已有策略。Windows 的暂停只在本次运行有效，Deepin 沿用托盘的持久化设置 |
+| `host pause`、`host resume` | 暂停被控、结束当前被控连接，或恢复已有策略。两端都保存暂停状态，重启后仍有效 |
 | `host stop` | 结束当前被控。还会暂时阻止常驻监听自动重启，可执行 `host resume` 或在界面重新发起邀请 |
 | `host access settings` | 打开本机访问设置页面。需要人工操作 |
 | `host trust list` | 列出被控端保存的可信设备名称、脱敏编号及暂停状态 |
 | `host trust suspend ID`、`host trust revoke ID` | 暂停或撤销指定设备的免码访问，需无活动会话或邀请。撤销后需重新绑定，原有长期密码仍有效 |
 | `host displays`、`host audio devices`、`host capabilities` | 查看本机显示器、音频设备、平台支持的编码格式和共享状态，不启动采集 |
-| `doctor [client或host]` | 查询当前版本、管理开关、地址、角色状态和平台信息。Deepin 还检查 X11、助手程序、访问配置和登录会话 |
+| `doctor [client或host]` | 查询版本、管理开关、地址、角色状态和诊断。两端都返回 `diagnostics`，Deepin 还检查 X11、助手程序和登录会话 |
 | `client stats` | 当前视图、解码尺寸、格式、帧率、往返时延、码率、画面年龄和输入状态 |
 | `host stats` | 按连接列出发送帧率、码率、编码和心跳年龄。每 5 秒采样一次，首个样本前为 null |
 | `watch`、`client watch`、`host watch` | 先输出状态快照，再逐行输出 JSON 变化事件。按 Ctrl+C 结束 |

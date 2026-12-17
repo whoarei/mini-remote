@@ -45,6 +45,7 @@ import sys, time, runpy
 sys.path.insert(0,'/usr/lib/mini-remote')
 m=runpy.run_path('/usr/lib/mini-remote/mini-remote.py',run_name='mini_tray_test')
 app=m['Pairing']()
+app.unlocked=lambda: not app.locked  # isolated Xvfb has no logind seat
 assert app.register()
 app.activate()
 ctx=m['GLib'].MainContext.default()
@@ -74,6 +75,8 @@ try:
     app.minimize_button.clicked()
     assert not app.window.is_visible()
     print('PAIR',token.replace('-',''),1,flush=True)
+    wait(lambda: app.prompt is not None,15)
+    app.prompt.response(m['Gtk'].ResponseType.OK)
     wait(lambda: app.connected_at is not None,15)
     assert not app.window.is_visible() and app.bar.is_visible()
     assert app.peer_ip and len(app.bar.rows)==1

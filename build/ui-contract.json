@@ -1,0 +1,107 @@
+{
+  "window": [
+    760,
+    600
+  ],
+  "tabs": [
+    "设备",
+    "连接",
+    "本机",
+    "设置"
+  ],
+  "settings": [
+    [
+      "主界面外观",
+      "tray"
+    ],
+    [
+      "开机自启动",
+      "tray"
+    ],
+    [
+      "命令行管理",
+      "cli-setup"
+    ],
+    [
+      "共享文本剪贴板",
+      "share"
+    ],
+    [
+      "远程访问设置",
+      "trust"
+    ],
+    [
+      "远程声音",
+      "allow-sound"
+    ],
+    [
+      "软件更新",
+      "update"
+    ]
+  ],
+  "actions": [
+    "管理权限",
+    "管理音源",
+    "检查更新"
+  ],
+  "retrySeconds": [
+    3,
+    6,
+    12,
+    24,
+    30,
+    30
+  ],
+  "healthKeys": [
+    "clients",
+    "host",
+    "paused",
+    "peers",
+    "policy_readable",
+    "receiver",
+    "retry_seconds"
+  ],
+  "diagnosis": {
+    "schema": 1,
+    "checks": [
+      {
+        "label": "局域网",
+        "value": "1 个可用地址",
+        "warning": false
+      },
+      {
+        "label": "设备会话",
+        "value": "可接收会话",
+        "warning": false
+      },
+      {
+        "label": "本机访问",
+        "value": "空闲",
+        "warning": false
+      },
+      {
+        "label": "屏幕会话",
+        "value": "远控 0 台 · 接入 0 台",
+        "warning": false
+      },
+      {
+        "label": "本地日志",
+        "value": "可读取",
+        "warning": false
+      }
+    ],
+    "events": [
+      {
+        "code": "discovery_failed",
+        "message": "查找设备失败，请检查局域网连接",
+        "age": "3 分钟前"
+      },
+      {
+        "code": "approval_timeout",
+        "message": "本机确认超时，请重新申请",
+        "age": "1 小时前"
+      }
+    ],
+    "summary": "mini-remote · 本机状态\n局域网  1 个可用地址\n设备会话  可接收会话\n本机访问  空闲"
+  }
+}

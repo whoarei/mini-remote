@@ -76,6 +76,16 @@ CSS = """
 #main #badge.linux { background:alpha(@online,0.11); }
 #main #quick { background:@canvas; min-width:54px; }
 #main #quick:hover { background:@hover; }
+#main #preferences button#quick, #main button#diagnose { background:@tint; min-height:24px; }
+#diagnostics, #diagnostics viewport { background:@paper; color:@ink; font-size:13px; }
+#diagnostics label { color:inherit; }
+#diagnostics #diag-checks { background:@canvas; padding:14px; border-radius:10px; font-weight:bold; }
+#diagnostics #diag-muted { color:@subtle; font-weight:normal; }
+#diagnostics .warning { color:@pending; }
+#diagnostics button { color:@accent; background:transparent; padding:7px 14px; border:0; border-radius:8px; box-shadow:none; text-shadow:none; }
+#diagnostics button:hover { background:@hover; }
+#diagnostics button#diag-copy { color:@paper; background:@accent; font-weight:bold; }
+#diagnostics button:disabled { opacity:0.5; }
 #main #conversation { background:@canvas; border:1px solid @line; border-radius:12px; }
 #main #chat-in, #main #chat-out { background:@paper; padding:9px 13px; border-radius:12px; }
 #main #chat-out { background:@tint; }

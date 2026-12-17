@@ -1,4 +1,5 @@
 """Invoke through test-access.sh in a private network namespace."""
+import json
 import os
 from pathlib import Path
 import runpy
@@ -6,6 +7,8 @@ import socket
 import subprocess
 import sys
 import time
+from io import BytesIO
+from unittest.mock import patch
 from cli_test import attach
 
 root = Path(os.environ['XDG_CONFIG_HOME'])
@@ -81,6 +84,13 @@ def set_password():
     save.clicked()
     assert app.editing and not app.settings.data.get('password')
     field.set_text('long-password-for-test')
+    confirm = next(w for w in items if isinstance(w, gtk.CheckButton) and w.get_label() == '每次连接均需在本机确认')
+    assert confirm.get_active()
+    confirm.set_active(False)
+    glib.idle_add(lambda: app.confirmation.response(gtk.ResponseType.CANCEL))
+    save.clicked()
+    assert app.editing and not app.settings.data.get('password')
+    glib.idle_add(lambda: app.confirmation.response(gtk.ResponseType.OK))
     save.clicked()
     assert app.pages.get_visible_child_name() == 'settings' and not app.editing
     assert not app.access_page
@@ -96,7 +106,14 @@ try:
     assert not cli('status')['management']
     assert cli('host', 'invite', expected=1)['error'] == 'disabled'
     assert cli('host', 'interfaces') == ['192.168.88.1']
-    assert cli('doctor', 'host')['lan']
+    doctor = cli('doctor', 'host')
+    assert doctor['lan']
+    contract = json.loads(Path(__file__).with_name('ui-contract.json').read_text(encoding='utf-8'))
+    report = doctor['diagnostics']
+    assert report['schema'] == contract['diagnosis']['schema']
+    assert sorted(report['state']) == contract['healthKeys']
+    assert [c['label'] for c in report['checks']] == [c['label'] for c in contract['diagnosis']['checks']]
+    assert not any(v in json.dumps(report) for v in ('192.168.88.1', 'long-password-for-test', str(root)))
     assert cli('host', 'displays')[0]['id'] == 1
     assert cli('host', 'capabilities')['displays'] == 1
     assert not cli('host', 'password', 'status')['enabled']
@@ -121,6 +138,17 @@ try:
             watcher.terminate()
             watcher.wait(3)
     check_presence_only()
+    app.action.clicked()
+    wait(lambda: app.until)
+    pending = app.child
+    app.minimize_button.clicked()
+    app.show_item.activate()
+    assert app.current_code() and app.child is pending
+    app.close()
+    wait(lambda: app.child is None)
+    assert pending.poll() is not None and not app.until
+    check_presence_only()
+    app.show_item.activate()
     app.settings_tab.clicked()
     access = next(w for w in controls(app.preferences)
                   if isinstance(w, gtk.Button) and w.get_label() == '管理权限')
@@ -128,13 +156,37 @@ try:
     set_password()
     ready()
     assert cli('host', 'password', 'status')['enabled']
+    assert not cli('host', 'access', 'status')['confirm']
     assert cli('host', 'stop')['accepted']
     wait(lambda: not app.child)
     app.maintain()
     check_presence_only()
-    assert cli('host', 'resume')['accepted']
+    with socket.socket() as conflict:
+        conflict.bind(('192.168.88.1',47321))
+        conflict.listen()
+        assert cli('host', 'resume')['accepted']
+        wait(lambda: app.recovery.get_visible() and app.child is None)
+        busy = cli('doctor')['diagnostics']
+        assert any(e['code']=='listen_failed' and '47321' in e['message'] for e in busy['events'])
+        app.maintain()
+        assert not app.child
+    app.host_retry.clicked()
     ready()
+    assert not app.recovery.get_visible()
+    # Only kill the isolated fixture's own worker. Verify automatic recovery
+    # separately from the explicit retry above.
+    crashed = app.child
+    crashed.kill()
+    wait(lambda: app.child is None and app.recovery.get_visible())
+    ready()
+    assert app.child is not crashed and not app.recovery.get_visible()
+    chat = app.chat.child
+    chat.kill()
+    wait(lambda: app.chat.child is not chat and app.chat.receiver == 'ready')
+    assert app.child and not app.stopping
     listener = app.child
+    # A delayed launcher-close message must not shut down persistent access.
+    listener.stdin.write(b'CLOSE_WINDOW\n')
     app.host_tab.clicked()
     app.settings_tab.clicked()
     assert app.child is listener and not app.stopping
@@ -183,14 +235,26 @@ try:
     assert client.stdout.readline().strip() == 'denied'
     assert not app.settings.data['devices']
     ready()
-    previous = 'ab' * 32
-    app.settings.save(dict(app.settings.data, trust=False, devices={previous:'OLD-PC'}))
+    # A failed local commit rejects a binding and leaves the listener intact.
     time.sleep(1.1)
     send('password-bind', 'long-password-for-test')
     wait(lambda: app.prompt)
+    with patch.object(app.settings, 'save', side_effect=OSError('read-only profile')):
+        app.prompt.response(gtk.ResponseType.OK)
+        wait(lambda: not app.request_info)
+        assert client.stdout.readline().strip() == 'denied'
+    assert not app.settings.data['devices'] and not app.peer_ip
+    ready()
+    previous = 'ab' * 32
+    app.settings.save(dict(app.settings.data, trust=False, devices={previous:'OLD-PC'}))
+    # Third password authentication on this listener has a two-second backoff.
+    time.sleep(2.1)
+    send('password-bind', 'long-password-for-test')
+    wait(lambda: app.prompt)
     app.prompt.response(gtk.ResponseType.OK)
-    assert client.stdout.readline().strip() == 'trusted'
+    assert not app.settings.data.get('trust')
     wait(lambda: app.peer_ip)
+    assert client.stdout.readline().strip() == 'trusted'
     assert app.settings.data['devices'][app.method] == 'WORK-PC'
     assert previous in app.settings.data['blocked']
     app.stop()
@@ -203,13 +267,17 @@ try:
     wait(lambda: app.until)
     send('bind', app.code.get_text().replace('-', ''))
     wait(lambda: app.prompt)
+    assert not app.prompt.get_widget_for_response(gtk.ResponseType.APPLY)
     request = cli('host', 'requests')[0]['id']
+    status = cli('doctor')['diagnostics']
+    assert status['state']['host']=='pending'
+    assert request not in json.dumps(status) and 'WORK-PC' not in json.dumps(status)
     assert cli('host', 'review', request)['accepted']
     assert cli('host', 'reject', 'r0', expected=1)['error'] == 'not_found'
     assert not app.peer_ip
     app.prompt.response(gtk.ResponseType.OK)
-    assert client.stdout.readline().strip() == 'true'
     wait(lambda: app.peer_ip)
+    assert client.stdout.readline().strip() == 'true'
     key = app.method
     assert app.settings.data['devices'][key] == 'WORK-PC'
     trust = cli('host', 'trust', 'list')
@@ -223,9 +291,9 @@ try:
     assert client.stdout.readline().strip() == 'true'
     wait(lambda: app.peer_ip)
     assert app.method == key
-    # Simulate the media-ready event. The inert WebRTC stub then exits
-    # abnormally so the new worker must accept exactly this client's retry.
-    app.connected_at = time.monotonic()
+    # The WebRTC stub cannot reach CONNECTED. Inject only the worker's
+    # post-CONNECTED retry event, never infer a retry from another peer.
+    app.read(BytesIO(f'RETRY_ALLOWED {key}\n'.encode()), None, app.child)
     ready()
     send('retry')
     assert client.stdout.readline().strip() == 'true'
@@ -264,6 +332,9 @@ try:
         wait(lambda: '47322' in app.chat.hint.get_text())
     app.chat.send('listen', on=True)
     wait(lambda: '47322' not in app.chat.hint.get_text())
+    restored = cli('doctor')['diagnostics']
+    assert restored['state']['receiver'] == 'ready'
+    assert 'receiver_failed' in [event['code'] for event in restored['events']]
     ready()
     assert app.chat.child and app.chat.child.poll() is None
     assert cli('host', 'pause')['accepted']
@@ -282,7 +353,18 @@ try:
     wait(lambda: app.until)
     send('code', app.code.get_text().replace('-', ''))
     assert client.stdout.readline().strip() == 'true'
+    # Turning off confirmation for long-term access cannot authorize a code.
+    wait(lambda: app.prompt)
+    assert not app.peer_ip and not app.prompt.get_widget_for_response(gtk.ResponseType.APPLY)
+    # A stale reply must not consume the new pending request.
+    app.child.stdin.write(b'YES 0\n')
+    app.prompt.response(gtk.ResponseType.OK)
     wait(lambda: app.peer_ip)
+    # Simulate PAIRED reaching the UI after a close has already been sent.
+    active = app.child
+    active.stdin.write(b'CLOSE_WINDOW\nINVITE\n')
+    wait(lambda: app.child is active and app.until)
+    assert active.poll() is None and app.peer_ip
     print('Password, approval, trust, authenticated retry, disconnect, lock, pause and legacy code passed')
 finally:
     client.kill()

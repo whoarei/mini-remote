@@ -1,0 +1,149 @@
+//! Authentication and the permitted credentials for this worker's lifetime.
+use anyhow::{bail, ensure, Context, Result};
+use mini_core::{access::*, host_policy::Permissions, pairing::Signal};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    io::Read,
+    net::{Ipv4Addr, TcpStream},
+    time::{Duration, Instant},
+};
+
+#[derive(Deserialize, Default)]
+pub(super) struct Policy {
+    pub keys: Option<Keys>,
+    pub password: Option<PasswordFile>,
+    #[serde(default)]
+    pub allowed: Vec<String>,
+    #[serde(default)]
+    confirm: bool,
+    pub retry: Option<String>,
+    pub retry_ms: Option<u64>,
+    // New GUI launches supply permissions. Standalone lab processes may
+    // still send the old list of keys and an explicit confirmation policy.
+    permissions: Option<Permissions>,
+}
+impl Policy {
+    pub fn load(standby: bool, managed: bool) -> Result<Self> {
+        if !managed {
+            return Ok(Self {
+                confirm: cfg!(windows),
+                ..Self::default()
+            });
+        }
+        let mut policy: Self = serde_json::from_str(&super::input()?)
+            .map_err(|_| anyhow::anyhow!("invalid access policy"))?;
+        if let Some(rules) = policy.permissions.as_ref() {
+            rules.validate()?;
+            ensure!(!rules.paused, "远程访问已暂停");
+            policy.allowed = rules.allowed();
+            policy.confirm = rules.confirm;
+        }
+        if !standby {
+            // Opting out of confirmation is only valid for long-term access.
+            policy.allowed.clear();
+            policy.password = None;
+            policy.confirm = true;
+        }
+        if policy
+            .retry
+            .as_ref()
+            .is_some_and(|key| !policy.allowed.contains(key))
+        {
+            policy.retry = None;
+        }
+        Ok(policy)
+    }
+
+    pub fn managed_grants(&self) -> bool {
+        self.permissions.is_some()
+    }
+
+    pub fn requires_review(&self, method: &str, joining: bool) -> bool {
+        self.confirm || (method == "code" && (joining || self.managed_grants()))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Limits {
+    sources: HashMap<Ipv4Addr, (Instant, u32)>,
+    global: Option<(Instant, u32)>,
+}
+impl Limits {
+    fn check(&mut self, ip: Ipv4Addr) -> Result<()> {
+        let now = Instant::now();
+        self.sources
+            .retain(|_, v| now.duration_since(v.0) < Duration::from_secs(300));
+        let (start, count) = self.global.get_or_insert((now, 0));
+        if start.elapsed() >= Duration::from_secs(60) {
+            *start = now;
+            *count = 0;
+        }
+        ensure!(*count < 20);
+        let (last, n) = self.sources.entry(ip).or_insert((now, 0));
+        ensure!(*n == 0 || last.elapsed() >= Duration::from_secs(1 << (*n - 1).min(5)));
+        *last = now;
+        *n += 1;
+        *count += 1;
+        Ok(())
+    }
+}
+pub(super) fn method(s: &TcpStream) -> Result<u8> {
+    s.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut first = [0];
+    ensure!(s.peek(&mut first)? == 1);
+    if first[0] != b'A' {
+        (&*s).read_exact(&mut first)?;
+    }
+    Ok(first[0])
+}
+
+impl Policy {
+    pub fn authenticate(
+        &self,
+        s: TcpStream,
+        ip: Ipv4Addr,
+        limits: &mut Limits,
+        retry: &HashMap<String, Instant>,
+    ) -> Result<(Signal, String)> {
+        let (link, kind) = match method(&s)? {
+            tag @ (PASSWORD | PASSWORD_ENROLL) => {
+                let file = self.password.as_ref().context("password disabled")?;
+                limits.check(ip)?;
+                if tag == PASSWORD_ENROLL {
+                    ensure!(self.keys.is_some(), "trust disabled");
+                    (file.accept_enrollment(s)?, "bind_password".to_owned())
+                } else {
+                    (file.accept(s)?, "password".to_owned())
+                }
+            }
+            tag @ (TRUSTED | RETRY) => {
+                let eligible: Vec<_>;
+                let allowed = if tag == RETRY {
+                    eligible = self
+                        .allowed
+                        .iter()
+                        .filter(|k| {
+                            retry
+                                .get(*k)
+                                .is_some_and(|deadline| Instant::now() < *deadline)
+                        })
+                        .cloned()
+                        .collect();
+                    ensure!(!eligible.is_empty(), "retry disabled");
+                    eligible.as_slice()
+                } else {
+                    self.allowed.as_slice()
+                };
+                let (link, key) = self.keys.as_ref().context("trust disabled")?.accept(
+                    s,
+                    allowed,
+                    tag == RETRY,
+                )?;
+                (link, key)
+            }
+            _ => bail!("unsupported method"),
+        };
+        Ok((link, kind))
+    }
+}

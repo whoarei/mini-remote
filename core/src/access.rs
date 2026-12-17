@@ -149,6 +149,13 @@ pub fn valid_key(s: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         && s.bytes().any(|b| b != b'0')
 }
+pub fn valid_device_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
 #[derive(Serialize, Deserialize)]
 pub struct Keys {
     pub public: String,
@@ -222,14 +229,7 @@ impl Keys {
             }
             _ => anyhow::bail!("invalid enrollment"),
         };
-        ensure!(
-            valid_key(&key)
-                && !name.is_empty()
-                && name.len() <= 64
-                && name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        );
+        ensure!(valid_key(&key) && valid_device_name(&name));
         match approve(&key, &name, allow_once)? {
             Approval::Once => {
                 ensure!(allow_once);

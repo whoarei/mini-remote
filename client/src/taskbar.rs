@@ -79,10 +79,14 @@ pub fn resource(theme: u64) -> Vec<u16> {
         .collect()
 }
 
+extern "C" {
+    fn viewer_theme(rgb: u32, icon: *const u16);
+}
+
 pub fn viewer(theme: u64) {
     let icon = resource(theme);
     // The native side copies the path before returning.
-    unsafe { super::viewer_theme(theme as u32 & 0xffffff, icon.as_ptr()) }
+    unsafe { viewer_theme(theme as u32 & 0xffffff, icon.as_ptr()) }
 }
 
 #[cfg(test)]

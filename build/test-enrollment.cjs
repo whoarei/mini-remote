@@ -11,7 +11,7 @@ async function run() {
     page.setDefaultTimeout(4000);
     const errors = [];
     page.on('pageerror', e=>errors.push(e.message));
-    await page.addInitScript(()=>{
+    await page.addInitScript(version=>{
       window.rows = [
         {name:'New',ip:'192.168.1.10',id:'new',password:true,enroll_v2:true},
         {name:'Old',ip:'192.168.1.11',id:'old',password:true},
@@ -21,7 +21,7 @@ async function run() {
       ];
       window.feed=[];
       window.__TAURI__={
-        app:{getVersion:async()=>'0.16.0'},
+        app:{getVersion:async()=>version},
         window:{getCurrentWindow:()=>({isVisible:async()=>true})},
         core:{Channel:class {},invoke:async(cmd,args)=>{
           if(cmd==='local_desktop')return {name:'local',addresses:['192.168.1.20']};
@@ -37,7 +37,7 @@ async function run() {
           if(cmd==='disconnect')window.done('closed');
         }}
       };
-    });
+    }, require('../client/tauri.conf.json').version);
     await page.goto(pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href);
     await page.click('#out');
     const select=n=>page.click('.device:nth-child('+n+') .select');

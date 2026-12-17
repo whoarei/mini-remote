@@ -1,13 +1,18 @@
 """Run with dbus-run-session -- xvfb-run -a /usr/bin/python3 build/test-session.py."""
+import json
 import os
 from pathlib import Path
 import runpy
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
 from unittest.mock import Mock, patch
+
+contract = json.loads(Path(__file__).with_name('ui-contract.json').read_text(encoding='utf-8'))
 
 
 def wait(predicate):
@@ -19,13 +24,13 @@ def wait(predicate):
         time.sleep(.005)
 
 
-def screenshot(name):
+def screenshot(name, widget=None):
     directory = os.getenv('MINI_UI_PREVIEW')
     if not directory:
         return
     deadline = time.monotonic() + .34
     wait(lambda: time.monotonic() >= deadline)
-    window = app.window.get_window()
+    window = (widget or app.window).get_window()
     image = module['Gdk'].pixbuf_get_from_window(window, 0, 0, window.get_width(), window.get_height())
     image.savev(str(Path(directory) / ('deepin-' + name + '.png')), 'png', [], [])
 
@@ -36,10 +41,14 @@ def start(events, ignore_stop=False):
     if ignore_stop:
         script += 'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
     script += f'print({events!r}, flush=True)\n'
-    if 'CONNECTED 1' in events and 'CONNECTED 2' not in events:
-        script += "input()\nassert input() == 'DISCONNECT 1'\n"
-    else:
+    if events.startswith('PAIR ') and 'PAIRED ' not in events:
+        script += "input()\nassert input() == 'CLOSE_WINDOW'\nprint('CLOSING',flush=True)\n"
+    elif 'CONNECTED 1' in events and 'CONNECTED 2' not in events:
+        script += "input()\nassert input() in ('DISCONNECT 1', 'DISCONNECT_ALL')\n"
+    elif ignore_stop:
         script += 'time.sleep(10)'
+    else:
+        script += "input()\nwhile input() not in ('STOP','DISCONNECT_ALL'): pass\n"
     spawn = subprocess.Popen
     def worker(args, **kwargs):
         return spawn([sys.executable, '-c', script], **kwargs)
@@ -92,8 +101,21 @@ with TemporaryDirectory() as config:
     os.environ['XDG_CONFIG_HOME'] = config
     os.environ['XDG_CACHE_HOME'] = config
     host = Path(__file__).resolve().parents[1] / 'host'
+    if '--package-layout' in sys.argv:
+        root = host.parent
+        host = Path(config) / 'usr/lib/mini-remote'
+        host.mkdir(parents=True)
+        for line in (root / 'build/package.sh').read_text().splitlines():
+            if line.startswith('install -m ') and line.endswith('"$bin/"'):
+                for source in shlex.split(line)[3:-1]:
+                    if source.startswith('host/'):
+                        shutil.copy2(root / source, host)
+        version = json.loads((root / 'client/tauri.conf.json').read_text())['version']
+        (host / 'VERSION').write_text(version)
     sys.path.insert(0, str(host))
     module = runpy.run_path(str(host / 'mini-remote.py'), run_name='session_test')
+    for name in ('diagnostics','host_session','host_access','viewer_controls','conversation'):
+        assert Path(sys.modules[name].__file__).parent == host
     app = module['Pairing']()
     app.unlocked = lambda: not app.locked
     # Never register against the running desktop application's bus name.
@@ -102,12 +124,16 @@ with TemporaryDirectory() as config:
     context = module['GLib'].MainContext.default()
     # Keep the GTK test off the LAN. Model helper lifetime using stdin EOF.
     helper = Path(config) / 'presence'
-    helper.write_text('#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] in (["--presence"],["--conversation"])\nassert not sys.stdin.read()\n')
+    helper.write_text('#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] in (["--presence"],["--conversation"])\n'
+                      'if sys.argv[1]=="--conversation":print(\'{"t":"listen_ready"}\',flush=True)\nassert not sys.stdin.read()\n')
     helper.chmod(0o700)
     with patch('socket.gethostname', return_value='Studio-PC'), patch.object(module['access_settings'], 'HOST', helper):
         updates = module['updates']
         with patch.object(updates, 'check', return_value=updates.Release('99.0.0', 1024, '0'*64)) as query:
-            app.prepare()
+            # Drive the five-second discovery tick explicitly under the mock
+            # below, so screenshot timings cannot start a real LAN scan.
+            with patch.object(app, 'refresh_visible', return_value=False):
+                app.prepare()
             wait(lambda: app.background_check is None)
             assert app.update_dot.get_visible() and '99.0.0' in app.version_button.get_tooltip_text()
             assert updates.read_check(app.check_path) == (app.last_check, '99.0.0')
@@ -136,6 +162,13 @@ with TemporaryDirectory() as config:
     app.interfaces = lambda: {'192.168.1.2': 'test0'}
     app.update_ips()
     app.window.show_all()
+    header = app.window.get_titlebar()
+    assert not header.get_show_close_button()
+    assert app.window.get_default_size() == tuple(contract['window'])
+    buttons = [b for b in header.get_children() if isinstance(b, module['Gtk'].Button)]
+    assert set(buttons) == {app.version_button, app.palette, app.minimize_button}
+    assert app.minimize_button.get_accessible().get_name() == '最小化到托盘'
+    assert app.show_item.get_label() == '打开主窗口'
     ip = '192.168.1.30'
     paired = f'PAIR 12345678 1\nPAIRED {ip} 1 code'
     try:
@@ -164,6 +197,10 @@ with TemporaryDirectory() as config:
         picker.buttons['#225de9'].clicked()
         picker.popdown()
         screenshot('idle')
+        if os.getenv('MINI_UI_PREVIEW'):
+            app.menu.popup(None, None, None, None, 0, 0)
+            screenshot('tray', app.menu)
+            app.menu.popdown()
         with patch.object(app, 'open_help') as opened:
             app.help_button.clicked()
             app.help_item.activate()
@@ -174,19 +211,61 @@ with TemporaryDirectory() as config:
             assert app.host_tab.get_active() and app.child is None
         app.settings_tab.clicked()
         assert app.pages.get_visible_child_name() == 'settings'
+        settings = app.preferences.get_children()
+        assert [r.get_children()[-1].get_accessible().get_name() for r in settings] == [name for name,_ in contract['settings']]
+        assert [r.get_children()[-1].get_label() for r in settings[-3:]] == contract['actions']
+        assert app.host_access_button.get_label() == app.access_button.get_label()
         screenshot('settings')
         with patch.object(app, 'open_help') as opened:
             assert app.help_key(None, key)
             opened.assert_called_with('settings')
             for row in app.preferences.get_children():
                 row.get_children()[1].get_children()[0].get_children()[1].clicked()
-            assert [c.args[0] for c in opened.call_args_list[1:]] == [
-                'tray', 'tray', 'cli-setup', 'share', 'trust', 'allow-sound', 'update']
+            assert [c.args[0] for c in opened.call_args_list[1:]] == [topic for _,topic in contract['settings']]
             assert not app.clipboard_enabled.get_active() and app.cli_enabled.get_active()
         app.autostart.set_active(False)
         assert not app.auto_menu.get_active() and not module['autostart'].enabled()
         app.auto_menu.set_active(True)
         assert app.autostart.get_active() and module['autostart'].enabled()
+        with patch.object(module['diagnostics'], 'collect', return_value=contract['diagnosis']) as collect:
+            app.diagnose.clicked()
+            dialog = app.diagnostics_dialog
+            copy = dialog.get_widget_for_response(module['Gtk'].ResponseType.APPLY)
+            wait(copy.get_sensitive)
+            assert sorted(collect.call_args.args[0]) == contract['healthKeys']
+            screenshot('diagnostics',dialog)
+            copy.clicked()
+            assert module['Gtk'].Clipboard.get(module['Gdk'].SELECTION_CLIPBOARD).wait_for_text() == contract['diagnosis']['summary']
+            refresh = dialog.get_content_area().get_children()[0].get_children()[-1]
+            collect.return_value = None
+            refresh.clicked()
+            wait(refresh.get_sensitive)
+            assert not copy.get_sensitive()
+            collect.return_value = contract['diagnosis']
+            refresh.clicked()
+            wait(copy.get_sensitive)
+            dialog.response(module['Gtk'].ResponseType.CLOSE)
+            assert app.diagnostics_dialog is None
+        with patch.object(app.chat, 'refresh'), patch.object(app, 'discover') as discover:
+            for i, name in enumerate(contract['tabs']):
+                shortcut = Mock(keyval=module['Gdk'].KEY_1+i, state=module['Gdk'].ModifierType.CONTROL_MASK)
+                assert app.help_key(None, shortcut)
+                tab = next(t for t in (app.chat_tab,app.remote_tab,app.host_tab,app.settings_tab) if t.get_active())
+                assert tab.get_accessible().get_name()==name
+                if i==1:
+                    discover.reset_mock()
+                    assert app.help_key(None, Mock(keyval=module['Gdk'].KEY_F5, state=0))
+                    discover.assert_called_once()
+        with patch.object(app.settings, 'enabled', return_value=True):
+            for delay in contract['retrySeconds']:
+                app.listener_failed()
+                assert app.retry_seconds() == delay and app.recovery.get_visible()
+            with patch.object(app,'maintain') as maintain:
+                app.host_retry.clicked()
+                assert not app.retry_seconds()
+                maintain.assert_called_once()
+            app.listener_recovered()
+            assert not app.recovery.get_visible()
         app.host_tab.clicked()
         app.copy_ip.clicked()
         clipboard = module['Gtk'].Clipboard.get(module['Gdk'].SELECTION_CLIPBOARD)
@@ -247,6 +326,10 @@ with TemporaryDirectory() as config:
             assert chat.rooms['r2']['items'][-1]['picture'].get_width()==48
             chat.select(chat.rooms['r1'])
             assert chat.text()=='第一台的草稿'
+            send.return_value=False
+            chat.submit()
+            assert chat.text()=='第一台的草稿'
+            send.return_value=True
             chat.submit()
             send.assert_called_with('text',chat.rooms['r1'],text='第一台的草稿')
             chat.event(dict(t='text',sid='r1',out=False,text='请发一下最新的测试计划。'))
@@ -269,6 +352,13 @@ with TemporaryDirectory() as config:
         assert not app.enroll.get_active() and not app.enroll.get_visible()
         with patch.object(module['access_settings'], 'helper', return_value=devices):
             app.remote_tab.clicked()
+            wait(lambda: app.refresh.get_sensitive())
+        with patch.object(module['access_settings'], 'helper', side_effect=OSError('offline')):
+            assert app.refresh_visible()
+            wait(lambda: app.refresh.get_sensitive())
+            assert '查找失败' in app.peers.get_children()[0].get_text()
+        with patch.object(module['access_settings'], 'helper', return_value=devices):
+            app.help_key(None, Mock(keyval=module['Gdk'].KEY_F5, state=0))
             wait(lambda: app.refresh.get_sensitive())
         assert app.count.get_text() == '4'
         idle = app.peers.get_children()[-1].get_children()
@@ -354,6 +444,10 @@ with TemporaryDirectory() as config:
         assert app.password_mode and not app.secret.get_visibility()
         assert app.target_ip.get_text() == devices[1]['ip']
         app.secret.set_text('not-saved')
+        app.minimize_button.clicked()
+        assert not app.window.is_visible() and not app.secret.get_text()
+        app.window.show_all()
+        app.secret.set_text('not-saved')
         app.settings_tab.clicked()
         assert not app.secret.get_text()
         app.configure()
@@ -387,6 +481,7 @@ with TemporaryDirectory() as config:
         assert app.pages.get_visible_child_name() == 'host'
         assert app.info_label.get_text() == '一次性配对码'
         assert app.code.get_text() == '12-345678' and app.detail.get_text().startswith('剩余 ')
+        assert app.detail.get_text().count(':') == 1
         assert '等待配对' in app.status.get_text()
         assert not app.action.get_visible() and app.session_action.get_label() == '停止配对'
         assert app.address_view.get_visible_child() is app.local_ip
@@ -402,8 +497,22 @@ with TemporaryDirectory() as config:
         pairing_size = app.window.get_size()
         assert not app.bar.is_visible()
         assert app.cancel_pairing.get_visible() and not app.end_item.get_visible()
-        app.close()
+        deadline = app.until
+        app.minimize_button.clicked()
+        assert not app.window.is_visible() and worker.poll() is None
+        press = Mock(button=1, type=module['Gdk'].EventType.BUTTON_PRESS)
+        for _ in range(2):
+            app.tray_press(app.tray, press)
+        assert app.window.is_visible() and app.child is worker
+        assert app.current_code() == '12345678' and app.until == deadline
+        with patch.object(app, 'confirm_action', return_value=False) as confirm:
+            app.configure()
+            app.request_exit()
+            assert confirm.call_count == 2 and not app.exiting and not app.stopping
+            assert app.child is worker and app.until == deadline
+        app.window.close()
         check_idle()
+        assert not app.window.is_visible()
         assert app.presence is presence and presence.poll() is None
 
         for control in ('row', 'main-row', app.end_item, app.session_action):
@@ -434,6 +543,10 @@ with TemporaryDirectory() as config:
                 control = app.member_rows['1'][2]
             if control == 'row':
                 control = app.bar.rows['1'][2]
+                with patch.object(app, 'confirm_action', return_value=False) as confirm:
+                    app.request_exit()
+                    app.configure()
+                    assert confirm.call_count == 2 and not app.stopping and not app.exiting
                 app.close()
                 assert app.bar.is_visible() and worker.poll() is None
                 wait(lambda: app.bar.rows['1'][1].get_text() > '00:00:00')
@@ -447,7 +560,7 @@ with TemporaryDirectory() as config:
             row = control in (app.bar.rows['1'][2], app.member_rows['1'][2])
             assert not (control if row else app.bar).get_sensitive()
             check_idle()
-            assert worker.returncode == (0 if row else -signal.SIGTERM)
+            assert worker.returncode == 0
 
         worker = start(paired + '\nCONNECTED 1\nPAIRED 192.168.1.31 2 code\nCONNECTED 2')
         wait(lambda: len(app.members) == 2 and app.members['2'][2])
@@ -547,6 +660,21 @@ with TemporaryDirectory() as config:
             done.assert_called_once_with(release, package)
             restart.assert_called_once()
             assert not app.installing and not app.exiting and '自动重启失败' in notice.call_args.args[1]
+        check_idle()
+
+        worker = start(paired)
+        wait(lambda: app.peer_ip == ip)
+        answers = iter([responses.CANCEL, responses.OK])
+        buttons = []
+        with patch.object(module['access_settings'], 'ask', answer):
+            app.request_exit()
+            assert not app.exiting and worker.poll() is None
+            app.configure()
+            assert buttons == ['退出', '断开并继续']
+            assert app.stopping and not app.access_page
+        wait(lambda: app.access_page is not None)
+        assert worker.poll() is not None and app.child is None
+        app.finish_access()
         check_idle()
 
         worker = start(paired, ignore_stop=True)

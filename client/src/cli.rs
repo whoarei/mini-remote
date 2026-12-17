@@ -141,5 +141,5 @@ pub fn cancel_invite() -> Result<(), String> {
             )
         })
         .ok_or("邀请已结束")?;
-    writeln!(active.pipe, "CANCEL_INVITE").map_err(|_| "无法取消邀请".into())
+    writeln!(active.pipe()?, "CANCEL_INVITE").map_err(|_| "无法取消邀请".into())
 }

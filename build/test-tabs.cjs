@@ -3,15 +3,18 @@ const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const { pathToFileURL } = require('node:url');
 const path = require('node:path');
+const contract = require('./ui-contract.json');
 
 async function run() {
+  const [main] = require('../client/tauri.conf.json').app.windows;
+  assert.deepEqual([main.width, main.height, main.decorations], [...contract.window,false]);
   const browser = await chromium.launch({ channel: 'msedge' });
   try {
-    const page = await browser.newPage({viewport:{width:760,height:600}});
+    const page = await browser.newPage({viewport:{width:main.width,height:main.height}});
     page.setDefaultTimeout(4000);
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
-    await page.addInitScript(version => {
+    await page.addInitScript(({version,contract}) => {
       if (location.search === '?weekly') {
         const start = Date.now() - 7 * 86400000;
         Date.now = () => start;
@@ -36,6 +39,7 @@ async function run() {
       window.__TAURI__ = {
         app: {getVersion: async () => version},
         window: {getCurrentWindow: () => ({
+          isDecorated: async () => location.search === '?native',
           minimize: async () => { window.inTray = true; },
           isVisible: async () => !window.inTray
         })},
@@ -45,6 +49,16 @@ async function run() {
             if (cmd === 'chat' && args.request.op==='listen') { window.chatListening=args.request.on; return; }
             if (cmd === 'set_theme_icon') { window.iconColor = args.rgb; return; }
             if (cmd === 'open_help') { (window.helpTopics ||= []).push(args.topic); return; }
+            if (cmd === 'login_setting') {
+              if (window.loginDenied) throw '拒绝写入';
+              if (args.enabled !== undefined) window.loginEnabled=args.enabled;
+              return !!window.loginEnabled;
+            }
+            if (cmd === 'diagnostics') {
+              window.health=args.state;
+              if(window.failReport)throw '模拟故障';
+              return contract.diagnosis;
+            }
             if (cmd === 'cli_register') {
               window.cli = request => new Promise(resolve => {
                 window.resolveCli = resolve;
@@ -55,6 +69,8 @@ async function run() {
             if (cmd === 'cli_publish') { (window.feed ||= []).push(args.state); return; }
             if (cmd === 'cli_reply') return window.resolveCli(args.response);
             if (cmd === 'cli_show') return;
+            if (cmd === 'set_access_paused') {window.savedPause=args.paused;return}
+            if (cmd === 'access_status') return {devices:[],confirm:true,paused:!!window.savedPause};
             if (cmd === 'cancel_invite') return window.eventFromWorker('INVITE_CANCELLED');
             if (cmd === 'audio_settings') return [{
               devices:[{id:'a',name:'HDMI-1'},{id:'b',name:'HDMI-2'}],
@@ -91,14 +107,16 @@ async function run() {
             }
             if (cmd === 'list_devices') {
               window.scans++;
+              if(window.scanFailed)throw '模拟查找失败';
               return rows;
             }
             if (cmd === 'local_desktop') return {name:'Studio-PC', addresses:['192.168.1.102']};
-            if (cmd === 'share') return new Promise(resolve => {
-              window.finish = resolve;
+            if (cmd === 'share') {
+              window.finish = () => args.status.onmessage('HOST_ENDED');
               window.eventFromWorker = args.status.onmessage;
-              window.eventFromWorker('PAIR 01234567 1');
-            });
+              if (!window.delayPair) window.eventFromWorker('PAIR 01234567 1');
+              return;
+            }
             if (cmd === 'invite_again') return window.eventFromWorker('PAIR 76543210 1');
             if (cmd === 'approve_share') {
               if (args.request === 1 && !args.allow) return window.finish();
@@ -134,6 +152,7 @@ async function run() {
               return window.eventFromWorker('LEFT ' + args.id);
             }
             if (cmd === 'disconnect') {
+              if (window.failStop) throw '正在启动或更新';
               if (args?.clientId) return window.workers.get(args.clientId)();
               if (!window.workers.size) return window.finish('closed');
               for (const done of window.workers.values()) done();
@@ -144,7 +163,7 @@ async function run() {
           }
         }
       };
-    }, require('../client/tauri.conf.json').version);
+    }, {version:require('../client/tauri.conf.json').version,contract});
     const url = pathToFileURL(path.resolve(__dirname, '../client/ui/index.html')).href;
     await page.goto(url + '?weekly');
     const get = s => page.locator(s);
@@ -153,7 +172,20 @@ async function run() {
     const shot = async name => {
       if (!process.env.MINI_UI_PREVIEW) return;
       await page.mouse.move(1,1);
-      await page.screenshot({animations:'disabled', path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
+      // Keep synthetic upgrade versions out of unrelated manual illustrations.
+      const versionState = name.includes('update') ? null : await page.evaluate(async()=>{
+        const saved={currentVersion,newerVersion};
+        currentVersion=await window.__TAURI__.app.getVersion();
+        newerVersion='';showVersion();
+        return saved;
+      });
+      try {
+        await page.screenshot({animations:'disabled', path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
+      } finally {
+        if(versionState)await page.evaluate(saved=>{
+          currentVersion=saved.currentVersion;newerVersion=saved.newerVersion;showVersion();
+        },versionState);
+      }
     };
     await get('#version i').waitFor();
     assert.equal(await get('#version span').textContent(), 'v'+require('../client/tauri.conf.json').version);
@@ -210,7 +242,9 @@ async function run() {
     await get('.chat-peer').first().waitFor();
     await click('#out');
     await get('.quick').first().waitFor();
-    assert.equal(await get('header button').count(), 3);
+    assert.deepEqual(await get('header button').evaluateAll(nodes=>nodes.map(b=>b.id)),
+      ['version','palette','minimize']);
+    assert.equal(await get('#minimize').getAttribute('aria-label'),'最小化到托盘');
     await click('header #minimize');
     assert.equal(await page.evaluate(() => window.inTray), true);
     await page.evaluate(() => { window.inTray = false; });
@@ -253,9 +287,40 @@ async function run() {
     await page.keyboard.press('Escape');
     await shot('windows-settings');
     await page.keyboard.press('F1');
-    for (const topic of ['tray','cli-setup','share','allow-sound','update']) await click('[data-help="'+topic+'"]');
-    assert.deepEqual(await page.evaluate(()=>window.helpTopics.slice(-6)),
-      ['settings','tray','cli-setup','share','allow-sound','update']);
+    assert.deepEqual((await get('nav [role=tab]').allTextContents()).map(s=>s.trim()),contract.tabs);
+    assert.deepEqual(await get('.preference .topic').evaluateAll(nodes=>nodes.map(b=>
+      [b.parentElement.firstChild.textContent,b.dataset.help])),contract.settings);
+    for (const [name] of contract.settings) await click('[aria-label="'+name+'帮助"]');
+    assert.deepEqual(await page.evaluate(n=>window.helpTopics.slice(-n),contract.settings.length+1),
+      ['settings',...contract.settings.map(([,topic])=>topic)]);
+    assert.deepEqual(await get('#preferences .preference > button:not(#theme)').allTextContents(),contract.actions);
+    await get('#login-enabled').check();
+    assert(await page.evaluate(()=>window.loginEnabled));
+    await page.evaluate(()=>{window.loginDenied=true});
+    await click('#login-enabled');
+    assert(await get('#login-enabled').isChecked());
+    await page.evaluate(()=>{window.loginDenied=false;window.loginEnabled=false});
+    await page.keyboard.press('F5');
+    await page.waitForFunction(()=>!document.querySelector('#login-enabled').checked);
+    await click('#diagnose');
+    await get('#diag-checks strong').first().waitFor();
+    assert.deepEqual(await page.evaluate(()=>Object.keys(window.health).sort()),contract.healthKeys);
+    assert.deepEqual(await get('#diag-checks span').allTextContents(),contract.diagnosis.checks.map(c=>c.label));
+    await shot('windows-diagnostics');
+    await click('#diag-copy');
+    assert.equal(await page.evaluate(()=>window.copied),contract.diagnosis.summary);
+    await page.evaluate(()=>{window.failReport=true});
+    await click('#diag-refresh');
+    assert(await get('#diag-copy').isDisabled());
+    assert.match(await get('#diag-info').textContent(),/重新检查/);
+    await page.evaluate(()=>{window.failReport=false});
+    await click('#diag-refresh');
+    assert(await get('#diag-copy').isEnabled());
+    await page.keyboard.press('Escape');
+    for(let i=0;i<contract.tabs.length;i++){
+      await page.keyboard.press('Control+'+(i+1));
+      assert.equal((await get('nav [aria-selected=true]').textContent()).trim(),contract.tabs[i]);
+    }
     assert(await get('#cli-enabled').isChecked() && !await get('#clipboard-enabled').isChecked());
     assert.equal(await page.evaluate(()=>window.checks),0);
     await click('#audio-settings');
@@ -345,6 +410,14 @@ async function run() {
     assert(await get('.digits').isHidden());
     assert(await get('footer').isHidden());
     await shot('windows-idle');
+    // Stop immediately, before the first PAIR notification. A late event
+    // from this worker must never affect the next host session.
+    await page.evaluate(()=>{window.delayPair=true});
+    await click('#share');
+    await page.evaluate(()=>{window.previousWorker=window.eventFromWorker});
+    await click('#end-share');
+    await get('#share').waitFor();
+    await page.evaluate(()=>{window.delayPair=false});
     await click('#copy-ip');
     assert.equal(await page.evaluate(() => window.copied),'192.168.1.102');
     if (process.env.MINI_UI_PREVIEW) await get('#toast').waitFor({state:'hidden'});
@@ -354,7 +427,19 @@ async function run() {
     await click('#dismiss-update');
     await click('#in');
     assert.equal(await get('#invite-code').textContent(),'01-234567');
+    assert.match(await get('#invite-message').textContent(),/^剩余 \d\d:\d\d$/);
     await shot('windows-share');
+    await page.evaluate(()=>{
+      window.previousWorker('APPROVE once 192.168.1.99 code 1');
+      window.failStop=true;
+    });
+    await click('#end-share');
+    assert.equal(await get('#invite-code').textContent(),'01-234567');
+    assert(await get('#remaining').isVisible() && await get('#end-share').isEnabled());
+    assert.equal(await page.evaluate(()=>window.cli({cmd:'host.status'}).then(s=>s.state)),'inviting');
+    assert.equal(await page.evaluate(()=>window.cli({cmd:'host.stop'}).then(s=>s.error)),'failed');
+    assert.equal(await page.evaluate(()=>window.cli({cmd:'host.status'}).then(s=>s.paused)),false);
+    await page.evaluate(()=>{window.failStop=false});
     await page.keyboard.press('F1');
     assert.equal(await page.evaluate(()=>window.helpTopics.at(-1)),'host');
     await click('#copy-code');
@@ -371,8 +456,12 @@ async function run() {
     assert(await get('#approval').isVisible());
     assert(await get('#copy-code').isHidden());
     assert.equal(await get('#invite-code').textContent(),'192.168.1.36');
-    assert(await get('#instructions').isHidden());
     await shot('windows-approval');
+    await page.evaluate(()=>{window.failStop=true});
+    await click('#end-share');
+    assert(await get('#approval').isVisible() && await get('#deny').isEnabled());
+    await page.evaluate(()=>{window.failStop=false});
+    assert(await get('#instructions').isHidden());
     await click('#deny');
     await click('#share');
     await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code 1'));
@@ -552,14 +641,18 @@ async function run() {
     assert.equal((await cli('host.invite')).error,'disabled');
     assert.equal((await cli('client.snapshot')).error,'disabled');
     await get('#cli-enabled').check();
-    assert.equal((await cli('doctor')).lan,true);
+    const report=await cli('doctor');
+    assert.equal(report.lan,true);
+    assert.equal(report.diagnostics.schema,contract.diagnosis.schema);
     assert.equal((await cli('host.capabilities')).displays,2);
     assert.equal((await cli('host.audio.devices'))[0].id,'a');
     assert.equal((await cli('host.access.status')).temporary_only,false);
     assert.equal((await cli('host.access.status')).clipboard,false);
     assert.equal((await cli('host.pause')).accepted,true);
+    assert.equal(await page.evaluate(()=>window.savedPause),true);
     assert.equal((await cli('host.invite')).error,'busy');
     assert.equal((await cli('host.resume')).accepted,true);
+    assert.equal(await page.evaluate(()=>window.savedPause),false);
     assert.equal((await cli('host.invite',{ip:'192.168.1.102'})).accepted,true);
     assert.equal((await cli('host.invite.status')).active,true);
     assert(await get('#clipboard-enabled').isDisabled());
@@ -638,7 +731,18 @@ async function run() {
     assert.match(await get('#update-message').textContent(),/正在重启/);
     assert.deepEqual(await page.evaluate(() => window.installs),['0.6.1','0.6.1']);
     assert.deepEqual(errors,[]);
-    console.log('Updates, tabs, LAN selection, connection modes, disconnect, forget and narrow window passed');
+    await page.goto(url+'?recovery');
+    await page.evaluate(()=>{window.inTray=false;window.scanFailed=true});
+    await click('#out');
+    await page.waitForFunction(()=>document.querySelector('#empty').textContent.includes('未能获取'));
+    assert(await get('#refresh').isEnabled());
+    await page.evaluate(()=>{window.scanFailed=false});
+    await page.keyboard.press('F5');
+    await get('.quick').first().waitFor();
+    assert.doesNotMatch(await get('#info').textContent(),/查找失败/);
+    await page.goto(url + '?native');
+    await get('#minimize').waitFor({state:'hidden'});
+    console.log('Window controls, stop recovery, updates, tabs, LAN, disconnect and narrow window passed');
   } finally { await browser.close(); }
 }
 run().catch(e => { console.error(e); process.exitCode = 1; });

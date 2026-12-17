@@ -63,10 +63,12 @@ impl Hub {
                 if slot.is_some() {
                     return Ok(());
                 }
-                let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
+                let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT))
+                    .inspect_err(|_| crate::telemetry::log("receiver_failed", json!({})))?;
                 listener.set_nonblocking(true)?;
                 let (tx, rx) = mpsc::channel();
                 *slot = Some(tx);
+                crate::telemetry::log("receiver_ready", json!({}));
                 let hub = Arc::downgrade(self);
                 thread::spawn(move || {
                     while matches!(

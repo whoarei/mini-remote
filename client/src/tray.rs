@@ -1,8 +1,8 @@
-use crate::{autostart, taskbar, Activity, EXITING, SESSION, WINDOW_THEME};
+use crate::{autostart, host_session, taskbar, Activity, EXITING, SESSION, WINDOW_THEME};
 use std::{
     io::Write,
     ptr::null_mut,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
 };
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_ICONWARNING, MB_OK, MB_YESNO, WM_GETICON, WM_SETICON,
 };
 
-static SHOW_REQUESTED: AtomicBool = AtomicBool::new(false);
+static SHOW_REQUESTS: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 static APPLIED_THEME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 extern "C" {
@@ -97,7 +97,7 @@ fn message(text: &str, confirm: bool) -> bool {
 
 pub fn show(app: &AppHandle) {
     // A second launch can arrive before the first WebView finishes starting.
-    SHOW_REQUESTED.store(true, Ordering::Release);
+    SHOW_REQUESTS.fetch_add(1, Ordering::Release);
     if let Some(window) = app.get_webview_window("main") {
         if window.is_minimized().unwrap_or(false) {
             let _ = window.unminimize();
@@ -109,6 +109,19 @@ pub fn show(app: &AppHandle) {
 
 struct Controls {
     disconnect: MenuItem<Wry>,
+    login: CheckMenuItem<Wry>,
+}
+
+#[tauri::command]
+pub fn login_setting(app: AppHandle, enabled: Option<bool>) -> Result<bool, String> {
+    if let Some(enabled) = enabled {
+        autostart::set_enabled(enabled)?;
+    }
+    let actual = autostart::enabled();
+    if let Some(controls) = app.try_state::<Controls>() {
+        let _ = controls.login.set_checked(actual);
+    }
+    Ok(actual)
 }
 
 pub fn activity(app: &AppHandle, active: Option<Activity>) {
@@ -143,7 +156,7 @@ fn exit(app: &AppHandle) {
     };
     if busy
         && !message(
-            "退出将停止配对并断开当前连接。确定退出 mini-remote 吗？",
+            "退出将停止配对、远程访问和屏幕分享，并断开当前连接。确定退出 mini-remote 吗？",
             true,
         )
     {
@@ -157,7 +170,12 @@ fn exit(app: &AppHandle) {
     }
     EXITING.store(true, Ordering::SeqCst);
     if !guard.idle() {
-        let _ = guard.stop_all();
+        if let Err(error) = guard.stop_all(false) {
+            EXITING.store(false, Ordering::SeqCst);
+            drop(guard);
+            show(app);
+            message(&error, false);
+        }
         // ClearSession exits after the worker has released the desktop.
     } else {
         drop(guard);
@@ -198,6 +216,7 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
             &quit,
         ],
     )?;
+    let login_item = login.clone();
     let tray = TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().ok_or("缺少托盘图标")?.clone())
         .tooltip("mini-remote · 空闲")
@@ -230,13 +249,23 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
                 }
             }
             "disconnect" => {
-                if let Ok(mut state) = SESSION.try_lock() {
-                    if let Some(h) = &mut state.host {
-                        h.pause_on_exit = h.activity == Activity::Listening;
-                    }
-                }
-                if crate::disconnect(None).is_err() {
-                    show(app)
+                let result = SESSION
+                    .try_lock()
+                    .map_err(|_| "会话繁忙，请重试".to_owned())
+                    .and_then(|mut state| {
+                        let pause = state
+                            .host
+                            .as_ref()
+                            .is_some_and(|h| h.activity == Activity::Listening);
+                        state.stop_all(!pause)?;
+                        if let Some(host) = state.host.as_mut() {
+                            host.pause_on_exit = pause;
+                        }
+                        Ok(())
+                    });
+                if let Err(error) = result {
+                    show(app);
+                    message(&error, false);
                 }
             }
             "quit" => exit(app),
@@ -244,48 +273,84 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
         })
         .build(app);
     if tray.is_err() {
-        // Without a tray, keep the standard window controls usable.
+        // Without a tray, minimize to the taskbar and offer a native exit button.
+        window.set_decorations(true)?;
+        let handle = app.handle().clone();
+        window.on_window_event(move |event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                exit(&handle);
+            }
+        });
         window.show()?;
         return Ok(());
     }
-    app.manage(Controls { disconnect });
+    app.manage(Controls {
+        disconnect,
+        login: login_item,
+    });
+    handle_window_events(&window);
+    if !silent || SHOW_REQUESTS.load(Ordering::Acquire) != 0 {
+        show(app.handle());
+    }
+    Ok(())
+}
+
+fn handle_window_events(window: &tauri::WebviewWindow) {
     let main = window.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            // As on Deepin, closing cancels a pending first invitation only.
-            if let Ok(mut guard) = SESSION.try_lock() {
-                if let Some(active) = guard
-                    .host
-                    .as_mut()
-                    .filter(|s| s.activity == Activity::Inviting)
-                {
-                    let _ = writeln!(active.pipe, "STOP");
+            let target = main.clone();
+            let generation = host_session::generation();
+            let shown = SHOW_REQUESTS.load(Ordering::Acquire);
+            // Waiting for the session lock or the worker pipe must never stall the UI.
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) = host_session::close_window(generation) {
+                    show(target.app_handle());
+                    message(&error, false);
+                    return;
                 }
-            }
-            let _ = main.hide();
+                let ui = target.clone();
+                let _ = target.run_on_main_thread(move || {
+                    if shown == SHOW_REQUESTS.load(Ordering::Acquire)
+                        && generation == host_session::generation()
+                    {
+                        let _ = ui.hide();
+                    }
+                });
+            });
         }
         WindowEvent::Resized(_) if main.is_minimized().unwrap_or(false) => {
             let _ = main.hide();
         }
         _ => {}
     });
-    if !silent || SHOW_REQUESTED.load(Ordering::Acquire) {
-        show(app.handle());
-    }
-    Ok(())
+}
+
+#[cfg(test)]
+#[tauri::command]
+fn report_result(tx: tauri::State<'_, std::sync::mpsc::Sender<String>>, result: String) {
+    tx.send(result).unwrap();
 }
 
 #[test]
 #[ignore = "requires an interactive Windows desktop and WebView2"]
 fn theme_icon_in_webview() {
     use std::time::{Duration, Instant};
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
     let profile = tempfile::tempdir().unwrap();
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows.clear();
     let mut app = tauri::Builder::default()
         .any_thread()
-        .invoke_handler(tauri::generate_handler![set_theme_icon])
+        .manage(tx)
+        .invoke_handler(tauri::generate_handler![
+            set_theme_icon,
+            crate::diagnostics,
+            host_session::share,
+            report_result
+        ])
         .build(context)
         .unwrap();
     let mask = app.default_window_icon().unwrap();
@@ -297,6 +362,7 @@ fn theme_icon_in_webview() {
         .unwrap();
     let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
         .visible(false)
+        .decorations(false)
         .data_directory(profile.path().to_owned())
         .build()
         .unwrap();
@@ -334,5 +400,49 @@ fn theme_icon_in_webview() {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+    // Exercise the actual IPC channel without opening a listener or touching
+    // the user's access policy. Loopback is rejected before worker startup.
+    window
+        .eval(
+            r#"
+        window.runtimeDiagnostics.read().then(report=>{
+          if(report.schema!==1 || report.checks.length!==5 || !report.summary) throw Error('diagnostics unavailable');
+          return runHost({ip:'127.0.0.1',clipboard:false,standby:false,watch:null}, ()=>{});
+        })
+          .then(()=> 'unexpected success', String)
+          .then(result=>invoke('report_result',{result}));
+    "#,
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        #[allow(deprecated)]
+        app.run_iteration(|_, _| {});
+        if let Ok(result) = rx.try_recv() {
+            assert_eq!(result, "请重新选择本机局域网地址");
+            break;
+        }
+        assert!(Instant::now() < deadline, "host completion event missing");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(SESSION.lock().unwrap().idle());
+    handle_window_events(&window);
+    SESSION.lock().unwrap().host = Some(host_session::Session::new(Activity::Inviting));
+    window.close().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        #[allow(deprecated)]
+        app.run_iteration(|_, _| {});
+        if SESSION.lock().unwrap().host.as_ref().unwrap().stopped() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "close did not cancel the invitation"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    SESSION.lock().unwrap().host = None;
+    assert!(!window.is_visible().unwrap());
     window.destroy().unwrap();
 }

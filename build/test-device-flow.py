@@ -92,7 +92,8 @@ try:
     a=launch(False,'--conversation')
     b=launch(True,'--conversation')
     # Both helpers should accept incoming invitations without a UI toggle.
-    time.sleep(.4)
+    event(a,'listen_ready')
+    event(b,'listen_ready')
     send(b,op='connect',ip='192.168.88.1')
     aa=event(a,'ready')
     bb=event(b,'ready')

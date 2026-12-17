@@ -2,6 +2,7 @@
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const path=require('node:path');
+const contract=require('./ui-contract.json');
 const {pathToFileURL}=require('node:url');
 async function run(){
  const browser=await chromium.launch({channel:'msedge'});
@@ -10,7 +11,7 @@ async function run(){
   page.setDefaultTimeout(3500);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  await page.addInitScript(()=>{
+  await page.addInitScript(version=>{
    const ip='192.168.2.9',local='192.168.2.10';
    const rows=[{ip,name:'Office-PC',os:'windows',idle:true},{ip:'192.168.2.11',name:'RK3588-01',os:'linux',password:true,enroll_v2:true}];
    window.events=[];window.commands=[];
@@ -21,29 +22,40 @@ async function run(){
     }
    let config={ip:local,password:false,confirm:true,enabled:false,devices:[]};
    window.__TAURI__={
-    app:{getVersion:async()=>'0.16.0'},window:{getCurrentWindow:()=>({isVisible:async()=>true})},
+    app:{getVersion:async()=>version},window:{getCurrentWindow:()=>({isVisible:async()=>true})},
     core:{Channel:class{},invoke:async(cmd,args)=>{
      if(cmd==='list_devices')return rows;
      if(cmd==='access_status')return config;
      if(cmd==='access_change'){
       const c=args.change;
-      config={...config,confirm:c.confirm,password:c.enabled,enabled:c.enabled};return config;
+      window.lastSave=c;
+      config={...config,confirm:c.confirm,trust_enabled:c.trust,password:c.enabled,enabled:c.enabled};return config;
      }
      if(cmd==='cli_publish')window.events.push(args.state);
-     if(cmd==='check_update')return {available:false,current:'0.16.0',latest:'0.16.0'};
+     if(cmd==='check_update')return {available:false,current:version,latest:version};
      if(cmd==='local_desktop')return {name:'Studio-PC',addresses:[local]};
      if(cmd==='receive_folder')return 'C:\\Downloads';
      if(cmd==='audio_settings')return [{},[{id:1,w:1920,h:1080,x:0,y:0,primary:true},{id:2,w:1280,h:720,x:1920,y:0,primary:false}]];
      if(cmd==='share'){
       window.watch=args.watch;window.standby=args.standby;
       window.hostEvent=args.status.onmessage;
+      if(args.standby && window.failListen){window.hostEvent('HOST_ERROR 无法监听');return}
       if(args.watch)window.hostEvent('WATCH_READY '+'b'.repeat(64));
       else if(args.standby)window.hostEvent('READY');
       else window.hostEvent('PAIR 12345678 1');
-      return new Promise(resolve=>window.stopHost=resolve);
+      window.finishHost=()=>args.status.onmessage('HOST_ENDED');
+      return;
      }
-     if(cmd==='approve_share'){window.decision=args;return}
-     if(cmd==='disconnect'){window.stopHost();return}
+     if(cmd==='approve_share'){
+      if(window.rejectReply)throw '审批暂时不可用';
+      window.decision=args;
+      if(args.trust)config={...config,trust_enabled:true,devices:[{name:'OFFICE',id:'12345678abcdef01',suspended:false}]};
+      return;
+     }
+     if(cmd==='disconnect'){
+      if(window.failStop)throw '停止失败';
+      window.finishHost();return;
+     }
      if(cmd==='chat'||cmd==='chat_action'){
       const q=args.request;window.commands.push(q);
       if(q.op==='listen'){
@@ -51,13 +63,16 @@ async function run(){
        window.incoming=args.events.onmessage;
       }
       if(q.op==='connect')window.receive=args.events.onmessage;
-      if(q.op==='text')window.receive({t:'text',out:true,sid:q.sid,text:q.text});
+      if(q.op==='text'){
+       if(window.failText)throw '会话繁忙';
+       window.receive({t:'text',out:true,sid:q.sid,text:q.text});
+      }
       if(q.op==='screen')window.receive({t:'screen',sid:q.sid,screen:q.screen,id:'screen',out:true});
       if(q.op==='file')window.receive({...q,t:'file',id:'3',out:true});
      }
     }}
    };
-  });
+  }, require('../client/tauri.conf.json').version);
   const get=q=>page.locator(q),click=q=>get(q).click();
   const event=e=>page.evaluate(msg=>window.receive({sid:'s1',...msg}),e);
   const last=()=>page.evaluate(()=>window.commands.at(-1));
@@ -86,6 +101,13 @@ async function run(){
   assert.match(await get('#chat-title').innerText(),/RK3588-01/);
   await get('.chat-peer').first().click();
   await event({t:'text',text:'这是最新的测试计划，请确认一下。'});
+  await page.evaluate(()=>{window.failText=true});
+  await get('#draft').fill('暂时发送失败的草稿');
+  await click('#chat-send');
+  assert.equal(await get('#draft').inputValue(),'暂时发送失败的草稿');
+  assert.match(await get('#info').textContent(),/发送失败/);
+  assert(await get('#chat-send').isEnabled());
+  await page.evaluate(()=>{window.failText=false});
   await get('#draft').fill('会话一草稿');
   await page.evaluate(()=>{
     window.incoming({sid:'s2',t:'ready',local:'192.168.2.10',ip:'192.168.2.11',out:false});
@@ -93,6 +115,7 @@ async function run(){
   });
   await get('.chat-peer').nth(1).click();
   assert.match(await get('#messages').innerText(),/直接接收/);
+  assert.doesNotMatch(await get('#info').textContent(),/发送失败/);
   assert(await get('#draft').isEnabled());
   assert(!await page.evaluate(()=>window.commands.some(c=>c.op==='approve')));
   assert.equal(await get('#draft').inputValue(),'');
@@ -101,7 +124,9 @@ async function run(){
   assert.equal((await last()).sid,'s2');
   await get('.chat-peer').first().click();
   assert.equal(await get('#draft').inputValue(),'会话一草稿');
+  assert.match(await get('#info').textContent(),/发送失败/);
   await get('#draft').fill('好的，我先看一下。');await get('#draft').press('Enter');
+  assert.doesNotMatch(await get('#info').textContent(),/发送失败/);
   await event({t:'file',name:'photo.png',image:true,size:128,id:'2',out:false});
   assert.equal(await get('.file-card button').count(),1);
   const picture=await page.evaluate(()=>{
@@ -149,11 +174,51 @@ async function run(){
    assert(await get(q).evaluate(el=>el.scrollWidth<=el.clientWidth+1),q);
   }
   await click('#chat-back');await click('#chat-local');await click('#access-open');await get('#policy-pass').check();
+  assert(await get('#policy-confirm').isChecked());
+  assert(!await get('#policy-trust').isChecked());
+  await page.evaluate(()=>{window.failListen=true});
   await click('#random-password');await click('#access-save');
+  for(const [i,seconds] of contract.retrySeconds.entries()){
+   await get('#host-recovery').waitFor();
+   assert.match(await get('#host-recovery').textContent(),new RegExp(seconds+' 秒后'));
+   if(i===contract.retrySeconds.length-1){
+     await page.evaluate(()=>{window.failListen=false});
+   }
+   await click('#host-retry');
+  }
+  await page.waitForFunction(()=>document.querySelector('#end-share').textContent==='暂停访问');
+  assert(await get('#host-recovery').isHidden());
   await page.waitForFunction(()=>window.standby===true,null,{timeout:8000});
+  await page.evaluate(()=>{window.failStop=true});
+  await click('#access-open');
+  assert(!await get('#access-policy').isVisible());
+  assert(await get('#end-share').isEnabled());
+  await page.evaluate(()=>{window.failStop=false});
   await page.evaluate(()=>window.hostEvent('APPROVE bind_password 192.168.2.9 12345678 OFFICE 3'));
   assert(await get('#allow').isVisible()&&await get('#trust-once').isVisible());
+  await page.evaluate(()=>{window.rejectReply=true});
+  await click('#allow');
+  assert(await get('#approval').isVisible());
+  await page.evaluate(()=>{window.rejectReply=false});
   await click('#trust-once');assert.deepEqual(await page.evaluate(()=>window.decision),{request:3,allow:true,trust:true});
+  await page.evaluate(()=>{window.hostEvent('PAIRED 192.168.2.9 1 trusted');window.hostEvent('CONNECTED 1')});
+  page.once('dialog',d=>d.dismiss());
+  await click('#access-open');
+  assert(await get('#peers').isVisible());
+  assert(!await get('#access-policy').isVisible());
+  page.once('dialog',d=>d.accept());
+  await click('#access-open');
+  await get('#access-policy').waitFor();
+  assert(!await get('#peers').isVisible());
+  assert(await get('#policy-trust').isChecked());
+  await get('#grants button').first().click();
+  assert.equal(await get('#grants button').first().textContent(),'恢复连接');
+  await click('#access-cancel');
+  await click('#access-open');
+  assert.equal(await get('#grants button').first().textContent(),'暂停');
+  await get('#grants button').first().click();
+  await click('#access-save');
+  assert.deepEqual(await page.evaluate(()=>window.lastSave.edits),[{id:'12345678abcdef01',action:'pause'}]);
   await page.goto(pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href+'?retry');
   await page.waitForFunction(()=>!!window.retryListen);
   assert.match(await get('#info').textContent(),/47322/);

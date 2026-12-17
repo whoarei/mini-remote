@@ -37,6 +37,11 @@ window.devicesPage=(()=>{
   return invoke(events?'chat':'chat_action',{request,events});
  }
  const error=e=>{info.textContent=String(e)};
+ const sendFailed='发送失败，未提交的内容已保留，请重试';
+ function showSendStatus(room){
+  if(room.sendFailed)error(sendFailed);
+  else if(info.textContent===sendFailed)info.textContent='';
+ }
  const cmd=(...args)=>send(...args).catch(error);
  const bytes=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';
  function showDialog(title,html){
@@ -55,7 +60,7 @@ window.devicesPage=(()=>{
    b.innerHTML=`<i class="${r.offline||r.closed?'offline':''}">${svg('pc')}</i><span><b>${safe(r.name||r.ip)}</b><small>${safe(hint)}</small></span>${r.unread?'<em>●</em>':''}`;
    b.onclick=()=>select(r);list.append(b);
   }
-  if(!list.children.length)list.textContent=loading?'正在查找…':'未发现设备，可点 ＋ 输入 IP';
+  if(!list.children.length)list.textContent=loading?'正在查找…':q?'没有匹配的设备':'未发现设备，可点 ＋ 输入 IP';
   $('#chats').classList.toggle('active',[...rooms.values()].some(r=>r.unread));
  }
  function prepare(r){
@@ -64,18 +69,28 @@ window.devicesPage=(()=>{
  function select(r){
   prepare(r);
   active=r;onlyFiles=false;panel.classList.add('open');
+  showSendStatus(r);
   r.unread=false;input.value=r.draft||'';renderList();render();
  }
  async function show(){
-  if(panel.hidden || !await appWindow.isVisible())return;
+  if(panel.hidden || loading)return;
+  try { if(!await appWindow.isVisible()||panel.hidden)return; }
+  catch {error('无法读取窗口状态，请重新刷新');return}
   if(active)active.unread=false;
   if(loading)return;
-  loading=true;renderList();
+  loading=true;$('#chat-refresh').disabled=true;renderList();
   try{
    const found=await invoke('list_devices');
-   nearby=found.map(d=>nearby.find(r=>r.ip===d.ip&&r.name===d.name&&r.id===d.id&&r.offline===d.offline&&!r.sid)||prepare(d));
+   nearby=found.map(d=>{
+    const old=nearby.find(r=>r.ip===d.ip&&r.name===d.name&&r.id===d.id&&r.offline===d.offline&&!r.sid);
+    if(!old)return prepare({...d});
+    for(const k of ['index','password','trusted','saved','idle','enroll_v2','temporary_only'])old[k]=d[k];
+    return Object.assign(old,d);
+   });
+   if(info.textContent==='查找失败，请检查网络后刷新')info.textContent='';
    if(!active&&nearby.length)active=nearby[0];
-  }catch(e){error(e)}finally{loading=false;renderList();render()}
+  }catch{if(!panel.hidden)error('查找失败，请检查网络后刷新')}
+  finally{loading=false;$('#chat-refresh').disabled=false;renderList();render()}
  }
  function whenConnected(r,run){
   if(!r||r.closed||r.offline||r.busy)return;
@@ -107,7 +122,7 @@ window.devicesPage=(()=>{
   renderList();if(active===r)render();
  }
  function update(){
-  const r=active,ready=!!r&&!r.offline&&!r.closed&&!r.busy;
+  const r=active,ready=!!r&&!r.offline&&!r.closed&&!r.busy&&!r.sending;
   for(const b of document.querySelectorAll('#compose button:not(#ask-control),#draft'))b.disabled=!ready;
   $('#ask-control').disabled=!r||!!r.offline||!!r.closed;
   $('#chat-send').disabled=!ready||(!input.value.trim()&&!r.files.length);
@@ -212,16 +227,26 @@ window.devicesPage=(()=>{
   if(new TextEncoder().encode(input.value).length>8192)return error('每条消息最多 8 KiB，请分段发送');
   const text=input.value,files=r.files.slice();
   whenConnected(r,async room=>{
-   room.files.splice(0,files.length);
-   room.draft='';
-   if(room===active){input.value='';onlyFiles=false;update();input.focus()}
-   if(text.trim())await cmd('text',room,{text});
-   for(const file of files){
-    const blob=crypto.randomUUID();blobs.set(blob,{file,r:room});
-    try{
-     const head=btoa(String.fromCharCode(...new Uint8Array(await file.slice(0,16).arrayBuffer())));
-     await send('file',room,{blob,name:file.name,size:file.size,head});
-    }catch(e){blobs.delete(blob);error(e)}
+   room.sending=true;
+   if(room===active)update();
+   try{
+    if(text.trim())await send('text',room,{text});
+    room.draft='';
+    if(room===active){input.value='';onlyFiles=false}
+    for(const file of files){
+     const blob=crypto.randomUUID();blobs.set(blob,{file,r:room});
+     try{
+      const head=btoa(String.fromCharCode(...new Uint8Array(await file.slice(0,16).arrayBuffer())));
+      await send('file',room,{blob,name:file.name,size:file.size,head});
+      const index=room.files.indexOf(file);
+      if(index>=0)room.files.splice(index,1);
+     }catch(e){blobs.delete(blob);throw e}
+    }
+    room.sendFailed=false;
+   }catch{room.sendFailed=true}
+   finally{
+    room.sending=false;
+    if(room===active){showSendStatus(room);update();input.focus()}
    }
   });
  }
@@ -343,12 +368,15 @@ window.devicesPage=(()=>{
   if(r===active)render();
  }
  // Start once per WebView, including tray launches. Changing tabs only refreshes discovery.
+ let receiver='starting';
  async function startReceiver(){
   const message='暂时无法接收会话，请检查端口 47322，稍后自动重试';
   try{
    await send('listen',null,{on:true});
+   receiver='ready';
    if(info.textContent===message)info.textContent='';
   }catch{
+   receiver='retrying';
    if(!info.textContent)error(message);
    setTimeout(startReceiver,15000);
   }
@@ -382,7 +410,7 @@ window.devicesPage=(()=>{
  invoke('receive_folder').then(f=>folder=f||'').catch(()=>{});
  activate($('#chats'));
  void startReceiver();
- return {show};
+ return {show,get receiver(){return receiver}};
 })();
 window.devicesPage.show();
 window.addEventListener('focus',()=>window.devicesPage.show());

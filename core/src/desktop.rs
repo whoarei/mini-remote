@@ -36,7 +36,8 @@ pub fn local() -> DesktopInfo {
 
 /// Both shells list peers only, even when advertising an invitation locally.
 pub fn nearby() -> Result<Vec<Device>> {
-    let mut devices = scan(47321, Duration::from_millis(1800))?;
+    let mut devices = scan(47321, Duration::from_millis(1800))
+        .inspect_err(|e| crate::telemetry::failure("discovery_failed", e))?;
     let addresses = local().addresses;
     devices.retain(|d| !addresses.contains(&d.ip));
     Ok(devices)
