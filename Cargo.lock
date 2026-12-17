@@ -2494,7 +2494,7 @@ checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
 name = "mini-core"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2520,7 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "mini-host"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -2532,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "mini-remote"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "mrctl"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
