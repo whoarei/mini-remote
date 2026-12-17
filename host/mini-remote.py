@@ -182,6 +182,7 @@ class Pairing(Gtk.Application):
         # Separate from the control listener, including in tray and viewer mode.
         if self.exiting:
             return False
+        self.chat.start()
         if self.presence is not None:
             if self.presence.poll() is None:
                 return True
@@ -1359,6 +1360,7 @@ class Pairing(Gtk.Application):
             self.retry = None
             self.stop()
         else:
+            self.chat.start()
             self.maintain()
 
     def lock(self, proxy, sender, event, args):
@@ -1371,6 +1373,7 @@ class Pairing(Gtk.Application):
             self.stop()
         elif event == 'Unlock':
             self.locked = False
+            self.chat.start()
             self.maintain()
 
     def sync_access(self):

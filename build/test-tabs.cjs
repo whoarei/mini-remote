@@ -42,6 +42,7 @@ async function run() {
         core: {
           Channel: class {},
           invoke: async (cmd, args) => {
+            if (cmd === 'chat' && args.request.op==='listen') { window.chatListening=args.request.on; return; }
             if (cmd === 'set_theme_icon') { window.iconColor = args.rgb; return; }
             if (cmd === 'open_help') { (window.helpTopics ||= []).push(args.topic); return; }
             if (cmd === 'cli_register') {
@@ -201,6 +202,7 @@ async function run() {
     assert(await get('#appearance').isHidden());
     await get('#version i').waitFor();
     assert.equal(await page.evaluate(() => window.scans), 0);
+    assert.equal(await page.evaluate(() => window.chatListening), true);
     await page.evaluate(() => {
       window.inTray = false;
       window.dispatchEvent(new Event('focus'));

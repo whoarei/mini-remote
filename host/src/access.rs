@@ -42,14 +42,29 @@ pub fn configure(action: &str) -> Result<()> {
             let hub = Arc::new(mini_core::chat::Hub::default());
             let output: Arc<dyn Fn(serde_json::Value) + Send + Sync> =
                 Arc::new(|e| println!("{e}"));
-            while let Ok(line) = input() {
-                let request = serde_json::from_str(&line)?;
+            let mut request = json!({"op":"listen","on":true});
+            let mut retrying = false;
+            loop {
+                let listening = request["op"] == "listen";
+                let dial = request["op"] == "connect";
+                let ip = request["ip"].clone();
                 if hub.command(request, output.clone()).is_err() {
-                    println!(
-                        "{}",
-                        json!({"t":"error","message":"会话不可用，请检查地址或接收开关"})
-                    );
+                    if listening {
+                        retrying = true;
+                        output(json!({"t":"listen_failed"}));
+                    } else if dial {
+                        output(json!({"t":"closed","sid":"","ip":ip,"out":true,"failed":true}));
+                    } else {
+                        output(
+                            json!({"t":"error","message":"会话不可用，请检查局域网地址或会话状态"}),
+                        );
+                    }
+                } else if listening && retrying {
+                    retrying = false;
+                    output(json!({"t":"listen_restored"}));
                 }
+                let Ok(line) = input() else { break };
+                request = serde_json::from_str(&line)?;
             }
         }
         "--presence" => {

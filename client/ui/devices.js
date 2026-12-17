@@ -1,6 +1,6 @@
 'use strict';
 window.devicesPage=(()=>{
- const panel=$('#conversations'),modal=$('#conversation-box'),rooms=new Map(),blobs=new Map();
+ const panel=$('#conversations'),modal=$('#conversation-box'),rooms=new Map(),blobs=new Map(),pending=new Map();
  const icons={
   pc:'M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM8 21h8m-4-4v4',
   clip:'M21 11 12 20a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 1 1-2.8-2.8l8-8',
@@ -14,9 +14,8 @@ window.devicesPage=(()=>{
  const svg=k=>`<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[k]}"/></svg>`;
  const safe=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
  const button=(id,k,label,show=false)=>`<button id="${id}" title="${label}" aria-label="${label}">${svg(k)}${show?label:''}</button>`;
- panel.innerHTML=`<aside><div class="chat-head"><h2>设备会话</h2>${button('chat-refresh','refresh','刷新')}${button('chat-add','plus','输入 IP 或配对码')}</div>
+ panel.innerHTML=`<aside><div class="chat-head"><h2>设备会话</h2>${button('chat-refresh','refresh','刷新')}${button('chat-add','plus','添加设备')}</div>
  <input type="search" id="chat-search" placeholder="搜索设备名或 IP" aria-label="搜索设备"><div id="chat-list"></div>
- <label class="chat-option"><input type="checkbox" id="chat-listen">允许接收会话</label>
  <button id="chat-local">${svg('pc')}本机访问与配对码</button></aside>
  <div class="chat-body"><div class="chat-head">${button('chat-back','back','设备列表')}<div id="chat-title"></div>${button('chat-files','folder','会话文件',true)}${button('chat-close','close','结束会话')}</div>
  <div id="messages" role="log" aria-label="会话记录"></div>
@@ -25,7 +24,7 @@ window.devicesPage=(()=>{
  <div class="chat-actions">${button('add-file','clip','添加文件')}${button('add-image','photo','添加图片')}<i></i>${button('offer-view','share','分享屏幕',true)}${button('ask-control','control','请求控制',true)}
  <button id="chat-send" class="main-action">${svg('send')}发送</button></div></div>
  <input type="file" multiple hidden id="chat-picker"></div>`;
- const input=$('#draft'),list=$('#chat-list'),feed=$('#messages'),listen=$('#chat-listen'),picker=$('#chat-picker');
+ const input=$('#draft'),list=$('#chat-list'),feed=$('#messages'),picker=$('#chat-picker');
  let active,nearby=[],loading=false,folder='',onlyFiles=false,sharePending=null,chooser=null;
  function send(op,room,data={}){
   let events=null;
@@ -33,7 +32,9 @@ window.devicesPage=(()=>{
    events=new window.__TAURI__.core.Channel();
    events.onmessage=e=>{void event(e).catch(error)};
   }
-  return invoke(events?'chat':'chat_action',{request:{op,sid:room?.sid,...data},events});
+  const request={op,...data};
+  if(room?.sid)request.sid=room.sid;
+  return invoke(events?'chat':'chat_action',{request,events});
  }
  const error=e=>{info.textContent=String(e)};
  const cmd=(...args)=>send(...args).catch(error);
@@ -50,14 +51,18 @@ window.devicesPage=(()=>{
    if(!(r.name+' '+r.ip).toLowerCase().includes(q))continue;
    const b=document.createElement('button'),last=r.items?.at(-1);
    b.className='chat-peer'+(active===r?' current':'');
-   const hint=r.closed?'会话已结束':r.verify?'核对连接码':r.ready?(last?.text||last?.name||'已连接'):r.ip;
-   b.innerHTML=`<i class="${r.offline||r.closed?'offline':''}">${svg('pc')}</i><span><b>${safe(r.name||r.ip)}${r.saved?' ✓':''}</b><small>${safe(hint)}</small></span>${r.unread?'<em>●</em>':''}`;
+   const hint=r.closed?'会话已结束':r.busy?'发送中…':r.ready?(last?.text||(last?.image?'[图片]':last?.name)||'已连接'):r.ip;
+   b.innerHTML=`<i class="${r.offline||r.closed?'offline':''}">${svg('pc')}</i><span><b>${safe(r.name||r.ip)}</b><small>${safe(hint)}</small></span>${r.unread?'<em>●</em>':''}`;
    b.onclick=()=>select(r);list.append(b);
   }
   if(!list.children.length)list.textContent=loading?'正在查找…':'未发现设备，可点 ＋ 输入 IP';
   $('#chats').classList.toggle('active',[...rooms.values()].some(r=>r.unread));
  }
+ function prepare(r){
+  r.items??=[];r.files??=[];return r;
+ }
  function select(r){
+  prepare(r);
   active=r;onlyFiles=false;panel.classList.add('open');
   r.unread=false;input.value=r.draft||'';renderList();render();
  }
@@ -68,14 +73,26 @@ window.devicesPage=(()=>{
   loading=true;renderList();
   try{
    const found=await invoke('list_devices');
-   nearby=found;
+   nearby=found.map(d=>nearby.find(r=>r.ip===d.ip&&r.name===d.name&&r.id===d.id&&r.offline===d.offline&&!r.sid)||prepare(d));
    if(!active&&nearby.length)active=nearby[0];
   }catch(e){error(e)}finally{loading=false;renderList();render()}
  }
- function connectRoom(ip){
-  if(!ip)return;
-  info.textContent='等待 '+ip+' 核对会话…';
-  cmd('connect',null,{ip});
+ function whenConnected(r,run){
+  if(!r||r.closed||r.offline||r.busy)return;
+  if(r.ready)return run(r);
+  if(pending.has(r.ip))return error('正在连接这台设备');
+  if(info.textContent.startsWith('连接失败'))info.textContent='';
+  r.busy=true;
+  pending.set(r.ip,{r,run});
+  renderList();if(active===r)render();
+  send('connect',null,{ip:r.ip}).catch(e=>failed(r.ip,String(e)));
+ }
+ function failed(ip,why){
+  const p=pending.get(ip);
+  if(!p)return;
+  pending.delete(ip);p.r.busy=false;
+  renderList();if(active===p.r)render();
+  error(why||'连接失败，请确认对方也已打开新版 mini-remote');
  }
  function action(parent,label,cb,style=''){
   const b=document.createElement('button');b.textContent=label;b.className=style;b.onclick=cb;parent.append(b);return b;
@@ -84,18 +101,18 @@ window.devicesPage=(()=>{
   r.items.push(item);
   if(r.items.length>500){
    const i=r.items.findIndex(m=>!m.id||m.done);
-   if(i>=0)r.items.splice(i,1);
+   if(i>=0){const [old]=r.items.splice(i,1);if(old.picture)URL.revokeObjectURL(old.picture)}
   }
   if(active!==r||panel.hidden)r.unread=true;
   renderList();if(active===r)render();
  }
  function update(){
-  const r=active,ready=!!r?.ready;
+  const r=active,ready=!!r&&!r.offline&&!r.closed&&!r.busy;
   for(const b of document.querySelectorAll('#compose button:not(#ask-control),#draft'))b.disabled=!ready;
   $('#ask-control').disabled=!r||!!r.offline||!!r.closed;
   $('#chat-send').disabled=!ready||(!input.value.trim()&&!r.files.length);
   $('#chat-close').hidden=!r?.sid||r.closed;
-  $('#chat-files').disabled=!r?.items;
+  $('#chat-files').disabled=!r?.items?.length;
   $('#chat-files').classList.toggle('selected',onlyFiles);
   $('#staged').replaceChildren();
   r?.files?.forEach((f,i)=>action($('#staged'),f.name+' ×',()=>{r.files.splice(i,1);update()}));
@@ -103,30 +120,30 @@ window.devicesPage=(()=>{
  function render(){
   const r=active;
   update();
-  $('#chat-title').innerHTML=r?`<b>${safe(r.name||r.ip)}</b><small>${safe(r.ip)} · ${r.closed?'已结束':r.ready?'已核对':r.offline?'离线':'未连接'}</small>`:'选择一台设备';
+  $('#chat-title').innerHTML=r?`<b>${safe(r.name||r.ip)}</b><small>${safe(r.ip)} · ${r.closed?'已结束':r.busy?'连接中':r.ready?'已连接':r.offline?'离线':'在线'}</small>`:'选择一台设备';
   feed.replaceChildren();
-  if(!r||(!r.sid)||r.verify){
+  if(!r||!r.items.length){
    const card=document.createElement('div');card.className='chat-empty';
    feed.append(card);
-   if(r?.verify){
-    card.innerHTML=`核对双方屏幕上的连接码<strong>${safe(r.verify)}</strong>请通过当面或可信渠道核对。仅在两端相同且来源可信时确认。<div></div>`;
-    action(card.lastChild,'拒绝',()=>cmd('close',r));
-    action(card.lastChild,'相同，允许会话',()=>{r.verify=null;cmd('approve',r);render()},'main-action');
-   }else{
-    card.innerHTML=svg('pc')+'<b>'+(r?.offline?'设备离线':'与局域网设备分享内容')+'</b>对方打开「允许接收会话」后即可连接。<br>聊天和传文件无需开启远控。';
-    if(r&&!r.offline)action(card,'发起会话',()=>connectRoom(r.ip),'main-action');
-    else if(!r)action(card,'输入设备 IP',addDevice,'main-action');
-   }
+   const title=!r?'选择一台设备':r.offline?'设备离线':r.closed?'会话已结束':r.busy?'正在连接…':'发送消息、图片或文件';
+   card.innerHTML=svg('pc')+'<b>'+title+'</b>';
+   if(!r)action(card,'输入设备 IP',addDevice,'main-action');
    return;
   }
-  if(!r.ready&&!r.closed){feed.textContent='等待对方确认，60 秒内有效';return}
-  if(r.ready&&!r.items.length)feed.innerHTML='<div class="chat-empty">会话已核对，可以发送消息和文件</div>';
   for(const m of r.items){
    if(onlyFiles&&!m.name)continue;
    const el=document.createElement('div');el.className='chat-message'+(m.out?' sent':'');
    if(m.text){
     const text=document.createElement('span');text.textContent=m.text;el.append(text);
     const copy=action(el,'',()=>copyText(m.text,'内容'));copy.innerHTML=svg('copy');copy.title='复制内容';
+   }else if(m.picture){
+    const card=document.createElement('div');
+    const photo=action(card,'',()=>cmd('preview',r,{id:m.id}),'chat-picture');
+    const img=new Image();img.alt=m.name;img.src=m.picture;photo.append(img);photo.disabled=!!r.closed;
+    const tools=document.createElement('div');tools.className='chat-image-tools';
+    if(!m.out&&!r.closed)action(tools,'保存原图',()=>accept(r,m));
+    if(onlyFiles)action(tools,'定位',()=>{onlyFiles=false;render();m.element.scrollIntoView({block:'center'})});
+    card.append(tools);el.append(card);
    }else if(m.name){
     const card=document.createElement('div');card.className='file-card';
     const pct=m.size?Math.floor((m.bytes||0)*100/m.size):0;
@@ -135,10 +152,8 @@ window.devicesPage=(()=>{
     el.append(card);
     if(m.started&&!m.done)card.insertAdjacentHTML('beforeend','<progress max="100" value="'+pct+'"></progress>');
     const controls=document.createElement('div');card.append(controls);
-    if(m.path&&!r.closed&&m.size<=4194304&&/\.(png|jpe?g)$/i.test(m.name))
-      action(controls,'预览图片',()=>cmd('preview',r,{id:m.id}));
     if(!m.done&&!r.closed){
-     if(!m.started&&!m.out)action(controls,'接收',()=>accept(r,m));
+     if(!m.started&&!m.out&&!m.image)action(controls,'接收',()=>accept(r,m));
      if(m.started)action(controls,m.paused?'继续':'暂停',()=>cmd(m.paused?'resume':'pause',r,{id:m.id}));
      action(controls,m.started||m.out?'取消':'拒绝',()=>cmd('cancel',r,{id:m.id}));
     }
@@ -160,15 +175,19 @@ window.devicesPage=(()=>{
   feed.scrollTop=feed.scrollHeight;
  }
  function accept(r,m){
-  showDialog('接收文件',`<p>来自 ${safe(r.ip)} · ${safe(m.name)} · ${bytes(m.size)}</p>
+  showDialog(m.picture?'保存原图':'接收文件',`<p>来自 ${safe(r.ip)} · ${safe(m.name)} · ${bytes(m.size)}</p>
    <label>保存到现有目录<input id="save-dir" value="${safe(folder)}"></label>
    <small>同名文件不会被覆盖。接收后请核对来源再打开。</small>
-   <button id="receive" class="main-action">确认接收</button>`);
-  $('#receive').onclick=()=>{folder=$('#save-dir').value;modal.close();cmd('accept',r,{dir:folder,id:m.id})};
+   <button id="receive" class="main-action">${m.picture?'保存':'确认接收'}</button>`);
+  $('#receive').onclick=()=>{folder=$('#save-dir').value;modal.close();cmd(m.picture?'save_image':'accept',r,{dir:folder,id:m.id})};
  }
  function addDevice(){
-  showDialog('添加设备','<input id="chat-ip" placeholder="输入局域网 IPv4 地址"><div class="chat-actions"><button id="manual-control">使用配对码或密码</button><button id="dial" class="main-action">发起会话</button></div>');
-  $('#dial').onclick=()=>{const a=$('#chat-ip').value.trim();modal.close();connectRoom(a)};
+  showDialog('添加设备','<input id="chat-ip" placeholder="输入局域网 IPv4 地址"><div class="chat-actions"><button id="manual-control">使用配对码或密码</button><button id="dial" class="main-action">选择设备</button></div>');
+  $('#dial').onclick=()=>{const a=$('#chat-ip').value.trim();if(!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(a)||a.split('.').some(x=>+x>255))return $('#chat-ip').focus();
+   modal.close();
+   let r=[...rooms.values(),...nearby].find(d=>d.ip===a&&!d.closed&&!d.offline);
+   if(!r){r={ip:a,name:a,manual:true};nearby.push(r)}
+   select(r);input.focus()};
   $('#manual-control').onclick=()=>{modal.close();activate($('#out'));code.focus()};
  }
  async function control(r){
@@ -181,33 +200,40 @@ window.devicesPage=(()=>{
   info.textContent='请核对目标 IP 和身份，验证后才能控制';
  }
  function stage(r,files){
-  if(!r?.ready)return error('请先核对并建立会话');
+  if(!r||r.offline||r.closed||r.busy)return error('请先选择在线设备');
   for(const f of files){
    if(r.files.length>=16){error('一次最多选择 16 个文件');break}
    r.files.push(f);
   }
   if(active===r)update();
  }
- async function submit(){
-  const r=active;if(!r?.ready||$('#chat-send').disabled)return;
+ function submit(){
+  const r=active;if(!r||$('#chat-send').disabled)return;
   if(new TextEncoder().encode(input.value).length>8192)return error('每条消息最多 8 KiB，请分段发送');
-  const text=input.value,files=r.files.splice(0);
-  r.draft=input.value='';onlyFiles=false;update();
-  if(text.trim())await cmd('text',r,{text});
-  for(const file of files){
-   const blob=crypto.randomUUID();blobs.set(blob,{file,r});
-   try{await send('file',r,{blob,name:file.name,size:file.size})}catch(e){blobs.delete(blob);error(e)}
-  }
+  const text=input.value,files=r.files.slice();
+  whenConnected(r,async room=>{
+   room.files.splice(0,files.length);
+   room.draft='';
+   if(room===active){input.value='';onlyFiles=false;update();input.focus()}
+   if(text.trim())await cmd('text',room,{text});
+   for(const file of files){
+    const blob=crypto.randomUUID();blobs.set(blob,{file,r:room});
+    try{
+     const head=btoa(String.fromCharCode(...new Uint8Array(await file.slice(0,16).arrayBuffer())));
+     await send('file',room,{blob,name:file.name,size:file.size,head});
+    }catch(e){blobs.delete(blob);error(e)}
+   }
+  });
  }
  async function offer(){
-  const r=active;if(!r?.ready)return;
+  const r=active;if(!r||r.closed||r.offline)return;
   if(sharePending||connecting||sharing&&!standbyIdle)return error('请先结束当前屏幕会话');
   const [,displays]=await invoke('audio_settings');
   showDialog('分享我的屏幕',`<p>仅允许 ${safe(r.ip)} 观看所选屏幕，不共享键鼠、剪贴板和声音。</p><select id="shared-display"></select><button class="main-action" id="watch-invite">邀请观看</button>`);
   $('#shared-display').replaceChildren(...displays.map(d=>new Option('显示器 '+d.id+' · '+d.w+' × '+d.h,d.id)));
   $('#watch-invite').onclick=()=>{
    const display=displays[$('#shared-display').selectedIndex];if(!display)return;
-   r.offer=display;modal.close();cmd('screen',r,{screen:display.id});
+   modal.close();whenConnected(r,room=>{room.offer=display;cmd('screen',room,{screen:display.id})});
   };
  }
  function answer(r,m,yes){
@@ -245,36 +271,45 @@ window.devicesPage=(()=>{
  }
  async function event(e){
   let r=rooms.get(e.sid);
-  if(e.t==='verify'){
-   const device=nearby.find(d=>d.ip===e.ip);
-   r={sid:e.sid,ip:e.ip,local:e.local,name:device?.name||e.ip,verify:e.code,items:[],files:[],unread:true};
+  if(e.t==='ready'){
+   const p=e.out?pending.get(e.ip):null;
+   if(e.out&&!p)return cmd('close',e);
+   if(p)pending.delete(e.ip);
+   const d=nearby.find(item=>item.ip===e.ip&&!item.offline);
+   const reuse=!p&&d&&!d.sid&&!d.busy&&!d.draft&&!d.files.length;
+   r=prepare(p?.r||(reuse?d:{ip:e.ip,name:d?.name||e.ip}));
+   Object.assign(r,{sid:e.sid,local:e.local,ready:true,busy:false});
    rooms.set(e.sid,r);
-   if(e.out||(!active?.ready&&!panel.hidden&&!active?.verify))select(r);
-   else {renderList();info.textContent=e.ip+' 请求会话，请在设备页核对'}
+   const idx=nearby.indexOf(r);
+   if(idx>=0)nearby[idx]=prepare({ip:r.ip,name:r.name,id:r.id,password:r.password,trusted:r.trusted,saved:r.saved,index:r.index,enroll_v2:r.enroll_v2,temporary_only:r.temporary_only,idle:r.idle});
+   if(!active)active=r;
+   renderList();if(r===active)render();
+   if(p)await p.run(r);
    return;
   }
   if(e.t==='closed'){
    if(r){
-    r.closed=true;r.ready=false;r.verify=null;r.files=[];r.draft='';
+    if(!r.items.length){rooms.delete(e.sid);if(active===r)active=nearby.find(d=>d.ip===r.ip)}
+    r.closed=true;r.ready=false;r.files=[];r.draft='';
     for(const [k,b] of blobs)if(b.r===r)blobs.delete(k);
     for(const m of r.items)if(m.id&&!m.done){m.state='已中止';m.done=true}
     if(sharePending===r&&hostSession?.watch)await endShare.onclick();
-    renderList();if(active===r){input.value='';render()}
-   }else if(e.out)error('连接失败，请确认对方已开启接收会话');
+    renderList();if(active===r||!r.items.length){input.value=active?.draft||'';render()}
+   }else if(e.out)failed(e.ip);
    return;
   }
   if(e.t==='error'){if(e.blob)blobs.delete(e.blob);error(e.message);return}
   if(!r)return;
-  if(e.t==='preview'&&active===r&&!panel.hidden&&!modal.open){
+  if(e.t==='preview'){
+   if(active!==r||panel.hidden||modal.open)return;
    const bytes=Uint8Array.from(atob(e.data),c=>c.charCodeAt(0));
    const url=URL.createObjectURL(new Blob([bytes],{type:bytes[0]===137?'image/png':'image/jpeg'}));
    showDialog('已接收的图片','<img id="picture" alt="图片预览">');
    $('#picture').src=url;
    modal.addEventListener('close',()=>URL.revokeObjectURL(url),{once:true});return;
   }
-  if(e.t==='ready'){r.verify=null;r.ready=true;info.textContent='';renderList();if(active===r)render();return}
   if(e.t==='text')return append(r,e);
-  if(e.t==='file')return append(r,{...e,state:e.out?'等待接收':'待接收'});
+  if(e.t==='file')return append(r,{...e,state:e.image?'传输图片…':e.out?'等待接收':'待接收'});
   if(e.t==='screen'){
    for(const old of r.items)if(old.screen&&old.out===e.out&&!old.done){old.done=true;old.state='已替换'}
    const m={...e,state:'等待确认',until:Date.now()+60000,display:e.out&&r.offer?.id===e.screen?r.offer:null};
@@ -294,20 +329,30 @@ window.devicesPage=(()=>{
   }
   const m=r.items.find(m=>m.id===e.id);
   if(!m)return;
-  if(m.screen){await screenEvent(r,m,e)}
+  if(e.t==='saved'){info.textContent='已保存原图';return}
+  if(e.t==='expired'){if(m.picture)URL.revokeObjectURL(m.picture);m.picture=null;m.state='图片已过期'}
+  else if(m.screen){await screenEvent(r,m,e)}
   else if(e.t==='started'){m.started=true;m.state='传输中'}
   else if(e.t==='paused'){m.paused=e.paused;m.state=m.paused?'已暂停':'传输中'}
   else if(e.t==='progress'){m.bytes=e.bytes}
   else if(e.t==='cancel'||e.t==='done'){
+   if(e.picture)m.picture=URL.createObjectURL(new Blob([Uint8Array.from(atob(e.picture),c=>c.charCodeAt(0))],{type:'image/png'}));
    m.done=true;m.path=e.path;m.state=e.t==='done'?(m.out?'已发送':'已接收'):e.error?'失败，请检查文件或保存目录':'已取消或拒绝';
    if(m.blob)blobs.delete(m.blob);
   }
   if(r===active)render();
  }
- listen.onchange=async()=>{
-  try{await send('listen',null,{on:listen.checked})}
-  catch{listen.checked=false;error('无法开启接收，请检查端口 47322')}
- };
+ // Start once per WebView, including tray launches. Changing tabs only refreshes discovery.
+ async function startReceiver(){
+  const message='暂时无法接收会话，请检查端口 47322，稍后自动重试';
+  try{
+   await send('listen',null,{on:true});
+   if(info.textContent===message)info.textContent='';
+  }catch{
+   if(!info.textContent)error(message);
+   setTimeout(startReceiver,15000);
+  }
+ }
  $('#chat-back').onclick=()=>panel.classList.remove('open');
  $('#chat-add').onclick=addDevice;
  $('#chat-files').onclick=()=>{onlyFiles=!onlyFiles;render()};
@@ -325,7 +370,7 @@ window.devicesPage=(()=>{
  input.oninput=()=>{if(active){active.draft=input.value;update()}};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
  document.addEventListener('paste',e=>{
-  if(!panel.hidden&&active?.ready&&!document.querySelector('dialog[open]')&&e.clipboardData.files.length){
+  if(!panel.hidden&&active&&!document.querySelector('dialog[open]')&&e.clipboardData.files.length){
    e.preventDefault();stage(active,e.clipboardData.files);
   }
  });
@@ -336,6 +381,7 @@ window.devicesPage=(()=>{
  });
  invoke('receive_folder').then(f=>folder=f||'').catch(()=>{});
  activate($('#chats'));
+ void startReceiver();
  return {show};
 })();
 window.devicesPage.show();

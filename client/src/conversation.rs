@@ -21,7 +21,7 @@ pub fn chat(
             let _ = events.send(event);
         }),
     )
-    .map_err(|_| "请检查接收开关、局域网地址或会话状态".into())
+    .map_err(|_| "请检查局域网地址或会话状态".into())
 }
 #[tauri::command]
 pub fn chat_action(hub: tauri::State<'_, Arc<Hub>>, request: Value) -> Result<(), String> {

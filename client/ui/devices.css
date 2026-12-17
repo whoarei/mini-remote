@@ -17,7 +17,6 @@
 .chat-peer i:not(.offline):after{content:"";position:absolute;right:0;bottom:0;border:2px solid var(--paper);border-radius:50%;width:7px;height:7px;background:#10bd87}
 .chat-peer em{color:var(--accent)}
 .chat-peer small,#chat-title small{font-weight:400;margin-top:3px}
-.chat-option{font-size:12px;color:var(--sub);padding:8px 0;display:flex;align-items:center;gap:4px}
 .chat-body{background:var(--bg)}
 .chat-body .chat-head{background:var(--paper);padding:10px 15px;border-bottom:1px solid var(--border)}
 #chat-back{display:none}
@@ -55,6 +54,9 @@
 #conversation-box input,#conversation-box select,#access-policy select,#new-password{width:100%;display:block;margin:9px 0}
 #conversation-box small,#access-policy small{display:block;font-weight:400;line-height:1.6}
 #picture{display:block;width:100%;max-height:65vh;object-fit:contain}
+.chat-picture{padding:0;overflow:hidden;border-radius:10px}
+.chat-picture img{max-width:min(280px,65vw);max-height:200px;object-fit:contain}
+.chat-image-tools{display:flex;gap:5px}
 #conversation-box .main-action{margin:13px 0 0 auto}
 #access-policy label{display:block;margin-top:15px}
 #access-policy h3{font-size:14px}

@@ -42,6 +42,14 @@ def ready():
 
 def check_presence_only():
     assert app.presence is not None and app.presence.poll() is None and not app.child
+    def accepting_chat():
+        with socket.socket() as probe:
+            probe.settimeout(.2)
+            return probe.connect_ex(('192.168.88.1', 47322)) == 0
+    if app.locked:
+        assert not accepting_chat()
+    else:
+        wait(accepting_chat)
     # In the isolated namespace the control port must still be free.
     with socket.socket() as probe:
         probe.settimeout(1)
@@ -247,8 +255,17 @@ try:
     wait(lambda: not app.child)
     app.maintain()
     check_presence_only()
-    app.lock(None, None, 'Unlock', None)
+    # Fail the automatic listener once. A retry only clears the warning
+    # when the helper has actually bound the port.
+    with socket.socket() as conflict:
+        conflict.bind(('0.0.0.0', 47322))
+        conflict.listen()
+        app.lock(None, None, 'Unlock', None)
+        wait(lambda: '47322' in app.chat.hint.get_text())
+    app.chat.send('listen', on=True)
+    wait(lambda: '47322' not in app.chat.hint.get_text())
     ready()
+    assert app.chat.child and app.chat.child.poll() is None
     assert cli('host', 'pause')['accepted']
     wait(lambda: not app.child)
     check_presence_only()

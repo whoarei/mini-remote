@@ -95,13 +95,14 @@ with TemporaryDirectory() as config:
     sys.path.insert(0, str(host))
     module = runpy.run_path(str(host / 'mini-remote.py'), run_name='session_test')
     app = module['Pairing']()
+    app.unlocked = lambda: not app.locked
     # Never register against the running desktop application's bus name.
     app.set_application_id('com.mini.Remote.SessionTest')
     assert app.register()
     context = module['GLib'].MainContext.default()
     # Keep the GTK test off the LAN. Model helper lifetime using stdin EOF.
     helper = Path(config) / 'presence'
-    helper.write_text('#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] == ["--presence"]\nassert not sys.stdin.read()\n')
+    helper.write_text('#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] in (["--presence"],["--conversation"])\nassert not sys.stdin.read()\n')
     helper.chmod(0o700)
     with patch('socket.gethostname', return_value='Studio-PC'), patch.object(module['access_settings'], 'HOST', helper):
         updates = module['updates']
@@ -118,9 +119,12 @@ with TemporaryDirectory() as config:
             wait(lambda: app.background_check is None)
             assert query.call_count == 2 and app.update_dot.get_visible()
         initial = app.presence
+        chat_worker = app.chat.child
+        assert chat_worker and chat_worker.poll() is None
         assert initial.poll() is None and app.child is None
         app.maintain_presence()
         assert app.presence is initial
+        assert app.chat.child is chat_worker
         initial.kill()
         initial.wait()
         app.maintain_presence()
@@ -205,22 +209,46 @@ with TemporaryDirectory() as config:
         with patch.object(app.chat,'refresh'), patch.object(app.chat,'send') as send:
             app.chat_tab.clicked()
             chat=app.chat
+            with patch.object(module['GLib'], 'timeout_add_seconds') as timer:
+                chat.event(dict(t='listen_failed'))
+                assert '47322' in chat.hint.get_text()
+                delay, retry, child = timer.call_args.args
+                assert delay == 15 and child is chat_worker
+                retry(None)
+                send.assert_not_called()
+                retry(child)
+                send.assert_called_once_with('listen', on=True)
+                assert '47322' in chat.hint.get_text()
+                chat.event(dict(t='listen_restored'))
+                assert not chat.hint.get_text()
+                send.reset_mock()
             chat.found(devices)
             chat.select(devices[0])
+            assert chat.editor.get_sensitive()
+            chat.editor.get_buffer().set_text('第一条消息')
+            chat.submit()
+            send.assert_called_with('connect',devices[0],ip=ip)
             assert not chat.editor.get_sensitive()
-            chat.event(dict(t='verify',sid='r1',ip=ip,local='192.168.1.2',code='AABBC 12345',out=True))
-            assert not chat.editor.get_sensitive()
-            chat.approve()
-            send.assert_called_with('approve')
-            chat.event(dict(t='ready',sid='r1'))
+            chat.event(dict(t='closed',sid='bad',ip=ip,out=True))
+            assert chat.text()=='第一条消息' and chat.editor.get_sensitive()
+            chat.submit()
+            chat.event(dict(t='ready',sid='r1',ip=ip,local='192.168.1.2',out=True))
+            send.assert_called_with('text',chat.rooms['r1'],text='第一条消息')
             assert chat.editor.get_sensitive()
             chat.editor.get_buffer().set_text('第一台的草稿')
-            chat.event(dict(t='verify',sid='r2',ip='192.168.1.36',local='192.168.1.2',code='12345 67890',out=True))
+            chat.event(dict(t='ready',sid='r2',ip='192.168.1.36',local='192.168.1.2',out=False))
+            chat.event(dict(t='text',sid='r2',text='直接接收',out=False))
+            assert chat.rooms['r2']['items'][0]['text']=='直接接收'
+            chat.select(chat.rooms['r2'])
             assert not chat.text()
+            import base64
+            chat.event(dict(t='file',sid='r2',id='4',out=False,image=True,name='photo.png',size=1024))
+            chat.event(dict(t='done',sid='r2',id='4',picture=base64.b64encode(app.appearance.icon(48).save_to_bufferv('png',[],[])[1])))
+            assert chat.rooms['r2']['items'][-1]['picture'].get_width()==48
             chat.select(chat.rooms['r1'])
             assert chat.text()=='第一台的草稿'
             chat.submit()
-            send.assert_called_with('text',text='第一台的草稿')
+            send.assert_called_with('text',chat.rooms['r1'],text='第一台的草稿')
             chat.event(dict(t='text',sid='r1',out=False,text='请发一下最新的测试计划。'))
             chat.event(dict(t='text',sid='r1',out=True,text='好的，发给你了。'))
             chat.event(dict(t='file',sid='r1',out=True,name='测试计划.pdf',size=124629,id='3'))
@@ -543,3 +571,4 @@ with TemporaryDirectory() as config:
             app.child.wait()
         app.exit_app()
     assert presence.returncode == 0 and app.presence is None and not app.maintain_presence()
+    assert chat_worker.poll() == 0 and app.chat.child is None

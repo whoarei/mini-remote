@@ -91,18 +91,14 @@ def trust_cycle():
 try:
     a=launch(False,'--conversation')
     b=launch(True,'--conversation')
-    send(a,op='listen',on=True)
+    # Both helpers should accept incoming invitations without a UI toggle.
     time.sleep(.4)
     send(b,op='connect',ip='192.168.88.1')
-    aa=event(a,'verify')
-    bb=event(b,'verify')
-    assert aa['code']==bb['code'] and aa['sid']!=bb['sid']
+    aa=event(a,'ready')
+    bb=event(b,'ready')
+    assert 'code' not in aa and 'code' not in bb and aa['sid']!=bb['sid']
     def left(op,**v):send(a,sid=aa['sid'],op=op,**v)
     def right(op,**v):send(b,sid=bb['sid'],op=op,**v)
-    left('approve')
-    right('approve')
-    event(a,'ready')
-    event(b,'ready')
     text='设备会话 · 第一行\nhttps://example.org'
     left('text',text=text)
     assert event(a,'text')['out'] and event(b,'text')['text']==text
@@ -110,10 +106,24 @@ try:
     src.write_bytes(os.urandom(1024*128+17))
     dest=root/'received'
     dest.mkdir()
+    image=Path('docs/help/images/windows-devices.png').resolve()
+    left('file',path=str(image))
+    picture=event(b,'file')
+    assert picture['image'] and event(a,'file')['image']
+    event(a,'started')
+    assert event(b,'done')['picture']
+    assert event(a,'done')['picture']
+    assert not list(dest.iterdir())
+    right('save_image',id=picture['id'],dir=str(dest))
+    event(b,'saved')
+    copied=dest/image.name
+    assert image.read_bytes()==copied.read_bytes()
+    copied.unlink()
     right('file',path=str(src))
     file=event(a,'file')
     assert file['name']==src.name and not list(dest.iterdir())
     assert event(b,'file')['id']==file['id']
+    assert not select.select([b.stdout],[],[],.15)[0], 'file transfer started without consent'
     left('accept',id=file['id'],dir=str(dest))
     event(a,'started')
     event(b,'started')
@@ -167,7 +177,7 @@ try:
     event(b,'text')
     right('close')
     event(a,'closed')
-    print('Two isolated LAN peers: confirmation, text, SHA-256 file, view-only WebRTC and chat after disconnect passed')
+    print('Two isolated LAN peers: direct messages, inline image, accepted file, view-only WebRTC and chat after disconnect passed')
     trust_cycle()
 finally:
     for child in children:

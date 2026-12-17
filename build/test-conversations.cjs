@@ -14,6 +14,11 @@ async function run(){
    const ip='192.168.2.9',local='192.168.2.10';
    const rows=[{ip,name:'Office-PC',os:'windows',idle:true},{ip:'192.168.2.11',name:'RK3588-01',os:'linux',password:true,enroll_v2:true}];
    window.events=[];window.commands=[];
+    const retryTest=location.search==='?retry';
+    if(retryTest){
+     const schedule=window.setTimeout;
+     window.setTimeout=(f,ms,...args)=>ms===15000?(window.retryListen=f):schedule(f,ms,...args);
+    }
    let config={ip:local,password:false,confirm:true,enabled:false,devices:[]};
    window.__TAURI__={
     app:{getVersion:async()=>'0.16.0'},window:{getCurrentWindow:()=>({isVisible:async()=>true})},
@@ -41,9 +46,11 @@ async function run(){
      if(cmd==='disconnect'){window.stopHost();return}
      if(cmd==='chat'||cmd==='chat_action'){
       const q=args.request;window.commands.push(q);
-      if(args.events)window.receive=args.events.onmessage;
-      if(q.op==='connect')window.receive({t:'verify',sid:'s1',ip,local,code:'AB123 CD456',out:true});
-      if(q.op==='approve')window.receive({t:'ready',sid:q.sid,ip});
+      if(q.op==='listen'){
+       if(retryTest&&window.commands.length===1)throw '端口使用中';
+       window.incoming=args.events.onmessage;
+      }
+      if(q.op==='connect')window.receive=args.events.onmessage;
       if(q.op==='text')window.receive({t:'text',out:true,sid:q.sid,text:q.text});
       if(q.op==='screen')window.receive({t:'screen',sid:q.sid,screen:q.screen,id:'screen',out:true});
       if(q.op==='file')window.receive({...q,t:'file',id:'3',out:true});
@@ -60,18 +67,34 @@ async function run(){
   };
   await page.goto(pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href);
   await get('.chat-peer').first().waitFor();
-  assert(await get('#draft').isDisabled());
-  assert.equal(await page.evaluate(()=>window.commands.length),0);
+  assert(await get('#draft').isEnabled());
+  assert.deepEqual(await page.evaluate(()=>window.commands),[{op:'listen',on:true}]);
+  assert.equal(await get('#chat-listen').count(),0);
+  assert.doesNotMatch(await get('.chat-empty').innerText(),/允许接收会话|发起会话|连接码/);
+  await click('#chat-refresh');
+  assert.equal(await page.evaluate(()=>window.commands.length),1);
   await shot('device-home');
-  await click('#chat-listen');assert.equal((await last()).op,'listen');
-  await click('.chat-empty button');
-  assert.match(await get('#messages').innerText(),/AB123 CD456/);
-  await click('.chat-empty .main-action');
+  await get('#draft').fill('你好');
+  await get('#draft').press('Enter');
+  assert.equal((await last()).op,'connect');
+  await event({t:'closed',ip:'192.168.2.9',out:true});
+  assert.equal(await get('#draft').inputValue(),'你好');
+  await get('#draft').press('Enter');
+  await get('.chat-peer').nth(1).click();
+  await event({t:'ready',ip:'192.168.2.9',local:'192.168.2.10',out:true});
+  assert.deepEqual(await last(),{op:'text',sid:'s1',text:'你好'});
+  assert.match(await get('#chat-title').innerText(),/RK3588-01/);
+  await get('.chat-peer').first().click();
   await event({t:'text',text:'这是最新的测试计划，请确认一下。'});
   await get('#draft').fill('会话一草稿');
-  await event({sid:'s2',t:'verify',code:'00000 22222',local:'192.168.2.10',ip:'192.168.2.11'});
+  await page.evaluate(()=>{
+    window.incoming({sid:'s2',t:'ready',local:'192.168.2.10',ip:'192.168.2.11',out:false});
+    window.incoming({sid:'s2',t:'text',text:'直接接收',out:false});
+  });
   await get('.chat-peer').nth(1).click();
-  await click('.chat-empty .main-action');
+  assert.match(await get('#messages').innerText(),/直接接收/);
+  assert(await get('#draft').isEnabled());
+  assert(!await page.evaluate(()=>window.commands.some(c=>c.op==='approve')));
   assert.equal(await get('#draft').inputValue(),'');
   await get('#draft').fill('会话二');
   await get('#draft').press('Enter');
@@ -79,6 +102,18 @@ async function run(){
   await get('.chat-peer').first().click();
   assert.equal(await get('#draft').inputValue(),'会话一草稿');
   await get('#draft').fill('好的，我先看一下。');await get('#draft').press('Enter');
+  await event({t:'file',name:'photo.png',image:true,size:128,id:'2',out:false});
+  assert.equal(await get('.file-card button').count(),1);
+  const picture=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');canvas.width=110;canvas.height=54;
+    const c=canvas.getContext('2d');c.fillStyle='#e0eaff';c.fillRect(0,0,110,54);
+    c.fillStyle='#2863db';c.fillRect(14,10,82,6);c.fillRect(14,24,66,6);c.fillRect(14,38,48,6);
+    return canvas.toDataURL().split(',')[1];
+  });
+  await event({t:'done',id:'2',picture});
+  await get('.chat-picture img').evaluate(img=>img.decode());
+  assert.equal(await get('#conversation-box').isVisible(),false);
+  assert(!await page.evaluate(()=>window.commands.some(c=>['accept','save_image'].includes(c.op))));
   await event({t:'file',id:'4',name:'测试计划.pdf',size:12345,out:false});
   await shot('device-chat');
   await event({t:'text',text:'<b>测试</b>\n请发一份文档。'});
@@ -91,6 +126,7 @@ async function run(){
   const [picker]=await Promise.all([page.waitForEvent('filechooser'),click('#add-file')]);
   await picker.setFiles({name:'文档.txt',mimeType:'text/plain',buffer:Buffer.from('hello')});
   await click('#chat-send');
+  await page.waitForFunction(()=>window.commands.at(-1).op==='file');
   const file=await last();assert.equal(file.name,'文档.txt');
   await event({t:'read',id:'3',blob:file.blob,offset:0,length:5});
   await page.waitForFunction(()=>window.commands.at(-1).op==='data');
@@ -118,6 +154,12 @@ async function run(){
   await page.evaluate(()=>window.hostEvent('APPROVE bind_password 192.168.2.9 12345678 OFFICE 3'));
   assert(await get('#allow').isVisible()&&await get('#trust-once').isVisible());
   await click('#trust-once');assert.deepEqual(await page.evaluate(()=>window.decision),{request:3,allow:true,trust:true});
+  await page.goto(pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href+'?retry');
+  await page.waitForFunction(()=>!!window.retryListen);
+  assert.match(await get('#info').textContent(),/47322/);
+  await page.evaluate(()=>window.retryListen());
+  assert.deepEqual(await page.evaluate(()=>window.commands),[{op:'listen',on:true},{op:'listen',on:true}]);
+  assert.doesNotMatch(await get('#info').textContent(),/47322/);
   assert.deepEqual(errors,[]);
   console.log('Conversations, isolation, attachment actions, watch permissions, Windows host policy passed');
  }finally{await browser.close()}

@@ -1,5 +1,6 @@
 """Device conversations. Only local UI events can accept offers or choose file paths."""
 import json
+import ipaddress
 import base64
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ import time
 
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango, GdkPixbuf
 import access_settings
+
+LISTEN_FAILED = '暂时无法接收会话，请检查端口 47322，稍后自动重试'
 
 
 def button(label, callback):
@@ -27,6 +30,7 @@ class Conversations:
         self.app = app
         self.child = self.current = None
         self.rooms = {}
+        self.pending = {}
         self.offers = {}
         self.nearby = []
         self.temp = tempfile.TemporaryDirectory(prefix='mini-chat-')
@@ -44,9 +48,6 @@ class Conversations:
         self.side.add(self.search)
         self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.scroll(self.side, self.list)
-        self.listen = Gtk.CheckButton(label='允许接收会话')
-        self.listen.connect('toggled', lambda b: self.send('listen', on=b.get_active()))
-        self.side.add(self.listen)
         self.side.add(button('本机访问与配对码', lambda: app.host_tab.set_active(True)))
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
         self.page.pack_start(body, True, True, 0)
@@ -89,7 +90,7 @@ class Conversations:
         self.tools.append(submit)
         actions.pack_end(submit, False, False, 0)
         body.add(actions)
-        self.hint = label('对方需开启「允许接收会话」。', name='detail')
+        self.hint = label('聊天和传文件无需开启远控。', name='detail')
         self.hint.set_ellipsize(Pango.EllipsizeMode.END)
         body.add(self.hint)
         body.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
@@ -114,7 +115,8 @@ class Conversations:
         threading.Thread(target=scan, daemon=True).start()
 
     def found(self, rows):
-        self.nearby = rows
+        self.nearby = [next((old for old in self.nearby if old.get('ip')==d['ip']
+                            and old.get('name')==d.get('name') and not old.get('sid')),d) for d in rows]
         self.list_devices()
 
     def list_devices(self):
@@ -126,7 +128,7 @@ class Conversations:
             name = r.get('name') or r['ip']
             if q not in (name+' '+r['ip']).lower():
                 continue
-            state = '已结束' if r.get('closed') else '已核对' if r.get('ready') else '待核对' if 'sid' in r else r['ip']
+            state = '已结束' if r.get('closed') else '已连接' if r.get('ready') else '连接中' if r.get('busy') else r['ip']
             b = button(('● ' if r.get('unread') else '')+name+'\n'+state, lambda r=r: self.select(r))
             b.get_child().set_ellipsize(Pango.EllipsizeMode.END)
             b.set_name('action' if self.current is r else 'quick')
@@ -135,19 +137,29 @@ class Conversations:
         self.app.chat_label.set_text('设备 •' if any(r.get('unread') for r in self.rooms.values()) else '设备')
 
     def dial(self):
-        box = Gtk.Dialog(title='发起会话', transient_for=self.app.window, modal=True)
+        box = Gtk.Dialog(title='添加设备', transient_for=self.app.window, modal=True)
         entry = Gtk.Entry(placeholder_text='输入设备 IPv4 地址', margin=15)
         box.get_content_area().add(entry)
-        box.add_buttons('取消', Gtk.ResponseType.CANCEL, '连接', Gtk.ResponseType.OK)
+        box.add_buttons('取消', Gtk.ResponseType.CANCEL, '选择设备', Gtk.ResponseType.OK)
         box.show_all()
         if box.run() == Gtk.ResponseType.OK:
-            self.send('connect', ip=entry.get_text().strip())
+            try:
+                ip=str(ipaddress.IPv4Address(entry.get_text().strip()))
+                r=next((d for d in [*self.rooms.values(),*self.nearby] if d['ip']==ip and not d.get('closed')),None)
+                if not r:
+                    r={'ip':ip}
+                    self.nearby.append(r)
+                self.select(r)
+            except ValueError:
+                self.hint.set_text('请输入设备 IPv4 地址')
         box.destroy()
 
     def select(self, r):
         if self.current:
             self.current['draft'] = self.text()
         self.current = r
+        r.setdefault('files',[])
+        r.setdefault('items',[])
         self.editor.get_buffer().set_text(r.get('draft', ''))
         self.filter.set_active(False)
         r['unread'] = False
@@ -158,19 +170,54 @@ class Conversations:
         buf = self.editor.get_buffer()
         return buf.get_text(*buf.get_bounds(), True)
 
+    def when_connected(self,r,run):
+        if not r or r.get('closed') or r.get('busy'):
+            return
+        if r.get('ready'):
+            run(r)
+            return
+        self.pending[r['ip']]=(r,run)
+        r['busy']=True
+        self.draw()
+        if not self.send('connect',r,ip=r['ip']):
+            self.failed(r['ip'])
+
+    def failed(self,ip):
+        pending=self.pending.pop(ip,None)
+        if pending:
+            pending[0]['busy']=False
+            self.hint.set_text('连接失败，请确认双方均已更新且位于同一局域网')
+            self.list_devices()
+            self.draw()
+
+    def start(self):
+        if self.child is not None:
+            return
+        if self.app.exiting or self.app.installing or self.app.locked:
+            return
+        # A missing logind session (e.g. a virtual desktop) doesn't grant any
+        # desktop access. Explicit lock and inactive session signals still stop chat.
+        if self.app.proxy and self.app.proxy.get_cached_property('Active') is not None and not self.app.unlocked():
+            return
+        try:
+            self.child = subprocess.Popen([access_settings.HOST, '--conversation'],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+            GLib.io_add_watch(self.child.stdout, GLib.IO_IN | GLib.IO_HUP, self.read, self.child)
+        except OSError:
+            self.hint.set_text('会话服务不可用，请检查安装。')
+
     def send(self, op, room=None, **fields):
         room = room or self.current or {}
+        self.start()
+        if self.child is None:
+            return
         try:
-            if self.child is None:
-                self.child = subprocess.Popen([access_settings.HOST, '--conversation'],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
-                GLib.io_add_watch(self.child.stdout, GLib.IO_IN | GLib.IO_HUP, self.read, self.child)
             self.child.stdin.write(json.dumps(dict(op=op, sid=room.get('sid'), **fields),ensure_ascii=False).encode()+b'\n')
+            return True
         except OSError:
             self.hint.set_text('会话服务不可用，请检查安装。')
 
     def stop(self):
-        self.listen.set_active(False)
         if self.child:
             self.child.stdin.close()
             try:
@@ -179,8 +226,11 @@ class Conversations:
                 self.child.kill()
                 self.child.wait()
             self.child = None
+        for r,_ in self.pending.values():
+            r['busy']=False
+        self.pending.clear()
         for r in self.rooms.values():
-            r.update(closed=True, code=None, ready=False, files=[])
+            r.update(closed=True, ready=False, files=[])
         self.draw()
         self.list_devices()
 
@@ -190,38 +240,61 @@ class Conversations:
         raw = stream.readline()
         if not raw:
             self.child = None
-            self.hint.set_text('会话服务已停止')
-            for r in self.rooms.values():
-                r.update(closed=True, ready=False)
-            self.draw()
+            self.hint.set_text('会话服务已停止，稍后自动重试')
+            self.stop()
             return False
         self.event(json.loads(raw))
         return True
 
     def event(self, e):
         kind = e['t']
+        if kind == 'listen_restored':
+            if self.hint.get_text() == LISTEN_FAILED:
+                self.hint.set_text('')
+            return
+        if kind == 'listen_failed':
+            self.hint.set_text(LISTEN_FAILED)
+            def retry(child):
+                if self.child is child and child is not None:
+                    self.send('listen', on=True)
+                return False
+            GLib.timeout_add_seconds(15, retry, self.child)
+            return
         if kind == 'error':
             self.hint.set_text(e['message'])
             return
         sid = e['sid']
-        if kind == 'verify':
-            device=next((d for d in self.nearby if d['ip']==e['ip']),{})
-            r = dict(e, items=[], files=[], unread=True, name=device.get('name'))
-            self.rooms[sid] = r
-            if e['out'] or not self.current:
+        if kind=='ready':
+            pending=self.pending.pop(e['ip'],None) if e['out'] else None
+            if e['out'] and not pending:
+                self.send('close',e)
+                return
+            d=next((d for d in self.nearby if d['ip']==e['ip']),{})
+            editing=self.current is d and self.text()
+            r=pending[0] if pending else (d if d and not (editing or d.get('busy') or d.get('draft') or d.get('files')) else {'name':d.get('name')})
+            if d is r:
+                self.nearby[self.nearby.index(d)]={k:v for k,v in d.items() if k not in ('items','files','busy','draft')}
+            r.update(e,ready=True,busy=False,unread=False)
+            r.setdefault('items',[])
+            r.setdefault('files',[])
+            self.rooms[sid]=r
+            if not self.current:
                 self.select(r)
-            else:
-                self.list_devices()
-            self.hint.set_text(e['ip']+' 请求会话，请核对连接码')
+            if pending:
+                self.hint.set_text('已连接，可以发送消息和附件')
+                pending[1](r)
+            if self.current is r:
+                self.draw()
+            self.list_devices()
             return
-        r = self.rooms.get(sid)
+        r=self.rooms.get(sid)
         if not r:
-            if kind == 'closed' and e['out']:
-                self.hint.set_text('连接失败，请确认对方已允许接收会话')
+            if kind=='closed' and e['out']:
+                self.failed(e['ip'])
             return
-        if kind == 'ready':
-            r.update(ready=True, code=None)
-            self.hint.set_text('已核对，可发送消息与附件')
+        if kind=='saved':
+            self.hint.set_text('已保存原图')
+            return
         elif kind=='preview':
             if r is self.current:
                 try:
@@ -236,11 +309,18 @@ class Conversations:
                     self.hint.set_text('无法预览图片')
             return
         elif kind == 'closed':
-            r.update(closed=True, ready=False, code=None, files=[])
+            r.update(closed=True, ready=False, files=[])
+            if not r['items']:
+                self.rooms.pop(sid,None)
+                if self.current is r:
+                    self.current=None
+                    self.draw()
             if self.app.watch and self.app.watch['room'] is r:
                 self.app.stop()
         elif kind in ('file', 'text', 'screen'):
             e.update(state='等待接收' if e['out'] else '待接收', until=time.monotonic()+60)
+            if e.get('image'):
+                e['state']='传输图片…'
             if kind == 'screen':
                 for prev in r['items']:
                     if prev['t']=='screen' and prev['out']==e['out'] and not prev.get('done'):
@@ -273,8 +353,15 @@ class Conversations:
                 m.update(started=True,state='传输中')
             elif kind=='paused':
                 m.update(paused=e['paused'],state='已暂停' if e['paused'] else '传输中')
+            elif kind=='expired':
+                m.update(picture=None,state='图片已过期')
             elif kind=='done':
                 m.update(done=True,state='已完成',path=e.get('path'))
+                if e.get('picture'):
+                    loader=GdkPixbuf.PixbufLoader.new_with_type('png')
+                    loader.write(base64.b64decode(e['picture']))
+                    loader.close()
+                    m['picture']=loader.get_pixbuf()
             else:
                 m.update(done=True,state=('已完成' if kind=='done' else '失败，请检查文件或同名冲突' if e.get('error') else '已取消或拒绝'))
         if r is self.current:
@@ -289,7 +376,7 @@ class Conversations:
             self.app.choose_peer(None,next((d for d in self.nearby if d['ip']==r['ip']),r))
 
     def stage(self, paths):
-        if self.current and self.current.get('ready'):
+        if self.current and not self.current.get('closed') and not self.current.get('busy'):
             self.current['files'].extend(p for p in paths if p)
             del self.current['files'][16:]
             self.draw()
@@ -327,25 +414,33 @@ class Conversations:
         dialog.destroy()
 
     def submit(self):
-        if not self.current or not self.current.get('ready'):
+        r=self.current
+        text=self.text()
+        if not r or not (text.strip() or r['files']):
             return
-        if len(self.text().encode())>8192:
+        if len(text.encode())>8192:
             self.hint.set_text('每条消息最多 8 KiB，请分段发送')
             return
-        if self.text().strip():
-            self.send('text',text=self.text())
-        self.editor.get_buffer().set_text('')
-        for path in self.current['files']:
-            self.send('file',path=path)
-        self.clear_files()
-        self.filter.set_active(False)
+        def deliver(room):
+            if text.strip():
+                self.send('text',room,text=text)
+            for path in room['files']:
+                self.send('file',room,path=path)
+            room['files'].clear()
+            room['draft']=''
+            if self.current is room:
+                self.editor.get_buffer().set_text('')
+                self.filter.set_active(False)
+                self.draw()
+                self.editor.grab_focus()
+        self.when_connected(r,deliver)
 
     def accept(self,r,m):
         dialog = Gtk.FileChooserDialog(title='保存到目录 · '+m['name'], transient_for=self.app.window,
                                        action=Gtk.FileChooserAction.SELECT_FOLDER)
-        dialog.add_buttons('取消', Gtk.ResponseType.CANCEL, '接收', Gtk.ResponseType.OK)
+        dialog.add_buttons('取消', Gtk.ResponseType.CANCEL, '保存' if m.get('picture') else '接收', Gtk.ResponseType.OK)
         if dialog.run()==Gtk.ResponseType.OK:
-            self.send('accept',r,id=m['id'],dir=dialog.get_filename())
+            self.send('save_image' if m.get('picture') else 'accept',r,id=m['id'],dir=dialog.get_filename())
         dialog.destroy()
 
     def offer(self):
@@ -367,8 +462,10 @@ class Conversations:
         dialog.show_all()
         if dialog.run()==Gtk.ResponseType.OK:
             d=displays[combo.get_active()]
-            self.offers[r['sid']]=d
-            self.send('screen',r,screen=d['id'])
+            def invite(room):
+                self.offers[room['sid']]=d
+                self.send('screen',room,screen=d['id'])
+            self.when_connected(r,invite)
         dialog.destroy()
 
     def screen(self,r,m,ticket=None):
@@ -401,7 +498,7 @@ class Conversations:
 
     def draw(self):
         r=self.current or {}
-        ready=bool(r.get('ready'))
+        ready=bool(r) and not r.get('closed') and not r.get('busy')
         for b in self.tools+[self.editor]:
             b.set_sensitive(ready)
         self.control.set_sensitive(bool(r) and not r.get('closed'))
@@ -412,15 +509,9 @@ class Conversations:
         for child in self.messages.get_children():
             child.destroy()
         box=self.messages
-        if r.get('code'):
-            box.add(label('请通过可信渠道核对双方的连接码'))
-            box.add(label(r['code'],name='title'))
-            box.add(button('相同，允许会话',self.approve))
-            box.add(button('拒绝',lambda:self.send('close')))
-        elif not r.get('sid') and r:
-            box.add(button('发起会话',lambda:self.send('connect',ip=r['ip'])))
-        elif not r.get('items'):
-            box.add(label('发送消息、粘贴截图或拖入文件' if ready else '请选择设备或核对会话。',name='detail'))
+        if not r.get('items'):
+            title='正在连接…' if r.get('busy') else '发送消息、粘贴截图或拖入文件' if ready else '请选择设备'
+            box.add(label(title,name='detail'))
         for m in r.get('items',[]):
             if self.filter.get_active() and m['t']!='file':
                 continue
@@ -433,6 +524,15 @@ class Conversations:
                 content=label(m['text'],selectable=True,max_width_chars=38)
                 bubble.add(content)
                 row.add(button('复制',lambda m=m:Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(m['text'],-1)))
+            elif m.get('picture'):
+                photo=Gtk.Button(image=Gtk.Image.new_from_pixbuf(m['picture']))
+                photo.set_sensitive(ready)
+                photo.connect('clicked',lambda _,m=m:self.send('preview',r,id=m['id']))
+                bubble.add(photo)
+                if not m['out'] and ready:
+                    row.add(button('保存原图',lambda m=m:self.accept(r,m)))
+                if self.filter.get_active():
+                    row.add(button('定位',lambda m=m:self.locate(m)))
             else:
                 name=m.get('name') or '仅观看 · 显示器 '+str(m['screen'])
                 if m['t']=='file':
@@ -441,8 +541,6 @@ class Conversations:
                 row.add(label(m['state'] if ready or m.get('done') else '已中止',name='detail'))
                 if self.filter.get_active():
                     row.add(button('定位',lambda m=m:self.locate(m)))
-                if ready and m.get('path') and m['size']<=4194304 and m['name'].lower().endswith(('.png','.jpg','.jpeg')):
-                    row.add(button('预览图片',lambda m=m:self.send('preview',r,id=m['id'])))
                 if not m.get('done') and ready:
                     if m['t']=='screen':
                         if not m['out']:
@@ -454,7 +552,7 @@ class Conversations:
                         if m.get('started'):
                             row.add(button('继续' if m.get('paused') else '暂停',
                                 lambda m=m:self.send('resume' if m.get('paused') else 'pause',id=m['id'])))
-                        elif not m['out']:
+                        elif not m['out'] and not m.get('image'):
                             row.add(button('接收',lambda m=m:self.accept(r,m)))
                         row.add(button('取消' if m['out'] or m.get('started') else '拒绝',
                             lambda m=m:self.send('cancel',id=m['id'])))
@@ -469,11 +567,6 @@ class Conversations:
         def jump():
             self.timeline.get_vadjustment().set_value(m['widget'].get_allocation().y)
         GLib.idle_add(jump)
-
-    def approve(self):
-        self.current['code']=None
-        self.send('approve')
-        self.draw()
 
     def answer_cancel(self,m):
         m.update(done=True,state='已取消')

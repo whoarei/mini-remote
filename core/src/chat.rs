@@ -1,5 +1,5 @@
-//! Device conversations. A fresh Noise XX transcript per connection, confirmed
-//! on both desktops. No desktop permissions, shared bindings or CLI routes.
+//! Device conversations. Noise XX encrypts the link but does not certify
+//! the device name or IP. Desktop permissions remain separate.
 use anyhow::{bail, ensure, Context, Result};
 use base64::prelude::*;
 use serde_json::{json, Value};
@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::File,
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 const PORT: u16 = 47322;
+mod photos;
 #[cfg(test)]
 mod tests;
 const CHUNK: usize = 32768;
@@ -171,13 +172,13 @@ impl Channel {
         Ok(serde_json::from_slice(&buf[..n])?)
     }
 }
-fn handshake(mut socket: TcpStream, caller: bool) -> Result<(Channel, String)> {
+fn handshake(mut socket: TcpStream, caller: bool) -> Result<Channel> {
     crate::pairing::code_timeout(&socket)?;
     let builder = snow::Builder::new(NOISE.parse()?);
     let pair = builder.generate_keypair()?;
     let builder = builder
         .local_private_key(&pair.private)?
-        .prologue(b"mini-remote/share/1")?;
+        .prologue(b"mini-remote/share/2")?;
     let mut state = if caller {
         builder.build_initiator()?
     } else {
@@ -192,15 +193,19 @@ fn handshake(mut socket: TcpStream, caller: bool) -> Result<(Channel, String)> {
             ensure!(state.read_message(&read_frame(&mut socket)?, &mut buf)? == 0)
         }
     }
-    let code = hex::encode(&state.get_handshake_hash()[..5]).to_uppercase();
-    let code = format!("{} {}", &code[..5], &code[5..]);
-    Ok((
-        Channel {
-            socket,
-            state: state.into_transport_mode()?,
-        },
-        code,
-    ))
+    let mut channel = Channel {
+        socket,
+        state: state.into_transport_mode()?,
+    };
+    // Wait for both sides to complete the handshake before releasing a queued send.
+    let hello = json!({"t":"ready","version":2});
+    channel.send(hello.clone())?;
+    let frame = read_frame(&mut channel.socket)?;
+    ensure!(
+        channel.decode(&frame)? == hello,
+        "incompatible chat protocol"
+    );
+    Ok(channel)
 }
 fn run(
     socket: TcpStream,
@@ -210,7 +215,7 @@ fn run(
     emit: &dyn Fn(Value),
 ) -> Result<()> {
     let local = addr(socket.local_addr()?)?;
-    let (mut channel, code) = handshake(socket, caller)?;
+    let mut channel = handshake(socket, caller)?;
     channel
         .socket
         .set_read_timeout(Some(Duration::from_secs(90)))?;
@@ -223,19 +228,13 @@ fn run(
         }
         let _ = tx.send(Event::Closed);
     });
-    emit(json!({"t":"verify","code":code,"local":local,"out":caller}));
+    emit(json!({"t":"ready","local":local,"out":caller}));
     let mut flow = Flow::new(caller);
     let start = Instant::now();
     let mut ping = start;
     let mut window = start;
     let mut count = 0;
     loop {
-        if !flow.ready() {
-            ensure!(
-                start.elapsed() < Duration::from_secs(60),
-                "approval expired"
-            )
-        }
         if ping.elapsed() >= Duration::from_secs(15) {
             channel.send(json!({"t":"ping"}))?;
             ping = Instant::now();
@@ -321,6 +320,7 @@ struct Job {
     paused: bool,
     pending: bool,
     reading: bool,
+    picture: Option<Vec<u8>>,
     sent_final: bool,
     last: Instant,
 }
@@ -342,12 +342,18 @@ impl Job {
             paused: false,
             pending: false,
             reading: false,
+            picture: None,
             sent_final: false,
             last: Instant::now(),
         })
     }
     fn accept(&mut self, dir: &Path) -> Result<()> {
-        ensure!(!self.outgoing && self.destination.is_none() && dir.is_absolute());
+        ensure!(
+            !self.outgoing
+                && self.destination.is_none()
+                && self.picture.is_none()
+                && dir.is_absolute()
+        );
         let root = dir.canonicalize()?;
         ensure!(root.is_dir());
         let path = root.join(&self.name);
@@ -365,7 +371,7 @@ impl Job {
             return Ok(None);
         }
         if !self.outgoing {
-            if self.pending || self.destination.is_none() {
+            if self.pending || (self.destination.is_none() && self.picture.is_none()) {
                 return Ok(None);
             }
             self.pending = true;
@@ -391,6 +397,9 @@ impl Job {
         self.reading = false;
         self.pending = false;
         let offset = self.offset;
+        if let Some(buf) = &mut self.picture {
+            buf.extend_from_slice(&data)
+        }
         self.hash.update(&data);
         self.offset += data.len() as u64;
         self.sent_final = self.offset == self.size;
@@ -410,10 +419,8 @@ impl Job {
     }
 }
 struct Flow {
-    images: HashMap<String, (PathBuf, String)>,
+    images: photos::Photos,
     caller: bool,
-    local_ok: bool,
-    peer_ok: bool,
     next: u64,
     last_peer: u64,
     files: HashMap<String, Job>,
@@ -421,12 +428,22 @@ struct Flow {
     invited: Option<(String, bool)>,
 }
 impl Flow {
+    fn image_capacity(&self, size: u64) -> bool {
+        size > 0
+            && size <= photos::MAX_IMAGE
+            && self
+                .files
+                .values()
+                .filter(|j| j.picture.is_some())
+                .map(|j| j.size)
+                .sum::<u64>()
+                + size
+                <= 32 * 1024 * 1024
+    }
     fn new(caller: bool) -> Self {
         Self {
-            images: HashMap::new(),
+            images: photos::Photos::default(),
             caller,
-            local_ok: false,
-            peer_ok: false,
             next: 0,
             last_peer: 0,
             files: HashMap::new(),
@@ -434,48 +451,21 @@ impl Flow {
             invited: None,
         }
     }
-    fn ready(&self) -> bool {
-        self.local_ok && self.peer_ok
-    }
-    fn approved(&self, emit: &dyn Fn(Value)) {
-        if self.ready() {
-            emit(json!({"t":"ready"}))
-        }
-    }
     fn local(&mut self, v: Value, emit: &dyn Fn(Value)) -> Result<Option<Value>> {
         let op = string(&v, "op")?;
-        if op == "approve" && !self.local_ok {
-            self.local_ok = true;
-            self.approved(emit);
-            return Ok(Some(json!({"t":"ok"})));
-        }
-        ensure!(self.ready(), "not approved");
         match op {
-            "preview" => {
+            "preview" | "save_image" => {
                 let id = string(&v, "id")?;
-                if let Some((path, digest)) = self.images.get(id) {
-                    let load = || -> Result<Vec<u8>> {
-                        ensure!(path.symlink_metadata()?.is_file());
-                        let mut bytes = Vec::new();
-                        File::open(path)?
-                            .take(4 * 1024 * 1024 + 1)
-                            .read_to_end(&mut bytes)?;
-                        ensure!(
-                            bytes.len() <= 4 * 1024 * 1024
-                                && hex::encode(Sha256::digest(&bytes)) == *digest
-                        );
-                        ensure!(
-                            bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-                                || bytes.starts_with(&[255, 216, 255])
-                        );
-                        Ok(bytes)
-                    };
-                    if let Ok(bytes) = load() {
-                        emit(json!({"t":"preview","id":id,"data":BASE64_STANDARD.encode(bytes)}));
-                        return Ok(None);
-                    }
+                let dir = if op == "save_image" {
+                    Some(Path::new(string(&v, "dir")?))
+                } else {
+                    None
+                };
+                if self.images.open(id, dir, emit).is_err() {
+                    emit(
+                        json!({"t":"error","message":"无法查看或保存图片，请检查会话、目录或同名文件"}),
+                    );
                 }
-                emit(json!({"t":"error","message":"图片无法预览，请在保存目录查看"}));
                 Ok(None)
             }
             "text" => {
@@ -517,18 +507,33 @@ impl Flow {
                         Ok(j)
                     }
                 };
-                let Ok(j) = create() else {
+                let Ok(mut j) = create() else {
                     emit(
                         json!({"t":"error","message":"文件不可用，请检查名称、权限或大小（上限 16 GiB）","blob":v["blob"]}),
                     );
                     return Ok(None);
                 };
+                let mut head = [0u8; 16];
+                let header = if let Some(f) = j.source.as_mut() {
+                    let n = f.read(&mut head)?;
+                    f.rewind()?;
+                    head[..n].to_vec()
+                } else {
+                    v["head"]
+                        .as_str()
+                        .and_then(|h| BASE64_STANDARD.decode(h).ok())
+                        .unwrap_or_default()
+                };
+                let picture = self.image_capacity(j.size) && photos::supported(&j.name, &header);
+                if picture {
+                    j.picture = Some(Vec::new())
+                }
                 self.next += 1;
                 let id = (self.next * 2 + self.caller as u64).to_string();
                 emit(
-                    json!({"t":"file","id":id,"name":j.name,"size":j.size,"out":true,"blob":j.blob}),
+                    json!({"t":"file","id":id,"name":j.name,"size":j.size,"out":true,"blob":j.blob,"image":picture}),
                 );
-                let offer = json!({"t":"file","id":id,"name":j.name,"size":j.size});
+                let offer = json!({"t":"file","id":id,"name":j.name,"size":j.size,"image":picture});
                 self.files.insert(id, j);
                 Ok(Some(offer))
             }
@@ -568,12 +573,6 @@ impl Flow {
     }
     fn peer(&mut self, v: Value, emit: &dyn Fn(Value)) -> Result<Option<Value>> {
         let op = string(&v, "t")?;
-        if op == "ok" && !self.peer_ok {
-            self.peer_ok = true;
-            self.approved(emit);
-            return Ok(None);
-        }
-        ensure!(self.ready(), "peer not approved");
         match op {
             "text" => {
                 let text = string(&v, "text")?;
@@ -587,7 +586,7 @@ impl Flow {
                     seq.to_string() == id && seq > self.last_peer && seq % 2 != self.caller as u64
                 );
                 self.last_peer = seq;
-                let j = Job::new(
+                let mut j = Job::new(
                     string(&v, "name")?.to_owned(),
                     v["size"].as_u64().context("size")?,
                     false,
@@ -595,8 +594,19 @@ impl Flow {
                 if self.files.len() >= MAX_FILES {
                     return Ok(Some(json!({"t":"cancel","id":id})));
                 }
-                emit(json!({"t":"file","id":id,"name":j.name,"size":j.size,"out":false}));
+                let picture = v["image"] == true;
+                if picture {
+                    if !self.image_capacity(j.size) || !photos::image_name(&j.name) {
+                        return Ok(Some(json!({"t":"cancel","id":id})));
+                    }
+                    j.picture = Some(Vec::new());
+                }
+                emit(
+                    json!({"t":"file","id":id,"name":j.name,"size":j.size,"out":false,"image":picture}),
+                );
+                let request = j.advance(id, emit)?;
                 self.files.insert(id.to_owned(), j);
+                return Ok(request);
             }
             "screen" => {
                 let id = string(&v, "id")?;
@@ -679,37 +689,42 @@ impl Flow {
                     let data = BASE64_STANDARD.decode(string(v, "data")?)?;
                     ensure!(data.len() as u64 == (j.size - j.offset).min(CHUNK as u64));
                     j.pending = false;
-                    j.destination
-                        .as_mut()
-                        .context("unaccepted")?
-                        .0
-                        .write_all(&data)?;
+                    if let Some(buf) = &mut j.picture {
+                        if j.offset == 0 {
+                            ensure!(photos::supported(&j.name, &data));
+                        }
+                        buf.extend_from_slice(&data)
+                    } else {
+                        j.destination
+                            .as_mut()
+                            .context("unaccepted")?
+                            .0
+                            .write_all(&data)?;
+                    }
                     j.hash.update(&data);
                     j.offset += data.len() as u64;
                     j.progress(id, emit);
                     if j.offset == j.size {
                         let digest = hex::encode(j.hash.clone().finalize());
                         ensure!(string(v, "hash")? == digest);
-                        let (tmp, path) = j.destination.take().context("destination")?;
-                        tmp.as_file().sync_all()?;
-                        tmp.persist_noclobber(&path)?;
-                        if j.size <= 4 * 1024 * 1024
-                            && path.extension().and_then(|x| x.to_str()).is_some_and(|s| {
-                                matches!(s.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg")
-                            })
-                        {
-                            if self.images.len() >= 500 {
-                                self.images.clear()
-                            }
-                            self.images.insert(id.to_owned(), (path.clone(), digest));
+                        if j.picture.is_some() {
+                            self.images.finish(id, j, emit)?;
+                        } else {
+                            let (tmp, path) = j.destination.take().context("destination")?;
+                            tmp.as_file().sync_all()?;
+                            tmp.persist_noclobber(&path)?;
+                            emit(json!({"t":"done","id":id,"path":path}));
                         }
-                        emit(json!({"t":"done","id":id,"path":path}));
                         return Ok(Some(json!({"t":"done","id":id})));
                     }
                 }
                 (false, "done") => {
                     ensure!(j.outgoing && j.sent_final && !j.pending);
-                    emit(json!({"t":"done","id":id,"blob":j.blob}));
+                    if j.picture.is_some() {
+                        self.images.finish(id, j, emit)?
+                    } else {
+                        emit(json!({"t":"done","id":id,"blob":j.blob}));
+                    }
                     return Ok(None);
                 }
                 (_, "cancel") => bail!("cancelled"),

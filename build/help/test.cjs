@@ -40,7 +40,8 @@ async function test() {
       assert(await $('main .shot:visible').count()>0);
       assert(await $('#cli-sessions').isVisible());
     }
-    for(const word of ['允许接收会话','仅观看','配对码','剪贴板','ambiguous_session','CLIPBOARD PUSH','原始比例']){
+    assert(!await $('main').textContent().then(s=>/允许接收会话|发起会话|核对连接码/.test(s)));
+    for(const word of ['保存原图','仅观看','配对码','剪贴板','ambiguous_session','CLIPBOARD PUSH','原始比例']){
       await $('#search').fill(word);
       assert(await $('#matches a').count()>0);
       assert(await $('main mark').count()>0);
