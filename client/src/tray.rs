@@ -1,4 +1,4 @@
-use crate::{autostart, Activity, EXITING, SESSION};
+use crate::{autostart, Activity, EXITING, SESSION, VIEWER_COLOR};
 use std::{
     io::Write,
     ptr::null_mut,
@@ -10,10 +10,54 @@ use tauri::{
     AppHandle, Manager, WindowEvent, Wry,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_YESNO,
+    MessageBoxW, SendMessageW, ICON_BIG, ICON_SMALL, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION,
+    MB_ICONWARNING, MB_OK, MB_YESNO, WM_GETICON, WM_SETICON,
 };
 
 static SHOW_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub fn set_theme_icon(
+    window: tauri::Window,
+    rgb: [u8; 3],
+    viewer_rgb: [u8; 3],
+) -> Result<(), String> {
+    let [r, g, b] = viewer_rgb;
+    let color = u32::from_be_bytes([0, r, g, b]);
+    if VIEWER_COLOR.swap(color, Ordering::Relaxed) != color {
+        // Pipe I/O must not block the UI. Read the latest selection after
+        // taking the lock, since several changes can arrive in quick succession.
+        tauri::async_runtime::spawn_blocking(|| {
+            let mut sessions = SESSION.lock().unwrap();
+            let color = VIEWER_COLOR.load(Ordering::Relaxed);
+            for viewer in sessions.viewers.values_mut() {
+                if let Some(pipe) = &mut viewer.pipe {
+                    let _ = writeln!(pipe, "THEME {color}");
+                }
+            }
+        });
+    }
+    let app = window.app_handle();
+    let mask = app.default_window_icon().ok_or("缺少应用图标")?;
+    let mut pixels = mask.rgba().to_vec();
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel[..3].copy_from_slice(&rgb);
+    }
+    let icon = tauri::image::Image::new_owned(pixels, mask.width(), mask.height());
+    window.set_icon(icon.clone()).map_err(|e| e.to_string())?;
+    // Tao sets ICON_SMALL only. Reuse its window-owned handle for the taskbar.
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+    unsafe {
+        let handle = SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0);
+        if handle != 0 {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, handle);
+        }
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        tray.set_icon(Some(icon)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
 
 fn message(text: &str, confirm: bool) -> bool {
     let body: Vec<u16> = text.encode_utf16().chain([0]).collect();
@@ -200,4 +244,55 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
         show(app.handle());
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop and WebView2"]
+fn theme_icon_in_webview() {
+    use std::time::{Duration, Instant};
+    let profile = tempfile::tempdir().unwrap();
+    let mut context = tauri::generate_context!();
+    context.config_mut().app.windows.clear();
+    let mut app = tauri::Builder::default()
+        .any_thread()
+        .invoke_handler(tauri::generate_handler![set_theme_icon])
+        .build(context)
+        .unwrap();
+    let mask = app.default_window_icon().unwrap();
+    assert_eq!(mask.rgba()[3], 0);
+    assert!(mask.rgba().chunks_exact(4).any(|pixel| pixel[3] == 255));
+    let _tray = TrayIconBuilder::with_id("main")
+        .icon(mask.clone())
+        .build(&app)
+        .unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+        .visible(false)
+        .data_directory(profile.path().to_owned())
+        .build()
+        .unwrap();
+    let hwnd = window.hwnd().unwrap().0;
+    let mut previous = 0;
+    for action in [
+        "",
+        "document.querySelector('#swatches input[value=\"#ff8066\"]').click()",
+    ] {
+        window.eval(action).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            #[allow(deprecated)] // Bounded message pump with a sleep between polls.
+            app.run_iteration(|_, _| {});
+            let small = unsafe { SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0) };
+            let big = unsafe { SendMessageW(hwnd, WM_GETICON, ICON_BIG as usize, 0) };
+            if small != 0 && small != previous && big == small {
+                previous = small;
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "small={small} big={big} previous={previous}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    window.destroy().unwrap();
 }

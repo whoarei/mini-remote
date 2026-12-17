@@ -23,7 +23,7 @@ import remote_view
 import session_bar
 import cli_server
 import clipboard_text
-from gi.repository import Gtk, GLib, Gdk, Gio, GdkPixbuf, Pango
+from gi.repository import Gtk, GLib, Gdk, Gio, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
 
 BASE = Path(__file__).resolve().parent
@@ -132,13 +132,15 @@ class Pairing(Gtk.Application):
         self.window = Gtk.ApplicationWindow(application=self,title='mini-remote',name='main')
         self.window.connect('key-press-event', self.help_key)
         self.window.set_default_size(760, 550)
-        self.window.set_icon_name('mini-remote')
+        self.theme_picker = appearance.ThemePicker(self)
         self.window.set_position(Gtk.WindowPosition.CENTER)
         self.window.connect('delete-event', self.close)
         self.make_caption()
         self.make_content()
         self.bar = session_bar.SessionBar(self)
         self.make_tray()
+        self.appearance.icon_updates.append(self.refresh_appearance)
+        self.refresh_appearance()
         self.sync_autostart()
         self.autostart.connect('notify::active', self.toggle_autostart)
         self.auto_menu.connect('toggled',self.toggle_autostart)
@@ -281,12 +283,8 @@ class Pairing(Gtk.Application):
             row.add(widget)
             self.preferences.add(row)
 
-        self.theme = Gtk.ComboBoxText()
-        for key, title in [('system', '跟随系统'), ('light', '浅色'), ('dark', '深色')]:
-            self.theme.append(key, title)
-        self.theme.set_size_request(108, -1)
-        self.theme.set_active_id(self.appearance.mode)
-        self.theme.connect('changed', self.change_theme)
+        self.theme = Gtk.Button(name='theme')
+        self.theme.connect('clicked', self.theme_picker.open)
         option('display-brightness', '主界面外观', self.theme)
         self.autostart = Gtk.Switch()
         option('system-run', '开机自启动', self.autostart, '登录后自动驻留托盘')
@@ -308,14 +306,30 @@ class Pairing(Gtk.Application):
         self.preferences_notice = Gtk.Label(name='danger', xalign=0, wrap=True)
         page.add(self.preferences_notice)
 
-    def change_theme(self, combo):
-        if combo.get_active_id() == self.appearance.mode:
-            return
+    def refresh_appearance(self):
+        self.theme_picker.refresh()
         try:
-            self.appearance.select(combo.get_active_id())
+            self.brand.set_from_pixbuf(self.appearance.icon(28))
+            icon = self.appearance.icon(128)
+            Gtk.Window.set_default_icon(icon)
+            self.window.set_icon(icon)
         except (OSError, GLib.Error):
-            combo.set_active_id(self.appearance.mode)
-            self.update_notice('无法保存外观设置', '请检查配置目录权限。')
+            self.brand.set_from_icon_name('computer-symbolic', Gtk.IconSize.LARGE_TOOLBAR)
+            Gtk.Window.set_default_icon_name('mini-remote')
+            self.window.set_icon_name('mini-remote')
+        self.refresh_tray_icon()
+
+    def refresh_tray_icon(self):
+        live = self.peer_ip is not None
+        name = 'mini-remote-live' if live else 'mini-remote'
+        try:
+            self.tray.set_from_pixbuf(self.appearance.icon(self.tray.get_size() or 24, live))
+            if self.fallback:
+                name = self.appearance.indicator_icon(live)
+        except (OSError, GLib.Error):
+            self.tray.set_from_icon_name(name)
+        if self.fallback:
+            self.fallback.set_icon_full(name, self.item.get_label())
 
     def copy_button(self, label, read, optional=False):
         button = Gtk.Button(tooltip_text=label, no_show_all=optional, valign=Gtk.Align.CENTER)
@@ -447,10 +461,7 @@ class Pairing(Gtk.Application):
                 <rect x="2" y="3" width="20" height="14" rx="2"/>
                 <path d="M8 21h8m-4-4v4{arrow}"/></svg>"""
             try:
-                loader = GdkPixbuf.PixbufLoader.new_with_type('svg')
-                loader.write(svg.encode())
-                loader.close()
-                icon.set_from_pixbuf(loader.get_pixbuf())
+                icon.set_from_pixbuf(appearance.render_svg(svg, 24))
             except GLib.Error:
                 icon.set_from_icon_name('go-up-symbolic' if page == 'controller' else 'go-down-symbolic',
                                         Gtk.IconSize.LARGE_TOOLBAR)
@@ -863,14 +874,8 @@ class Pairing(Gtk.Application):
     def make_caption(self):
         bar = Gtk.HeaderBar(name='caption')
         bar.set_show_close_button(False)
-        icon = Gtk.Image.new_from_icon_name('mini-remote', Gtk.IconSize.LARGE_TOOLBAR)
-        if not Gtk.IconTheme.get_default().has_icon('mini-remote'):
-            try:
-                icon.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                    str(access_settings.HOST.with_name('mini-remote.svg')), 26, 26, True))
-            except GLib.Error:
-                icon.set_from_icon_name('computer-symbolic', Gtk.IconSize.LARGE_TOOLBAR)
-        bar.pack_start(icon)
+        self.brand = Gtk.Image()
+        bar.pack_start(self.brand)
         bar.pack_start(Gtk.Label(label='mini-remote', name='brand'))
         for icon, label, action in (
             ('window-close-symbolic', '关闭窗口，取消等待中的配对', self.close),
@@ -888,6 +893,11 @@ class Pairing(Gtk.Application):
             if 'minimize' in icon:
                 self.minimize_button = button
             bar.pack_end(button)
+        self.palette = Gtk.Button(name='palette', tooltip_text='主题与配色')
+        self.palette.get_accessible().set_name('主题与配色')
+        self.palette.add(appearance.symbol('applications-graphics', 20))
+        self.palette.connect('clicked', self.theme_picker.open)
+        bar.pack_end(self.palette)
         self.window.set_titlebar(bar)
 
     def toggle_maximize(self, *_):
@@ -1079,6 +1089,7 @@ class Pairing(Gtk.Application):
         self.tray.connect('button-press-event', self.tray_press)
         self.tray.connect('popup-menu', self.tray_menu)
         self.tray.connect('notify::embedded', self.embedded_changed)
+        self.tray.connect('size-changed', lambda *_: self.refresh_tray_icon())
         self.tray.set_visible(True)
         GLib.timeout_add(1800, self.check_tray)
 
@@ -1116,7 +1127,7 @@ class Pairing(Gtk.Application):
                 self.fallback.set_title('mini-remote')
                 self.fallback.set_menu(self.menu)
                 self.fallback.set_secondary_activate_target(self.show_item)
-            self.fallback.set_icon_full(self.tray.get_icon_name(), self.item.get_label())
+            self.refresh_tray_icon()
             self.fallback.set_status(Indicator.IndicatorStatus.ACTIVE)
         return False
 
@@ -1168,13 +1179,10 @@ class Pairing(Gtk.Application):
         self.update_clients(text)
         self.item.set_label('mini-remote · '+text)
         self.show_item.set_label('查看当前连接' if live else '打开配对窗口')
-        name = 'mini-remote-live' if live else 'mini-remote'
-        self.tray.set_from_icon_name(name)
+        self.refresh_tray_icon()
         if live:
             text += ' · ' + (self.peer_ip if len(self.members) <= 2 else f'{len(self.members)} 台设备')
         self.tray.set_tooltip_text('mini-remote · '+text+' · 双击'+self.show_item.get_label())
-        if self.fallback:
-            self.fallback.set_icon_full(name, text)
 
     def sync_autostart(self):
         self.syncing=True

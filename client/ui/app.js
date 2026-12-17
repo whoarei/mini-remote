@@ -21,19 +21,9 @@ const checkUpdate = $('#check-update'), updateDialog = $('#update');
 const dismissUpdate = $('#dismiss-update'), installUpdate = $('#install-update');
 const updateMessage = $('#update-message'), progress = $('#update progress');
 let checking = false;
-const theme = $('#theme');
 window.__TAURI__.app.getVersion().then(v => {
   $('#current-version').textContent = '当前版本 ' + v;
 });
-theme.value = localStorage.getItem('theme') || 'system';
-function applyTheme() {
-  document.documentElement.style.colorScheme = theme.value === 'system' ? 'light dark' : theme.value;
-}
-theme.onchange = () => {
-  applyTheme();
-  localStorage.setItem('theme', theme.value);
-};
-applyTheme();
 
 const audioDialog = $('#audio'), audioForm = $('#audio form'), audioSave = $('#audio-save');
 const audioHint = $('#audio-hint'), audioEnabled = $('#audio-enabled');

@@ -23,7 +23,7 @@ use std::{
     io::Write,
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -32,6 +32,7 @@ use tauri::Manager;
 
 extern "C" {
     fn viewer_identity(id: *const u16, ip: *const u16);
+    fn viewer_theme(rgb: u32);
     fn viewer_init(count: i32, dual: i32, hidden: i32, prefs: *const Preferences) -> i32;
     fn viewer_hevc() -> bool;
     fn viewer_size(w: i32, h: i32, fps: i32, view: i32, quality: i32, hevc: bool) -> i32;
@@ -108,6 +109,8 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 }
                 if let Some(payload) = line.strip_prefix("CLI ") {
                     let _ = commands.try_send(payload.to_owned());
+                } else if let Some(rgb) = line.strip_prefix("THEME ").and_then(|s| s.parse().ok()) {
+                    unsafe { viewer_theme(rgb) };
                 }
             }
         });
@@ -649,6 +652,7 @@ fn forget(id: String) -> Result<(), String> {
 }
 
 static STOP_VIEWER: AtomicBool = AtomicBool::new(false);
+static VIEWER_COLOR: AtomicU32 = AtomicU32::new(0x92baff);
 static SESSION: Mutex<Sessions> = Mutex::new(Sessions {
     host: None,
     viewers: BTreeMap::new(),
@@ -959,7 +963,8 @@ fn run_worker(
             let _ = worker.wait();
             return Ok("closed".into());
         }
-        writeln!(pipe, "{}", serde_json::to_string(request)?)?;
+        let color = VIEWER_COLOR.load(Ordering::Relaxed);
+        writeln!(pipe, "{}\nTHEME {color}", serde_json::to_string(request)?)?;
         slot.pipe = Some(pipe);
     }
     let stdout = worker.stdout.take().unwrap();
@@ -1076,6 +1081,7 @@ fn main() {
         }))
         .setup(move |app| tray::setup(app, cmd == "--tray"))
         .invoke_handler(tauri::generate_handler![
+            tray::set_theme_icon,
             help::open_help,
             cli::cli_register,
             cli::cli_publish,

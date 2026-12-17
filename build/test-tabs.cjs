@@ -38,6 +38,7 @@ async function run() {
         core: {
           Channel: class {},
           invoke: async (cmd, args) => {
+            if (cmd === 'set_theme_icon') { window.iconColor = args.rgb; return; }
             if (cmd === 'open_help') { (window.helpTopics ||= []).push(args.topic); return; }
             if (cmd === 'cli_register') {
               window.cli = request => new Promise(resolve => {
@@ -144,13 +145,39 @@ async function run() {
       await page.mouse.move(1,1);
       await page.screenshot({animations:'disabled', path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
     };
+    await click('#palette');
+    await click('#modes input[value=light]');
+    await click('#swatches input[aria-label="珊瑚橙"]');
+    await shot('windows-palette');
+    const accent = () => page.evaluate(() => getComputedStyle(document.querySelector('.brand')).color);
+    const orange = await accent();
+    assert.equal(orange, await page.evaluate(() => 'rgb(' + window.iconColor.join(', ') + ')'));
+    await get('#connect').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    assert.equal(orange, await get('#connect').evaluate(el => getComputedStyle(el).backgroundColor));
+    await page.reload();
+    assert.equal(await accent(), orange);
+    await click('#palette');
+    await click('#modes input[value=system]');
+    await page.emulateMedia({colorScheme:'dark'});
+    await page.waitForFunction(() => document.documentElement.style.colorScheme === 'dark');
+    assert.notEqual(await accent(), orange);
+    await shot('windows-palette-dark');
+    await get('#custom input').evaluate(el => {
+      el.value = '#00ff11';
+      el.dispatchEvent(new Event('change', {bubbles:true}));
+    });
+    assert.equal(await page.evaluate(() => localStorage.accent), '#00ff11');
+    await click('#swatches input[aria-label="蓝色"]');
+    await page.emulateMedia({colorScheme:'light'});
+    await page.keyboard.press('Escape');
+    assert(await get('#appearance').isHidden());
     assert.equal(await page.evaluate(() => window.scans), 0);
     await page.evaluate(() => {
       window.inTray = false;
       window.dispatchEvent(new Event('focus'));
     });
     await get('.quick').first().waitFor();
-    assert.equal(await get('header button').count(), 1);
+    assert.equal(await get('header button').count(), 2);
     await click('header #minimize');
     assert.equal(await page.evaluate(() => window.inTray), true);
     await page.evaluate(() => { window.inTray = false; });
@@ -178,12 +205,16 @@ async function run() {
     assert(await get('#controller').isVisible());
     await get('#out').press('ArrowUp');
     assert(await get('#preferences').isVisible());
-    await get('#theme').selectOption('dark');
+    await click('#theme');
+    await click('#modes input[value=dark]');
+    await page.keyboard.press('Escape');
     await click('#out');
     await shot('windows-dark');
     await click('#settings');
     await shot('windows-settings-dark');
-    await get('#theme').selectOption('light');
+    await click('#theme');
+    await click('#modes input[value=light]');
+    await page.keyboard.press('Escape');
     await shot('windows-settings');
     await page.keyboard.press('F1');
     for (const topic of ['tray','cli-setup','share','allow-sound','update']) await click('[data-help="'+topic+'"]');
@@ -328,6 +359,11 @@ async function run() {
     await shot('windows-peers');
     // Fill the smallest window with multiple sessions sharing an address.
     await page.setViewportSize({width:430,height:440});
+    await click('#palette');
+    await shot('narrow-palette');
+    assert(await get('#appearance').evaluate(el => el.scrollWidth <= el.clientWidth &&
+      el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth));
+    await page.keyboard.press('Escape');
     await page.evaluate(() => {
       for (let id = 3; id <= 16; id++) {
         window.eventFromWorker('PAIRED 192.168.1.36 ' + id + ' code');

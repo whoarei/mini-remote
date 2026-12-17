@@ -41,7 +41,7 @@ desktop::Crop currentCrop{};
 std::thread uiThread;
 std::atomic<bool> running{true};
 constexpr UINT ChangeView = WM_APP + 1, UpdateStatus = WM_APP + 2, Finish = WM_APP + 3;
-constexpr UINT UpdateAudio = WM_APP + 4;
+constexpr UINT UpdateAudio = WM_APP + 4, UpdateTheme = WM_APP + 5;
 struct SoundMenu {
     int generation = 0, selected = -2;
     std::wstring current = L"远端未提供声音";
@@ -406,6 +406,14 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         noteSettings();
         return 0;
     }
+    if (m == UpdateTheme) {
+        applyTheme(hwnd, DWORD(wp));
+        return 0;
+    }
+    if (m == WM_NCDESTROY && themeIcon) {
+        DestroyIcon(themeIcon);
+        themeIcon = nullptr;
+    }
     if (m == UpdateStatus) {
         updateStatus(wp, lp);
         return 0;
@@ -735,6 +743,7 @@ extern "C" void viewer_cursor(int x, int y) {
     cursorX = x;
     cursorY = y;
 }
+extern "C" void viewer_theme(uint32_t rgb) { PostMessageW(window, UpdateTheme, rgb, 0); }
 extern "C" void viewer_status(int id, int fps, int rtt, int active, uint32_t kbps) {
     PostMessageW(window, UpdateStatus, MAKEWPARAM(active ? id : 0, fps),
                  LPARAM((uint64_t(kbps) << 16) | uint16_t(rtt)));

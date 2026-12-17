@@ -1,23 +1,28 @@
 """GTK palette and shared controls for the main window."""
+import re
+import tempfile
 from pathlib import Path
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
 
+MODES = {'system': '跟随系统', 'light': '浅色', 'dark': '深色'}
+PRESETS = {'#63758e': '雾灰', '#225de9': '蓝色', '#00b89c': '青绿', '#ffcc38': '金黄',
+           '#f75da2': '粉色', '#ff8066': '珊瑚橙', '#a25bff': '紫色', '#101010': '黑白'}
+DEFAULT = '#225de9'
 PALETTE = {
     'canvas': ('#f5f7fb', '#131821'),
     'paper': ('#ffffff', '#1e2531'),
     'ink': ('#18263c', '#edf3ff'),
     'subtle': ('#596c86', '#abbcd2'),
     'line': ('#e3e9f2', '#323e50'),
-    'accent': ('#1e58d5', '#92baff'),
-    'tint': ('#eaf1ff', '#243b61'),
-    'hover': ('#f0f5ff', '#29384d'),
     'online': ('#08765d', '#64dbba'),
     'pending': ('#a85905', '#ffc174'),
     'danger': ('#bb3346', '#ff93a0'),
 }
 
 CSS = """
+@define-color tint mix(@paper, @accent, 0.11);
+@define-color hover mix(@paper, @accent, 0.07);
 #main, #main stack, #main viewport { background:@paper; color:@ink; font-size:14px; }
 #main label, #caption label { color:inherit; }
 #caption, #bottom, #rail, #main .card { background:@paper; color:@ink; }
@@ -34,6 +39,18 @@ CSS = """
     box-shadow:none; text-shadow:none; border-radius:8px; font-size:13px; }
 #main button:hover, #caption button:hover { background:@hover; }
 #caption button { color:@ink; min-width:28px; min-height:30px; }
+#caption #palette, #caption #palette #symbol { color:@accent; }
+#main #theme { background:@tint; min-width:92px; min-height:24px; }
+#appearance { background:@paper; color:@ink; border:1px solid @line; border-radius:14px; }
+#appearance label, #appearance image { color:inherit; }
+#appearance button { background:@paper; color:@ink; border:1px solid @line; padding:6px 12px;
+    min-height:22px; min-width:0; box-shadow:none; text-shadow:none; }
+#appearance button:hover { background:@hover; }
+#appearance .selected { color:@accent; background:@tint; font-weight:bold; }
+#appearance #swatches button { padding:0; min-width:21px; min-height:21px; border-radius:50%;
+    border-color:alpha(@ink,0.18); }
+#appearance #swatches #color0 { background:linear-gradient(to right,#cbd5e5 50%,white 50%); }
+#appearance #swatches .selected { box-shadow:0 0 0 4px @accent, 0 0 0 3px @paper; }
 #rail { padding:18px 8px; background:@canvas; }
 #main #rail button { min-width:65px; min-height:66px; padding:0; color:@subtle; }
 #main #rail #symbol { color:inherit; }
@@ -59,8 +76,9 @@ CSS = """
 #main #status.live, #main #online { color:@online; }
 #main #status.waiting, #main #pending { color:@pending; }
 #main #danger { color:@danger; }
-#main #action { background:#225de9; color:white; font-size:14px; font-weight:bold; min-height:32px; padding:6px 16px; }
-#main #action:hover { background:#194fc9; }
+#main #action { background:@accent; color:@paper; font-size:14px; font-weight:bold; min-height:32px; padding:6px 16px; }
+#main #action:hover { background:mix(@accent,@ink,0.15); }
+#main switch:checked, #main check:checked { background:@accent; color:@paper; border-color:@accent; }
 #main button:disabled { opacity:0.55; }
 #main entry, #main combobox button {
     min-height:40px; border:1px solid @line; border-radius:8px; background:@paper;
@@ -68,7 +86,7 @@ CSS = """
 #main #form entry { background:@canvas; border-color:transparent; min-height:44px; }
 #main #form entry.prefixed { padding-left:44px; }
 #main #code-prefix { color:@subtle; font:bold 16px monospace; }
-#main #form entry:focus, #main entry:focus { background:@paper; border-color:#427aff; box-shadow:0 0 0 3px alpha(#427aff,0.14); }
+#main #form entry:focus, #main entry:focus { background:@paper; border-color:@accent; box-shadow:0 0 0 3px alpha(@accent,0.14); }
 #main entry image, #main entry placeholder { color:@subtle; }
 #main combobox button { min-height:32px; padding:0 8px; }
 #main separator { background:@line; min-height:1px; }
@@ -77,7 +95,7 @@ CSS = """
 #main #info.peer #code { font-size:22px; }
 #main progressbar trough, #main progressbar progress {
     border:none; min-height:5px; background:@line; border-radius:4px; }
-#main progressbar progress { background:#306cf1; }
+#main progressbar progress { background:@accent; }
 #main #symbol { color:@accent; }
 #main #option + #option { border-top:1px solid @line; }
 #main #option #topic { min-width:20px; min-height:20px; padding:0; }
@@ -93,17 +111,33 @@ CSS = """
 """
 
 
+def foreground(color, dark):
+    # Match the WebView's contrast adjustment, including for custom colors.
+    rgb = bytes.fromhex(color[1:])
+    for i in range(101):
+        mixed = bytes(max(0, int((v + (255 - v) * i / 100 if dark else v - 255 * i / 100) + .5))
+                      for v in rgb)
+        r, g, b = (v / 3294.6 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4 for v in mixed)
+        luminance = .2126 * r + .7152 * g + .0722 * b
+        if (luminance >= .48 if dark else luminance <= .135):
+            return '#' + mixed.hex()
+
+
 class Appearance:
     def __init__(self):
         self.path = Path(GLib.get_user_config_dir()) / 'mini-remote' / 'appearance'
         self.mode = 'system'
+        self.accent = DEFAULT
         try:
-            mode = self.path.read_text().strip()
-            if mode in ('dark', 'light'):
+            mode, _, accent = self.path.read_text().strip().partition(' ')
+            if mode in MODES:
                 self.mode = mode
+            if re.fullmatch('#[0-9a-f]{6}', accent):
+                self.accent = accent
         except (OSError, UnicodeError):
             pass
         self.icon_updates = []
+        self.indicator_dir = None
         self.provider = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self.provider, 600)
         self.settings = Gtk.Settings.get_default()
@@ -117,20 +151,53 @@ class Appearance:
             dark = (self.settings.props.gtk_application_prefer_dark_theme or
                     'dark' in self.settings.props.gtk_theme_name.lower())
         self.dark = dark
+        self.foreground = foreground(self.accent, dark)
         colors = ''.join(f'@define-color {key} {values[int(dark)]};\n'
                          for key, values in PALETTE.items())
+        colors += f'@define-color accent {self.foreground};\n'
+        colors += ''.join(f'#appearance #color{i} {{ background:{value}; }}\n'
+                          for i, value in enumerate(PRESETS))
+        colors += f'#appearance #custom.selected {{ background:{self.accent}; }}\n'
         self.provider.load_from_data((colors + CSS).encode())
         for draw in self.icon_updates:
             draw()
 
     def color(self, key):
+        if key == 'accent':
+            return self.foreground
         return PALETTE[key][int(self.dark)]
 
-    def select(self, mode):
+    def select(self, mode, accent):
         self.path.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
-        GLib.file_set_contents(str(self.path), mode.encode())
-        self.mode = mode
+        value = mode if accent == DEFAULT else f'{mode} {accent}'
+        GLib.file_set_contents(str(self.path), value.encode())
+        self.mode, self.accent = mode, accent
         self.apply()
+
+    def icon(self, size, live=False):
+        svg = Path(__file__).with_name('mini-remote.svg').read_text().replace(DEFAULT, self.foreground)
+        if live:
+            badge = '<circle cx="53" cy="48" r="10" fill="#0aaf78" stroke="white" stroke-width="3"/>'
+            svg = svg.replace('</svg>', badge + '</svg>')
+        return render_svg(svg, size)
+
+    def indicator_icon(self, live):
+        # AppIndicator accepts a file name instead of a pixbuf. Change the name
+        # with the color to invalidate the panel's icon cache.
+        if not self.indicator_dir:
+            self.indicator_dir = tempfile.TemporaryDirectory(prefix='mini-remote-')
+        path = Path(self.indicator_dir.name) / f'icon-{self.foreground[1:]}-{int(live)}.png'
+        if not path.exists():
+            self.icon(64, live).savev(str(path), 'png', [], [])
+        return str(path)
+
+
+def render_svg(svg, size):
+    loader = GdkPixbuf.PixbufLoader.new_with_type('svg')
+    loader.set_size(size, size)
+    loader.write(svg.encode())
+    loader.close()
+    return loader.get_pixbuf()
 
 
 def card(name, spacing=12):
@@ -146,6 +213,78 @@ def symbol(name, size=17):
     return icon
 
 
+class ThemePicker(Gtk.Popover):
+    def __init__(self, app):
+        super().__init__(name='appearance')
+        self.app = app
+        grid = Gtk.Grid(column_spacing=16, row_spacing=14, margin=16)
+        self.add(grid)
+        grid.attach(Gtk.Label(label='主题'), 0, 0, 1, 1)
+        modes = Gtk.Box(homogeneous=True)
+        modes.get_style_context().add_class('linked')
+        grid.attach(modes, 1, 0, 1, 1)
+        self.buttons = {}
+        for mode, icon in zip(MODES, ('video-display', 'weather-clear', 'weather-clear-night')):
+            button = Gtk.Button(label='系统' if mode == 'system' else MODES[mode],
+                                image=symbol(icon), always_show_image=True)
+            button.connect('clicked', lambda _, key=mode: self.change(mode=key))
+            modes.add(button)
+            self.buttons[mode] = button
+        grid.attach(Gtk.Label(label='配色'), 0, 1, 1, 1)
+        swatches = Gtk.Box(name='swatches', spacing=13, halign=Gtk.Align.CENTER)
+        grid.attach(swatches, 1, 1, 1, 1)
+        for i, (value, title) in enumerate(PRESETS.items()):
+            button = Gtk.Button(name=f'color{i}', tooltip_text=title)
+            button.get_accessible().set_name(title)
+            button.connect('clicked', lambda _, color=value: self.change(accent=color))
+            swatches.add(button)
+            self.buttons[value] = button
+        custom = Gtk.Button(name='custom', tooltip_text='自定义配色')
+        custom.get_accessible().set_name('自定义配色')
+        custom.add(symbol('list-add', 15))
+        custom.connect('clicked', self.custom)
+        swatches.add(custom)
+        self.buttons['custom'] = custom
+        grid.show_all()
+
+    def open(self, button):
+        self.set_relative_to(button)
+        self.popup()
+
+    def refresh(self):
+        theme = self.app.appearance
+        selected = theme.accent if theme.accent in PRESETS else 'custom'
+        self.app.theme.set_label('●  ' + MODES[theme.mode])
+        for key, button in self.buttons.items():
+            style = button.get_style_context()
+            if key in (theme.mode, selected):
+                style.add_class('selected')
+            else:
+                style.remove_class('selected')
+            button.get_accessible().set_description('已选中' if key in (theme.mode, selected) else '')
+
+    def change(self, mode=None, accent=None):
+        theme = self.app.appearance
+        try:
+            theme.select(mode or theme.mode, accent or theme.accent)
+        except (OSError, GLib.Error):
+            self.popdown()
+            self.app.update_notice('无法保存外观设置', '请检查配置目录权限。')
+
+    def custom(self, _):
+        self.popdown()
+        dialog = Gtk.ColorChooserDialog(title='自定义配色', transient_for=self.app.window,
+                                        use_alpha=False)
+        rgba = Gdk.RGBA()
+        rgba.parse(self.app.appearance.accent)
+        dialog.set_rgba(rgba)
+        if dialog.run() == Gtk.ResponseType.OK:
+            rgba = dialog.get_rgba()
+            rgb = bytes(round(v * 255) for v in (rgba.red, rgba.green, rgba.blue))
+            self.change(accent='#' + rgb.hex())
+        dialog.destroy()
+
+
 def refresh_button(label):
     button = Gtk.Button(name='refresh', tooltip_text=label)
     button.get_accessible().set_name(label)
@@ -155,7 +294,7 @@ def refresh_button(label):
 
 def device_icon(system):
     paths = {
-        'windows': '<path fill="#3976ec" stroke="none" d="M2 5l8-1v7H2zM12 4l10-2v9H12zM2 13h8v7l-8-1zM12 13h10v9l-10-2z"/>',
+        'windows': '<path fill="currentColor" stroke="none" d="M2 5l8-1v7H2zM12 4l10-2v9H12zM2 13h8v7l-8-1zM12 13h10v9l-10-2z"/>',
         'linux': '<path stroke="#1ca17e" d="M6 16c-1-3 2-5 2-9 0-6 8-7 8 0 0 4 3 6 2 9M8 20q4 2 8 0M8 14q-4 0-5 5l5 2q3-2 0-7Zm8 0q4 0 5 5l-5 2q-3-2 0-7ZM10.5 7v.3m3-.3v.3M10 10l2-1 2 1-2 1Z"/>',
     }
     icon = symbol('computer', 21)
@@ -163,11 +302,14 @@ def device_icon(system):
     if system in paths:
         icon.get_style_context().add_class(system)
         svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">{paths[system]}</svg>'
-        try:
-            loader = GdkPixbuf.PixbufLoader.new_with_type('svg')
-            loader.write(svg.encode())
-            loader.close()
-            icon.set_from_pixbuf(loader.get_pixbuf())
-        except GLib.Error:
-            pass
+        def draw(widget):
+            color = widget.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+            value = '#%02x%02x%02x' % tuple(round(v * 255) for v in (color.red, color.green, color.blue))
+            try:
+                widget.set_from_pixbuf(render_svg(svg.replace('currentColor', value), 22))
+            except GLib.Error:
+                pass
+        draw(icon)
+        if system == 'windows':
+            icon.connect('style-updated', draw)
     return icon

@@ -35,6 +35,12 @@ int main() {
     Gdiplus::GdiplusStartupInput init;
     assert(Gdiplus::GdiplusStartup(&token, &init, nullptr) == Gdiplus::Ok);
     assert(createWindow(2, 1) == 0);
+    for (DWORD rgb : {0xffbbaa, 0xbbaaff}) {
+        proc(window, UpdateTheme, rgb, 0);
+        assert(accent == (rgb | 0xff000000) && themeIcon);
+        assert(SendMessageW(window, WM_GETICON, ICON_SMALL, 0) == LPARAM(themeIcon));
+        assert(SendMessageW(window, WM_GETICON, ICON_BIG, 0) == LPARAM(themeIcon));
+    }
     positionDock();
     assert(!tools.empty() && (tools.front().id == More || tools.front().id == Monitor + 1));
     count = 1;
@@ -120,6 +126,7 @@ int main() {
     GetClientRect(canvas, &client);
     assert(client.right < 3840 && client.bottom < 2160);
     DestroyWindow(window);
+    assert(!themeIcon);
     Gdiplus::GdiplusShutdown(token);
     puts("Viewer: zoom menu, sharpening, shortcuts, anchored Ctrl+wheel, input mapping, dual-screen crop "
          "passed");

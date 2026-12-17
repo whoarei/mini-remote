@@ -124,7 +124,23 @@ with TemporaryDirectory() as config:
     try:
         check_idle()
         assert app.pages.get_visible_child_name() == 'host'
-        app.theme.set_active_id('light')
+        picker = app.theme_picker
+        app.palette.clicked()
+        picker.buttons['light'].clicked()
+        picker.buttons['#ff8066'].clicked()
+        assert app.appearance.path.read_text() == 'light #ff8066'
+        assert app.brand.get_pixbuf().get_has_alpha()
+        assert app.tray.get_pixbuf() and module['Gtk'].Window.get_default_icon_list()
+        orange = app.tray.get_pixbuf().get_pixels()
+        app.check_tray()
+        if app.fallback:
+            assert Path(app.fallback.get_icon()).is_file()
+        screenshot('palette')
+        picker.change(accent='#ffffff')
+        assert app.appearance.foreground != '#ffffff'
+        assert app.tray.get_pixbuf().get_pixels() != orange
+        picker.buttons['#225de9'].clicked()
+        picker.popdown()
         screenshot('idle')
         with patch.object(app, 'open_help') as opened:
             app.help_button.clicked()
@@ -201,12 +217,14 @@ with TemporaryDirectory() as config:
         event.keyval = module['Gdk'].KEY_Escape
         assert app.clear_entry(None, event)
         assert not app.manual.get_visible() and not app.secret.get_text()
-        app.theme.set_active_id('dark')
+        picker.buttons['dark'].clicked()
         assert app.appearance.path.read_text() == 'dark'
         screenshot('dark')
         app.settings_tab.clicked()
         screenshot('settings-dark')
-        app.theme.set_active_id('system')
+        app.theme.clicked()
+        picker.buttons['system'].clicked()
+        picker.popdown()
         with patch.object(module['access_settings'], 'helper', return_value=devices):
             app.remote_tab.clicked()
             wait(lambda: app.refresh.get_sensitive())
@@ -297,6 +315,7 @@ with TemporaryDirectory() as config:
         screenshot('share')
         app.copy_code.clicked()
         assert clipboard.wait_for_text() == '12345678'
+        wait(lambda: not app.pages.get_transition_running())
         pairing_size = app.window.get_size()
         assert not app.bar.is_visible()
         assert app.cancel_pairing.get_visible() and not app.end_item.get_visible()
@@ -307,6 +326,8 @@ with TemporaryDirectory() as config:
         for control in ('row', 'main-row', app.end_item, app.session_action):
             worker = start(paired + '\nCONNECTED 1')
             wait(lambda: app.connected_at is not None)
+            tray = app.tray.get_pixbuf()
+            assert tray.get_pixels() == app.appearance.icon(tray.get_width(), live=True).get_pixels()
             assert app.until is None and app.bar.is_visible() and not app.window.is_visible()
             assert '1' in app.bar.rows and ip in app.client_address.get_label()
             assert app.client_address.get_visible() and app.client_status.get_visible()

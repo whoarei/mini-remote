@@ -3,8 +3,10 @@
 namespace chrome {
 using namespace Gdiplus;
 constexpr DWORD Surface = 0xff182231, Bar = 0xff101824, Light = 0xffedf3fe, Muted = 0xffadbbcf,
-                Accent = 0xff396ef3, Hover = 0xff2d3b50, Line = 0xff354359, Green = 0xff51dbb0,
+                Hover = 0xff2d3b50, Line = 0xff354359, Green = 0xff51dbb0,
                 Red = 0xffff8f90;
+DWORD accent = 0xff92baff;
+HICON themeIcon = nullptr;
 enum {
     Monitor = 100,
     Zoom = 200,
@@ -198,10 +200,49 @@ int hitTitle(int x, int width) {
         return Minimize;
     return 0;
 }
+void brand(Graphics &g, int x, int y, int size) {
+    auto state = g.Save();
+    g.TranslateTransform(float(x), float(y));
+    g.ScaleTransform(size / 64.f, size / 64.f);
+    Pen pen(Color(accent), 5.5f);
+    pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+    pen.SetLineJoin(LineJoinRound);
+    GraphicsPath screen;
+    screen.AddArc(5, 7, 12, 12, 180, 90);
+    screen.AddArc(47, 7, 12, 12, 270, 90);
+    screen.AddArc(47, 34, 12, 12, 0, 90);
+    screen.AddArc(5, 34, 12, 12, 90, 90);
+    screen.CloseFigure();
+    g.DrawPath(&pen, &screen);
+    g.DrawLine(&pen, 21, 57, 43, 57);
+    g.DrawLine(&pen, 32, 46, 32, 57);
+    Point graph[] = {{16, 31}, {26, 21}, {36, 32}, {48, 20}};
+    g.DrawLines(&pen, graph, 4);
+    g.Restore(state);
+}
+void applyTheme(HWND hwnd, DWORD rgb) {
+    accent = 0xff000000 | rgb;
+    Bitmap bitmap(64, 64, PixelFormat32bppARGB);
+    {
+        Graphics g(&bitmap);
+        g.Clear(Color(0, 0, 0, 0));
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        brand(g, 0, 0, 64);
+    }
+    HICON icon = nullptr;
+    if (bitmap.GetHICON(&icon) == Ok) {
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, LPARAM(icon));
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, LPARAM(icon));
+        if (themeIcon)
+            DestroyIcon(themeIcon);
+        themeIcon = icon;
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+    InvalidateRect(dock, nullptr, FALSE);
+}
 void title(Graphics &g, int width) {
     g.Clear(Color(Bar));
-    roundRect(g, Accent, 13, 8, 24, 24, 6);
-    glyph(g, Monitor + 1, 25, 19, Light);
+    brand(g, 13, 8, 24);
     label(g, L"mini-remote", 44, 0, 115, 40, Light, 15, true);
     SolidBrush dot{Color(allow ? Green : Muted)};
     g.FillEllipse(&dot, 158, 17, 7, 7);
@@ -294,7 +335,7 @@ void drawSound(Graphics &g) {
     glyph(g, Sound, popupX + 23, 115, Light);
     int volume = preferences.volume;
     int knob = popupX + 47 + MulDiv(volume, 114, 100);
-    Pen track(Color(Line), 4), level(Color(Accent), 4);
+    Pen track(Color(Line), 4), level(Color(accent), 4);
     g.DrawLine(&track, popupX + 47, 115, popupX + 161, 115);
     g.DrawLine(&level, popupX + 47, 115, knob, 115);
     SolidBrush thumb{Color(Light)};
@@ -305,8 +346,8 @@ void drawSound(Graphics &g) {
         bool active = i == (sound.selected == -2 ? 0 : sound.selected == -1 ? 1 : 2);
         int y = 134 + i * 36;
         if (active || hover == Follow + i)
-            roundRect(g, active ? 0xff244779 : Hover, popupX + 6, y, 210, 34, 6);
-        label(g, modes[i], popupX + 17, y, 90, 34, active ? 0xffacd2ff : Light, 13, true);
+            roundRect(g, active ? (accent & 0x30ffffff) : Hover, popupX + 6, y, 210, 34, 6);
+        label(g, modes[i], popupX + 17, y, 90, 34, active ? accent : Light, 13, true);
         if (i == 0 && selected > 0)
             label(g, displayName(selected), popupX + 135, y, 74, 34, Muted, 12);
         if (i == 2)
@@ -329,8 +370,8 @@ void drawDock(Graphics &g, int width) {
         bool current = t.id == Monitor + view || t.id == More || t.id == menu;
         bool enabled = (t.id == Zoom && zoomPermille != 0) || (t.id == Pin && pinned);
         if (current || hover == t.id || enabled)
-            roundRect(g, current ? Accent : (enabled ? 0xff254577 : Hover), t.x, 7, t.width, 36, 8);
-        DWORD color = t.id == Disconnect ? Red : (enabled ? 0xff9dccff : Light);
+            roundRect(g, current ? accent : (enabled ? (accent & 0x30ffffff) : Hover), t.x, 7, t.width, 36, 8);
+        DWORD color = t.id == Disconnect ? Red : current ? Bar : (enabled ? accent : Light);
         glyph(g, t.id, t.x + (t.name.empty() ? t.width / 2 : 18), 25, color);
         if (!t.name.empty())
             label(g, t.name, t.x + 32, 7, t.width - 34, 36, color, 13);
@@ -353,12 +394,12 @@ void drawDock(Graphics &g, int width) {
                           : menu == Preset ? i == quality
                                            : id == Monitor + view;
             if (active || hover == id)
-                roundRect(g, active ? 0xff244779 : Hover, popupX + 6, y, 210, 34, 6);
+                roundRect(g, active ? (accent & 0x30ffffff) : Hover, popupX + 6, y, 210, 34, 6);
             std::wstring text = menu == Sharpen  ? sharpNames[i]
                                 : menu == Zoom   ? zoomNames[i]
                                 : menu == Preset ? names[i]
                                                  : displayName(id - Monitor);
-            label(g, text, popupX + 18, y, 90, 34, active ? 0xffacd2ff : Light, 13, true);
+            label(g, text, popupX + 18, y, 90, 34, active ? accent : Light, 13, true);
             if (menu == Preset)
                 label(g, rates[i], popupX + 77, y, 137, 34, Muted, 12);
             if (menu == Zoom)
