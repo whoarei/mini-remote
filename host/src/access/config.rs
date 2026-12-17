@@ -53,6 +53,7 @@ pub fn configure(action: &str) -> Result<()> {
                 let listening = request["op"] == "listen";
                 let dial = request["op"] == "connect";
                 let ip = request["ip"].clone();
+                let message = (request["sid"].clone(), request["id"].clone());
                 if hub.command(request, output.clone()).is_err() {
                     if listening {
                         retrying = true;
@@ -61,7 +62,7 @@ pub fn configure(action: &str) -> Result<()> {
                         output(json!({"t":"closed","sid":"","ip":ip,"out":true,"failed":true}));
                     } else {
                         output(
-                            json!({"t":"error","message":"会话不可用，请检查局域网地址或会话状态"}),
+                            json!({"t":"error","sid":message.0,"id":message.1,"message":"会话不可用，请检查局域网地址或会话状态"}),
                         );
                     }
                 } else if listening {

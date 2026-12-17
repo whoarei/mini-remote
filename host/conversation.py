@@ -1,7 +1,6 @@
 """Device conversations. Only local UI events can accept offers or choose file paths."""
 import json
 import ipaddress
-import base64
 import os
 from pathlib import Path
 import subprocess
@@ -9,7 +8,8 @@ import tempfile
 import threading
 import time
 
-from gi.repository import Gtk, GLib, Gdk, Gio, Pango, GdkPixbuf
+from gi.repository import Gtk, GLib, Gdk, Gio, Pango
+from chat_transfers import Transfers, bitmap, tool
 import access_settings
 
 LISTEN_FAILED = '暂时无法接收会话，请检查端口 47322，稍后自动重试'
@@ -30,6 +30,7 @@ def label(text, **kwargs):
 class Conversations:
     def __init__(self, app):
         self.app = app
+        self.transfers = Transfers(self)
         self.child = self.current = None
         self.receiver = 'stopped'
         self.scanning = False
@@ -53,6 +54,9 @@ class Conversations:
         self.side.add(self.search)
         self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.scroll(self.side, self.list)
+        inbox = tool('folder', '打开接收目录', self.transfers.inbox, self.transfers.folder)
+        inbox.set_label('默认接收位置')
+        self.side.add(inbox)
         self.side.add(button('本机访问与配对码', lambda: app.host_tab.set_active(True)))
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
         self.page.pack_start(body, True, True, 0)
@@ -63,6 +67,7 @@ class Conversations:
         self.filter = Gtk.ToggleButton(label='会话文件')
         self.filter.connect('toggled', lambda _: self.draw())
         top.add(self.filter)
+        top.add(tool('folder', '打开接收目录', self.transfers.inbox, self.transfers.folder))
         top.add(button('结束会话', lambda: self.send('close') if self.current else None))
         body.add(top)
         self.messages = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9, margin=6)
@@ -72,7 +77,7 @@ class Conversations:
         self.staged_label = label('', name='detail')
         self.staged_label.set_ellipsize(Pango.EllipsizeMode.END)
         self.staged.pack_start(self.staged_label, True, True, 0)
-        self.staged.add(button('移除附件', self.clear_files))
+        self.staged.add(tool('x', '移除附件', self.clear_files))
         self.staged.set_no_show_all(True)
         body.add(self.staged)
         self.editor = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=6, left_margin=6)
@@ -84,14 +89,13 @@ class Conversations:
         body.add(edit)
         actions = Gtk.Box(spacing=2)
         self.tools = []
-        for text, cb in [('文件', self.choose), ('图片', lambda: self.choose(True)), ('分享屏幕', self.offer)]:
-            b = button(text, cb)
+        for glyph, text, cb in [('clip', '添加文件', self.choose), ('photo', '添加图片', lambda: self.choose(True)), ('cast', '分享屏幕', self.offer)]:
+            b = tool(glyph, text, cb)
             actions.add(b)
             self.tools.append(b)
-        self.control = button('请求控制', self.request_control)
+        self.control = tool('pointer', '请求控制', self.request_control)
         actions.add(self.control)
-        submit = button('发送', self.submit)
-        submit.set_name('action')
+        submit = tool('send', '发送', self.submit)
         self.tools.append(submit)
         actions.pack_end(submit, False, False, 0)
         body.add(actions)
@@ -101,7 +105,15 @@ class Conversations:
         body.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
         body.drag_dest_add_uri_targets()
         body.connect('drag-data-received', self.drop)
+        self.compact = app.window.get_size()[1] <= 740
+        self.page.connect('size-allocate', self.resize)
         self.draw()
+
+    def resize(self, *_):
+        compact = self.app.window.get_size()[1] <= 740
+        if compact != self.compact:
+            self.compact = compact
+            self.draw()
 
     @staticmethod
     def scroll(parent, content):
@@ -233,6 +245,7 @@ class Conversations:
         try:
             self.child = subprocess.Popen([access_settings.HOST, '--conversation'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+            self.event_buffer = bytearray()
             self.receiver = 'starting'
             GLib.io_add_watch(self.child.stdout, GLib.IO_IN | GLib.IO_HUP, self.read, self.child)
         except OSError:
@@ -268,18 +281,42 @@ class Conversations:
             r['busy']=False
         self.pending.clear()
         for r in self.rooms.values():
-            r.update(closed=True, ready=False, files=[])
+            self.close_room(r)
         self.draw()
         self.list_devices()
+
+    def close_room(self, r):
+        if self.transfers.copying and self.transfers.copying[0] == r.get('sid'):
+            self.transfers.copying = None
+        r.update(closed=True, ready=False, files=[])
+        for m in r['items']:
+            m['saving'] = False
+            if m.get('id') and not m.get('done'):
+                m.update(done=True, state='已中止')
 
     def read(self, stream, _, child):
         if child is not self.child:
             return False
         try:
-            event = json.loads(stream.readline())
-            if not isinstance(event, dict) or not isinstance(event.get('t'), str):
+            # A full-resolution clipboard PNG may span many pipe reads. Never
+            # block GTK waiting for the rest of a line, or lose coalesced events.
+            data = stream.read(65536)
+            if not data:
                 raise ValueError()
-            self.event(event)
+            lines = data.split(b'\n')
+            for line in lines[:-1]:
+                self.event_buffer.extend(line)
+                event = json.loads(self.event_buffer)
+                self.event_buffer.clear()
+                if not isinstance(event, dict) or not isinstance(event.get('t'), str):
+                    raise ValueError()
+                self.event(event)
+                if child is not self.child:
+                    return False
+            self.event_buffer.extend(lines[-1])
+            # 24 MP of RGBA plus PNG and base64 overhead.
+            if len(self.event_buffer) > 144*1024*1024:
+                raise ValueError()
         except (OSError, ValueError, KeyError, TypeError):
             self.stop()
             if self.app.watch:
@@ -307,6 +344,15 @@ class Conversations:
             return
         if kind == 'error':
             self.hint.set_text(e['message'])
+            r = self.rooms.get(e.get('sid'))
+            if r and e.get('id'):
+                m = next((item for item in r['items'] if item.get('id')==e['id']),None)
+                if m:
+                    m.update(saving=False, save_error=e['message'])
+                    if e.get('retry'):
+                        m.update(retry=True,state='接收失败')
+                    if r is self.current:
+                        self.draw()
             return
         sid = e['sid']
         if kind=='ready':
@@ -337,24 +383,12 @@ class Conversations:
             if kind=='closed' and e['out']:
                 self.failed(e['ip'])
             return
-        if kind=='saved':
-            self.hint.set_text('已保存原图')
+        if kind in ('preview','copy_image'):
+            if not r.get('closed') and (r is self.current or kind=='copy_image'):
+                self.transfers.show_image(r,e)
             return
-        elif kind=='preview':
-            if r is self.current:
-                try:
-                    loader=GdkPixbuf.PixbufLoader()
-                    loader.connect('size-prepared', lambda l,w,h:l.set_size(max(1,int(w*min(1,640/w,450/h))),max(1,int(h*min(1,640/w,450/h)))))
-                    loader.write(base64.b64decode(e['data']))
-                    loader.close()
-                    dialog=Gtk.Dialog(title='已接收的图片',transient_for=self.app.window)
-                    dialog.get_content_area().add(Gtk.Image.new_from_pixbuf(loader.get_pixbuf()))
-                    dialog.show_all()
-                except GLib.Error:
-                    self.hint.set_text('无法预览图片')
-            return
-        elif kind == 'closed':
-            r.update(closed=True, ready=False, files=[])
+        if kind == 'closed':
+            self.close_room(r)
             if not r['items']:
                 self.rooms.pop(sid,None)
                 if self.current is r:
@@ -365,7 +399,7 @@ class Conversations:
         elif kind in ('file', 'text', 'screen'):
             e.update(state='等待接收' if e['out'] else '待接收', until=time.monotonic()+60)
             if e.get('image'):
-                e['state']='传输图片…'
+                e.update(state='传输图片…',started=not e['out'])
             if kind == 'screen':
                 for prev in r['items']:
                     if prev['t']=='screen' and prev['out']==e['out'] and not prev.get('done'):
@@ -393,22 +427,28 @@ class Conversations:
                 m.update(accepted=False,state='仅观看')
                 self.screen(r,m,e['key'])
             elif kind=='progress':
-                m['state']=f"{e['bytes']*100//max(1,m['size'])}%"
+                m['bytes'] = e['bytes']
+                if r is self.current and m.get('bar'):
+                    self.transfers.progress(m)
+                return
             elif kind=='started':
-                m.update(started=True,state='传输中')
+                m.update(started=True,retry=False,saving=False,state='发送中' if m['out'] else '接收中')
             elif kind=='paused':
-                m.update(paused=e['paused'],state='已暂停' if e['paused'] else '传输中')
+                m.update(paused=e['paused'],state='已暂停' if e['paused'] else '发送中' if m['out'] else '接收中')
             elif kind=='expired':
-                m.update(picture=None,state='图片已过期')
-            elif kind=='done':
-                m.update(done=True,state='已完成',path=e.get('path'))
+                m.update(picture=None,state='已保存' if m.get('path') else '已发送' if m['out'] else '图片已过期')
+            elif kind in ('done','saved'):
+                m.update(done=True,saving=False,state='已保存' if kind=='saved' else '已发送' if m['out'] else '已接收',
+                         name=e.get('name',m['name']),path=e.get('path'))
+                if e.get('path'):
+                    self.hint.set_text(m['state']+' '+m['name'])
                 if e.get('picture'):
-                    loader=GdkPixbuf.PixbufLoader.new_with_type('png')
-                    loader.write(base64.b64decode(e['picture']))
-                    loader.close()
-                    m['picture']=loader.get_pixbuf()
+                    m['picture']=bitmap(e['picture'])
+            elif kind=='cancel':
+                state = ('发送失败' if m['out'] else '接收失败，请对方重发') if e.get('error') else '已取消或拒绝'
+                m.update(done=True,saving=False,failed=e.get('error'),state=state)
             else:
-                m.update(done=True,state=('已完成' if kind=='done' else '失败，请检查文件或同名冲突' if e.get('error') else '已取消或拒绝'))
+                m.update(done=True,state='已拒绝')
         if r is self.current:
             self.draw()
         if kind!='progress':
@@ -482,14 +522,6 @@ class Conversations:
                 self.editor.grab_focus()
         self.when_connected(r,deliver)
 
-    def accept(self,r,m):
-        dialog = Gtk.FileChooserDialog(title='保存到目录 · '+m['name'], transient_for=self.app.window,
-                                       action=Gtk.FileChooserAction.SELECT_FOLDER)
-        dialog.add_buttons('取消', Gtk.ResponseType.CANCEL, '保存' if m.get('picture') else '接收', Gtk.ResponseType.OK)
-        if dialog.run()==Gtk.ResponseType.OK:
-            self.send('save_image' if m.get('picture') else 'accept',r,id=m['id'],dir=dialog.get_filename())
-        dialog.destroy()
-
     def offer(self):
         r=self.current
         try:
@@ -562,6 +594,10 @@ class Conversations:
         for m in r.get('items',[]):
             if self.filter.get_active() and m['t']!='file':
                 continue
+            if m['t']=='file':
+                m['widget'] = self.transfers.card(r,m)
+                box.add(m['widget'])
+                continue
             bubble=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4,margin=3,
                            name='chat-out' if m['out'] else 'chat-in',
                            halign=Gtk.Align.END if m['out'] else Gtk.Align.START)
@@ -569,40 +605,17 @@ class Conversations:
             row=Gtk.Box(spacing=4)
             if m['t']=='text':
                 content=label(m['text'],selectable=True,max_width_chars=38)
-                bubble.add(content)
-                row.add(button('复制',lambda m=m:Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(m['text'],-1)))
-            elif m.get('picture'):
-                photo=Gtk.Button(image=Gtk.Image.new_from_pixbuf(m['picture']))
-                photo.set_sensitive(ready)
-                photo.connect('clicked',lambda _,m=m:self.send('preview',r,id=m['id']))
-                bubble.add(photo)
-                if not m['out'] and ready:
-                    row.add(button('保存原图',lambda m=m:self.accept(r,m)))
-                if self.filter.get_active():
-                    row.add(button('定位',lambda m=m:self.locate(m)))
+                row.add(content)
+                row.add(tool('copy','复制内容',lambda m=m:Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(m['text'],-1)))
             else:
-                name=m.get('name') or '仅观看 · 显示器 '+str(m['screen'])
-                if m['t']=='file':
-                    name+=f" · {m['size']:,} B"
-                bubble.add(label(name,name='heading',max_width_chars=34))
+                bubble.add(label('仅观看 · 显示器 '+str(m['screen']),name='heading',max_width_chars=34))
                 row.add(label(m['state'] if ready or m.get('done') else '已中止',name='detail'))
-                if self.filter.get_active():
-                    row.add(button('定位',lambda m=m:self.locate(m)))
                 if not m.get('done') and ready:
-                    if m['t']=='screen':
-                        if not m['out']:
-                            row.add(button('观看',lambda m=m:self.answer(r,m,True)))
-                            row.add(button('拒绝',lambda m=m:self.answer(r,m,False)))
-                        else:
-                            row.add(button('取消邀请',lambda m=m:self.answer_cancel(m)))
+                    if not m['out']:
+                        row.add(button('观看',lambda m=m:self.answer(r,m,True)))
+                        row.add(button('拒绝',lambda m=m:self.answer(r,m,False)))
                     else:
-                        if m.get('started'):
-                            row.add(button('继续' if m.get('paused') else '暂停',
-                                lambda m=m:self.send('resume' if m.get('paused') else 'pause',id=m['id'])))
-                        elif not m['out'] and not m.get('image'):
-                            row.add(button('接收',lambda m=m:self.accept(r,m)))
-                        row.add(button('取消' if m['out'] or m.get('started') else '拒绝',
-                            lambda m=m:self.send('cancel',id=m['id'])))
+                        row.add(button('取消邀请',lambda m=m:self.answer_cancel(m)))
             bubble.add(row)
             m['widget']=bubble
         box.show_all()

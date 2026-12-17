@@ -1,14 +1,13 @@
 //! Inline pictures never create a file until a local Save action.
 //! Send the UI only a bounded, re-encoded bitmap, not an untrusted file/URL.
-use super::Job;
+use super::{storage, Job};
 use anyhow::{ensure, Context, Result};
 use base64::prelude::*;
 use image::{ImageFormat, ImageReader, Limits};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
     io::{Cursor, Write},
-    path::Path,
     sync::Mutex,
 };
 
@@ -72,7 +71,7 @@ impl Photos {
     ) -> Result<()> {
         let bytes = j.picture.take().context("not an image")?;
         ensure!(supported(&j.name, &bytes));
-        let data = render(&bytes, 280)?;
+        let data = render(&bytes, 300)?;
         let mut total = bytes.len() + self.0.iter().map(|p| p.bytes.len()).sum::<usize>();
         while self.0.len() >= 64 || total > BUDGET {
             let old = self.0.pop_front().context("image budget")?;
@@ -90,24 +89,23 @@ impl Photos {
     pub(super) fn open(
         &self,
         id: &str,
-        dir: Option<&Path>,
-        emit: &dyn Fn(serde_json::Value),
+        op: &str,
+        request: &Value,
+        emit: &dyn Fn(Value),
     ) -> Result<()> {
         let p = self
             .0
             .iter()
             .find(|p| p.id == id)
             .context("image expired")?;
-        if let Some(dir) = dir {
-            ensure!(dir.is_absolute());
-            let root = dir.canonicalize()?;
-            let mut file = tempfile::NamedTempFile::new_in(&root)?;
-            file.write_all(&p.bytes)?;
-            file.as_file().sync_all()?;
-            file.persist_noclobber(root.join(&p.name))?;
-            emit(json!({"t":"saved","id":id}));
-        } else {
-            emit(json!({"t":"preview","id":id,"data":render(&p.bytes,1280)?}));
+        match op {
+            "save_image" => {
+                let mut dest = storage::Destination::new(request, &p.name)?;
+                dest.file.write_all(&p.bytes)?;
+                emit(storage::saved("saved", id, &dest.finish()?));
+            }
+            "copy_image" => emit(json!({"t":"copy_image","id":id,"data":render(&p.bytes,8192)?})),
+            _ => emit(json!({"t":"preview","id":id,"data":render(&p.bytes,1280)?})),
         }
         Ok(())
     }

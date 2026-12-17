@@ -121,31 +121,23 @@ fn corrupt_cancelled_and_unaccepted_files_leave_nothing() {
         "cancel",
         "refuse",
         "disconnect",
-        "collision",
         "before_accept",
         "wrong_offset",
-        "race",
     ] {
         let mut f = Flow::new(false);
         let path = root.path().join("note");
         let id = "3";
         f.peer(json!({"t":"file","id":id,"name":"note","size":3}), &|_| {})
             .unwrap();
-        if action == "collision" {
-            fs::write(&path, "keep").unwrap()
-        }
         if !matches!(action, "refuse" | "before_accept") {
             f.local(json!({"op":"accept","id":id,"dir":root.path()}), &|_| {})
                 .unwrap();
-        }
-        if action == "race" {
-            fs::write(&path, "keep").unwrap()
         }
         match action {
             "cancel" | "refuse" => {
                 f.local(json!({"op":"cancel","id":id}), &|_| {}).unwrap();
             }
-            "disconnect" | "collision" => {}
+            "disconnect" => {}
             _ => {
                 let bad = json!({"t":"chunk","id":id,"offset":if action=="wrong_offset"{2}else{0},
       "data":"YWJj","hash":if action=="corrupt"{String::new()}else{hex::encode(Sha256::digest(b"abc"))}});
@@ -153,10 +145,7 @@ fn corrupt_cancelled_and_unaccepted_files_leave_nothing() {
             }
         }
         drop(f);
-        if matches!(action, "collision" | "race") {
-            assert_eq!(fs::read(&path).unwrap(), b"keep");
-            fs::remove_file(path).unwrap();
-        }
+        assert!(!path.exists());
         assert_eq!(root.path().read_dir().unwrap().count(), 0, "{action}");
     }
 }
@@ -203,7 +192,75 @@ fn inline_image_is_automatic_and_only_saved_on_request() {
         fs::read(path).unwrap()
     );
     receiver.local(save, &emit).unwrap();
-    assert_eq!(events.borrow().last().unwrap()["t"], "error");
+    assert_eq!(events.borrow().last().unwrap()["name"], "chat (1).png");
+    receiver
+        .local(
+            json!({"op":"save_image","id":id,"dir":dest.path(),"name":"原图"}),
+            &emit,
+        )
+        .unwrap();
+    assert_eq!(events.borrow().last().unwrap()["name"], "原图.png");
+    assert_eq!(
+        fs::read(dest.path().join("原图.png")).unwrap(),
+        fs::read(dest.path().join("chat.png")).unwrap()
+    );
+    receiver
+        .local(json!({"op":"copy_image","id":id}), &emit)
+        .unwrap();
+    let events = events.borrow();
+    let copied = events.last().unwrap();
+    assert_eq!(copied["t"], "copy_image");
+    assert!(BASE64_STANDARD
+        .decode(copied["data"].as_str().unwrap())
+        .unwrap()
+        .starts_with(b"\x89PNG"));
+}
+#[test]
+fn rename_and_collisions_are_local_atomic_and_retryable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut flow = Flow::new(false);
+    let events = RefCell::new(Vec::new());
+    let emit = |e: Value| events.borrow_mut().push(e);
+    let original = dir.path().join("报告.pdf");
+    for id in ["3", "5"] {
+        flow.peer(
+            json!({"t":"file","id":id,"name":"old.pdf","size":3,"dir":dir.path(),"source":"fake"}),
+            &emit,
+        )
+        .unwrap();
+        assert!(events.borrow().last().unwrap().get("source").is_none());
+        for bad in ["../other.pdf", "CON.pdf", "x.exe", "bad/ok.pdf", ""] {
+            let req = json!({"op":"accept","id":id,"dir":dir.path(),"name":bad});
+            assert!(flow.local(req, &emit).unwrap().is_none());
+            assert_eq!(events.borrow().last().unwrap()["retry"], true);
+        }
+        let request = json!({"op":"accept","id":id,"dir":dir.path(),"name":"报告.pdf"});
+        let pull = flow.local(request.clone(), &emit).unwrap().unwrap();
+        assert_eq!(pull, json!({"t":"pull","id":id,"offset":0}));
+        assert!(flow.local(request, &emit).unwrap().is_none());
+        assert!(!original.exists());
+    }
+    fs::write(&original, "keep").unwrap();
+    for (i, id) in ["5", "3"].into_iter().enumerate() {
+        let chunk = json!({"t":"chunk","id":id,"offset":0,"data":"YWJj","hash":hex::encode(Sha256::digest(b"abc"))});
+        assert_eq!(
+            flow.peer(chunk, &emit).unwrap().unwrap(),
+            json!({"t":"done","id":id})
+        );
+        let name = format!("报告 ({}).pdf", i + 1);
+        let events = events.borrow();
+        let event = events.last().unwrap();
+        assert_eq!(event["name"], name);
+        assert_eq!(fs::read(event["path"].as_str().unwrap()).unwrap(), b"abc");
+    }
+    assert_eq!(fs::read(&original).unwrap(), b"keep");
+    let copy = storage::copy(
+        &json!({"source":original,"id":"5","size":4,"dir":dir.path(),"name":"报告.pdf"}),
+    )
+    .unwrap();
+    assert_eq!(copy["name"], "报告 (3).pdf");
+    assert_eq!(fs::read(copy["path"].as_str().unwrap()).unwrap(), b"keep");
+    assert_eq!(dir.path().read_dir().unwrap().count(), 4);
 }
 #[test]
 fn browser_images_use_the_same_direct_path_and_ignore_misleading_extensions() {

@@ -115,22 +115,37 @@ try:
     assert event(b,'done')['picture']
     assert event(a,'done')['picture']
     assert not list(dest.iterdir())
+    right('copy_image',id=picture['id'])
+    assert event(b,'copy_image')['data'].startswith('iVBOR')
+    assert not list(dest.iterdir())
     right('save_image',id=picture['id'],dir=str(dest))
-    event(b,'saved')
+    assert event(b,'saved')['name']==image.name
     copied=dest/image.name
     assert image.read_bytes()==copied.read_bytes()
-    copied.unlink()
+    right('save_image',id=picture['id'],dir=str(dest),name='另存原图.png')
+    assert Path(event(b,'saved')['path']).read_bytes()==image.read_bytes()
+    right('save_image',id=picture['id'],dir=str(dest))
+    assert event(b,'saved')['name']==image.stem+' (1).png'
+    files=set(dest.iterdir())
     right('file',path=str(src))
     file=event(a,'file')
-    assert file['name']==src.name and not list(dest.iterdir())
-    assert event(b,'file')['id']==file['id']
+    assert file['name']==src.name and set(dest.iterdir())==files
+    assert 'source' not in file and 'path' not in file
+    origin=event(b,'file')
+    assert origin['id']==file['id'] and origin['source']==str(src)
     assert not select.select([b.stdout],[],[],.15)[0], 'file transfer started without consent'
-    left('accept',id=file['id'],dir=str(dest))
+    left('accept',id=file['id'],dir=str(dest),name='../escape.txt')
+    assert event(a,'error')['retry']
+    assert set(dest.iterdir())==files and not (root/'escape.txt').exists()
+    left('accept',id=file['id'],dir=str(dest),name='验收资料.txt')
     event(a,'started')
     event(b,'started')
-    event(a,'done')
-    event(b,'done')
-    assert src.read_bytes()==(dest/src.name).read_bytes()
+    downloaded=event(a,'done')
+    assert 'path' not in event(b,'done')
+    assert src.read_bytes()==(dest/'验收资料.txt').read_bytes()
+    left('save_copy',id=file['id'],dir=str(dest),name='验收资料.txt',source=downloaded['path'],size=file['size'])
+    saved=event(a,'saved')
+    assert saved['name']=='验收资料 (1).txt' and Path(saved['path']).read_bytes()==src.read_bytes()
     left('screen',screen=1)
     sid=event(a,'screen')['id']
     assert event(b,'screen')['id']==sid
@@ -178,6 +193,8 @@ try:
     event(b,'text')
     right('close')
     event(a,'closed')
+    left('save_copy',id=file['id'],dir=str(dest),name='离线副本.txt',source=downloaded['path'],size=file['size'])
+    assert Path(event(a,'saved')['path']).read_bytes()==src.read_bytes()
     print('Two isolated LAN peers: direct messages, inline image, accepted file, view-only WebRTC and chat after disconnect passed')
     trust_cycle()
 finally:

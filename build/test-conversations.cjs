@@ -34,7 +34,10 @@ async function run(){
      if(cmd==='cli_publish')window.events.push(args.state);
      if(cmd==='check_update')return {available:false,current:version,latest:version};
      if(cmd==='local_desktop')return {name:'Studio-PC',addresses:[local]};
-     if(cmd==='receive_folder')return 'C:\\Downloads';
+     if(cmd==='receive_folder')return 'C:\\Users\\Lin\\Documents\\mini-remote\\received';
+     if(cmd==='chat_save_as'){window.chooseName=args.name;return window.saveTarget||null}
+     if(cmd==='reveal_chat_file'){window.reveal=args.path;return}
+     if(cmd==='choose_chat_files'){window.images=args.images;return ['C:\\设计\\项目 1.png']}
      if(cmd==='audio_settings')return [{},[{id:1,w:1920,h:1080,x:0,y:0,primary:true},{id:2,w:1280,h:720,x:1920,y:0,primary:false}]];
      if(cmd==='share'){
       window.watch=args.watch;window.standby=args.standby;
@@ -68,7 +71,9 @@ async function run(){
        window.receive({t:'text',out:true,sid:q.sid,text:q.text});
       }
       if(q.op==='screen')window.receive({t:'screen',sid:q.sid,screen:q.screen,id:'screen',out:true});
-      if(q.op==='file')window.receive({...q,t:'file',id:'3',out:true});
+      if(q.op==='file')window.receive(q.path?
+       {t:'file',sid:q.sid,source:q.path,image:true,name:'项目 1.png',size:128,id:'5',out:true}:
+       {...q,t:'file',id:'3',out:true});
      }
     }}
    };
@@ -127,40 +132,90 @@ async function run(){
   assert.match(await get('#info').textContent(),/发送失败/);
   await get('#draft').fill('好的，我先看一下。');await get('#draft').press('Enter');
   assert.doesNotMatch(await get('#info').textContent(),/发送失败/);
-  await event({t:'file',name:'photo.png',image:true,size:128,id:'2',out:false});
-  assert.equal(await get('.file-card button').count(),1);
-  const picture=await page.evaluate(()=>{
-    const canvas=document.createElement('canvas');canvas.width=110;canvas.height=54;
-    const c=canvas.getContext('2d');c.fillStyle='#e0eaff';c.fillRect(0,0,110,54);
-    c.fillStyle='#2863db';c.fillRect(14,10,82,6);c.fillRect(14,24,66,6);c.fillRect(14,38,48,6);
-    return canvas.toDataURL().split(',')[1];
-  });
+  const sample=require('node:fs').readFileSync(path.join(__dirname,'fixtures/chat-day.png'));
+  const picture=sample.toString('base64');
+  await event({t:'file',name:'海岸灯塔.png',image:true,size:sample.length,id:'2',out:false});
+  assert.equal(await get('.file-card button').count(),2);
   await event({t:'done',id:'2',picture});
   await get('.chat-picture img').evaluate(img=>img.decode());
   assert.equal(await get('#conversation-box').isVisible(),false);
   assert(!await page.evaluate(()=>window.commands.some(c=>['accept','save_image'].includes(c.op))));
+  const imageBtn=name=>get('.picture-card').first().getByRole('button',{name,exact:true});
+  const fileBtn=name=>get('.transfer-card').first().getByRole('button',{name,exact:true});
+  const dir='C:\\Users\\Lin\\Documents\\mini-remote\\received';
+  assert.equal(await imageBtn('打开所在目录').count(),0);
+  assert(await get('.picture-card').evaluate(c=>c.querySelector('.file-tools').getBoundingClientRect().bottom<=c.querySelector('img').getBoundingClientRect().top+.1));
+  await imageBtn('另存为').hover();
+  await get('.transfer-hint').waitFor();
+  assert.equal(await get('.transfer-hint').innerText(),'另存为');
+  await imageBtn('另存为').click();
+  assert.equal(await page.evaluate(()=>window.chooseName),'海岸灯塔.png');
+  assert(!await page.evaluate(()=>window.commands.some(c=>c.op==='save_image')));
+  await imageBtn('放大预览').click();assert.equal((await last()).op,'preview');
+  await event({t:'preview',id:'2',data:picture});await get('#picture').waitFor();
+  await get('#conversation-box').getByRole('button',{name:'另存为'}).click();
+  assert(!await get('#conversation-box').isVisible());
+  await page.evaluate(()=>{
+   Object.defineProperty(navigator,'clipboard',{value:{write:async([item])=>{window.copied=(await item.getType('image/png')).size}}});
+  });
+  await imageBtn('复制图片').click();assert.equal((await last()).op,'copy_image');
+  await event({t:'copy_image',id:'2',data:picture});await page.waitForFunction(()=>window.copied>0);
   await event({t:'file',id:'4',name:'测试计划.pdf',size:12345,out:false});
+  await get('#toast').waitFor({state:'hidden'});
   await shot('device-chat');
+  await page.setViewportSize({width:1024,height:810});
+  await shot('device-chat-wide');
+  await page.setViewportSize({width:760,height:600});
   await event({t:'text',text:'<b>测试</b>\n请发一份文档。'});
   assert.equal(await get('.chat-message span b').count(),0);
-  await page.getByText('接收',{exact:true}).click();
-  await click('#receive');assert.equal((await last()).dir,'C:\\Downloads');
-  await event({t:'started',id:'4'});await page.getByText('暂停',{exact:true}).click();assert.equal((await last()).op,'pause');
-  await event({t:'paused',id:'4',paused:true});await page.getByText('继续',{exact:true}).click();assert.equal((await last()).op,'resume');
-  await event({t:'done',id:'4',path:'file'});
-  const [picker]=await Promise.all([page.waitForEvent('filechooser'),click('#add-file')]);
-  await picker.setFiles({name:'文档.txt',mimeType:'text/plain',buffer:Buffer.from('hello')});
+  await imageBtn('保存原图').click();assert.deepEqual(await last(),{op:'save_image',id:'2',dir,sid:'s1'});
+  await event({t:'saved',id:'2',name:'photo (1).png',path:dir+'\\photo (1).png'});
+  assert.match(await get('.image-meta').innerText(),/已保存/);
+  await imageBtn('打开所在目录').click();assert.equal(await page.evaluate(()=>window.reveal),dir+'\\photo (1).png');
+  await page.evaluate(()=>window.saveTarget=['D:\\作品','构图.png']);
+  await imageBtn('另存为').click();
+  assert.deepEqual(await last(),{op:'save_image',sid:'s1',id:'2',dir:'D:\\作品',name:'构图.png'});
+  await event({t:'saved',id:'2',name:'构图.png',path:'D:\\作品\\构图.png'});
+  await fileBtn('接收').click();
+  assert.deepEqual(await last(),{op:'accept',sid:'s1',id:'4',dir});
+  await event({t:'error',id:'4',retry:true,message:'不能写入'});
+  assert(await fileBtn('重试接收').isEnabled());
+  await page.evaluate(()=>window.saveTarget=['D:\\归档','验收.pdf']);
+  await fileBtn('另存为').click();
+  assert.deepEqual(await last(),{op:'accept',sid:'s1',id:'4',dir:'D:\\归档',name:'验收.pdf'});
+  await event({t:'started',id:'4'});await fileBtn('暂停传输').click();assert.equal((await last()).op,'pause');
+  assert.doesNotMatch(await get('#info').textContent(),/不能写入/);
+  await event({t:'paused',id:'4',paused:true});await event({t:'progress',id:'4',bytes:6100});
+  assert.match(await get('.file-status').innerText(),/已暂停.*49%/);
+  await fileBtn('继续传输').click();assert.equal((await last()).op,'resume');
+  await fileBtn('取消传输').click();await click('#modal-close');assert.equal((await last()).op,'resume');
+  await event({t:'done',id:'4',name:'验收.pdf',path:'D:\\归档\\验收.pdf'});
+  await fileBtn('打开所在目录').click();assert.equal(await page.evaluate(()=>window.reveal),'D:\\归档\\验收.pdf');
+  await fileBtn('另存为').click();assert.equal((await last()).op,'save_copy');
+  await event({t:'saved',id:'4',name:'验收 (1).pdf',path:'D:\\归档\\验收 (1).pdf'});
+  await click('#chat-inbox');assert.equal(await page.evaluate(()=>window.reveal),null);
+  await click('#add-image');assert(await page.evaluate(()=>window.images));
+  await click('#chat-send');await page.waitForFunction(()=>window.commands.at(-1).op==='file');
+  assert.equal((await last()).path,'C:\\设计\\项目 1.png');
+  await event({t:'done',id:'5',picture});
+  await get('.picture-card').last().getByRole('button',{name:'打开所在目录'}).click();
+  assert.equal(await page.evaluate(()=>window.reveal),'C:\\设计\\项目 1.png');
+  await page.evaluate(()=>{
+   const dt=new DataTransfer();dt.items.add(new File(['hello'],'文档.txt',{type:'text/plain'}));
+   document.getElementById('messages').dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:dt}));
+  });
   await click('#chat-send');
-  await page.waitForFunction(()=>window.commands.at(-1).op==='file');
+  await page.waitForFunction(()=>window.commands.at(-1).blob);
   const file=await last();assert.equal(file.name,'文档.txt');
   await event({t:'read',id:'3',blob:file.blob,offset:0,length:5});
   await page.waitForFunction(()=>window.commands.at(-1).op==='data');
   assert.equal((await last()).data,'aGVsbG8=');
   await event({t:'done',id:'3'});
   await click('#chat-files');assert.equal(await get('.file-card').count(),2);
-  await get('.file-card button').first().click();
+  await get('.file-card').first().getByRole('button',{name:'定位到消息'}).click();
   await click('#offer-view');await get('#shared-display').selectOption('2');await click('#watch-invite');
   assert.equal((await last()).screen,2);
+  assert.equal(await get('#conversations svg path[d="undefined"]').count(),0);
   await event({t:'answer',id:'screen',yes:true});
   await page.waitForFunction(()=>window.commands.at(-1).op==='ticket');
   assert.equal(await page.evaluate(()=>window.watch.screen.id),2);
@@ -173,6 +228,10 @@ async function run(){
   for(const q of ['#conversations','.chat-body','.chat-actions']){
    assert(await get(q).evaluate(el=>el.scrollWidth<=el.clientWidth+1),q);
   }
+  await event({t:'closed',out:true});
+  assert.equal(await imageBtn('复制图片').count(),0);
+  await fileBtn('另存为').click();
+  assert.equal((await last()).source,'D:\\归档\\验收 (1).pdf');
   await click('#chat-back');await click('#chat-local');await click('#access-open');await get('#policy-pass').check();
   assert(await get('#policy-confirm').isChecked());
   assert(!await get('#policy-trust').isChecked());

@@ -145,18 +145,21 @@ document.addEventListener('keydown',e=>{
 new MutationObserver(()=>{
   troubleshoot.hidden=!info.textContent || troubleshoot.dataset.error!==info.textContent;
 }).observe(info,{childList:true});
-async function copyText(text, label) {
-  if (!text) return;
+function showToast(message) {
   const toast = $('#toast');
-  try {
-    await navigator.clipboard.writeText(text);
-    toast.textContent = label + '已复制';
-  } catch {
-    toast.textContent = '无法访问剪贴板，请手动复制';
-  }
+  toast.textContent = message;
   clearTimeout(toastTimer);
   toast.hidden = false;
   toastTimer = setTimeout(() => { toast.hidden = true; }, 1700);
+}
+async function copyText(text, label) {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(label + '已复制');
+  } catch {
+    showToast('无法访问剪贴板，请手动复制');
+  }
 }
 async function stopForUpdate() {
   if (!connecting && !sharing) return;

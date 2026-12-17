@@ -81,6 +81,101 @@ def check_tab_strip():
                 assert x >= tab_width
 
 
+def check_transfers(chat, send, clipboard):
+    import base64
+    from gi.repository import GdkPixbuf, GLib, Gtk
+    from chat_transfers import receive_directory
+
+    def walk(widget):
+        yield widget
+        if isinstance(widget,Gtk.Container):
+            for child in widget.get_children():
+                yield from walk(child)
+
+    def action(item, name):
+        matches = [b for b in walk(item['widget']) if isinstance(b,Gtk.Button)
+                   and b.get_accessible().get_name()==name]
+        assert len(matches)==1,name
+        assert matches[0].get_tooltip_text().startswith(name)
+        assert not matches[0].get_label()
+        return matches[0]
+
+    def event(t, id='4', **values):
+        chat.event(dict(t=t,sid='r2',id=id,**values))
+
+    room=chat.rooms['r2']
+    photo=room['items'][-1]
+    folder=Path(config)/'文档'/'mini-remote'/'received'
+    with patch.object(GLib,'get_user_special_dir',return_value=str(folder.parent.parent)):
+        assert receive_directory()==folder
+    chat.transfers.folder=folder
+    action(photo,'复制图片').clicked()
+    send.assert_called_with('copy_image',room,id='4')
+    full=GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB,False,8,600,340)
+    full.fill(0x101829ff)
+    event('copy_image',data=base64.b64encode(full.save_to_bufferv('png',[],[])[1]))
+    assert clipboard.wait_for_image().get_width()==600 and not folder.exists()
+    action(photo,'放大预览').clicked()
+    send.assert_called_with('preview',room,id='4')
+    event('preview',data=base64.b64encode(full.save_to_bufferv('png',[],[])[1]))
+    preview=next(w for w in Gtk.Window.list_toplevels() if w.get_title()==photo['name'])
+    assert any(b.get_tooltip_text()=='另存为' for b in walk(preview))
+    preview.destroy()
+    action(photo,'保存原图').clicked()
+    assert folder.is_dir()
+    send.assert_called_with('save_image',room,id='4',dir=str(folder))
+    target=folder/'月下湖畔 (1).png'
+    event('saved',path=str(target),name=target.name)
+    assert photo['name']==target.name
+    with patch.object(chat.transfers,'reveal') as reveal:
+        action(photo,'打开所在目录').clicked()
+        reveal.assert_called_once_with(str(target))
+    names=[]
+    def cancel_picker():
+        dialog=next(w for w in Gtk.Window.list_toplevels() if isinstance(w,Gtk.FileChooserDialog))
+        names.append(dialog.get_current_name())
+        dialog.response(Gtk.ResponseType.CANCEL)
+        return False
+    send.reset_mock()
+    GLib.idle_add(cancel_picker)
+    action(photo,'另存为').clicked()
+    assert names==[target.name]
+    send.assert_not_called()
+    with patch.object(chat.transfers,'choose',return_value=str(folder/'月下湖畔.png')):
+        action(photo,'另存为').clicked()
+        send.assert_called_with('save_image',room,id='4',dir=str(folder),name='月下湖畔.png')
+    event('saved',path=str(folder/'月下湖畔.png'),name='月下湖畔.png')
+    event('file','6',out=False,name='测试资料.pdf',size=4096)
+    doc=room['items'][-1]
+    action(doc,'接收').clicked()
+    send.assert_called_with('accept',room,id='6',dir=str(folder))
+    event('error','6',retry=True,message='不可写')
+    assert action(doc,'重试接收').get_sensitive()
+    with patch.object(chat.transfers,'choose',return_value=str(folder/'验收.pdf')):
+        action(doc,'另存为').clicked()
+        send.assert_called_with('accept',room,id='6',dir=str(folder),name='验收.pdf')
+    event('started','6')
+    assert chat.hint.get_text()!='不可写'
+    action(doc,'暂停传输').clicked()
+    send.assert_called_with('pause',room,id='6')
+    event('paused','6',paused=True)
+    event('progress','6',bytes=2048)
+    assert doc['bar'].get_fraction()==.5 and '已暂停' in doc['status_label'].get_text()
+    action(doc,'继续传输').clicked()
+    send.assert_called_with('resume',room,id='6')
+    wait(lambda:not app.pages.get_transition_running())
+    screenshot('transfers')
+    event('done','6',path=str(folder/'验收.pdf'),name='验收.pdf')
+    with patch.object(chat.transfers,'choose',return_value=str(folder/'副本.pdf')):
+        action(doc,'另存为').clicked()
+        send.assert_called_with('save_copy',room,id='6',source=str(folder/'验收.pdf'),
+                                size=4096,dir=str(folder),name='副本.pdf')
+    event('saved','6',path=str(folder/'副本.pdf'),name='副本.pdf')
+    chat.filter.set_active(True)
+    action(doc,'定位到消息').clicked()
+    assert not chat.filter.get_active()
+
+
 def check_idle():
     wait(lambda: app.child is None)
     assert app.peer_ip is None and app.connected_at is None
@@ -114,7 +209,7 @@ with TemporaryDirectory() as config:
         (host / 'VERSION').write_text(version)
     sys.path.insert(0, str(host))
     module = runpy.run_path(str(host / 'mini-remote.py'), run_name='session_test')
-    for name in ('diagnostics','host_session','host_access','viewer_controls','conversation'):
+    for name in ('diagnostics','host_session','host_access','viewer_controls','conversation','chat_transfers'):
         assert Path(sys.modules[name].__file__).parent == host
     app = module['Pairing']()
     app.unlocked = lambda: not app.locked
@@ -288,6 +383,14 @@ with TemporaryDirectory() as config:
         with patch.object(app.chat,'refresh'), patch.object(app.chat,'send') as send:
             app.chat_tab.clicked()
             chat=app.chat
+            with patch.object(chat,'event') as on_event:
+                mock_pipe=Mock()
+                mock_pipe.read.side_effect=[b'{"t":"preview","data":"'+b'x'*65000,b'xxx"}\n{"t":"text"}\n']
+                assert chat.read(mock_pipe,None,chat_worker)
+                on_event.assert_not_called()
+                assert chat.read(mock_pipe,None,chat_worker)
+                assert [c.args[0]['t'] for c in on_event.call_args_list]==['preview','text']
+                assert len(on_event.call_args_list[0].args[0]['data'])==65003
             with patch.object(module['GLib'], 'timeout_add_seconds') as timer:
                 chat.event(dict(t='listen_failed'))
                 assert '47322' in chat.hint.get_text()
@@ -321,9 +424,11 @@ with TemporaryDirectory() as config:
             chat.select(chat.rooms['r2'])
             assert not chat.text()
             import base64
-            chat.event(dict(t='file',sid='r2',id='4',out=False,image=True,name='photo.png',size=1024))
-            chat.event(dict(t='done',sid='r2',id='4',picture=base64.b64encode(app.appearance.icon(48).save_to_bufferv('png',[],[])[1])))
-            assert chat.rooms['r2']['items'][-1]['picture'].get_width()==48
+            night=(Path(__file__).parent/'fixtures/chat-night.png').read_bytes()
+            chat.event(dict(t='file',sid='r2',id='4',out=False,image=True,name='月下湖畔.png',size=len(night)))
+            chat.event(dict(t='done',sid='r2',id='4',picture=base64.b64encode(night)))
+            assert chat.rooms['r2']['items'][-1]['picture'].get_width()==298
+            check_transfers(chat,send,clipboard)
             chat.select(chat.rooms['r1'])
             assert chat.text()=='第一台的草稿'
             send.return_value=False

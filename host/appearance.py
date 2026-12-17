@@ -18,6 +18,7 @@ PALETTE = {
     'online': ('#08765d', '#64dbba'),
     'pending': ('#a85905', '#ffc174'),
     'danger': ('#bb3346', '#ff93a0'),
+    'transfer': ('#505050', '#d3d3d3'),
 }
 
 CSS = """
@@ -89,6 +90,22 @@ CSS = """
 #main #conversation { background:@canvas; border:1px solid @line; border-radius:12px; }
 #main #chat-in, #main #chat-out { background:@paper; padding:9px 13px; border-radius:12px; }
 #main #chat-out { background:@tint; }
+#main #conversation viewport { background:transparent; }
+#main #file-card, #main #photo-card { background:@paper; border:1px solid @line; border-radius:11px; }
+#main #file-card { padding:10px 12px; }
+#main #transfer-tool { padding:5px; min-width:19px; min-height:19px; color:@transfer; }
+#main #transfer-tool image, #main #photo-card image { color:@transfer; }
+#main #transfer-tool:hover, #main #transfer-tool:focus { background:alpha(@transfer,0.10); }
+#main #transfer-tool:active { background:alpha(@transfer,0.18); }
+#main #chat-picture { padding:0; border-radius:0; background:@canvas; }
+#main #chat-picture:disabled { opacity:1; }
+#main #transfer-name { font-size:13px; font-weight:600; }
+#main #transfer-detail { font-size:12px; color:@subtle; }
+#main #file-type { font-size:10px; border-radius:5px; background:#607595; color:white; font-weight:bold; }
+#main #file-type.ext-PDF { background:#df5055; }
+#main #file-type.ext-ZIP, #main #file-type.ext-RAR { background:#c37714; }
+#main #file-type.ext-XLS, #main #file-type.ext-XLSX { background:#138267; }
+#main #file-type.ext-DOC, #main #file-type.ext-DOCX { background:#4079d6; }
 #main #message-box { border:1px solid @line; border-radius:10px; padding:5px; }
 #main #message-box text, #main #message-box textview { background:@paper; color:@ink; }
 #main #status.live, #main #online { color:@online; }

@@ -9,7 +9,7 @@ use std::{
     fs::File,
     io::{Read, Seek, Write},
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         mpsc::{self, Receiver, SyncSender},
         Arc, Mutex,
@@ -19,6 +19,7 @@ use std::{
 };
 const PORT: u16 = 47322;
 mod photos;
+mod storage;
 #[cfg(test)]
 mod tests;
 const CHUNK: usize = 32768;
@@ -54,6 +55,16 @@ fn remote(ip: Ipv4Addr) -> bool {
 impl Hub {
     pub fn command(self: &Arc<Self>, v: Value, emit: Emit) -> Result<()> {
         match string(&v, "op")? {
+            "save_copy" => {
+                let sid = string(&v, "sid")?.to_owned();
+                thread::spawn(move || {
+                    let mut event = storage::copy(&v).unwrap_or_else(|_| json!({
+                        "t":"error","id":v["id"],"message":"无法另存为，请检查源文件、扩展名或目标目录"
+                    }));
+                    event["sid"] = json!(sid);
+                    emit(event);
+                });
+            }
             "listen" => {
                 let mut slot = self.listener.lock().unwrap();
                 if v["on"] == false {
@@ -317,7 +328,7 @@ struct Job {
     hash: Sha256,
     source: Option<File>,
     blob: Option<String>,
-    destination: Option<(tempfile::NamedTempFile, PathBuf)>,
+    destination: Option<storage::Destination>,
     outgoing: bool,
     paused: bool,
     pending: bool,
@@ -348,25 +359,6 @@ impl Job {
             sent_final: false,
             last: Instant::now(),
         })
-    }
-    fn accept(&mut self, dir: &Path) -> Result<()> {
-        ensure!(
-            !self.outgoing
-                && self.destination.is_none()
-                && self.picture.is_none()
-                && dir.is_absolute()
-        );
-        let root = dir.canonicalize()?;
-        ensure!(root.is_dir());
-        let path = root.join(&self.name);
-        ensure!(!path.try_exists()?, "文件已存在");
-        self.destination = Some((
-            tempfile::Builder::new()
-                .prefix(".mini-")
-                .tempfile_in(root)?,
-            path,
-        ));
-        Ok(())
     }
     fn advance(&mut self, id: &str, emit: &dyn Fn(Value)) -> Result<Option<Value>> {
         if self.paused || self.reading {
@@ -456,16 +448,11 @@ impl Flow {
     fn local(&mut self, v: Value, emit: &dyn Fn(Value)) -> Result<Option<Value>> {
         let op = string(&v, "op")?;
         match op {
-            "preview" | "save_image" => {
+            "preview" | "copy_image" | "save_image" => {
                 let id = string(&v, "id")?;
-                let dir = if op == "save_image" {
-                    Some(Path::new(string(&v, "dir")?))
-                } else {
-                    None
-                };
-                if self.images.open(id, dir, emit).is_err() {
+                if self.images.open(id, op, &v, emit).is_err() {
                     emit(
-                        json!({"t":"error","message":"无法查看或保存图片，请检查会话、目录或同名文件"}),
+                        json!({"t":"error","id":id,"message":"无法处理图片，请检查会话、扩展名或保存目录"}),
                     );
                 }
                 Ok(None)
@@ -533,7 +520,7 @@ impl Flow {
                 self.next += 1;
                 let id = (self.next * 2 + self.caller as u64).to_string();
                 emit(
-                    json!({"t":"file","id":id,"name":j.name,"size":j.size,"out":true,"blob":j.blob,"image":picture}),
+                    json!({"t":"file","id":id,"name":j.name,"size":j.size,"out":true,"blob":j.blob,"source":v["path"],"image":picture}),
                 );
                 let offer = json!({"t":"file","id":id,"name":j.name,"size":j.size,"image":picture});
                 self.files.insert(id, j);
@@ -662,7 +649,17 @@ impl Flow {
         let result = (|| -> Result<Option<Value>> {
             match (local, op) {
                 (true, "accept") => {
-                    j.accept(Path::new(string(v, "dir")?))?;
+                    if j.outgoing || j.picture.is_some() || j.destination.is_some() {
+                        return Ok(None);
+                    }
+                    let Ok(destination) = storage::Destination::new(v, &j.name) else {
+                        // Nothing has been pulled. Keep the offer available for another location.
+                        emit(
+                            json!({"t":"error","id":id,"retry":true,"message":"无法接收，请检查目录权限、文件名或扩展名，再试另存为"}),
+                        );
+                        return Ok(None);
+                    };
+                    j.destination = Some(destination);
                     emit(json!({"t":"started","id":id}));
                 }
                 (true, "pause" | "resume") => {
@@ -700,7 +697,7 @@ impl Flow {
                         j.destination
                             .as_mut()
                             .context("unaccepted")?
-                            .0
+                            .file
                             .write_all(&data)?;
                     }
                     j.hash.update(&data);
@@ -712,10 +709,8 @@ impl Flow {
                         if j.picture.is_some() {
                             self.images.finish(id, j, emit)?;
                         } else {
-                            let (tmp, path) = j.destination.take().context("destination")?;
-                            tmp.as_file().sync_all()?;
-                            tmp.persist_noclobber(&path)?;
-                            emit(json!({"t":"done","id":id,"path":path}));
+                            let path = j.destination.take().context("destination")?.finish()?;
+                            emit(storage::saved("done", id, &path));
                         }
                         return Ok(Some(json!({"t":"done","id":id})));
                     }
