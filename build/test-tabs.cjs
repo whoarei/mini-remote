@@ -575,7 +575,7 @@ async function run() {
     await page.evaluate(() => {
       for (let id = 3; id < 16; id++) window.eventFromWorker('LEFT ' + id);
     });
-    await page.setViewportSize({width:760,height:600});
+    await page.setViewportSize({width:main.width,height:main.height});
     await get('#peer-list button').first().click();
     assert.equal(await page.evaluate(() => window.stopped),1);
     assert.equal(await get('#peer-list .state').textContent(),'192.168.1.37');

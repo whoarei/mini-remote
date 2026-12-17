@@ -7,7 +7,8 @@ const {pathToFileURL}=require('node:url');
 async function run(){
  const browser=await chromium.launch({channel:'msedge'});
  try{
-  const page=await browser.newPage({viewport:{width:760,height:600}});
+  const [width,height]=contract.window;
+  const page=await browser.newPage({viewport:{width,height}});
   page.setDefaultTimeout(3500);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -176,7 +177,7 @@ async function run(){
   await shot('device-chat');
   await page.setViewportSize({width:1024,height:810});
   await shot('device-chat-wide');
-  await page.setViewportSize({width:760,height:600});
+  await page.setViewportSize({width,height});
   await event({t:'text',text:'<b>测试</b>\n请发一份文档。'});
   assert.equal(await get('.chat-message span b').count(),0);
   await imageBtn('保存原图').click();assert.deepEqual(await last(),{op:'save_image',id:'2',dir,sid:'s1'});

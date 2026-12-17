@@ -157,7 +157,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, 600)
         self.window = Gtk.ApplicationWindow(application=self,title='mini-remote',name='main')
         self.window.connect('key-press-event', self.help_key)
-        self.window.set_default_size(760, 600)
+        self.window.set_default_size(950, 600)
         self.theme_picker = appearance.ThemePicker(self)
         self.window.set_position(Gtk.WindowPosition.CENTER)
         self.window.connect('delete-event', self.close)
