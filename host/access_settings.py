@@ -9,6 +9,7 @@ import subprocess
 from tempfile import NamedTemporaryFile
 from gi.repository import GLib, Gtk
 import appearance
+import login_screen
 
 HOST = Path(__file__).resolve().with_name('mini-host')
 
@@ -18,7 +19,9 @@ def fingerprint(key):
 
 def helper(action, value=None):
     output = subprocess.check_output([HOST, action], input=json.dumps(value).encode()+b'\n',
-                                     timeout=3 if action in ('--permissions','--diagnostics') else 10, stderr=subprocess.DEVNULL)
+                                     timeout=3 if action in ('--permissions','--diagnostics','--local-desktop',
+                                                             '--suggest-device-name','--save-device-name') else 10,
+                                     stderr=subprocess.DEVNULL)
     return json.loads(output)
 
 
@@ -184,7 +187,7 @@ def editor(app):
     redraw()
     def save(_):
         if app.settings.error:
-            warning.set_text('无法读取原配置，请先撤销全部访问再重新设置。')
+            warning.set_text('无法读取原配置，请先撤销桌面访问再重新设置。')
             return
         if (password.get_active() or trust.get_active()) and not interface.get_active_id():
             warning.set_text('请选择允许连接的网卡。')
@@ -232,7 +235,7 @@ def editor(app):
         app.finish_access()
 
     def revoke(_):
-        confirm_reset = ask(app.window, '撤销全部访问？', '删除所有可信设备和长期密码，停止本机远控。', '全部撤销')
+        confirm_reset = ask(app.window, '撤销桌面访问？', '删除当前用户的可信设备和长期密码。登录前远控需单独关闭。', '全部撤销')
         ok = confirm_reset.run() == Gtk.ResponseType.OK
         confirm_reset.destroy()
         if ok and app.access_page is page:
@@ -243,8 +246,14 @@ def editor(app):
                 return
             app.finish_access()
 
+    box.add(Gtk.Separator())
+    login = Gtk.Button(label='管理登录前远控…')
+    login.connect('clicked', lambda button: login_screen.manage(app, button, warning))
+    box.add(login)
+    box.add(Gtk.Label(label='系统服务单独保存。暂停或撤销桌面访问不会关闭登录前远控。',
+                      name='detail', xalign=0, wrap=True))
     actions = Gtk.Box(spacing=12)
-    reset = Gtk.Button(label='撤销全部访问', name='danger')
+    reset = Gtk.Button(label='撤销桌面访问', name='danger')
     reset.connect('clicked', revoke)
     if cfg.get('devices') or cfg.get('password') or app.settings.error:
         actions.add(reset)

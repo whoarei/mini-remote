@@ -5,7 +5,7 @@ use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{Read, Write},
     net::{IpAddr, Ipv4Addr, TcpStream},
     sync::mpsc,
@@ -22,12 +22,37 @@ pub fn valid(code: &str) -> bool {
 
 pub struct Discovery {
     daemon: ServiceDaemon,
-    fullname: String,
+    label: String,
+    addresses: Vec<IpAddr>,
+    port: u16,
+    props: HashMap<String, String>,
+}
+impl Discovery {
+    // Re-register the same mDNS instance without changing the invitation,
+    // listener or TTL. The UI and the listener run in separate processes.
+    pub fn update_name(&mut self, name: &str) -> Result<()> {
+        if self.props.get("name").is_some_and(|old| old == name) {
+            return Ok(());
+        }
+        let mut props = self.props.clone();
+        props.insert("name".into(), name.into());
+        let info = ServiceInfo::new(
+            SERVICE,
+            &self.label,
+            &format!("{}.local.", self.label),
+            &self.addresses[..],
+            self.port,
+            props.clone(),
+        )?;
+        self.daemon.register(info)?;
+        self.props = props;
+        Ok(())
+    }
 }
 impl Drop for Discovery {
     fn drop(&mut self) {
         // Commands are processed in order. Send the goodbye before stopping.
-        let _ = self.daemon.unregister(&self.fullname);
+        let _ = self.daemon.unregister(&format!("{}.{SERVICE}", self.label));
         let _ = self.daemon.shutdown();
     }
 }
@@ -43,18 +68,17 @@ impl Presence {
         let worker = thread::Builder::new()
             .name("presence".into())
             .spawn(move || {
-                let mut published = None;
+                let mut published: Option<Discovery> = None;
                 loop {
                     let local = crate::desktop::local();
                     let addresses: Vec<_> = local.addresses.into_iter().map(IpAddr::V4).collect();
-                    let current = (addresses, local.name);
-                    if published.as_ref().map(|(previous, _)| previous) != Some(&current) {
+                    if published.as_ref().is_some_and(|s| s.addresses != addresses) {
                         published = None;
-                        if !current.0.is_empty() {
-                            if let Ok(service) = publish(&current.0, &current.1, 0, &[("v", "3")]) {
-                                published = Some((current, service));
-                            }
-                        }
+                    }
+                    if let Some(service) = &mut published {
+                        let _ = service.update_name(&local.name);
+                    } else if !addresses.is_empty() {
+                        published = publish(&addresses, &local.name, 0, &[("v", "3")]).ok();
                     }
                     if !matches!(
                         rx.recv_timeout(Duration::from_secs(5)),
@@ -90,6 +114,7 @@ pub fn advertise(ip: Ipv4Addr, port: u16, code: &str, enroll: bool) -> Result<Di
             ("index", &code[..2]),
             ("v", "1"),
             ("bind", bind),
+            ("names", "utf8"),
             ("enroll", if enroll { "2" } else { "0" }),
         ],
     )
@@ -110,6 +135,7 @@ pub fn advertise_access(
             ("v", "2"),
             ("id", id),
             ("password", if password { "1" } else { "0" }),
+            ("names", "utf8"),
             ("enroll", if password && enroll { "2" } else { "0" }),
             ("trusted", if trusted { "1" } else { "0" }),
         ],
@@ -117,27 +143,23 @@ pub fn advertise_access(
 }
 fn publish(
     addresses: &[IpAddr],
-    hostname: &str,
+    name: &str,
     port: u16,
     fields: &[(&str, &str)],
 ) -> Result<Discovery> {
-    let label = format!("mini-{:016x}", rand::random::<u64>());
-    let mut props = fields.to_vec();
-    props.push(("name", hostname.trim()));
-    props.push(("os", std::env::consts::OS));
-    let info = ServiceInfo::new(
-        SERVICE,
-        &label,
-        &format!("{label}.local."),
-        addresses,
-        port,
-        &props[..],
-    )?;
-    let service = Discovery {
+    let mut service = Discovery {
         daemon: ServiceDaemon::new()?,
-        fullname: info.get_fullname().to_owned(),
+        label: format!("mini-{:016x}", rand::random::<u64>()),
+        addresses: addresses.to_vec(),
+        port,
+        props: fields
+            .iter()
+            .copied()
+            .chain([("os", std::env::consts::OS)])
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect(),
     };
-    service.daemon.register(info)?;
+    service.update_name(name)?;
     Ok(service)
 }
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
@@ -149,6 +171,8 @@ pub struct Device {
     pub temporary_only: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub enroll_v2: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub utf8_name: bool,
     pub index: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -196,12 +220,7 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
     };
     let name = info
         .get_property_val_str("name")
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 64
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        })
+        .filter(|s| crate::device_name::valid_peer(s))
         .map(str::to_owned);
     info.get_addresses()
         .iter()
@@ -210,6 +229,7 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
                 ip: *ip,
                 idle,
                 temporary_only: !index.is_empty() && info.get_property_val_str("bind") == Some("0"),
+                utf8_name: !idle && info.get_property_val_str("names") == Some("utf8"),
                 enroll_v2: info.get_property_val_str("enroll") == Some("2")
                     && (password
                         || (!index.is_empty() && info.get_property_val_str("bind") == Some("1"))),
@@ -493,6 +513,26 @@ mod code_tests {
     }
 
     #[test]
+    fn discovery_accepts_public_names_in_every_mode_and_ignores_unsafe_labels() {
+        let ip = "192.168.1.42";
+        let id = "ab".repeat(32);
+        for (port, mut fields) in [
+            (0, vec![("v", "3")]),
+            (47321, vec![("v", "1"), ("index", "23")]),
+            (47321, vec![("v", "2"), ("id", &id[..]), ("trusted", "1")]),
+        ] {
+            fields.push(("name", "好奇的水獭 3"));
+            assert_eq!(
+                devices(ip, port, &fields)[0].name.as_deref(),
+                Some("好奇的水獭 3")
+            );
+            fields.pop();
+            fields.push(("name", "伪造\n控制"));
+            assert!(devices(ip, port, &fields)[0].name.is_none());
+        }
+    }
+
+    #[test]
     fn presence_has_no_connection_parameters() {
         let ip = "192.168.1.42";
         let idle = devices(ip, 0, &[("v", "3"), ("name", "office"), ("os", "windows")]);
@@ -518,6 +558,9 @@ mod code_tests {
         let mut extended = access.to_vec();
         extended.push(("enroll", "2"));
         assert!(devices(ip, 47321, &extended)[0].enroll_v2);
+        assert!(!devices(ip, 47321, &extended)[0].utf8_name);
+        extended.push(("names", "utf8"));
+        assert!(devices(ip, 47321, &extended)[0].utf8_name);
         let invitation = |bind| {
             devices(
                 ip,

@@ -252,7 +252,7 @@ fn share_worker(
         if let Some(grant) = line.strip_prefix("PERSIST ") {
             let mut guard = SESSION.lock().unwrap();
             let host = guard.host.as_mut().unwrap();
-            let fields: Vec<_> = grant.split_whitespace().collect();
+            let fields: Vec<_> = grant.splitn(3, ' ').collect();
             let [id, key, name] = fields.as_slice() else {
                 let _ = host.stop(false);
                 continue;

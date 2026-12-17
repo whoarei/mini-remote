@@ -3,4 +3,8 @@ set -eu
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
     systemctl daemon-reload
     systemctl enable --now mini-remote.socket
+    # Upgrades retain an administrator's existing opt-in. Never enable on install.
+    if [ -f /etc/mini-remote/login.json ] && systemctl is-enabled --quiet mini-remote-login.service; then
+        systemctl restart mini-remote-login.service
+    fi
 fi

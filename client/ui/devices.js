@@ -81,11 +81,15 @@ window.devicesPage=(()=>{
    nearby=found.map(d=>{
     const old=nearby.find(r=>r.ip===d.ip&&r.name===d.name&&r.id===d.id&&r.offline===d.offline&&!r.sid);
     if(!old)return prepare({...d});
-    for(const k of ['index','password','trusted','saved','idle','enroll_v2','temporary_only'])old[k]=d[k];
+    for(const k of ['index','password','trusted','saved','idle','enroll_v2','utf8_name','temporary_only'])old[k]=d[k];
     return Object.assign(old,d);
    });
    if(info.textContent==='查找失败，请检查网络后刷新')info.textContent='';
    if(!active&&nearby.length)active=nearby[0];
+   // A refreshed label can replace an empty selection, never a draft or session.
+   if(active&&!active.sid&&!active.busy&&!active.draft&&!active.files.length&&!nearby.includes(active)){
+    active=nearby.find(d=>d.ip===active.ip&&d.id===active.id&&d.offline===active.offline)||active;
+   }
   }catch{if(!panel.hidden)error('查找失败，请检查网络后刷新')}
   finally{loading=false;$('#chat-refresh').disabled=false;renderList();render()}
  }
@@ -357,7 +361,7 @@ window.devicesPage=(()=>{
    Object.assign(r,{sid:e.sid,local:e.local,ready:true,busy:false});
    rooms.set(e.sid,r);
    const idx=nearby.indexOf(r);
-   if(idx>=0)nearby[idx]=prepare({ip:r.ip,name:r.name,id:r.id,password:r.password,trusted:r.trusted,saved:r.saved,index:r.index,enroll_v2:r.enroll_v2,temporary_only:r.temporary_only,idle:r.idle});
+   if(idx>=0)nearby[idx]=prepare({ip:r.ip,name:r.name,id:r.id,password:r.password,trusted:r.trusted,saved:r.saved,index:r.index,enroll_v2:r.enroll_v2,utf8_name:r.utf8_name,temporary_only:r.temporary_only,idle:r.idle});
    if(!active)active=r;
    renderList();if(r===active)render();
    if(p)await p.run(r);
@@ -501,7 +505,7 @@ window.devicesPage=(()=>{
  }).catch(()=>{});
  activate($('#chats'));
  void startReceiver();
- return {show,get receiver(){return receiver}};
+ return {show,get receiver(){return receiver},get names(){return nearby.map(d=>d.name)}};
 })();
 window.devicesPage.show();
 window.addEventListener('focus',()=>window.devicesPage.show());

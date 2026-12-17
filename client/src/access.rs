@@ -113,8 +113,8 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
     let mut result = vec![];
     for mut device in devices {
         let binding = entries.iter().find(|e| Some(&e.id) == device.id.as_ref());
-        if let Some(b) = binding {
-            device.name = Some(b.name.clone());
+        if device.name.is_none() {
+            device.name = binding.map(|b| b.name.clone());
         }
         result.push(Row {
             device,
@@ -130,6 +130,7 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
                     ip: b.ip,
                     temporary_only: false,
                     enroll_v2: false,
+                    utf8_name: false,
                     index: String::new(),
                     id: Some(b.id),
                     name: Some(b.name),
@@ -156,6 +157,7 @@ pub struct Request {
     pub mode: String,
     pub id: String,
     pub name: String,
+    pub utf8_name: bool,
     pub retry_ms: u64,
 }
 impl Request {
@@ -211,19 +213,13 @@ impl Request {
             }
             "enroll" | "enroll_code" | "enroll_password" => {
                 let keys = Keys::new()?;
-                let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
-                let label: String = computer
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c))
-                    .take(64)
-                    .collect();
-                let label = if label.is_empty() { "Windows" } else { &label };
+                let label = mini_core::device_name::enrollment(self.utf8_name, "Windows");
                 let (link, id) = match self.mode.as_str() {
                     "enroll" => keys
-                        .enroll(sock, &self.code, label)
+                        .enroll(sock, &self.code, &label)
                         .map(|(link, id)| (link, Some(id))),
-                    "enroll_code" => keys.request_trust(sock, Credential::Code(&self.code), label),
-                    _ => keys.request_trust(sock, Credential::Password(&self.code), label),
+                    "enroll_code" => keys.request_trust(sock, Credential::Code(&self.code), &label),
+                    _ => keys.request_trust(sock, Credential::Password(&self.code), &label),
                 }
                 .context("未完成可信设备申请，请检查凭据、对方版本和本机授权")?;
                 let Some(id) = id else {

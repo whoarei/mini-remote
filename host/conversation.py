@@ -151,7 +151,7 @@ class Conversations:
             old = next((item for item in self.nearby if not item.get('sid') and
                         all(item.get(k) == d.get(k) for k in ('ip','name','id'))), None)
             if old and old is not d:
-                for k in ('index','password','trusted','idle','enroll_v2','temporary_only'):
+                for k in ('index','password','trusted','idle','enroll_v2','utf8_name','temporary_only'):
                     old.pop(k, None)
                 old.update(d)
             nearby.append(old or d)
@@ -159,6 +159,15 @@ class Conversations:
         if not self.current and nearby:
             self.select(nearby[0])
             return
+        # Only follow a changed name when the selection has no private state.
+        current = self.current
+        if (current and not current.get('sid') and not current.get('busy')
+                and not current.get('files') and not self.text()):
+            renamed = next((d for d in nearby if d['ip'] == current['ip'] and d.get('id') == current.get('id')
+                            and d.get('name') != current.get('name')), None)
+            if renamed:
+                self.select(renamed)
+                return
         self.list_devices()
 
     def list_devices(self):

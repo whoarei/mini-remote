@@ -275,7 +275,7 @@ class HostSession:
         elif self.stopping:
             return True
         elif line[0] == 'PERSIST':
-            self.persist_grant(child, *line[1:])
+            self.persist_grant(child, *raw.rstrip('\r\n').split(' ', 3)[1:])
         elif line[0] == 'RETRY_ALLOWED':
             if self.standby and self.can_listen():
                 self.retry = (line[1], time.monotonic() + 30)

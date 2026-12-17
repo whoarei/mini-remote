@@ -1,6 +1,13 @@
 # mini-remote 运行与验收
 
-0.18.0 优化了 Windows 和 Deepin 的图片与文件收发，沿用 0.17.0 的[设备会话](device-sessions.md)协议。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+0.19.0 新增[登录前远控](usage.md#登录前远控)和自定义设备名称。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+
+## 0.19.0 登录服务验收
+
+- **Deepin**　`sh build/verify-gtk.sh` 检查服务配置、会话类型、管理员确认入口、错误密码、禁止新绑定、监督管道失联和原有桌面授权。GTK 使用模拟授权接口。另在本地临时 systemd 单元中使用普通测试账户、独立网络及临时凭据，验证服务目录、logind 查询和没有 greeter 时的等待状态。解包 ARM64 DEB 后使用模拟 systemctl 检查首次安装、保留开关升级、卸载和清除配置。
+- **登录界面到桌面**　按双桌面测试准备 `LAB_BIN`、`LAB_CLI` 和 `LAB_FRAME`，执行 `LAB_TEXT=1 LAB_LOGIN=1 unshare -Urn sh build/test-dual.sh`。使用 Xvfb 模拟登录界面、合成 H.264 帧和临时密码。两个网络命名空间通过实际 OPAQUE 与 WebRTC 连接，验证首帧、键盘输入、拒绝剪贴板、单人限制和登录切换后终止连接。移除 `LAB_LOGIN` 复测已登录桌面锁屏和解锁。
+- **Windows**　检查实际 TermService、默认端口监听及 NLA 设置，测试只能传入同网段私有 IPv4，客户端命令不含口令。界面测试模拟打开系统设置与 mstsc、Remmina。系统登录由 RDP 客户端处理。另在临时目录中模拟 HTML 文件被占用，验证手册原子更新重试。
+- **仍需实机验证**　未重启实际 Windows 或 Deepin 电脑。升级前在测试机核对 LightDM 的用户、会话、X11 授权和 RK3588 实际画面，分别验证重启、注销和切换用户。Windows 应在重启后用获授权的系统账户验证远程登录，并检查防火墙、证书和本地屏幕锁定行为。未测试固件、磁盘解密或无人接入网络的情况。
 
 ## 2026-12-17 Deepin 锁屏与解锁回归
 

@@ -71,13 +71,28 @@ window.hostAccess=(()=>{
         <label><input type="checkbox" id="policy-pass">允许长期密码连接</label>
         <div id="pass-tools"><input id="new-password" type="password" autocomplete="new-password" maxlength="256" aria-label="设置长期密码"><button id="random-password">生成密码</button></div>
         <h3>可信设备</h3><div id="grants"></div>
+        <div class="row rdp-heading"><strong>登录前远控</strong><button id="rdp-settings">系统远程桌面 ↗</button></div>
+        <small id="rdp-status">正在读取系统服务状态…</small>
+        <small>通过 Windows 账户登录。系统单独管理，暂停或撤销桌面访问不会关闭此服务。</small>
         <p role="alert" id="access-warning"></p>
-        <div class="row"><button id="revoke-all">撤销全部访问</button><button id="access-cancel">取消</button><button class="main-action" id="access-save">保存</button></div>`;
+        <div class="row"><button id="revoke-all">撤销桌面访问</button><button id="access-cancel">取消</button><button class="main-action" id="access-save">保存</button></div>`;
+      const service=$('#rdp-status');
+      const readService=async()=>{
+        try{service.textContent=await invoke('windows_login_status')||'请检查系统远程桌面设置。'}
+        catch{service.textContent='无法读取系统远程桌面状态。'}
+      };
+      void readService();
+      window.addEventListener('focus',readService);
+      box.addEventListener('close',()=>window.removeEventListener('focus',readService),{once:true});
+      $('#rdp-settings').onclick=async()=>{
+        try{await invoke('windows_login_settings')}
+        catch(e){service.textContent=String(e)}
+      };
       const address=$('#policy-ip'),check=$('#policy-confirm'),use=$('#policy-pass'),secret=$('#new-password');
       const trust=$('#policy-trust'), edits=new Map();
       trust.checked=!!accessPolicy.trust_enabled;
       if(accessPolicy.readable===false){
-        $('#access-warning').textContent='无法读取原配置，请先撤销全部访问再重新设置。';
+        $('#access-warning').textContent='无法读取原配置，请先撤销桌面访问再重新设置。';
         $('#access-save').disabled=true;
       }
       address.replaceChildren(...local.addresses.map(a=>new Option(a,a)));
@@ -124,7 +139,7 @@ window.hostAccess=(()=>{
         if(!grants.childElementCount)grants.textContent='暂无绑定。对方申请时可选择「允许并信任」。';
       }
       draw();
-      $('#revoke-all').onclick=()=>{if(confirm('清除本机全部被控授权和长期密码？'))apply({kind:'reset'})};
+      $('#revoke-all').onclick=()=>{if(confirm('清除当前用户的可信设备和长期密码？Windows 远程桌面需单独关闭。'))apply({kind:'reset'})};
       $('#access-cancel').onclick=()=>box.close();
       $('#access-save').onclick=()=>{
         if(!check.checked&&accessPolicy.confirm&&!confirm('关闭确认后，持有长期密码或可信凭据的设备可在桌面解锁时直接控制本机。继续？'))return;

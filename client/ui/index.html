@@ -55,7 +55,9 @@
 <main>
   <section id="conversations" role="tabpanel" aria-labelledby="chats" hidden></section>
   <section id="controller" role="tabpanel" aria-labelledby="out">
-    <h1>控制其他设备</h1>
+    <div class="row controller-title"><h1>控制其他设备</h1>
+      <button id="windows-login" aria-haspopup="dialog" title="通过系统远程桌面登录已开启该功能的电脑">登录 Windows</button>
+    </div>
     <form>
       <div class="entry">
         <div id="pair">
@@ -92,6 +94,9 @@
     <div class="local">
       <div class="row machine">
         <h2 id="hostname">本机</h2>
+        <button id="edit-device-name" aria-haspopup="dialog" title="修改设备名称" aria-label="修改设备名称">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Zm10-10 4 4M13 21h8"/></svg>
+        </button>
         <div class="row address"><label>本机 IP <select id="addresses" aria-label="本机 IP"></select></label>
           <button id="copy-ip" title="复制本机 IP" aria-label="复制本机 IP" disabled><svg viewBox="0 0 24 24"><use href="#copy-icon"/></svg></button>
         </div>
@@ -135,6 +140,11 @@
         <span>主界面外观</span>
         <button id="theme" popovertarget="appearance"></button>
       </div>
+      <div class="preference">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#desktop-icon"/></svg>
+        <span>设备名称<small id="settings-device-name"></small></span>
+        <button id="settings-name" aria-haspopup="dialog">修改名称</button>
+      </div>
       <label class="preference" for="login-enabled">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v9M6 6a9 9 0 1 0 12 0"/></svg>
         <span>开机自启动<small>登录后自动驻留托盘</small></span>
@@ -177,6 +187,15 @@
   <div class="options"><button id="diag-close">关闭</button><button id="diag-copy" class="main-action">复制摘要</button></div>
 </dialog>
 <dialog class="box" id="access-policy" aria-label="远程访问设置"></dialog>
+<dialog class="box" id="rdp" aria-labelledby="rdp-title">
+  <h2 id="rdp-title">登录 Windows</h2>
+  <p>连接已开启系统远程桌面的电脑。请核对证书，在远程桌面客户端输入 Windows 账户。连接可能锁定对方的本地屏幕。</p>
+  <form>
+    <div class="entry"><input id="rdp-ip" aria-label="Windows 电脑的局域网 IPv4 地址" placeholder="Windows 电脑的局域网 IPv4 地址" maxlength="15" autocomplete="off" required></div>
+    <p role="alert" id="rdp-error"></p>
+    <div class="row"><button type="button" id="rdp-cancel">取消</button><button id="rdp-start" class="main-action">打开远程桌面</button></div>
+  </form>
+</dialog>
 <dialog class="box" id="conversation-box" aria-label="设备会话"></dialog>
 <footer><span class="state offline" id="sharing"></span>
   <select id="client-picker" hidden aria-label="选择远控会话"></select>
@@ -185,6 +204,26 @@
   <button id="end-share" hidden>停止配对</button>
   <button id="cancel" hidden>停止重连</button><button id="disconnect" hidden>断开</button>
 </footer>
+<dialog class="box" id="device-name" aria-labelledby="device-name-title">
+  <h2 id="device-name-title">设备名称</h2>
+  <p>局域网内的设备可以看到此名称。留空使用系统主机名。</p>
+  <form>
+    <div class="row">
+      <input id="name-input" aria-label="设备名称" aria-describedby="name-hint name-error" maxlength="32" autocomplete="off" autofocus>
+      <button id="suggest-name" type="button" title="从 16,384 个名字中随机选择">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path stroke-width="3" d="M8 8h.01M16 8h.01M12 12h.01M8 16h.01M16 16h.01"/></svg>
+        <span>随机生成</span>
+      </button>
+    </div>
+    <p id="name-hint">最多 32 个字符，可用中英文、数字、单个空格和 . _ -</p>
+    <p id="name-error" role="alert"></p>
+    <div class="options">
+      <button type="button" id="reset-name">恢复主机名</button>
+      <button type="button" id="cancel-name">取消</button>
+      <button id="save-name">保存</button>
+    </div>
+  </form>
+</dialog>
 <dialog class="box" id="rename" aria-labelledby="rename-title">
   <h2 id="rename-title">设备备注</h2>
   <form method="dialog"><input id="alias" aria-label="设备备注" maxlength="32" placeholder="留空可恢复设备原名">

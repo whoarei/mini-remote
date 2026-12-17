@@ -39,7 +39,18 @@ fn prepare(root: &Path, topic: &str) -> io::Result<PathBuf> {
     {
         let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
         tmp.write_all(MANUAL)?;
-        tmp.persist(&file)?;
+        // Windows may briefly deny replacement while another process reads
+        // the old HTML. Keep the original intact and retry the same rename.
+        for attempt in 0..=5 {
+            match tmp.persist(&file) {
+                Ok(_) => break,
+                Err(e) if attempt < 5 && matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                    tmp = e.file;
+                    std::thread::sleep(std::time::Duration::from_millis(25 << attempt));
+                }
+                Err(e) => return Err(e.error),
+            }
+        }
     }
     Ok(file)
 }
@@ -69,6 +80,26 @@ pub fn open_help(app: AppHandle, topic: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_reader_cannot_prevent_a_manual_update() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let file = prepare(root.path(), "top").unwrap();
+        fs::write(&file, b"old").unwrap();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1) // FILE_SHARE_READ, without FILE_SHARE_DELETE
+            .open(&file)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            drop(reader);
+        });
+        let updated = prepare(root.path(), "top");
+        release.join().unwrap();
+        assert_eq!(fs::read(updated.unwrap()).unwrap(), MANUAL);
+    }
 
     #[test]
     fn cached_manual_matches_build_and_accepts_only_local_topics() {

@@ -88,8 +88,7 @@ class HostAccess:
         if not (self.active_session() and self.unattended()):
             self.retry = None
         self.listener_recovered()
-        if self.diagnostics_dialog:
-            self.diagnostics_dialog.destroy()
+        self.close_auxiliary_dialogs()
         if self.keep_worker():
             # The worker admits only configured unattended credentials once
             # the lock is confirmed. Invitations and approvals never carry over.
@@ -262,9 +261,9 @@ class HostAccess:
             except OSError:
                 self.stop()
             return
-        if self.diagnostics_dialog:
-            self.diagnostics_dialog.destroy()
+        self.close_auxiliary_dialogs()
         kind, ip, key, *names, request = fields
+        name = ' '.join(names)
         self.pending_grant = None
         binding = kind in ('bind', 'bind_code', 'bind_password')
         allow_once = kind in ('bind_code', 'bind_password')
@@ -285,7 +284,7 @@ class HostAccess:
             title = '允许这台电脑控制本机并成为可信设备？'
             policy = ('以后每次连接仍需你确认。' if self.settings.data.get('confirm', True) else
                       '以后对方可直接控制已登录的桌面，包括锁屏界面，无需再次确认。')
-            detail = (f'{names[0]}  ·  {ip}  ·  {key[:8]}\n{method}验证通过。对方可查看并操作所有显示器。'
+            detail = (f'{name}  ·  {ip}  ·  {key[:8]}\n{method}验证通过。对方可查看并操作所有显示器。'
                       f'\n允许并信任后，对方无需再输入配对码或密码。{policy}')
         else:
             title = '允许对方加入并共同控制本机？' if self.peer_ip else '允许本次远程控制？'
@@ -308,7 +307,7 @@ class HostAccess:
             try:
                 decision = 'NO'
                 if ok and binding and not once:
-                    self.pending_grant = (request, key, names[0], time.monotonic() + 5)
+                    self.pending_grant = (request, key, name, time.monotonic() + 5)
                     decision = 'TRUST'
                 elif ok:
                     decision = 'YES'

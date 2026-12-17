@@ -34,6 +34,67 @@ def wait(condition, timeout=12):
         time.sleep(.003)
 
 
+def login_host():
+    """An isolated local X server stands in for the LightDM greeter."""
+    import login_service as service
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    password = secrets.token_urlsafe(24)
+    record = m['access_settings'].helper('--password', password)
+    service.HOST = os.environ['LAB_BIN']
+    target = ('lab-seat', os.environ['DISPLAY'])
+    account = SimpleNamespace(pw_uid=120, pw_dir=root)
+    launch = service.launch
+    changed = threading.Event()
+    ended = threading.Event()
+    workers = []
+
+    def virtual_seat(*_):
+        if ended.is_set():
+            raise StopIteration()
+        return None if changed.is_set() else target
+
+    def virtual_host(info, record, _auth):
+        child = launch(info, record, os.environ['XAUTHORITY'])
+        workers.append(child)
+        return child
+
+    def run():
+        with patch.object(service, 'greeter', virtual_seat), patch.object(service, 'launch', virtual_host):
+            try:
+                service.supervise(None, account, dict(interface='mr1', password=record))
+            except StopIteration:
+                pass
+
+    win = gtk.Window()
+    entry = gtk.Entry()
+    win.add(entry)
+    win.show_all()
+    win.present()
+    entry.grab_focus()
+    win.get_window().focus(0)
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        import subprocess
+        def listening():
+            return bool(subprocess.check_output(['ss', '-Hlnt', 'sport = :47321']).strip())
+        wait(lambda: entry.has_focus() and workers and listening())
+        print('login-test ' + password, flush=True)
+        wait(lambda: entry.get_text() == 'g')
+        assert len(workers) == 1 and (root/'locked-capture').exists()
+        wait(lambda: not listening())
+        changed.set()
+        wait(lambda: workers[0].poll() is not None, 2)
+        assert not listening()
+        (root/'greeter-stopped').touch()
+    finally:
+        ended.set()
+        thread.join(3)
+        win.destroy()
+
+
 def host():
     assert not app.clipboard_enabled.get_active()
     app.clipboard_enabled.set_active(True)
@@ -108,6 +169,15 @@ def host():
 def client():
     from cli_test import attach
     cli = attach(m, app, wait)
+    if os.getenv('LAB_LOGIN') == '1':
+        password = next(line.split()[1] for line in sys.stdin if line.startswith('login-test '))
+        assert cli('client', 'connect', os.environ['LAB_IP'], '--password-stdin', secret=password)['accepted']
+        wait(lambda: app.viewer and app.viewer.enabled)
+        assert cli('clipboard', 'pull', expected=1)['error'] == 'disabled'
+        assert cli('key', 'g')['accepted']
+        wait(lambda: (root/'greeter-stopped').exists() and not app.viewers)
+        print('Greeter OPAQUE, RTC, first frame, input, clipboard rejection, single peer and login cutover passed')
+        return
     code=next(line.strip() for line in sys.stdin if len(line.strip())==8 and line.strip().isdigit())
     assert cli('client','connect',os.environ['LAB_IP'],'--code-stdin',secret=code)['accepted']
     wait(lambda: app.viewer and app.viewer.enabled and (root/'focus-ready').exists())
@@ -152,7 +222,10 @@ def client():
 
 try:
     if __name__ == 'text_host':
-        host()
+        if os.getenv('LAB_LOGIN') == '1':
+            login_host()
+        else:
+            host()
     else:
         client()
 finally:

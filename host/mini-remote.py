@@ -5,7 +5,6 @@ import json
 import ipaddress
 import subprocess
 import threading
-import socket
 import time
 import sys
 from concurrent.futures import Future
@@ -26,6 +25,7 @@ from host_session import HostSession
 from host_access import HostAccess
 import conversation
 import diagnostics
+import device_name
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
 
@@ -58,6 +58,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.selected_client = None
         self.until = None
         self.window = None
+        self.login_dialog = None
         self.syncing = False
         self.stopping = False
         self.members = {}
@@ -68,6 +69,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.exiting = False
         self.confirmation = None
         self.diagnostics_dialog = None
+        self.name_dialog = None
         self.presented = False
         self.listen_failures = 0
         self.listen_next = 0
@@ -331,12 +333,12 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         page.add(self.preferences)
 
         def option(icon, label, widget, detail=None):
-            row = Gtk.Box(name='option', spacing=14, height_request=66)
+            row = Gtk.Box(name='option', spacing=14, height_request=58)
             row.add(appearance.symbol(icon, 20))
             title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
             caption = Gtk.Box(spacing=5)
             caption.add(Gtk.Label(label=label, name='heading', xalign=0))
-            topic = {'主界面外观':'tray', '开机自启动':'tray', '命令行管理':'cli-setup',
+            topic = {'主界面外观':'tray', '设备名称':'host', '开机自启动':'tray', '命令行管理':'cli-setup',
                      '共享文本剪贴板':'share', '远程访问设置':'trust', '远程声音':'allow-sound',
                      '软件更新':'update'}[label]
             tip = Gtk.Button(name='topic', tooltip_text=label+'帮助')
@@ -359,6 +361,11 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.theme = Gtk.Button(name='theme')
         self.theme.connect('clicked', self.theme_picker.open)
         option('display-brightness', '主界面外观', self.theme)
+        self.name_button = Gtk.Button(label='修改名称', name='quick', width_request=108)
+        self.name_button.connect('clicked', lambda _: device_name.edit(self))
+        self.name_detail = option('computer', '设备名称', self.name_button, '本机')
+        self.name_detail.set_line_wrap(False)
+        self.name_detail.set_ellipsize(Pango.EllipsizeMode.END)
         self.autostart = Gtk.Switch()
         option('system-run', '开机自启动', self.autostart, '登录后自动驻留托盘')
         self.cli_enabled = Gtk.Switch(active=True)
@@ -443,8 +450,14 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         box.add(heading)
         self.info = appearance.card('info', 10)
         address = Gtk.Box(spacing=8)
-        address.pack_start(Gtk.Label(label=socket.gethostname(), name='machine', xalign=0,
-                                     ellipsize=Pango.EllipsizeMode.END), True, True, 0)
+        self.machine = Gtk.Label(name='machine', xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        device_name.load(self)
+        address.pack_start(self.machine, False, False, 0)
+        self.edit_name = Gtk.Button(tooltip_text='修改设备名称', halign=Gtk.Align.START)
+        self.edit_name.add(appearance.symbol('document-edit'))
+        self.edit_name.get_accessible().set_name('修改设备名称')
+        self.edit_name.connect('clicked', lambda _: device_name.edit(self))
+        address.pack_start(self.edit_name, True, True, 0)
         address.add(Gtk.Label(label='本机 IP', name='detail'))
         self.addr = Gtk.ComboBoxText()
         self.addr.get_accessible().set_name('本机 IP')
@@ -807,9 +820,16 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
             raise ValueError('Update failed') from result[0]
         return result[0]
 
-    def hide_to_tray(self, *_):
+    def close_auxiliary_dialogs(self):
+        if self.login_dialog:
+            self.login_dialog.destroy()
         if self.diagnostics_dialog:
             self.diagnostics_dialog.destroy()
+        if self.name_dialog:
+            self.name_dialog.destroy()
+
+    def hide_to_tray(self, *_):
+        self.close_auxiliary_dialogs()
         self.finish_access()
         if self.password_mode:
             self.secret.set_text('')
@@ -977,6 +997,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
     interfaces = staticmethod(interfaces)
 
     def close(self,*_):
+        self.close_auxiliary_dialogs()
         self.finish_access()
         self.secret.set_text('')
         # An invitation may still be queued behind an idle listener's shutdown.

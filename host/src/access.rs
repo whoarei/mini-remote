@@ -165,7 +165,7 @@ impl Session {
 // Only the invitation/access advertisement follows the control socket.
 struct Listener {
     socket: TcpListener,
-    _discovery: Option<Discovery>,
+    discovery: Option<Discovery>,
     code: Option<String>,
     started: Instant,
     attempts: u8,
@@ -207,7 +207,7 @@ impl Listener {
         .ok();
         Ok(Self {
             socket,
-            _discovery: discovery,
+            discovery,
             code,
             started: Instant::now(),
             attempts: 0,
@@ -288,11 +288,13 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     if mode.as_deref() == Some("--watch") {
         return publish_screen(ip, displays);
     }
-    let standby = mode.as_deref() == Some("--access");
-    let mut policy = Policy::load(
-        standby,
-        matches!(mode.as_deref(), Some("--access" | "--invite")),
-    )?;
+    let greeter = cfg!(unix) && mode.as_deref() == Some("--greeter");
+    let standby = greeter || mode.as_deref() == Some("--access");
+    let mut policy = match mode.as_deref() {
+        #[cfg(unix)]
+        Some("--greeter") => Policy::greeter()?,
+        mode => Policy::load(standby, matches!(mode, Some("--access" | "--invite")))?,
+    };
     #[cfg(unix)]
     if standby && policy.unattended() {
         if let Some(id) = policy.login_session.take() {
@@ -304,8 +306,14 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     } else {
         ensure!(!policy.locked, "locked access disabled");
     }
+    // Only the local supervisor can renew a greeter worker. In particular it
+    // cannot send DESKTOP OPEN, INVITE or clipboard commands to this worker.
+    #[cfg(unix)]
+    if greeter {
+        local::watch_greeter();
+    }
     let mut local = Local::watch(
-        cfg!(windows) || mode.is_some(),
+        !greeter && (cfg!(windows) || mode.is_some()),
         standby,
         policy.managed_grants(),
     );
@@ -320,15 +328,16 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     let mut limits = Limits::default();
     let mut next_id = 0;
     let mut invite = !standby;
-    let mut listener = None;
+    let mut listener: Option<Listener> = None;
     let mut last_network_check = Instant::now();
     let result = (|| -> Result<()> {
         while active() {
             if last_network_check.elapsed() >= Duration::from_secs(2) {
-                ensure!(
-                    mini_core::desktop::local().addresses.contains(&ip),
-                    "interface changed"
-                );
+                let desktop = mini_core::desktop::local();
+                ensure!(desktop.addresses.contains(&ip), "interface changed");
+                if let Some(service) = listener.as_mut().and_then(|l| l.discovery.as_mut()) {
+                    let _ = service.update_name(&desktop.name);
+                }
                 last_network_check = Instant::now();
             }
             if let Some(i) = sessions.iter().position(|s| s.worker.is_finished()) {
@@ -383,7 +392,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 thread::sleep(Duration::from_millis(40));
                 continue;
             }
-            let room = sessions.len() < MAX_PEERS;
+            let room = sessions.len() < if greeter { 1 } else { MAX_PEERS };
             match local.next_command().as_deref() {
                 Some("INVITE") if room && !sessions.is_empty() && !invite => {
                     invite = true;

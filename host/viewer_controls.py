@@ -6,6 +6,7 @@ import threading
 from gi.repository import Gdk, GLib, Gtk, Pango
 import access_settings
 import appearance
+import login_screen
 import remote_view
 
 
@@ -14,7 +15,13 @@ class ViewerControls:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
                        margin_top=32, margin_start=38, margin_end=38, margin_bottom=22)
         self.pages.add_named(page, 'controller')
-        page.add(Gtk.Label(label='控制其他设备', name='title', xalign=0))
+        title = Gtk.Box(spacing=8)
+        title.pack_start(Gtk.Label(label='控制其他设备', name='title', xalign=0), True, True, 0)
+        self.login_windows = Gtk.Button(label='登录 Windows', name='quick',
+                                        tooltip_text='通过系统远程桌面登录已开启该功能的电脑')
+        self.login_windows.connect('clicked', lambda _: login_screen.windows(self))
+        title.add(self.login_windows)
+        page.add(title)
         form = appearance.card('form', 9)
         entry = Gtk.Box(spacing=10)
         self.pair_index = ''
@@ -45,6 +52,7 @@ class ViewerControls:
         self.remote_hint = Gtk.Label(name='detail', xalign=0, wrap=True)
         self.enroll = Gtk.CheckButton(label='申请成为可信设备', no_show_all=True)
         self.can_enroll = False
+        self.utf8_name = False
         self.enroll_password = False
         self.known = set()
         options.add(self.enroll)
@@ -177,6 +185,7 @@ class ViewerControls:
         self.selected_ip = device['ip']
         self.selected_identity = self.peer_identity(device)
         self.can_enroll = bool(device.get('enroll_v2') and device.get('id') not in self.known)
+        self.utf8_name = bool(device.get('utf8_name'))
         self.enroll_password = bool(device.get('password'))
         self.pair_index = device.get('index') or ''
         self.set_auth(bool(device.get('password')))
@@ -265,10 +274,11 @@ class ViewerControls:
             self.stop()
             return
         self.secret.set_text('')
+        request = dict(ip=ip, mode=mode, code=value)
         if self.enroll.get_visible() and self.enroll.get_active():
-            mode = 'enroll_' + mode
+            request.update(mode='enroll_' + mode, utf8_name=self.utf8_name)
             self.enroll.set_active(False)
-        self.start_viewer(dict(ip=ip, mode=mode, code=value))
+        self.start_viewer(request)
 
     def trusted_view(self, _, device):
         if self.peer_ip or self.prompt or self.until or self.stopping:

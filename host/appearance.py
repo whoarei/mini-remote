@@ -78,15 +78,17 @@ CSS = """
 #main #quick { background:@canvas; min-width:54px; }
 #main #quick:hover { background:@hover; }
 #main #preferences button#quick, #main button#diagnose { background:@tint; min-height:24px; }
-#diagnostics, #diagnostics viewport { background:@paper; color:@ink; font-size:13px; }
-#diagnostics label { color:inherit; }
+#diagnostics, #diagnostics viewport, #device-name { background:@paper; color:@ink; font-size:13px; }
+#diagnostics label, #device-name label { color:inherit; }
 #diagnostics #diag-checks { background:@canvas; padding:14px; border-radius:10px; font-weight:bold; }
 #diagnostics #diag-muted { color:@subtle; font-weight:normal; }
 #diagnostics .warning { color:@pending; }
-#diagnostics button { color:@accent; background:transparent; padding:7px 14px; border:0; border-radius:8px; box-shadow:none; text-shadow:none; }
-#diagnostics button:hover { background:@hover; }
-#diagnostics button#diag-copy { color:@paper; background:@accent; font-weight:bold; }
-#diagnostics button:disabled { opacity:0.5; }
+#diagnostics button, #device-name button { color:@accent; background:transparent; padding:7px 14px; border:0; border-radius:8px; box-shadow:none; text-shadow:none; }
+#device-name #suggest-name { background:@tint; }
+#diagnostics button:hover, #device-name button:hover { background:@hover; }
+#diagnostics button#diag-copy, #device-name button#save-name { color:@paper; background:@accent; font-weight:bold; }
+#diagnostics button:disabled, #device-name button:disabled { opacity:0.5; }
+#device-name #name-error { color:@danger; }
 #main #conversation { background:@canvas; border:1px solid @line; border-radius:12px; }
 #main #chat-in, #main #chat-out { background:@paper; padding:9px 13px; border-radius:12px; }
 #main #chat-out { background:@tint; }
@@ -115,14 +117,14 @@ CSS = """
 #main #action:hover { background:mix(@accent,@ink,0.15); }
 #main switch:checked, #main check:checked { background:@accent; color:@paper; border-color:@accent; }
 #main button:disabled { opacity:0.55; }
-#main entry, #main combobox button {
+#main entry, #main combobox button, #device-name entry {
     min-height:40px; border:1px solid @line; border-radius:8px; background:@paper;
     color:@ink; padding:0 12px; box-shadow:none; }
 #main #form entry { background:@canvas; border-color:transparent; min-height:44px; }
 #main #form entry.prefixed { padding-left:44px; }
 #main #code-prefix { color:@subtle; font:bold 16px monospace; }
-#main #form entry:focus, #main entry:focus { background:@paper; border-color:@accent; box-shadow:0 0 0 3px alpha(@accent,0.14); }
-#main entry image, #main entry placeholder { color:@subtle; }
+#main #form entry:focus, #main entry:focus, #device-name entry:focus { background:@paper; border-color:@accent; box-shadow:0 0 0 3px alpha(@accent,0.14); }
+#main entry image, #main entry placeholder, #device-name entry placeholder { color:@subtle; }
 #main combobox button { min-height:32px; padding:0 8px; }
 #main separator { background:@line; min-height:1px; }
 #main #code { color:@accent; font-size:23px; font-weight:bold; }

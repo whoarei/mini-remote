@@ -13,7 +13,7 @@ async function run() {
     page.on('pageerror', e=>errors.push(e.message));
     await page.addInitScript(version=>{
       window.rows = [
-        {name:'New',ip:'192.168.1.10',id:'new',password:true,enroll_v2:true},
+        {name:'好奇的水獭',ip:'192.168.1.10',id:'new',password:true,enroll_v2:true,utf8_name:true},
         {name:'Old',ip:'192.168.1.11',id:'old',password:true},
         {name:'Invite',ip:'192.168.1.12',index:'04',enroll_v2:true},
         {name:'Temporary',ip:'192.168.1.13',index:'13',temporary_only:true},
@@ -62,6 +62,8 @@ async function run() {
     await remember.check();
     await page.fill('#password','test-secret');
     await submit('enroll_password');
+    assert.equal(await page.evaluate(()=>window.last.utf8Name),true);
+    assert.equal(await page.evaluate(()=>window.last.name),'好奇的水獭');
     assert.match(await page.textContent('#toast'),/未绑定/);
     // On a narrow screen the transient message can overlap the next device.
     assert.equal(await page.locator('#toast').evaluate(el=>getComputedStyle(el).pointerEvents),'none');
@@ -75,6 +77,7 @@ async function run() {
     await page.fill('#code','001122');
     await remember.check();
     await submit('enroll_code');
+    assert.equal(await page.evaluate(()=>window.last.utf8Name),undefined);
     assert.equal(await page.evaluate(()=>window.last.code),'04001122');
     await select(4);
     assert(!await remember.isVisible());

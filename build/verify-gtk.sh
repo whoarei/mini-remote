@@ -4,6 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 export NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory PYTHONDONTWRITEBYTECODE=1
+/usr/bin/python3 -B build/test-login.py
 dbus-run-session -- xvfb-run -a /usr/bin/python3 -B build/test-session.py --package-layout
 if [ "${1:-}" != --ui-only ]; then
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/mini-remote/acceptance}"

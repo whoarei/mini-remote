@@ -11,12 +11,12 @@ function sessionState() {
   };
   return {platform:'windows',management:cliEnabled.checked,host:hostSnapshot(),client,clients:rows};
 }
-const feedInfo=Promise.all([window.__TAURI__.app.getVersion(),invoke('local_desktop')])
-  .then(([version,local])=>({version,device:local.name})).catch(()=>({}));
+const feedInfo=Promise.all([window.__TAURI__.app.getVersion(),deviceName.ready])
+  .then(([version])=>({version})).catch(()=>({}));
 let publishing=Promise.resolve();
 function publishState() {
   const state=sessionState();
-  publishing=publishing.then(async()=>invoke('cli_publish',{state:{...await feedInfo,...state}})).catch(()=>{});
+  publishing=publishing.then(async()=>invoke('cli_publish',{state:{...await feedInfo,device:deviceName.current,...state}})).catch(()=>{});
 }
 cliEnabled.onchange=publishState;
 async function cliCommand(q) {

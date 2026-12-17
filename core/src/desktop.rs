@@ -1,11 +1,26 @@
 //! Local UI capabilities. Never advertise these as remote access permissions.
 use crate::pairing::{scan, Device};
-use anyhow::Result;
-use std::{net::Ipv4Addr, time::Duration};
+use anyhow::{Context, Result};
+use std::{net::Ipv4Addr, path::PathBuf, time::Duration};
+
+pub(crate) fn config_dir() -> Result<PathBuf> {
+    #[cfg(windows)]
+    let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(unix)]
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    Ok(dir
+        .filter(|p| p.is_absolute())
+        .context("找不到用户配置目录")?
+        .join("mini-remote"))
+}
 
 #[derive(serde::Serialize)]
 pub struct DesktopInfo {
     pub name: String,
+    pub hostname: String,
     pub addresses: Vec<Ipv4Addr>,
     pub controller: bool,
     pub host: bool,
@@ -22,12 +37,10 @@ pub fn local() -> DesktopInfo {
         .collect();
     addresses.sort_unstable();
     addresses.dedup();
-    #[cfg(windows)]
-    let name = std::env::var("COMPUTERNAME").unwrap_or_default();
-    #[cfg(not(windows))]
-    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let hostname = crate::device_name::hostname();
     DesktopInfo {
-        name: name.trim().to_owned(),
+        name: crate::device_name::custom().unwrap_or_else(|| hostname.clone()),
+        hostname,
         addresses,
         controller: cfg!(any(windows, target_os = "linux")),
         host: cfg!(any(windows, target_os = "linux")),

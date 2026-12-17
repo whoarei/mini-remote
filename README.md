@@ -1,8 +1,14 @@
-# mini-remote 0.18.0
+# mini-remote 0.19.0
 
 ![Windows 客户端配对示例与 Linux 远控实录。连接成功后，在远端编辑器中拖选、替换文字并保存文件。](docs/demo.gif)
 
 mini-remote 支持 Windows 和 Deepin 电脑在局域网内互相远控，无需云端或中继。最多 16 人可同时操作一台电脑。每人可独立选屏、调节音量，所有人共用鼠标和键盘焦点。
+
+## 0.19.0 新功能
+
+- **[重启后远程登录](docs/usage.md#登录前远控)**　Deepin 可由管理员单独开启 LightDM 登录界面远控。Windows 专业版、企业版等可通过系统远程桌面登录。两端的「连接」页都有「登录 Windows」入口。
+- **[设备名称](docs/usage.md#设备名称)**　在「设置」里自定义名称，或从 16,384 个组合中随机生成。不改系统主机名，不影响已有绑定。
+- **[Deepin 锁屏](docs/usage.md#deepin-被控端的长期访问)**　锁屏后保留原控制连接。允许无人值守时，可用可信设备或长期密码重新接入。
 
 ## 设备会话与屏幕分享
 
@@ -28,10 +34,10 @@ mini-remote 支持 Windows 和 Deepin 电脑在局域网内互相远控，无需
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.18.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.18.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Windows x64 | 运行 `mini-remote_0.19.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.19.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
 
-**Windows 0.13.0 及更高版本均可在线升级到 0.18.0。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
+**Windows 0.13.0 及更高版本均可在线升级到 0.19.0。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 
 ## 第一次连接
 

@@ -14,6 +14,7 @@ async function run(){
   await page.addInitScript(version=>{
    const ip='192.168.2.9',local='192.168.2.10';
    const rows=[{ip,name:'Office-PC',os:'windows',idle:true},{ip:'192.168.2.11',name:'RK3588-01',os:'linux',password:true,enroll_v2:true}];
+   window.renamePeer=name=>{rows[0].name=name};
    window.events=[];window.commands=[];
     const retryTest=location.search==='?retry';
     if(retryTest){
@@ -26,6 +27,8 @@ async function run(){
     core:{Channel:class{},invoke:async(cmd,args)=>{
      if(cmd==='list_devices')return rows;
      if(cmd==='access_status')return config;
+     if(cmd==='windows_login_status')return '已启用 NLA';
+     if(cmd==='windows_login_settings'){window.rdpOpened=true;return}
      if(cmd==='access_change'){
       const c=args.change;
       window.lastSave=c;
@@ -94,6 +97,14 @@ async function run(){
   await click('#chat-refresh');
   assert.equal(await page.evaluate(()=>window.commands.length),1);
   await shot('device-home');
+  await page.evaluate(()=>window.renamePeer('好奇的水獭'));
+  await click('#chat-refresh');
+  assert.match(await get('#chat-title').innerText(),/好奇的水獭/);
+  await get('#chat-search').fill('水獭');
+  assert.equal(await get('.chat-peer').count(),1);
+  await get('#chat-search').fill('');
+  await page.evaluate(()=>window.renamePeer('Office-PC'));
+  await click('#chat-refresh');
   await get('#draft').fill('你好');
   await get('#draft').press('Enter');
   assert.equal((await last()).op,'connect');
@@ -234,6 +245,9 @@ async function run(){
   assert.equal((await last()).source,'D:\\归档\\验收 (1).pdf');
   await click('#chat-back');await click('#chat-local');await click('#access-open');await get('#policy-pass').check();
   assert(await get('#policy-confirm').isChecked());
+  assert.match(await get('#rdp-status').textContent(),/NLA/);
+  await click('#rdp-settings');
+  assert(await page.evaluate(()=>window.rdpOpened));
   assert(!await get('#policy-trust').isChecked());
   await page.evaluate(()=>{window.failListen=true});
   await click('#random-password');await click('#access-save');

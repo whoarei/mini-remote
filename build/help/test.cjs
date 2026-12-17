@@ -27,6 +27,7 @@ async function test() {
     assert.equal(await $('main section').count(),10);
     assert.equal(await $('main img').count(),24);
     assert.equal(await $('.chapter-links a').count(),18);
+    assert.equal(await $('#login').count(),1);
     assert.equal(await $('#faq .chapter-links a[href="#diagnostics"]').count(),1);
     const guide = require('node:fs').readFileSync(path.resolve(__dirname,'../../docs/cli.md'),'utf8').replace(/\r\n/g,'\n');
     const examples = [...guide.matchAll(/^```\w*\n([\s\S]*?)^```/gm)].map(m=>m[1].replaceAll('172.16.0.79','192.168.1.52'));
@@ -42,7 +43,7 @@ async function test() {
       assert(await $('#cli-sessions').isVisible());
     }
     assert(!await $('main').textContent().then(s=>/允许接收会话|发起会话|核对连接码/.test(s)));
-    for(const word of ['运行诊断','保存原图','仅观看','配对码','剪贴板','ambiguous_session','CLIPBOARD PUSH','原始比例']){
+    for(const word of ['登录前远控','修改设备名称','运行诊断','保存原图','仅观看','配对码','剪贴板','ambiguous_session','CLIPBOARD PUSH','原始比例']){
       await $('#search').fill(word);
       assert(await $('#matches a').count()>0);
       assert(await $('main mark').count()>0);

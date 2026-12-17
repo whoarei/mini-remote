@@ -16,6 +16,29 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
+pub(super) fn watch_greeter() {
+    // Fail closed even if the logind supervisor stalls or loses its bus.
+    // The pipe is private to the supervisor. A line renews the lease for
+    // at most a second, EOF and all other messages revoke it immediately.
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        while input().as_deref().is_ok_and(|line| line == "ACTIVE\n") {
+            if tx.send(Instant::now()).is_err() {
+                return;
+            }
+        }
+    });
+    thread::spawn(move || {
+        let ttl = Duration::from_secs(1);
+        while rx.recv_timeout(ttl).is_ok_and(|sent| sent.elapsed() < ttl) {}
+        crate::STOP.store(true, Ordering::Release);
+        for control in CONTROLS.lock().unwrap().values() {
+            control.interrupt(false);
+        }
+    });
+}
+
 pub(super) struct Local {
     commands: Receiver<(DesktopState, String)>,
     pub admission: DesktopState,

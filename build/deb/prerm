@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 if [ -d /run/systemd/system ]; then
+    systemctl stop mini-remote-login.service
+    if [ "$1" = remove ]; then systemctl disable mini-remote-login.service; fi
     systemctl stop mini-remote.socket
     if [ "$1" = remove ]; then systemctl disable mini-remote.socket; fi
 fi

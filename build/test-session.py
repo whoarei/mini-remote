@@ -81,16 +81,48 @@ def check_tab_strip():
                 assert x >= tab_width
 
 
+def walk(widget):
+    from gi.repository import Gtk
+    yield widget
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            yield from walk(child)
+
+
+def check_login_settings():
+    from gi.repository import GLib, Gtk
+    import login_screen
+    button = next(b for b in walk(app.access_page)
+                  if isinstance(b, Gtk.Button) and b.get_label() == '管理登录前远控…')
+    def fill():
+        dialog = app.login_dialog
+        fields = [e for e in walk(dialog) if isinstance(e, Gtk.Entry)]
+        for entry in fields:
+            entry.set_text('isolated-fixture')
+        dialog.response(Gtk.ResponseType.OK)
+        return False
+    with patch.object(login_screen, 'status', return_value='已关闭'), \
+            patch.object(subprocess, 'run', return_value=Mock(returncode=0)) as action:
+        GLib.idle_add(fill)
+        button.clicked()
+        wait(lambda: button.get_sensitive())
+        assert app.login_dialog is None and app.editing
+        assert action.call_args.args[0] == ['/usr/bin/pkexec', login_screen.HELPER, 'configure']
+        assert json.loads(action.call_args.kwargs['input']) == dict(
+            action='enable', interface='test0', secret='isolated-fixture')
+        def disable():
+            app.login_dialog.response(Gtk.ResponseType.REJECT)
+            return False
+        GLib.idle_add(disable)
+        button.clicked()
+        wait(lambda: button.get_sensitive())
+        assert json.loads(action.call_args.kwargs['input']) == {'action': 'disable'}
+
+
 def check_transfers(chat, send, clipboard):
     import base64
     from gi.repository import GdkPixbuf, GLib, Gtk
     from chat_transfers import receive_directory
-
-    def walk(widget):
-        yield widget
-        if isinstance(widget,Gtk.Container):
-            for child in widget.get_children():
-                yield from walk(child)
 
     def action(item, name):
         matches = [b for b in walk(item['widget']) if isinstance(b,Gtk.Button)
@@ -209,7 +241,7 @@ with TemporaryDirectory() as config:
         (host / 'VERSION').write_text(version)
     sys.path.insert(0, str(host))
     module = runpy.run_path(str(host / 'mini-remote.py'), run_name='session_test')
-    for name in ('diagnostics','host_session','host_access','viewer_controls','conversation','chat_transfers'):
+    for name in ('diagnostics','host_session','host_access','viewer_controls','conversation','chat_transfers','device_name','login_screen'):
         assert Path(sys.modules[name].__file__).parent == host
     app = module['Pairing']()
     app.unlocked = lambda: not app.locked
@@ -219,7 +251,9 @@ with TemporaryDirectory() as config:
     context = module['GLib'].MainContext.default()
     # Keep the GTK test off the LAN. Model helper lifetime using stdin EOF.
     helper = Path(config) / 'presence'
-    helper.write_text('#!/usr/bin/python3\nimport sys\nassert sys.argv[1:] in (["--presence"],["--conversation"])\n'
+    helper.write_text('#!/usr/bin/python3\nimport sys\n'
+                      'if sys.argv[1]=="--local-desktop":print(\'{"name":"Studio-PC","hostname":"Studio-PC"}\');sys.exit()\n'
+                      'assert sys.argv[1:] in (["--presence"],["--conversation"])\n'
                       'if sys.argv[1]=="--conversation":print(\'{"t":"listen_ready"}\',flush=True)\nassert not sys.stdin.read()\n')
     helper.chmod(0o700)
     with patch('socket.gethostname', return_value='Studio-PC'), patch.object(module['access_settings'], 'HOST', helper):
@@ -308,9 +342,36 @@ with TemporaryDirectory() as config:
         assert app.pages.get_visible_child_name() == 'settings'
         settings = app.preferences.get_children()
         assert [r.get_children()[-1].get_accessible().get_name() for r in settings] == [name for name,_ in contract['settings']]
-        assert [r.get_children()[-1].get_label() for r in settings[-3:]] == contract['actions']
+        assert [r.get_children()[-1].get_label() for r in settings
+                if isinstance(r.get_children()[-1], module['Gtk'].Button)
+                and r.get_children()[-1] is not app.theme] == contract['actions']
         assert app.host_access_button.get_label() == app.access_button.get_label()
         screenshot('settings')
+        app.name_button.clicked()
+        assert app.name_dialog and app.device_name == 'Studio-PC'
+        app.name_dialog.response(module['Gtk'].ResponseType.CANCEL)
+        assert app.name_dialog is None
+        app.edit_name.clicked()
+        with patch.object(module['access_settings'], 'helper', return_value='好奇的水獭') as generate:
+            row = app.name_dialog.get_content_area().get_children()[1]
+            entry, suggest = row.get_children()
+            suggest.clicked()
+            assert entry.get_text() == '好奇的水獭' and 'Studio-PC' in generate.call_args.args[1]
+            assert app.machine.get_text() == 'Studio-PC'
+            screenshot('device-name',app.name_dialog)
+        with patch.object(module['access_settings'], 'helper', return_value={'name':'好奇的水獭'}) as save:
+            app.name_dialog.response(module['Gtk'].ResponseType.OK)
+            save.assert_called_once_with('--save-device-name','好奇的水獭')
+        assert app.machine.get_text() == app.name_detail.get_text() == '好奇的水獭'
+        app.edit_name.clicked()
+        app.name_dialog.response(module['Gtk'].ResponseType.APPLY)
+        with patch.object(module['access_settings'], 'helper', return_value={'error':'无法保存'}) as save:
+            app.name_dialog.response(module['Gtk'].ResponseType.OK)
+            save.assert_called_once_with('--save-device-name','')
+            assert app.name_dialog and app.device_name == '好奇的水獭'
+        with patch.object(module['access_settings'], 'helper', return_value={'name':'Studio-PC'}):
+            app.name_dialog.response(module['Gtk'].ResponseType.OK)
+        assert app.device_name == app.hostname == 'Studio-PC'
         with patch.object(app, 'open_help') as opened:
             assert app.help_key(None, key)
             opened.assert_called_with('settings')
@@ -404,7 +465,10 @@ with TemporaryDirectory() as config:
                 chat.event(dict(t='listen_restored'))
                 assert not chat.hint.get_text()
                 send.reset_mock()
+            chat.found([dict(devices[0],name='好奇的水獭')])
+            assert '好奇的水獭' in chat.title.get_text()
             chat.found(devices)
+            assert devices[0]['name'] in chat.title.get_text()
             chat.select(devices[0])
             assert chat.editor.get_sensitive()
             chat.editor.get_buffer().set_text('第一条消息')
@@ -512,6 +576,16 @@ with TemporaryDirectory() as config:
         assert 'IPv4' in app.remote_hint.get_text() and not app.viewer
         app.secret.set_text(ip)
         assert app.start_remote.get_label() == '下一步'
+        with patch.object(sys.modules['login_screen'], 'rdp_address', return_value=ip) as address, \
+                patch.object(subprocess, 'Popen') as launch:
+            def enter_rdp():
+                app.login_dialog.response(module['Gtk'].ResponseType.OK)
+                return False
+            module['GLib'].idle_add(enter_rdp)
+            app.login_windows.clicked()
+            address.assert_called_once_with(ip)
+            launch.assert_called_once_with(['/usr/bin/remmina', '-c', 'rdp://' + ip])
+            assert app.login_dialog is None
         app.start_remote.clicked()
         assert app.target_ip.get_text() == ip and app.target_ip.get_visible()
         assert not app.secret.get_text() and not app.viewer
@@ -558,6 +632,7 @@ with TemporaryDirectory() as config:
         app.configure()
         assert app.pages.get_visible_child_name() == 'access'
         screenshot('access')
+        check_login_settings()
         with patch.object(app, 'open_help') as opened:
             assert app.help_key(None, key)
             opened.assert_called_with('trust')

@@ -5,7 +5,7 @@ mod sender;
 pub use player::Player;
 pub use sender::Sender;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -94,16 +94,7 @@ fn devices() -> Vec<Device> {
     result
 }
 fn path() -> Result<PathBuf> {
-    #[cfg(windows)]
-    let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(unix)]
-    let dir = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    Ok(dir
-        .context("找不到用户配置目录")?
-        .join("mini-remote/audio.json"))
+    Ok(crate::desktop::config_dir()?.join("audio.json"))
 }
 fn config() -> Config {
     path()

@@ -191,7 +191,7 @@ def dispatch(app, q):
         q = dict(q, cmd=cmd)
     host = host_status(app)
     if cmd == 'status':
-        return dict(version=updates.CURRENT, platform='linux', device=socket.gethostname(),
+        return dict(version=updates.CURRENT, platform='linux', device=app.device_name,
                     management=app.cli_enabled.get_active(), client=client_status(app),
                     clients=client_sessions(app), host=host)
     if cmd == 'client.sessions':

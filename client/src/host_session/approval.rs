@@ -17,13 +17,17 @@ pub(super) struct Review {
 
 impl Review {
     pub fn parse(line: &str) -> Result<Self> {
-        let parts: Vec<_> = line.split_whitespace().collect();
+        let parts: Vec<_> = line.splitn(5, ' ').collect();
         let (id, binding, kind) = match parts.as_slice() {
             ["APPROVE", "once", _, _, id] => (*id, None, RequestKind::Control),
-            ["APPROVE", kind @ ("bind" | "bind_code" | "bind_password"), _, tag, name, id] => {
+            ["APPROVE", kind @ ("bind" | "bind_code" | "bind_password"), _, tag, rest] => {
+                let Some((name, id)) = rest.rsplit_once(' ') else {
+                    anyhow::bail!("missing name")
+                };
+                ensure!(mini_core::access::valid_device_name(name));
                 ensure!(tag.len() == 16 && tag.bytes().all(|b| b.is_ascii_hexdigit()));
                 (
-                    *id,
+                    id,
                     Some((tag.to_string(), name.to_string())),
                     RequestKind::from_method(kind)?,
                 )
@@ -85,6 +89,19 @@ mod tests {
         assert_eq!(review.decision(7, true, false)?, "YES");
         review.started -= APPROVAL_TTL;
         assert!(review.decision(7, true, false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn trust_matches_the_entire_display_name() -> Result<()> {
+        let key = "ab".repeat(32);
+        let mut review = Review::parse(&format!(
+            "APPROVE bind_code 10.0.0.2 {} 书房 水獭 7",
+            fingerprint(&key)
+        ))?;
+        review.mark_sent("TRUST");
+        assert!(review.matches_grant(7, &key, "书房 水獭"));
+        assert!(!review.matches_grant(7, &key, "书房"));
         Ok(())
     }
 

@@ -8,6 +8,7 @@ mod display;
 mod help;
 mod host_access;
 mod host_session;
+mod remote_login;
 mod taskbar;
 mod tray;
 mod update;
@@ -41,6 +42,19 @@ async fn diagnostics(state: mini_core::diagnostics::Health) -> Result<serde_json
 #[tauri::command]
 fn local_desktop() -> desktop::DesktopInfo {
     desktop::local()
+}
+
+#[tauri::command]
+fn suggest_device_name(taken: std::collections::HashSet<String>) -> Result<String, String> {
+    mini_core::device_name::suggest(&taken).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_device_name(name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || mini_core::device_name::save(&name))
+        .await
+        .map_err(|_| "无法保存设备名称")?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -374,12 +388,17 @@ fn main() {
             tray::login_setting,
             diagnostics,
             help::open_help,
+            remote_login::windows_login_status,
+            remote_login::windows_login_settings,
+            remote_login::windows_login,
             cli::cli_register,
             cli::cli_publish,
             cli::cli_reply,
             cli::cli_show,
             cli::cancel_invite,
             local_desktop,
+            suggest_device_name,
+            save_device_name,
             audio::audio_settings,
             audio::save_audio,
             host_session::share,

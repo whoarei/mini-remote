@@ -74,10 +74,15 @@ main{overflow:auto}
 section{max-width:860px;margin:0 auto;padding:32px clamp(16px,5vw,46px)}
 .row{justify-content:space-between;gap:10px;margin-bottom:14px}
 h1,h2{margin:0;font-size:22px}
-#controller h1{margin-bottom:22px}
+.controller-title{margin-bottom:16px}
+#windows-login{background:var(--tint);padding:7px 12px}
+#rdp .row{margin-bottom:0}
+#rdp p{color:var(--sub);line-height:1.65}
+#rdp #rdp-error{color:var(--red)}
+#access-policy .rdp-heading{margin:14px 0 2px;border-top:1px solid var(--border);padding-top:10px}
 #preferences{padding-block:20px}
 .settings-heading{margin-bottom:6px}
-#diagnose,#settings-access{background:var(--tint);min-height:36px;min-width:108px}
+#diagnose,#settings-name,#settings-access{background:var(--tint);min-height:36px;min-width:108px}
 #diagnostics{width:min(440px,96vw);max-height:90vh;overflow:auto}
 #diagnostics h2{font-size:18px}
 #diagnostics h3{font-size:14px;margin:18px 0 8px}
@@ -161,7 +166,7 @@ footer button{flex:none}
 #settings{margin-bottom:0}
 .preference .topic{display:inline-flex;align-items:center;justify-content:center;margin-left:7px;width:17px;height:17px;vertical-align:1px;border:1px solid currentColor;border-radius:50%;padding:0;font:600 12px Georgia,serif}
 #troubleshoot{padding:3px}
-.preference{display:flex;align-items:center;gap:14px;min-height:65px;padding-block:5px}
+.preference{display:flex;align-items:center;gap:14px;min-height:58px;padding-block:5px}
 .preference>button,.preference>input{flex:none}
 .preference input[type=checkbox]{appearance:none;position:relative;border-radius:18px;background:var(--sub);width:46px;height:26px;margin:0;cursor:pointer}
 .preference input[type=checkbox]:checked{background:var(--accent)}
@@ -207,11 +212,25 @@ input,select{background:var(--paper);color:inherit;accent-color:var(--accent)}
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:54px;padding:8px 18px;background:var(--ink);color:var(--paper);border-radius:10px;z-index:2;pointer-events:none}
 .machine .address{margin:0}
 #alias{border:1px solid var(--border);border-radius:8px;padding:8px;font:inherit;width:100%;margin-top:14px}
-#save-rename{background:var(--accent);color:var(--paper);padding-inline:18px}
-.machine{gap:6px;margin:20px 0}
+#save-rename,#save-name{background:var(--accent);color:var(--paper);padding-inline:18px}
+.local .machine{gap:6px;margin:20px 0;flex-wrap:nowrap}
 .address{gap:4px;color:var(--sub)}
 #addresses.single{appearance:none;border-color:transparent;padding:4px;color:var(--ink);opacity:1}
-#hostname{font-size:15px}
+#hostname,#settings-device-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#hostname,.preference:has(#settings-name) span{min-width:0}
+#edit-device-name{margin-right:auto;flex:none}
+.machine .address{flex:none}
+#device-name{width:min(420px,96vw)}
+#device-name p{font-size:13px;color:var(--sub);margin:6px 0 14px}
+#device-name .row{gap:8px;margin:0}
+#name-input{min-width:0;flex:1;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font:inherit}
+#suggest-name{flex:none;min-width:102px;background:var(--tint);padding:9px 12px}
+#device-name #name-error{color:var(--red)}
+#name-error:empty{display:none}
+#reset-name{margin-right:auto}
+#save-name{padding-block:8px}
+#save-name:hover:enabled{background:var(--pressed)}
+#suggest-name:hover:enabled,#settings-name:hover:enabled{background:var(--hover)}
 .digits{display:flex;align-items:center;gap:12px;min-height:50px}
 #invite-code.live{font:600 36px/1.35 Consolas;letter-spacing:3px}
 #remaining{width:100%;height:5px;display:block;margin-top:12px;border:none}
@@ -227,12 +246,15 @@ input,select{background:var(--paper);color:inherit;accent-color:var(--accent)}
  @keyframes enter{from{opacity:.55;transform:translateY(3px)}}
 }
 @media(max-width:620px){
+ .local .machine{flex-wrap:wrap}
+ #hostname{max-width:calc(100% - 40px)}
+ .machine .address{margin-left:auto}
  .preference{gap:8px}
  .preference select,#check-update,#audio-settings{min-width:94px}
  .more{padding:4px}
  .invite{padding:16px}
  .group{gap:3px;flex-wrap:wrap;margin:16px 0 4px}
- #controller h1{margin-bottom:14px}
+ .controller-title{margin-bottom:8px}
  .device{padding-block:6px}
  .group button{padding:4px}
  .device{gap:3px}

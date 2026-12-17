@@ -12,7 +12,7 @@ test "$(ip -o link | wc -l)" = 1
 ip link set lo up
 ip link add test0 type dummy
 ip addr add 192.168.88.1/24 dev test0
-ip link set test0 up
+ip link set test0 multicast on up
 work=$(mktemp -d)
 export XDG_CONFIG_HOME="$work" XDG_STATE_HOME="$work" XDG_RUNTIME_DIR="$work" NO_AT_BRIDGE=1
 export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
@@ -39,13 +39,22 @@ fn main(){
     let keys=Keys::new().unwrap();
     let mut id=String::new();
     while let Some(Ok(cmd))=lines.next(){
-        let s=TcpStream::connect("192.168.88.1:47321").unwrap();
         let (mode,code)=cmd.split_once(' ').unwrap();
+        if mode=="scan" {
+            let peers=mini_core::pairing::scan(47321,std::time::Duration::from_millis(1200)).unwrap();
+            if let [peer]=&peers[..] {
+                println!("{}|{}|{}",peer.idle,peer.index,peer.name.as_deref().unwrap_or(""));
+            } else {
+                println!("{} records",peers.len());
+            }
+            continue;
+        }
+        let s=TcpStream::connect("192.168.88.1:47321").unwrap();
         let ok=match mode{
             "password"=>password_login(s,code).is_ok(),
             "password-bind" | "code-bind" => {
                 let credential=if mode=="password-bind"{Credential::Password(code)}else{Credential::Code(code)};
-                match keys.request_trust(s, credential, "WORK-PC"){
+                match keys.request_trust(s, credential, "书房 水獭"){
                     Ok((_,Some(key)))=>{id=key;println!("trusted");}
                     Ok((_,None))=>println!("once"),
                     Err(_)=>println!("denied"),
@@ -62,4 +71,5 @@ fn main(){
     }
 }
 RS
+xvfb-run -a /usr/bin/python3 build/test-login.py --worker
 dbus-run-session -- xvfb-run -a /usr/bin/python3 build/test-access.py

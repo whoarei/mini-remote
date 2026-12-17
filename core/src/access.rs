@@ -149,13 +149,7 @@ pub fn valid_key(s: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         && s.bytes().any(|b| b != b'0')
 }
-pub fn valid_device_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-}
+pub use crate::device_name::valid_peer as valid_device_name;
 #[derive(Serialize, Deserialize)]
 pub struct Keys {
     pub public: String,
@@ -373,7 +367,7 @@ mod tests {
                         };
                         let link = host.review(link, password, |key, name, once| {
                             assert_eq!(key, client.public);
-                            assert_eq!(name, "WORK-PC");
+                            assert_eq!(name, "书房 水獭");
                             assert!(once);
                             decision.ok_or_else(|| anyhow::anyhow!("denied"))
                         })?;
@@ -384,7 +378,7 @@ mod tests {
                     } else {
                         Credential::Code("12345678")
                     };
-                    let result = client.request_trust(c, auth, "WORK-PC");
+                    let result = client.request_trust(c, auth, "书房 水獭");
                     if let Some(grant) = decision {
                         let (link, saved) = result?;
                         assert_eq!(

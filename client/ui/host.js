@@ -59,13 +59,92 @@ const remaining = $('#remaining'), copyCode = $('#copy-code');
 copyCode.onclick = () => copyText($('#invite-code').textContent.replace(/-/g, ''), '配对码');
 
 let localRevision=0;
+const deviceName = (() => {
+  const dialog = $('#device-name'), input = $('#name-input'), error = $('#name-error');
+  const suggest = $('#suggest-name'), reset = $('#reset-name');
+  let current, hostname, saving = false;
+  function display(local) {
+    current = local.name;
+    hostname = local.hostname ?? local.name;
+    for (const label of [$('#hostname'), $('#settings-device-name')]) {
+      label.textContent = label.title = current || '本机';
+    }
+  }
+  const ready = invoke('local_desktop').then(local => {
+    if (current === undefined) display(local);
+  }).catch(() => {});
+  function preview(value) {
+    input.value = value;
+    input.oninput();
+    input.focus();
+    input.select();
+  }
+  input.oninput = () => {
+    error.textContent = '';
+    reset.disabled = !input.value.trim();
+  };
+  $('#edit-device-name').onclick = $('#settings-name').onclick = async () => {
+    await ready;
+    if (current === undefined) {
+      try { display(await invoke('local_desktop')); }
+      catch { showToast('无法读取设备名称，请重试'); return; }
+    }
+    if (!approval.hidden || dialog.open || saving) return;
+    input.placeholder = hostname || '使用系统主机名';
+    reset.title = '恢复为 ' + hostname;
+    suggest.querySelector('span').textContent = '随机生成';
+    dialog.showModal();
+    preview(current === hostname ? '' : current);
+  };
+  reset.onclick = () => preview('');
+  suggest.onclick = async () => {
+    const before = input.value;
+    const taken = [current, before.trim(), ...JSON.parse(lastSnapshot || '[]').map(d => d.name),
+      ...window.devicesPage.names].filter(Boolean);
+    suggest.disabled = true;
+    try {
+      const name = await invoke('suggest_device_name', {taken});
+      if (dialog.open && input.value === before && !saving) {
+        preview(name);
+        suggest.querySelector('span').textContent = '换一个';
+      }
+    } catch (e) { error.textContent = String(e); }
+    finally { suggest.disabled = false; }
+  };
+  $('#cancel-name').onclick = () => dialog.close();
+  dialog.oncancel = event => { if (saving) event.preventDefault(); };
+  dialog.querySelector('form').onsubmit = async event => {
+    event.preventDefault();
+    if (saving || !dialog.open) return;
+    const name = input.value.trim();
+    saving = true;
+    for (const el of dialog.querySelector('form').elements) el.disabled = true;
+    try {
+      const saved = await invoke('save_device_name', {name:name === hostname ? '' : name});
+      ++localRevision;
+      display({name:saved, hostname});
+      publishState();
+      if (dialog.open) {
+        dialog.close();
+        showToast('设备名称已保存');
+      }
+    } catch (e) { error.textContent = String(e); }
+    finally {
+      saving = false;
+      for (const el of dialog.querySelector('form').elements) el.disabled = false;
+      reset.disabled = !input.value.trim();
+    }
+  };
+  return {display, ready, get current() { return current; }};
+})();
+
 async function localInfo() {
   if (sharing) return;
   const revision=++localRevision;
   try {
     const local = await invoke('local_desktop');
     if (sharing || revision!==localRevision) return;
-    $('#hostname').textContent = local.name || '本机';
+    deviceName.display(local);
     const previous = addresses.value;
     addresses.replaceChildren(...local.addresses.map(ip => new Option(ip,ip)));
     if (local.addresses.includes(previous)) addresses.value = previous;
@@ -297,7 +376,7 @@ async function beginHost(standby=false, watch=null) {
       tick();
       timer = setInterval(tick, 1000);
     } else if (fields[0] === 'APPROVE') {
-      for(const d of document.querySelectorAll('#conversation-box[open],#access-policy[open],#rename[open],#diagnostics[open]'))d.close();
+      for(const d of document.querySelectorAll('#conversation-box[open],#access-policy[open],#rename[open],#device-name[open],#diagnostics[open]'))d.close();
       if (audioDialog.open) audioDialog.close();
       if (updateDialog.open && !dismissUpdate.disabled) updateDialog.close();
       $('#toast').hidden = true;
@@ -312,7 +391,7 @@ async function beginHost(standby=false, watch=null) {
       $('#trust-once').hidden=!binding;
       $('#allow').hidden=fields[1]==='bind';
       if(binding){
-        title.textContent='可信设备申请 · '+fields[4];
+        title.textContent='可信设备申请 · '+fields.slice(4,-1).join(' ');
         invite.textContent=(fields[1]==='bind_password'?'长期密码':'配对码')+'已验证 · '+fields[3]+'。允许并信任后可免码操作本机全部屏幕。'+(accessPolicy.confirm?'以后仍需确认。':'以后无需再次确认。');
       }
       info.textContent = '请在 45 秒内核对来源地址并确认';

@@ -102,7 +102,7 @@ $('#audio-settings').onclick = async () => {
 
 let toastTimer;
 const troubleshoot = $('#troubleshoot');
-const helpTopics = {theme:'tray', 'login-enabled':'tray', 'cli-enabled':'cli-setup', 'clipboard-enabled':'share',
+const helpTopics = {theme:'tray', 'settings-name':'host', 'login-enabled':'tray', 'cli-enabled':'cli-setup', 'clipboard-enabled':'share',
   'settings-access':'trust', 'audio-settings':'allow-sound', 'check-update':'update'};
 for (const [id,topic] of Object.entries(helpTopics)) {
   const row = $('#'+id).closest('.preference');
@@ -138,7 +138,7 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();
   if (e.repeat) return;
   const dialog=$('dialog[open]');
-  const context={audio:'allow-sound',update:'update',diagnostics:'faq',rename:'controller',out:'controller',in:'host',settings:'settings',chats:'conversations','conversation-box':'conversations','access-policy':'trust'};
+  const context={audio:'allow-sound',update:'update',diagnostics:'faq',rename:'controller','device-name':'host',out:'controller',in:'host',settings:'settings',chats:'conversations','conversation-box':'conversations','access-policy':'trust'};
   openHelp(context[dialog?.id || $('nav [aria-selected=true]').id] || 'top');
 });
 // Keep a failure link only as long as its corresponding status is visible.
@@ -655,9 +655,40 @@ $('#controller form').addEventListener('keydown', event => {
   choose('code');
 });
 refresh.onclick = scan;
+const rdp = $('#rdp'), rdpIp = $('#rdp-ip'), rdpError = $('#rdp-error');
+$('#windows-login').onclick = () => {
+  if (sharing && !standbyIdle) {
+    info.textContent = '请先结束配对或被控连接。';
+    return;
+  }
+  rdpIp.value = addressEntry() ? code.value.trim() : ip.value.trim();
+  password.value = rdpError.textContent = '';
+  rdp.showModal();
+  rdpIp.focus();
+  rdpIp.select();
+};
+$('#rdp-cancel').onclick = () => rdp.close();
+$('#rdp form').onsubmit = async e => {
+  e.preventDefault();
+  if (!rdp.open || $('#rdp-start').disabled) return;
+  if (sharing && !standbyIdle) {
+    rdpError.textContent = '请先结束配对或被控连接。';
+    return;
+  }
+  $('#rdp-start').disabled = true;
+  try {
+    await invoke('windows_login', {ip:rdpIp.value.trim()});
+    rdp.close();
+  } catch (error) {
+    rdpError.textContent = String(error);
+  } finally {
+    $('#rdp-start').disabled = false;
+  }
+};
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     password.value = '';
+    if (rdp.open) rdp.close();
     if ($('#access-policy').open) $('#access-policy').close();
   }
   else scan();
@@ -805,6 +836,7 @@ $('form').onsubmit = async e => {
   const auth = !remember.checked ? mode : selected?.enroll_v2 ? 'enroll_' + mode : 'enroll';
   const request = {ip:ip.value.trim(), mode:auth,
     code:mode === 'password' ? password.value : digits, id:selected?.id || '', name:selected?.name || ''};
+  if (auth.startsWith('enroll') && selected?.utf8_name) request.utf8Name = true;
   startClient(request);
 };
 function startClient(request) {

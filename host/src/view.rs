@@ -24,6 +24,8 @@ struct Request {
     mode: String,
     #[serde(default)]
     hevc: bool,
+    #[serde(default)]
+    utf8_name: bool,
 }
 
 fn bindings() -> Result<std::path::PathBuf> {
@@ -63,23 +65,14 @@ fn binding(socket: TcpStream, r: &Request) -> Result<Signal> {
         return keys.login(socket, &r.id, false).context("可信设备验证失败");
     }
     let keys = Keys::new()?;
-    let name: String = mini_core::desktop::local()
-        .name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c))
-        .take(64)
-        .collect();
+    let name = mini_core::device_name::enrollment(r.utf8_name, "Deepin");
     let credential = if r.mode == "enroll_password" {
         Credential::Password(&r.code)
     } else {
         Credential::Code(&r.code)
     };
     let (link, id) = keys
-        .request_trust(
-            socket,
-            credential,
-            if name.is_empty() { "Deepin" } else { &name },
-        )
+        .request_trust(socket, credential, &name)
         .context("申请绑定失败")?;
     if let Some(id) = id {
         std::fs::DirBuilder::new()

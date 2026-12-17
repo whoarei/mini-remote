@@ -469,7 +469,11 @@ pub extern "C" fn mini_host() -> i32 {
         Some("--view") => "viewer",
         Some("--conversation") => "conversation",
         Some("--nearby" | "--presence") => "discovery",
-        Some("--diagnostics") => return if run().is_ok() { 0 } else { 1 },
+        Some(
+            "--diagnostics" | "--local-desktop" | "--suggest-device-name" | "--save-device-name",
+        ) => {
+            return if run().is_ok() { 0 } else { 1 };
+        }
         _ => "host",
     });
     match run() {

@@ -29,6 +29,31 @@ pub(super) struct Policy {
     permissions: Option<Permissions>,
 }
 impl Policy {
+    // There is no user profile and nobody to approve grants on the greeter.
+    // Never deserialize ordinary desktop permissions in this mode.
+    #[cfg(unix)]
+    pub fn greeter() -> Result<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Login {
+            password: PasswordFile,
+            login_session: String,
+        }
+        let login: Login = serde_json::from_str(&super::input()?)
+            .map_err(|_| anyhow::anyhow!("invalid login service configuration"))?;
+        Ok(Self {
+            keys: Some(Keys::new()?),
+            password: Some(login.password),
+            permissions: Some(Permissions {
+                confirm: false,
+                ..Default::default()
+            }),
+            locked: true,
+            login_session: Some(login.login_session),
+            ..Default::default()
+        })
+    }
+
     pub fn load(standby: bool, managed: bool) -> Result<Self> {
         if !managed {
             return Ok(Self {

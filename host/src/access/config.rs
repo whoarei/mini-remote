@@ -78,6 +78,19 @@ pub fn configure(action: &str) -> Result<()> {
             // GTK owns the write end. EOF also covers an unexpected UI exit.
             let _ = io::stdin().read_line(&mut String::new())?;
         }
+        "--local-desktop" => println!("{}", serde_json::to_string(&mini_core::desktop::local())?),
+        "--suggest-device-name" => {
+            let taken = serde_json::from_str(&input()?)?;
+            println!("{}", json!(mini_core::device_name::suggest(&taken)?));
+        }
+        "--save-device-name" => {
+            let name: String = serde_json::from_str(&input()?)?;
+            let reply = match mini_core::device_name::save(&name) {
+                Ok(name) => json!({"name":name}),
+                Err(e) => json!({"error":e.to_string()}),
+            };
+            println!("{reply}");
+        }
         "--nearby" => println!("{}", serde_json::to_string(&mini_core::desktop::nearby()?)?),
         "--known" => println!("{}", serde_json::to_string(&crate::view::known()?)?),
         "--forget" => {

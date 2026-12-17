@@ -72,6 +72,22 @@ def controls(container):
             yield from controls(w)
 
 
+def rename_device(name):
+    app.edit_name.clicked()
+    entry = next(w for w in controls(app.name_dialog) if isinstance(w, gtk.Entry))
+    entry.set_text(name)
+    app.name_dialog.response(gtk.ResponseType.OK)
+    assert app.name_dialog is None
+    expected = name.strip() or app.hostname
+    assert app.machine.get_text() == cli('status')['device'] == expected
+    assert m['access_settings'].helper('--local-desktop')['name'] == expected
+
+
+def broadcast():
+    send('scan')
+    return client.stdout.readline().strip()
+
+
 def set_password():
     assert app.pages.get_visible_child_name() == 'access'
     assert not any(isinstance(w, gtk.Dialog) and w.get_visible() for w in gtk.Window.list_toplevels())
@@ -108,6 +124,11 @@ try:
     check_presence_only()
     cli = attach(m, app, wait)
     assert cli('status')['management']
+    suggestion = m['access_settings'].helper('--suggest-device-name', ['好奇的水獭'])
+    assert '的' in suggestion and suggestion != '好奇的水獭'
+    rename_device(suggestion)
+    assert 'error' in m['access_settings'].helper('--save-device-name', 'bad\nname')
+    wait(lambda: broadcast() == f'true||{suggestion}', timeout=12)
     app.cli_enabled.set_active(False)
     assert not cli('status')['management']
     assert cli('host', 'invite', expected=1)['error'] == 'disabled'
@@ -135,6 +156,11 @@ try:
             assert cli('host', 'invite')['accepted']
             wait(lambda: app.until)
             wait(lambda: 'host.invitation_created' in events.read_text())
+            original = app.current_code()
+            rename_device('书房 PC-2')
+            wait(lambda: broadcast() == f'false|{original[:2]}|书房 PC-2', timeout=12)
+            assert app.current_code() == original
+            rename_device('')
             assert cli('host', 'invite', 'status')['active']
             assert app.current_code() not in str(cli('status')) + events.read_text()
             assert cli('host', 'invite', 'cancel')['accepted']
@@ -261,7 +287,7 @@ try:
     assert not app.settings.data.get('trust')
     wait(lambda: app.peer_ip)
     assert client.stdout.readline().strip() == 'trusted'
-    assert app.settings.data['devices'][app.method] == 'WORK-PC'
+    assert app.settings.data['devices'][app.method] == '书房 水獭'
     assert previous in app.settings.data['blocked']
     app.stop()
     ready()

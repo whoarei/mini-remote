@@ -1,0 +1,36 @@
+[Unit]
+Description=mini-remote login screen access (LightDM X11)
+After=systemd-logind.service network.target mini-remote.socket
+Requires=mini-remote.socket
+ConditionPathExists=/etc/mini-remote/login.json
+
+[Service]
+Type=exec
+User=lightdm
+SupplementaryGroups=video
+LoadCredential=login:/etc/mini-remote/login.json
+ExecStart=/usr/bin/python3 -I /usr/lib/mini-remote/login_service.py run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=3
+KillMode=control-group
+RuntimeDirectory=mini-remote-login
+RuntimeDirectoryMode=0700
+Environment=HOME=/run/mini-remote-login XDG_CONFIG_HOME=/run/mini-remote-login XDG_STATE_HOME=/run/mini-remote-login
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LimitCORE=0
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=graphical.target

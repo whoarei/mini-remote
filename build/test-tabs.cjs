@@ -48,6 +48,11 @@ async function run() {
           invoke: async (cmd, args) => {
             if (cmd === 'chat' && args.request.op==='listen') { window.chatListening=args.request.on; return; }
             if (cmd === 'set_theme_icon') { window.iconColor = args.rgb; return; }
+            if (cmd === 'windows_login') {
+              if (args.ip !== '192.168.1.52') throw '请检查局域网地址';
+              window.rdpRequest = args;
+              return;
+            }
             if (cmd === 'open_help') { (window.helpTopics ||= []).push(args.topic); return; }
             if (cmd === 'login_setting') {
               if (window.loginDenied) throw '拒绝写入';
@@ -110,7 +115,16 @@ async function run() {
               if(window.scanFailed)throw '模拟查找失败';
               return rows;
             }
-            if (cmd === 'local_desktop') return {name:'Studio-PC', addresses:['192.168.1.102']};
+            if (cmd === 'local_desktop') return {name:window.customName || 'Studio-PC', hostname:'Studio-PC', addresses:['192.168.1.102']};
+            if (cmd === 'suggest_device_name') {
+              window.excluded = args.taken;
+              return ['好奇的水獭','慢悠悠的树懒'].find(n => !args.taken.includes(n));
+            }
+            if (cmd === 'save_device_name') {
+              if (window.nameSaveFailed) throw '无法保存设备名称';
+              window.customName = args.name;
+              return args.name || 'Studio-PC';
+            }
             if (cmd === 'share') {
               window.finish = () => args.status.onmessage('HOST_ENDED');
               window.eventFromWorker = args.status.onmessage;
@@ -256,6 +270,16 @@ async function run() {
     await page.keyboard.press('F1');
     assert.deepEqual(await page.evaluate(()=>window.helpTopics),['top','controller']);
     assert(await get('#controller').isVisible());
+    await get('#code').fill('192.168.1.52');
+    await click('#windows-login');
+    assert.equal(await get('#rdp-ip').inputValue(),'192.168.1.52');
+    await get('#rdp-ip').fill('8.8.8.8');
+    await click('#rdp-start');
+    assert.match(await get('#rdp-error').textContent(),/局域网/);
+    await get('#rdp-ip').fill('192.168.1.52');
+    await click('#rdp-start');
+    assert.deepEqual(await page.evaluate(()=>window.rdpRequest),{ip:'192.168.1.52'});
+    assert(await get('#rdp').isHidden());
     await get('#code').fill('12345678');
     assert(await get('#manual').isVisible());
     await click('#manual');
@@ -286,6 +310,7 @@ async function run() {
     await click('#modes input[value=light]');
     await page.keyboard.press('Escape');
     await shot('windows-settings');
+    assert(await get('main').evaluate(el => el.scrollHeight <= el.clientHeight));
     await page.keyboard.press('F1');
     assert.deepEqual((await get('nav [role=tab]').allTextContents()).map(s=>s.trim()),contract.tabs);
     assert.deepEqual(await get('.preference .topic').evaluateAll(nodes=>nodes.map(b=>
@@ -294,6 +319,36 @@ async function run() {
     assert.deepEqual(await page.evaluate(n=>window.helpTopics.slice(-n),contract.settings.length+1),
       ['settings',...contract.settings.map(([,topic])=>topic)]);
     assert.deepEqual(await get('#preferences .preference > button:not(#theme)').allTextContents(),contract.actions);
+    await click('#settings-name');
+    assert.equal(await get('#name-input').getAttribute('placeholder'),'Studio-PC');
+    await click('#suggest-name');
+    assert.equal(await get('#name-input').inputValue(),'好奇的水獭');
+    assert(await page.evaluate(()=>window.excluded.includes('Office-PC')));
+    await shot('windows-device-name');
+    await click('#suggest-name');
+    assert.equal(await get('#name-input').inputValue(),'慢悠悠的树懒');
+    await click('#cancel-name');
+    assert.equal(await get('#settings-device-name').innerText(),'Studio-PC');
+    await click('#settings-name');
+    await get('#name-input').fill('  书房 PC-2  ');
+    await page.evaluate(()=>{window.nameSaveFailed=true});
+    await click('#save-name');
+    assert.match(await get('#name-error').innerText(),/无法保存/);
+    assert.equal(await get('#hostname').textContent(),'Studio-PC');
+    await page.evaluate(()=>{window.nameSaveFailed=false});
+    await get('#name-input').press('Enter');
+    await get('#device-name').waitFor({state:'hidden'});
+    assert.equal(await get('#settings-device-name').innerText(),'书房 PC-2');
+    assert.equal(await page.evaluate(()=>window.feed.at(-1).device),'书房 PC-2');
+    await click('#in');
+    assert.equal(await get('#hostname').innerText(),'书房 PC-2');
+    await click('#edit-device-name');
+    assert.equal(await get('#name-input').inputValue(),'书房 PC-2');
+    await click('#reset-name');
+    await click('#save-name');
+    assert.equal(await get('#hostname').innerText(),'Studio-PC');
+    assert.equal(await page.evaluate(()=>window.customName),'');
+    await click('#settings');
     await get('#login-enabled').check();
     assert(await page.evaluate(()=>window.loginEnabled));
     await page.evaluate(()=>{window.loginDenied=true});
@@ -422,12 +477,21 @@ async function run() {
     assert.equal(await page.evaluate(() => window.copied),'192.168.1.102');
     if (process.env.MINI_UI_PREVIEW) await get('#toast').waitFor({state:'hidden'});
     await click('#share');
+    await click('#edit-device-name');
+    await click('#suggest-name');
+    await click('#save-name');
+    assert.equal(await get('#hostname').innerText(),'好奇的水獭');
+    assert.equal(await get('#invite-code').textContent(),'01-234567');
+    await click('#edit-device-name');
+    await click('#reset-name');
+    await click('#save-name');
     await click('#settings');
     await click('#check-update');
     await click('#dismiss-update');
     await click('#in');
     assert.equal(await get('#invite-code').textContent(),'01-234567');
     assert.match(await get('#invite-message').textContent(),/^剩余 \d\d:\d\d$/);
+    if (process.env.MINI_UI_PREVIEW) await get('#toast').waitFor({state:'hidden'});
     await shot('windows-share');
     await page.evaluate(()=>{
       window.previousWorker('APPROVE once 192.168.1.99 code 1');
@@ -464,7 +528,10 @@ async function run() {
     assert(await get('#instructions').isHidden());
     await click('#deny');
     await click('#share');
-    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code 1'));
+    await click('#edit-device-name');
+    await page.evaluate(() => window.eventFromWorker('APPROVE bind_code 192.168.1.36 1234567890abcdef 书房 水獭 1'));
+    assert(await get('#device-name').isHidden());
+    assert.match(await get('#invite-title').innerText(),/书房 水獭/);
     await click('#allow');
     assert.equal(await get('#sharing').textContent(),'正在被控');
     assert.equal(await get('#peer-list .state').textContent(),'192.168.1.36');
@@ -709,6 +776,11 @@ async function run() {
     assert.equal((await cli('client.disconnect_all')).accepted,true);
     assert.deepEqual(await cli('client.sessions'),[]);
     await page.setViewportSize({width:430,height:440});
+    await click('#in');
+    await click('#edit-device-name');
+    await get('#name-input').fill('工作'.repeat(16));
+    await shot('narrow-device-name');
+    await click('#save-name');
     for (const tab of ['#out','#in','#settings']) {
       await click(tab);
       await shot('narrow-' + tab.slice(1));
