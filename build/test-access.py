@@ -124,8 +124,13 @@ try:
     check_presence_only()
     cli = attach(m, app, wait)
     assert cli('status')['management']
-    suggestion = m['access_settings'].helper('--suggest-device-name', ['好奇的水獭'])
-    assert '的' in suggestion and suggestion != '好奇的水獭'
+    initial = app.machine.get_text()
+    assert '的' in initial and initial == cli('status')['device']
+    assert (root / 'mini-remote/device-name').read_text(encoding='utf-8') == initial
+    assert m['access_settings'].helper('--local-desktop')['name'] == initial
+    wait(lambda: broadcast() == f'true||{initial}', timeout=12)
+    suggestion = m['access_settings'].helper('--suggest-device-name', [initial])
+    assert '的' in suggestion and suggestion != initial
     rename_device(suggestion)
     assert 'error' in m['access_settings'].helper('--save-device-name', 'bad\nname')
     wait(lambda: broadcast() == f'true||{suggestion}', timeout=12)

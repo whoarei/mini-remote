@@ -77,29 +77,49 @@ fn valid(name: &str) -> bool {
         })
 }
 
-fn load(path: &Path) -> Option<String> {
-    fs::read_to_string(path).ok().filter(|name| valid(name))
+fn load_or_generate(path: &Path) -> Result<Option<String>> {
+    let name = match fs::read_to_string(path) {
+        Ok(name) => name,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // The UI, presence and control workers can all start together.
+            // Publish one complete file without overwriting another writer.
+            let name = suggest(&HashSet::new())?;
+            match stage(path, &name)?.persist_noclobber(path) {
+                Ok(_) => name,
+                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    fs::read_to_string(path)?
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(e) => return Err(e.into()),
+    };
+    // An empty file records an explicit choice to follow the system hostname.
+    if name.is_empty() {
+        return Ok(None);
+    }
+    ensure!(valid(&name), "设备名称无效");
+    Ok(Some(name))
 }
 
 pub(crate) fn custom() -> Option<String> {
     crate::desktop::config_dir()
-        .ok()
-        .and_then(|dir| load(&dir.join("device-name")))
+        .and_then(|dir| load_or_generate(&dir.join("device-name")))
+        // A read or write failure must not expose the system hostname.
+        .unwrap_or_else(|_| Some("mini-remote".to_owned()))
 }
 
-fn write(path: &Path, name: &str) -> Result<()> {
-    if name.is_empty() {
-        return match fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        };
-    }
+fn stage(path: &Path, name: &str) -> Result<tempfile::NamedTempFile> {
     let dir = path.parent().context("找不到用户配置目录")?;
     fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(name.as_bytes())?;
     file.as_file().sync_all()?;
-    file.persist(path)?;
+    Ok(file)
+}
+
+fn write(path: &Path, name: &str) -> Result<()> {
+    stage(path, name)?.persist(path)?;
     Ok(())
 }
 
@@ -184,22 +204,60 @@ mod tests {
     }
 
     #[test]
-    fn replace_and_reset_do_not_touch_other_preferences() -> Result<()> {
+    fn new_and_upgraded_profiles_get_one_persistent_name() -> Result<()> {
+        for upgraded in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let profile = dir.path().join("mini-remote");
+            let path = profile.join("device-name");
+            if upgraded {
+                fs::create_dir(&profile)?;
+                fs::write(profile.join("access.json"), "{}")?;
+            }
+            let name = load_or_generate(&path)?.unwrap();
+            assert!((0..COUNT).any(|i| combination(i) == name));
+            assert_eq!(fs::read_to_string(&path)?, name);
+            assert_eq!(load_or_generate(&path)?, Some(name));
+            if upgraded {
+                assert_eq!(fs::read_to_string(profile.join("access.json"))?, "{}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_first_reads_agree() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device-name");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        load_or_generate(&path).unwrap().unwrap()
+                    })
+                })
+                .collect();
+            for worker in workers {
+                assert_eq!(worker.join().unwrap(), fs::read_to_string(&path).unwrap());
+            }
+        });
+    }
+
+    #[test]
+    fn preserve_existing_names_and_remember_an_explicit_reset() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("device-name");
-        let other = dir.path().join("access.json");
-        fs::write(&other, "{}")?;
-        assert!(load(&path).is_none());
-        write(&path, "书房 PC")?;
-        assert_eq!(load(&path).as_deref(), Some("书房 PC"));
+        fs::write(&path, "书房 PC")?;
+        assert_eq!(load_or_generate(&path)?.as_deref(), Some("书房 PC"));
         write(&path, "慢悠悠的树懒")?;
-        assert_eq!(load(&path).as_deref(), Some("慢悠悠的树懒"));
+        assert_eq!(load_or_generate(&path)?.as_deref(), Some("慢悠悠的树懒"));
         write(&path, "")?;
-        write(&path, "")?;
-        assert!(load(&path).is_none());
+        assert!(load_or_generate(&path)?.is_none());
+        assert!(load_or_generate(&path)?.is_none());
         fs::write(&path, "broken\nrecord")?;
-        assert!(load(&path).is_none());
-        assert_eq!(fs::read_to_string(other)?, "{}");
+        assert!(load_or_generate(&path).is_err());
+        assert_eq!(fs::read_to_string(&path)?, "broken\nrecord");
         Ok(())
     }
 }

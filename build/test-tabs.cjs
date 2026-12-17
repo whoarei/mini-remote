@@ -33,6 +33,7 @@ async function run() {
       window.inTray = true;
       window.scans = 0;
       window.checks = 0;
+      window.customName = '机灵的耳廓狐';
       window.installs = [];
       window.downloads = [];
       window.discards = 0;
@@ -323,6 +324,7 @@ async function run() {
     assert.deepEqual(await get('#preferences .preference > button:not(#theme)').allTextContents(),contract.actions);
     await click('#settings-name');
     assert.equal(await get('#name-input').getAttribute('placeholder'),'Studio-PC');
+    assert.equal(await get('#name-input').inputValue(),'机灵的耳廓狐');
     await click('#suggest-name');
     assert.equal(await get('#name-input').inputValue(),'好奇的水獭');
     assert(await page.evaluate(()=>window.excluded.includes('Office-PC')));
@@ -330,13 +332,13 @@ async function run() {
     await click('#suggest-name');
     assert.equal(await get('#name-input').inputValue(),'慢悠悠的树懒');
     await click('#cancel-name');
-    assert.equal(await get('#settings-device-name').innerText(),'Studio-PC');
+    assert.equal(await get('#settings-device-name').innerText(),'机灵的耳廓狐');
     await click('#settings-name');
     await get('#name-input').fill('  书房 PC-2  ');
     await page.evaluate(()=>{window.nameSaveFailed=true});
     await click('#save-name');
     assert.match(await get('#name-error').innerText(),/无法保存/);
-    assert.equal(await get('#hostname').textContent(),'Studio-PC');
+    assert.equal(await get('#hostname').textContent(),'机灵的耳廓狐');
     await page.evaluate(()=>{window.nameSaveFailed=false});
     await get('#name-input').press('Enter');
     await get('#device-name').waitFor({state:'hidden'});

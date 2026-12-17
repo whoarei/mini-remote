@@ -252,7 +252,7 @@ with TemporaryDirectory() as config:
     # Keep the GTK test off the LAN. Model helper lifetime using stdin EOF.
     helper = Path(config) / 'presence'
     helper.write_text('#!/usr/bin/python3\nimport sys\n'
-                      'if sys.argv[1]=="--local-desktop":print(\'{"name":"Studio-PC","hostname":"Studio-PC"}\');sys.exit()\n'
+                      'if sys.argv[1]=="--local-desktop":print(\'{"name":"机灵的耳廓狐","hostname":"Studio-PC"}\');sys.exit()\n'
                       'assert sys.argv[1:] in (["--presence"],["--conversation"])\n'
                       'if sys.argv[1]=="--conversation":print(\'{"t":"listen_ready"}\',flush=True)\nassert not sys.stdin.read()\n')
     helper.chmod(0o700)
@@ -348,16 +348,17 @@ with TemporaryDirectory() as config:
         assert app.host_access_button.get_label() == app.access_button.get_label()
         screenshot('settings')
         app.name_button.clicked()
-        assert app.name_dialog and app.device_name == 'Studio-PC'
+        assert app.name_dialog and app.device_name == '机灵的耳廓狐'
         app.name_dialog.response(module['Gtk'].ResponseType.CANCEL)
         assert app.name_dialog is None
         app.edit_name.clicked()
         with patch.object(module['access_settings'], 'helper', return_value='好奇的水獭') as generate:
             row = app.name_dialog.get_content_area().get_children()[1]
             entry, suggest = row.get_children()
+            assert entry.get_text() == '机灵的耳廓狐'
             suggest.clicked()
-            assert entry.get_text() == '好奇的水獭' and 'Studio-PC' in generate.call_args.args[1]
-            assert app.machine.get_text() == 'Studio-PC'
+            assert entry.get_text() == '好奇的水獭' and '机灵的耳廓狐' in generate.call_args.args[1]
+            assert app.machine.get_text() == '机灵的耳廓狐'
             screenshot('device-name',app.name_dialog)
         with patch.object(module['access_settings'], 'helper', return_value={'name':'好奇的水獭'}) as save:
             app.name_dialog.response(module['Gtk'].ResponseType.OK)
