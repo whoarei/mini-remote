@@ -32,6 +32,7 @@ class Conversations:
         self.app = app
         self.transfers = Transfers(self)
         self.child = self.current = None
+        self.read_source = None
         self.receiver = 'stopped'
         self.scanning = False
         self.rooms = {}
@@ -247,7 +248,8 @@ class Conversations:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
             self.event_buffer = bytearray()
             self.receiver = 'starting'
-            GLib.io_add_watch(self.child.stdout, GLib.IO_IN | GLib.IO_HUP, self.read, self.child)
+            self.read_source = GLib.io_add_watch(
+                self.child.stdout, GLib.IO_IN | GLib.IO_HUP, self.read, self.child)
         except OSError:
             self.receiver = 'retrying'
             self.hint.set_text(SERVICE_FAILED)
@@ -265,6 +267,11 @@ class Conversations:
 
     def stop(self):
         self.receiver = 'stopped'
+        # Closing a pipe before removing its watch leaves GLib polling an
+        # invalid fd continuously for the duration of the screen lock.
+        if self.read_source is not None:
+            GLib.source_remove(self.read_source)
+            self.read_source = None
         if self.child:
             try:
                 self.child.stdin.close()

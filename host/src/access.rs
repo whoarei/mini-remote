@@ -40,13 +40,54 @@ fn input() -> Result<String> {
 // stdin reader and the Windows bar must still be able to stop a single peer.
 static CONTROLS: Mutex<BTreeMap<u64, Arc<Control>>> = Mutex::new(BTreeMap::new());
 
+// A lock must invalidate even a handshake which spans a very fast lock/unlock.
+// The generation is local to this worker and is never supplied by a peer.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct DesktopState {
+    generation: u64,
+    pub locked: bool,
+    pub transitioning: bool,
+}
+static DESKTOP: Mutex<DesktopState> = Mutex::new(DesktopState {
+    generation: 0,
+    locked: false,
+    transitioning: false,
+});
+
+pub(super) fn desktop_state() -> DesktopState {
+    *DESKTOP.lock().unwrap()
+}
+
+impl DesktopState {
+    #[cfg(unix)]
+    fn update(&mut self, state: &str) {
+        let locked = state != "OPEN";
+        if locked && !self.locked {
+            self.generation += 1;
+        }
+        self.locked = locked;
+        self.transitioning = state == "LOCKING";
+    }
+}
+
 pub(super) struct Control {
+    pub(super) admission: DesktopState,
     pub(super) cancelled: AtomicBool,
     pub(super) connected: AtomicBool,
     pub(super) signaling: Mutex<Option<TcpStream>>,
 }
 
 impl Control {
+    pub(super) fn connected(&self) -> Result<()> {
+        let desktop = DESKTOP.lock().unwrap();
+        ensure!(
+            !desktop.transitioning && *desktop == self.admission,
+            "desktop changed"
+        );
+        self.connected.store(true, Ordering::Release);
+        Ok(())
+    }
+
     fn interrupt(&self, manual: bool) {
         if manual {
             self.cancelled.store(true, Ordering::Release);
@@ -78,9 +119,11 @@ impl Session {
         remote: Ipv4Addr,
         link: Signal,
         list: Vec<mini_core::Display>,
+        admission: DesktopState,
     ) -> Result<Self> {
         let trace = mini_core::telemetry::take_session();
         let control = Arc::new(Control {
+            admission,
             cancelled: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             signaling: Mutex::new(Some(link.interrupt_handle()?)),
@@ -134,6 +177,7 @@ impl Listener {
         invite: bool,
         first: bool,
         displays: usize,
+        locked: bool,
     ) -> Result<Self> {
         let socket = TcpListener::bind((ip, 47321))?;
         socket.set_nonblocking(true)?;
@@ -151,6 +195,7 @@ impl Listener {
                 &keys.public,
                 policy.password.is_some(),
                 !policy.allowed.is_empty(),
+                !locked,
             );
             if first {
                 log("host_ready", json!({}));
@@ -218,7 +263,15 @@ fn publish_screen(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()>
                 s.set_nonblocking(false)?;
                 let link = mini_core::watch::accept(s, &token, screen)?;
                 ensure!(active());
-                let session = Session::start(1, "watch".into(), ip, remote, link, displays)?;
+                let session = Session::start(
+                    1,
+                    "watch".into(),
+                    ip,
+                    remote,
+                    link,
+                    displays,
+                    desktop_state(),
+                )?;
                 return session
                     .worker
                     .join()
@@ -240,6 +293,17 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
         standby,
         matches!(mode.as_deref(), Some("--access" | "--invite")),
     )?;
+    #[cfg(unix)]
+    if standby && policy.unattended() {
+        if let Some(id) = policy.login_session.take() {
+            super::capture::set_login_session(id)?;
+        }
+        if policy.locked {
+            DESKTOP.lock().unwrap().update("LOCKED");
+        }
+    } else {
+        ensure!(!policy.locked, "locked access disabled");
+    }
     let mut local = Local::watch(
         cfg!(windows) || mode.is_some(),
         standby,
@@ -301,13 +365,31 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 #[cfg(windows)]
                 super::windows::remove_peer(s.id);
             }
+            let desktop = desktop_state();
+            if local.admission != desktop {
+                local.admission = desktop;
+                listener = None;
+                if !policy.unattended() {
+                    retries.clear();
+                }
+                if invite {
+                    invite = false;
+                    println!("INVITE_CANCELLED");
+                }
+            }
+            if desktop.transitioning || (desktop.locked && !(standby && policy.unattended())) {
+                // No new sessions while a lock is pending or a local approval
+                // would be required. Existing controllers keep their transport.
+                thread::sleep(Duration::from_millis(40));
+                continue;
+            }
             let room = sessions.len() < MAX_PEERS;
-            match local.commands.try_recv().as_deref() {
-                Ok("INVITE") if room && !sessions.is_empty() && !invite => {
+            match local.next_command().as_deref() {
+                Some("INVITE") if room && !sessions.is_empty() && !invite => {
                     invite = true;
                     listener = None;
                 }
-                Ok("CANCEL_INVITE") if invite => {
+                Some("CANCEL_INVITE") if invite => {
                     listener = None;
                     invite = false;
                     println!("INVITE_CANCELLED");
@@ -326,7 +408,14 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 continue;
             }
             if listener.is_none() {
-                match Listener::open(ip, &policy, invite, sessions.is_empty(), displays.len()) {
+                match Listener::open(
+                    ip,
+                    &policy,
+                    invite,
+                    sessions.is_empty(),
+                    displays.len(),
+                    desktop.locked,
+                ) {
                     Ok(socket) => listener = Some(socket),
                     Err(e) if !sessions.is_empty() => {
                         // Port contention must not disconnect an existing controller.
@@ -375,7 +464,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     _ => Err(anyhow::anyhow!("unsupported method")),
                 }
             } else {
-                policy.authenticate(s, remote, &mut limits, &retries)
+                policy.authenticate(s, remote, &mut limits, &retries, desktop.locked)
             };
             let Ok((link, mut kind)) = auth else {
                 log("pair_failed", json!({"standby":!invite}));
@@ -397,6 +486,10 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             }
             if !active() {
                 break;
+            }
+            if desktop_state() != desktop || (desktop.locked && !policy.allows_locked_method(&kind))
+            {
+                continue;
             }
             let link = if matches!(kind.as_str(), "bind" | "bind_password") {
                 let password = kind == "bind_password";
@@ -446,6 +539,9 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             if !active() {
                 break;
             }
+            if desktop_state() != desktop {
+                continue;
+            }
             if policy.allowed.contains(&kind)
                 && sessions
                     .iter()
@@ -463,6 +559,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 remote,
                 link,
                 displays.clone(),
+                desktop,
             )?);
         }
         Ok(())

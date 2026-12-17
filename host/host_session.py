@@ -161,7 +161,9 @@ class HostSession:
                 self.stop()
 
     def launch(self, ip, standby, watch=None):
-        if self.child or self.exiting or self.locked or self.stopping:
+        if self.child or self.exiting or self.stopping:
+            return
+        if (standby and not self.can_listen()) or (self.locked and (not standby or watch)):
             return
         if self.settings.error or self.settings.data.get('paused') or self.cli_stopped:
             self.hint.set_text('请先检查远程访问设置或恢复被控。')
@@ -179,6 +181,11 @@ class HostSession:
             if not self.settings.data.get('keys') and access_settings.HOST.is_file():
                 self.settings.save(dict(self.settings.data, keys=access_settings.helper('--keys')))
             policy = self.settings.policy(standby)
+            if standby:
+                # Pass this with the initial policy, before the first accept.
+                policy['locked'] = self.locked
+                if self.unattended():
+                    policy['login_session'] = self.session_property(self.proxy, 'Id')
             if standby and self.retry:
                 key, expires = self.retry
                 remaining = int((expires - time.monotonic()) * 1000)
@@ -212,7 +219,7 @@ class HostSession:
         GLib.timeout_add(250,self.tick)
 
     def invite_again(self, *_):
-        if self.watch:
+        if self.watch or self.locked:
             return
         if not self.child or not 0 < len(self.members) < 16 or self.stopping or self.until or self.prompt:
             return
@@ -270,7 +277,7 @@ class HostSession:
         elif line[0] == 'PERSIST':
             self.persist_grant(child, *line[1:])
         elif line[0] == 'RETRY_ALLOWED':
-            if self.standby and self.unlocked():
+            if self.standby and self.can_listen():
                 self.retry = (line[1], time.monotonic() + 30)
         elif line[0] == 'CLOSING':
             self.stop()

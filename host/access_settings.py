@@ -98,7 +98,8 @@ def editor(app):
     box = appearance.card('access-form', 12)
     box.set_valign(Gtk.Align.START)
     viewport.add(box)
-    box.add(Gtk.Label(label='仅在本机登录并解锁后，允许同网段电脑连接。', name='detail', xalign=0))
+    box.add(Gtk.Label(label='关闭逐次确认后，可信设备或持有长期密码的人可连接锁屏界面。解锁仍需系统验证。',
+                      name='detail', xalign=0, wrap=True))
     interface = Gtk.ComboBoxText()
     interface.get_accessible().set_name('允许连接的网卡')
     addresses = app.interfaces()
@@ -190,7 +191,7 @@ def editor(app):
             return
         if cfg.get('confirm', True) and not confirm.get_active():
             if not app.confirm_action('关闭长期访问的本机确认？',
-                                      '持有长期密码或可信凭据的设备可在桌面解锁后直接控制本机。', '关闭确认'):
+                                      '持有长期密码或可信凭据的设备可直接控制已登录的桌面，包括锁屏界面。解锁仍需系统验证。', '关闭确认'):
                 return
             if app.access_page is not page or app.locked:
                 return

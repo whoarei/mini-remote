@@ -100,6 +100,7 @@ pub fn advertise_access(
     id: &str,
     password: bool,
     trusted: bool,
+    enroll: bool,
 ) -> Result<Discovery> {
     publish(
         &[IpAddr::V4(ip)],
@@ -109,7 +110,7 @@ pub fn advertise_access(
             ("v", "2"),
             ("id", id),
             ("password", if password { "1" } else { "0" }),
-            ("enroll", if password { "2" } else { "0" }),
+            ("enroll", if password && enroll { "2" } else { "0" }),
             ("trusted", if trusted { "1" } else { "0" }),
         ],
     )

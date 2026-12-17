@@ -4,9 +4,25 @@ use std::{
     io::{Read, Write},
     net::Shutdown,
     os::unix::net::UnixStream,
-    sync::mpsc::{sync_channel, Receiver},
+    sync::{
+        mpsc::{sync_channel, Receiver},
+        OnceLock,
+    },
     time::Duration,
 };
+// One worker belongs to one login. Only a managed, unattended listener sets
+// this from its local launcher; no network message can supply a session ID.
+static LOGIN_SESSION: OnceLock<String> = OnceLock::new();
+
+pub fn set_login_session(id: String) -> Result<()> {
+    ensure!(
+        !id.is_empty() && id.len() <= 64 && id.is_ascii(),
+        "invalid login session"
+    );
+    ensure!(LOGIN_SESSION.set(id).is_ok(), "login session already set");
+    Ok(())
+}
+
 pub struct Video {
     pub frames: Receiver<Vec<u8>>,
     socket: UnixStream,
@@ -45,6 +61,13 @@ impl VideoBackend for Rockchip {
         let mut socket = UnixStream::connect(path)?;
         socket.set_write_timeout(Some(Duration::from_millis(150)))?;
         socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let desktop = super::access::desktop_state();
+        let locked_session = LOGIN_SESSION
+            .get()
+            .filter(|_| desktop.locked && !desktop.transitioning);
+        // Bit 0 selects the codec. Bit 1 adds a length-prefixed login session
+        // for a lock-screen stream; ordinary capture keeps its existing layout.
+        let flags = u32::from(hevc) | (u32::from(locked_session.is_some()) << 1);
         for u in [
             d.x as u32,
             d.y as u32,
@@ -54,9 +77,13 @@ impl VideoBackend for Rockchip {
             h,
             fps,
             quality.mbps(),
-            u32::from(hevc),
+            flags,
         ] {
             socket.write_all(&u.to_le_bytes())?;
+        }
+        if let Some(session) = locked_session {
+            socket.write_all(&[session.len() as u8])?;
+            socket.write_all(session.as_bytes())?;
         }
         let mut pipe = socket.try_clone()?;
         let (tx, frames) = sync_channel(2);

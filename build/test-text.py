@@ -3,8 +3,11 @@ import json
 import os
 from pathlib import Path
 import runpy
+import secrets
+import socket
 import sys
 import time
+from desktop_test import Desktop
 
 assert os.environ['DISPLAY'] != ':0' and os.environ['LAB_IP'] == '192.168.88.1'
 assert os.environ['LAB_INPUT'] == 'xvfb' and os.geteuid() == 0
@@ -13,10 +16,10 @@ m = runpy.run_path('host/mini-remote.py', run_name='text_test')
 m['access_settings'].HOST = Path(os.environ['LAB_BIN'])
 gtk, glib = m['Gtk'], m['GLib']
 app = m['Pairing']()
-app.unlocked = lambda: not app.locked
 app.set_application_id('com.mini.Remote.TextTest')
 assert app.register()
 app.activate()
+desktop = Desktop(app)
 context = glib.MainContext.default()
 clip = gtk.Clipboard.get(m['Gdk'].SELECTION_CLIPBOARD)
 root = Path.home()
@@ -50,6 +53,25 @@ def host():
     wait(lambda: entry.has_focus())
     (root/'focus-ready').touch()
     wait(lambda: entry.get_text() == '远程输入 ✓🌍')
+    worker = app.child
+    app.invite_again()
+    wait(lambda: app.until)
+    app.lock(app.proxy, None, 'Lock', None)
+    # On the RK3588, LockedHint stays false throughout an actual DDE lock.
+    desktop.change(Locked=True)
+    def closed():
+        with socket.socket() as probe:
+            probe.settimeout(.2)
+            return probe.connect_ex((os.environ['LAB_IP'], 47321)) != 0
+    wait(closed)
+    assert app.locked and not app.until and not app.chat.child
+    assert app.child is worker and not app.stopping
+    entry.set_text('')
+    (root/'locked').touch()
+    wait(lambda: entry.get_text() == 'a')
+    desktop.change(Locked=False)  # no Unlock signal
+    wait(lambda: app.chat.receiver == 'ready')
+    assert app.unlocked() and app.child is worker and not app.stopping
     (root/'typed').touch()
     wait(lambda: clip.wait_for_text() == '发送给远端')
     clip.set_text('来自远端 🎯', -1)
@@ -58,6 +80,28 @@ def host():
     app.clipboard_enabled.set_active(False)
     (root/'revoked').touch()
     wait(lambda: not app.child)
+    # Start a new, initially locked worker. Only the isolated pair FIFO
+    # carries the generated test password; it never enters argv or logs.
+    password = secrets.token_urlsafe(18)
+    helper = m['access_settings'].helper
+    app.settings.save(dict(app.settings.data, interface='mr1', confirm=False,
+                           password=helper('--password', password)))
+    app.clipboard_enabled.set_active(True)
+    desktop.change(LockedHint=True)
+    wait(lambda: app.standby and app.code.get_text() == '等待连接')
+    assert app.locked and not app.chat.child and not app.prompt
+    entry.set_text('')
+    win.present()
+    entry.grab_focus()
+    win.get_window().focus(0)
+    print('password-test ' + password, flush=True)
+    wait(lambda: app.connected_at and entry.get_text() == 'b')
+    assert app.method == 'password' and (root/'locked-capture').exists() and not app.prompt
+    assert not app.settings.data.get('devices') and app.locked
+    desktop.change(LockedHint=False)
+    wait(lambda: app.chat.receiver == 'ready')
+    (root/'password-unlocked').touch()
+    wait(lambda: not app.members)
     win.destroy()
 
 
@@ -76,6 +120,9 @@ def client():
     batch.write_text(json.dumps(steps))
     result = cli('run',str(batch),'--record',str(log))
     assert result['completed']==3 and image.exists() and result['results'][0]['stable']
+    wait(lambda: (root/'locked').exists())
+    assert cli('clipboard','pull',expected=1)['error']=='disabled'
+    assert cli('key','a')['accepted']
     wait(lambda: (root/'typed').exists())
     assert '远程输入' not in log.read_text() and len(log.read_text().splitlines()) == 3
     clip.set_text('发送给远端',-1)
@@ -91,7 +138,16 @@ def client():
     assert failed['failed_step']==2 and failed['completed']==1 and failed['error']=='disabled'
     assert cli('client','disconnect')['accepted']
     wait(lambda: not app.viewers)
-    print('Unicode entry, push/pull, revocation, stable, batch, stop on error and redacted log passed')
+    password = next(line.split()[1] for line in sys.stdin if line.startswith('password-test '))
+    assert cli('client','connect',os.environ['LAB_IP'],'--password-stdin',secret=password)['accepted']
+    wait(lambda: app.viewer and app.viewer.enabled)
+    assert cli('clipboard','pull',expected=1)['error']=='disabled'
+    assert cli('key','b')['accepted']
+    wait(lambda: (root/'password-unlocked').exists())
+    assert cli('clipboard','pull')['accepted']
+    assert cli('client','disconnect')['accepted']
+    wait(lambda: not app.viewers)
+    print('Unicode entry, lock-screen keys, fresh locked password login, clipboard suspension and recovery, batch and redacted log passed')
 
 
 try:

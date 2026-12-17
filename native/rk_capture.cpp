@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <thread>
 #include <stdexcept>
+#include <string>
 #include <csignal>
 #include <ctime>
 using namespace std::chrono;
@@ -126,12 +127,14 @@ struct Encoder {
         set("rc:bps_max", bps * 9 / 8);
         ok(api->control(ctx, MPP_ENC_SET_CFG, cfg), "change_rate");
     }
-    void encode(int drm, uint32_t plane, const View &v, int sock, int64_t pts) {
+    bool encode(int drm, uint32_t plane, const View &v, int sock, int64_t pts) {
         auto p = drmModeGetPlane(drm, plane);
-        require(p, "plane");
-        auto fb = drmModeGetFB2(drm, p->fb_id);
+        if (!p)
+            return false;
+        auto fb = p->crtc_id && p->fb_id ? drmModeGetFB2(drm, p->fb_id) : nullptr;
         drmModeFreePlane(p);
-        require(fb, "framebuffer");
+        if (!fb)
+            return false;
         uint32_t pitch = fb->pitches[0], width = fb->width, height = fb->height;
         bool valid = fb->pixel_format == DRM_FORMAT_XRGB8888 && fb->offsets[0] == 0 &&
                      fb->modifier == 0 && width >= v.x + v.w && height >= v.y + v.h && pitch >= width * 4;
@@ -168,9 +171,13 @@ struct Encoder {
         bool sent = size > 0 && size <= 4194304 && push(&n, 4) && push(mpp_packet_get_pos(pkt), n);
         mpp_packet_deinit(&pkt);
         require(sent, "consumer_gone");
+        return true;
     }
 };
-void authorize(int sock) {
+// Pin the stream to the same active non-root login for its whole lifetime.
+// The login ID identifies the seat, not the remote peer; mini-host verifies
+// the remote credential before requesting any stream.
+bool authorize(int sock, std::string &owner) {
     ucred cred{};
     socklen_t len = sizeof(cred);
     ok(getsockopt(sock, SOL_SOCKET, SO_PEERCRED, &cred, &len), "peer");
@@ -196,11 +203,16 @@ void authorize(int sock) {
     require(path_encode("/org/freedesktop/login1/session", session, &path) >= 0, "session_path");
     int result = property(bus, "org.freedesktop.login1", path, "org.freedesktop.login1.Session",
                           "LockedHint", nullptr, 'b', &locked);
+    if (owner.empty())
+        owner = session;
+    bool same_session = owner == session;
     bus_close(bus);
     free(path);
     free(session);
     dlclose(lib);
-    require(result >= 0 && !locked, "session_locked");
+    require(same_session, "session_changed");
+    require(result >= 0, "session_state");
+    return locked != 0;
 }
 uint32_t find_plane(int fd, const View &v) {
     auto planes = drmModeGetPlaneResources(fd);
@@ -234,12 +246,24 @@ int main() {
     try {
         std::signal(SIGPIPE, SIG_IGN);
         int sock = 0;
-        authorize(sock);
+        std::string owner;
+        bool locked = authorize(sock, owner);
         timeval tv = {2, 0};
         setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         View v{};
         require(recv(sock, &v, sizeof v, MSG_WAITALL) == sizeof v, "view");
+        bool lock_view = (v.hevc & 2U) != 0;
+        v.hevc &= ~2U;
+        if (lock_view) {
+            uint8_t size = 0;
+            char session[64];
+            require(recv(sock, &size, 1, MSG_WAITALL) == 1 && size && size <= sizeof session &&
+                        recv(sock, session, size, MSG_WAITALL) == size &&
+                        owner == std::string(session, size),
+                    "session_mismatch");
+        }
+        require(!locked || lock_view, "session_locked");
         require(v.w >= 64 && v.h >= 64 && v.w <= 8192 && v.h <= 4320 && v.x <= 8192 && v.y <= 4320 &&
                     v.width >= 64 && v.width <= 3840 && v.height >= 64 && v.height <= 1080 &&
                     v.width <= v.w && v.height <= v.h &&
@@ -258,7 +282,8 @@ int main() {
         auto sample = deadline;
         auto cpu = std::clock();
         int frames = 0;
-        auto started = deadline, check = deadline;
+        auto started = deadline, check = deadline, last_frame = deadline;
+        bool streaming = false;
         for (;;) {
             pollfd event{sock, POLLIN, 0};
             if (poll(&event, 1, 0) != 0) {
@@ -269,14 +294,23 @@ int main() {
                 v.fps = rate;
                 enc.rate(v);
             }
-            if (steady_clock::now() >= check) {
-                authorize(sock);
+            if (!streaming || steady_clock::now() >= check) {
+                locked = authorize(sock, owner);
+                require(!locked || lock_view || streaming, "session_locked");
                 check = steady_clock::now() + milliseconds(500);
             }
-            enc.encode(drm.fd, plane, v, sock,
-                       duration_cast<microseconds>(steady_clock::now() - started).count());
+            // Deepin briefly unbinds the primary plane during a lock-screen
+            // modeset. Don't resend the last desktop frame or change planes.
+            if (!enc.encode(drm.fd, plane, v, sock,
+                            duration_cast<microseconds>(steady_clock::now() - started).count())) {
+                require(steady_clock::now() - last_frame < seconds(1), "framebuffer");
+                std::this_thread::sleep_for(milliseconds(20));
+                continue;
+            }
+            streaming = true;
             ++frames;
             auto now = steady_clock::now();
+            last_frame = now;
             if (now - sample >= seconds(5)) {
                 double elapsed = duration<double>(now - sample).count();
                 auto t = std::clock();

@@ -1,6 +1,6 @@
 //! Local launcher commands. The worker owns the approval deadline and
 //! checks the exact request number before asking either shell to commit trust.
-use super::{active, disconnect, input, CONTROLS};
+use super::{active, desktop_state, disconnect, input, DesktopState, CONTROLS};
 use anyhow::{ensure, Result};
 use mini_core::{
     access::Approval,
@@ -17,7 +17,8 @@ use std::{
 };
 
 pub(super) struct Local {
-    pub commands: Receiver<String>,
+    commands: Receiver<(DesktopState, String)>,
+    pub admission: DesktopState,
     request: u64,
     managed_grants: bool,
 }
@@ -25,10 +26,23 @@ pub(super) struct Local {
 impl Local {
     pub fn watch(managed: bool, standby: bool, managed_grants: bool) -> Self {
         let (tx, commands) = mpsc::channel();
+        let admission = desktop_state();
         if managed {
             thread::spawn(move || {
                 while let Ok(line) = input() {
                     let cmd = line.trim();
+                    #[cfg(unix)]
+                    if let Some(state) = cmd.strip_prefix("DESKTOP ") {
+                        super::DESKTOP.lock().unwrap().update(state);
+                        if state != "OPEN" {
+                            for control in CONTROLS.lock().unwrap().values() {
+                                if !control.connected.load(Ordering::Acquire) {
+                                    control.interrupt(false);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if cmd == "CLOSE_WINDOW" {
                         // Both shells can still be waiting for PAIRED when the user
                         // closes the launcher. Serialize with the first admission.
@@ -64,7 +78,7 @@ impl Local {
                         }
                         return;
                     }
-                    if tx.send(cmd.to_owned()).is_err() {
+                    if tx.send((desktop_state(), cmd.to_owned())).is_err() {
                         break;
                     }
                 }
@@ -73,6 +87,7 @@ impl Local {
         }
         Self {
             commands,
+            admission,
             request: if managed_grants {
                 mini_core::host_policy::request_seed()
             } else {
@@ -82,14 +97,27 @@ impl Local {
         }
     }
 
+    // An INVITE queued just before a lock must not reappear after unlock.
+    pub fn next_command(&self) -> Option<String> {
+        self.commands.try_iter().find_map(|(state, command)| {
+            (state == self.admission && !state.locked).then_some(command)
+        })
+    }
+
     fn wait_for(&self, id: u64, deadline: Instant) -> Result<String> {
-        while active() && Instant::now() < deadline {
-            let Ok(command) = self.commands.recv_timeout(Duration::from_millis(50)) else {
+        while active() && self.admission == desktop_state() && Instant::now() < deadline {
+            let Ok((state, command)) = self.commands.recv_timeout(Duration::from_millis(50)) else {
                 continue;
             };
+            if state != self.admission {
+                continue;
+            }
             if let Some((verb, value)) = command.split_once(' ') {
                 if value.parse::<u64>().ok() == Some(id) {
-                    ensure!(active() && Instant::now() < deadline, "审批已过期");
+                    ensure!(
+                        active() && self.admission == desktop_state() && Instant::now() < deadline,
+                        "审批已过期"
+                    );
                     return Ok(verb.to_owned());
                 }
             }
@@ -155,5 +183,32 @@ impl Local {
             println!("REJECTED {id}");
         }
         result
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_invites_do_not_survive_a_lock_cycle() {
+        let (tx, commands) = mpsc::channel();
+        let mut local = Local {
+            commands,
+            admission: DesktopState::default(),
+            request: 0,
+            managed_grants: false,
+        };
+        let before = local.admission;
+        tx.send((before, "INVITE".into())).unwrap();
+        local.admission.update("LOCKING");
+        assert!(local.admission.locked && local.admission.transitioning);
+        local.admission.update("LOCKED");
+        assert!(local.admission.locked && !local.admission.transitioning);
+        local.admission.update("OPEN");
+        assert!(!local.admission.locked && local.admission != before);
+        assert!(local.next_command().is_none());
+        tx.send((local.admission, "INVITE".into())).unwrap();
+        assert_eq!(local.next_command().as_deref(), Some("INVITE"));
     }
 }

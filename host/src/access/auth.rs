@@ -17,6 +17,11 @@ pub(super) struct Policy {
     pub allowed: Vec<String>,
     #[serde(default)]
     confirm: bool,
+    #[cfg(unix)]
+    #[serde(default)]
+    pub locked: bool,
+    #[cfg(unix)]
+    pub login_session: Option<String>,
     pub retry: Option<String>,
     pub retry_ms: Option<u64>,
     // New GUI launches supply permissions. Standalone lab processes may
@@ -57,6 +62,19 @@ impl Policy {
 
     pub fn managed_grants(&self) -> bool {
         self.permissions.is_some()
+    }
+
+    pub fn unattended(&self) -> bool {
+        self.managed_grants()
+            && !self.confirm
+            && self.keys.is_some()
+            && (self.password.is_some() || !self.allowed.is_empty())
+    }
+
+    pub fn allows_locked_method(&self, method: &str) -> bool {
+        self.unattended()
+            && ((method == "password" && self.password.is_some())
+                || self.allowed.iter().any(|key| key == method))
     }
 
     pub fn requires_review(&self, method: &str, joining: bool) -> bool {
@@ -105,8 +123,16 @@ impl Policy {
         ip: Ipv4Addr,
         limits: &mut Limits,
         retry: &HashMap<String, Instant>,
+        locked: bool,
     ) -> Result<(Signal, String)> {
-        let (link, kind) = match method(&s)? {
+        let tag = method(&s)?;
+        if locked {
+            ensure!(
+                self.unattended() && matches!(tag, PASSWORD | TRUSTED | RETRY),
+                "local approval unavailable"
+            );
+        }
+        let (link, kind) = match tag {
             tag @ (PASSWORD | PASSWORD_ENROLL) => {
                 let file = self.password.as_ref().context("password disabled")?;
                 limits.check(ip)?;

@@ -111,7 +111,11 @@ fn session(
     log("paired", json!({"display_count":list.len()}));
     let modern = link.modern;
     let screen = link.screen.clone();
-    let running = || active() && !control.cancelled.load(Ordering::Acquire);
+    let running = || {
+        active()
+            && !control.cancelled.load(Ordering::Acquire)
+            && control.admission == access::desktop_state()
+    };
     let peer = Peer::connect_while(link, true, ip, remote, running)?;
     control.signaling.lock().unwrap().take();
     let d = Desktop::open()?;
@@ -119,7 +123,7 @@ fn session(
         running() && d.list == list,
         "pairing stopped or display list changed"
     );
-    control.connected.store(true, Ordering::Release);
+    control.connected()?;
     log("session_connected", json!({}));
     #[cfg(windows)]
     windows::connected(id);
@@ -168,10 +172,13 @@ fn stream(
     let mut stalled = false;
     let mut audio = peer.audio.then(mini_core::audio::Sender::default);
     let mut text = text::Transfer::default();
+    let mut desktop = access::desktop_state();
     while active() && !cancelled.load(Ordering::Acquire) {
         peer.pump()?;
-        if *input::PAUSED.lock().unwrap() {
+        let current = access::desktop_state();
+        if current != desktop || *input::PAUSED.lock().unwrap() {
             d.release();
+            desktop = current;
         }
         ensure!(ping.elapsed() < Duration::from_secs(5), "heartbeat timeout");
         ensure!(
@@ -203,7 +210,7 @@ fn stream(
         let can_input =
             enabled && !stalled && !format_pending && last_frame.elapsed() < Duration::from_secs(1);
         if screen.is_none() {
-            text.poll(peer, &mut d, epoch, selected, can_input)?;
+            text.poll(peer, &mut d, epoch, selected, can_input && !desktop.locked)?;
         }
         for _ in 0..32 {
             if cancelled.load(Ordering::Acquire) {
@@ -221,7 +228,14 @@ fn stream(
                     op,
                     value,
                 } if peer.text => {
-                    if !can_input || !enabled || e != epoch || id != selected || format_pending {
+                    if desktop.locked {
+                        text::result(peer, request, "disabled", String::new())?;
+                    } else if !can_input
+                        || !enabled
+                        || e != epoch
+                        || id != selected
+                        || format_pending
+                    {
                         text::result(peer, request, "not_ready", String::new())?;
                     } else {
                         text.start(peer, user, e, id, request, op, value)?;
@@ -327,7 +341,7 @@ fn stream(
                 {
                     seq = seq.max(s);
                     let paused = input::PAUSED.lock().unwrap();
-                    if !*paused {
+                    if !*paused && !desktop.transitioning {
                         let target = d.mouse(id, x, y, button, down)?;
                         cursor.injected(Instant::now(), target);
                     }
@@ -339,7 +353,7 @@ fn stream(
                     down,
                 } if enabled && !stalled && e == epoch && selected == id => {
                     let paused = input::PAUSED.lock().unwrap();
-                    if !*paused {
+                    if !*paused && !desktop.transitioning {
                         d.key(scan, down)?;
                     }
                 }
@@ -350,7 +364,11 @@ fn stream(
             break;
         }
         if let Some(sender) = audio.as_mut() {
-            sender.pump(peer, selected);
+            if desktop.locked {
+                sender.pause();
+            } else {
+                sender.pump(peer, selected);
+            }
         }
         if let Some(v) = &mut video {
             if hevc_active

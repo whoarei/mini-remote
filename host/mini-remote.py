@@ -78,7 +78,9 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.last_tray_press = None
         self.fallback = None
         self.settings = access_settings.Settings()
-        self.standby = self.locked = self.editing = False
+        self.standby = self.editing = False
+        self.proxy = self.dde_session = None
+        self.lock_pending = False
         self.access_page = None
         self.after_stop = self.method = self.prompt = self.retry = None
         self.cli = None
@@ -167,7 +169,8 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.autostart.connect('notify::active', self.toggle_autostart)
         self.auto_menu.connect('toggled',self.toggle_autostart)
         try:
-            proxy = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SYSTEM,0,None,
+            flags = Gio.DBusProxyFlags.GET_INVALIDATED_PROPERTIES
+            proxy = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SYSTEM, flags, None,
                 'org.freedesktop.login1','/org/freedesktop/login1/session/auto',
                 'org.freedesktop.login1.Session',None)
             # Resolve the automatic alias to the real object for lock and
@@ -178,13 +181,25 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
                     '/org/freedesktop/login1', 'org.freedesktop.login1.Manager',
                     'GetSession', GLib.Variant('(s)', (session.unpack(),)),
                     GLib.VariantType.new('(o)'), Gio.DBusCallFlags.NONE, 2000, None).unpack()
-                proxy = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SYSTEM, 0, None,
+                proxy = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SYSTEM, flags, None,
                     'org.freedesktop.login1', path, 'org.freedesktop.login1.Session', None)
             proxy.connect('g-signal', self.lock)
             proxy.connect('g-properties-changed', self.session_changed)
+            proxy.connect('notify::g-name-owner', self.session_changed)
             self.proxy=proxy
         except GLib.Error:
             self.proxy=None
+        # Deepin can report a lock through its desktop session independently
+        # of logind. Never start a session manager on a non-Deepin desktop.
+        try:
+            self.dde_session = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SESSION, flags | Gio.DBusProxyFlags.DO_NOT_AUTO_START, None,
+                'org.deepin.dde.SessionManager1', '/org/deepin/dde/SessionManager1',
+                'org.deepin.dde.SessionManager1', None)
+            self.dde_session.connect('g-properties-changed', self.session_changed)
+            self.dde_session.connect('g-signal', self.dde_signal)
+        except GLib.Error:
+            self.dde_session = None
         self.sync_access()
         self.maintain_presence()
         GLib.timeout_add_seconds(3, self.maintain_presence)

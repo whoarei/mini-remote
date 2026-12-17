@@ -20,9 +20,14 @@ def frames(conn):
     with conn:
         params = struct.unpack('<9I', conn.recv(36, socket.MSG_WAITALL))
         assert params[:6] == (0, 0, 640, 480, 640, 480)
+        assert params[8] <= 3
+        if params[8] & 2:
+            size = conn.recv(1)[0]
+            assert conn.recv(size, socket.MSG_WAITALL) == b'lab-seat'
+            (Path.home()/'locked-capture').touch()
         with (Path(os.environ['HOME']) / 'encoders').open('a') as out:
             print(params[8], params[7], file=out)
-        frame = hevc if params[8] else data
+        frame = hevc if params[8] & 1 else data
         if not frame:
             # Simulate MPP not supporting HEVC on this platform.
             return

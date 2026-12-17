@@ -10,6 +10,7 @@ import time
 from io import BytesIO
 from unittest.mock import patch
 from cli_test import attach
+from desktop_test import Desktop
 
 root = Path(os.environ['XDG_CONFIG_HOME'])
 assert (root / 'check').is_file() and os.environ['DISPLAY'] != ':0'
@@ -21,8 +22,8 @@ m['access_settings'].HOST = root / 'mini-host'
 app = m['Pairing']()
 app.set_application_id('com.mini.Remote.AccessTest')
 assert app.register()
-app.unlocked = lambda: not app.locked
 app.activate()
+change = Desktop(app).change
 
 
 def wait(condition, timeout=8):
@@ -41,6 +42,11 @@ def send(method, value=''):
 
 def ready():
     wait(lambda: app.child is not None and app.code.get_text() == '等待连接')
+
+
+def listening():
+    # Don't start an authentication attempt just to check the socket.
+    return bool(subprocess.check_output(['ss', '-Hlnt', 'sport = :47321']).strip())
 
 
 def check_presence_only():
@@ -285,12 +291,25 @@ try:
     assert cli('host', 'trust', 'revoke', trust[0]['id'], expected=1)['error']=='busy'
     app.stop()
     ready()
+    # A confirmed lock without a matching Unlock signal. The same worker
+    # remains usable for both manual trusted login and authenticated retry.
+    app.lock(app.proxy, None, 'Lock', None)
+    wait(lambda: not listening())
+    assert not app.can_listen() and not app.chat.child
+    change(Locked=True)
+    wait(listening)
+    assert not cli('doctor')['unlocked'] and app.can_listen()
+    assert cli('host', 'invite', expected=1)['error']=='busy'
+    send('password-bind', 'long-password-for-test')
+    assert client.stdout.readline().strip() == 'denied'
+    assert not app.prompt and not app.request_info
     send('retry')
     assert client.stdout.readline().strip() == 'false'
     send('login')
     assert client.stdout.readline().strip() == 'true'
     wait(lambda: app.peer_ip)
     assert app.method == key
+    assert app.locked and app.can_listen()
     # The WebRTC stub cannot reach CONNECTED. Inject only the worker's
     # post-CONNECTED retry event, never infer a retry from another peer.
     app.read(BytesIO(f'RETRY_ALLOWED {key}\n'.encode()), None, app.child)
@@ -300,7 +319,7 @@ try:
     wait(lambda: app.peer_ip)
     assert app.method == key
     # A second independently authenticated client can use standby access
-    # during the first connection, even when both have the same IP.
+    # during the lock, even when both have the same IP.
     send('login')
     assert client.stdout.readline().strip() == 'true'
     wait(lambda: len(app.members) == 2)
@@ -319,16 +338,52 @@ try:
     ready()
     send('login')
     assert client.stdout.readline().strip() == 'false'
+    change(Locked=False)
+    wait(lambda: app.chat.receiver == 'ready')
+    chat_source = app.chat.read_source
     app.lock(None, None, 'Lock', None)
-    wait(lambda: not app.child)
+    wait(lambda: not listening())
+    assert app.chat.read_source is None and ctx.find_source_by_id(chat_source) is None
+    change(Active=True)  # unrelated property, lock still pending
+    assert not cli('doctor')['unlocked']
+    change(LockedHint=True)
+    wait(listening)
+    app.lock(None, None, 'Unlock', None)
+    assert app.locked and not cli('doctor')['unlocked']
     app.maintain()
+    assert app.can_listen() and listening() and not app.chat.child
+    send('login')  # The trusted device was explicitly suspended above.
+    assert client.stdout.readline().strip() == 'false'
+    send('password', 'long-password-for-test')
+    assert client.stdout.readline().strip() == 'true'
+    wait(lambda: app.method == 'password')
+    assert not app.prompt
+    previous_worker = app.child
+    app.stop()
+    wait(lambda: app.child and app.child is not previous_worker)
+    ready()
+    assert app.locked and listening() and not app.chat.child
+    change(LockedHint=False)
+    ready()
+    wait(lambda: app.chat.receiver=='ready')
+    # A user who requires local consent never gets unattended access.
+    app.settings.save(dict(app.settings.data, confirm=True))
+    app.stop()
+    ready()
+    # The original failure: logind requests a lock, but local authentication
+    # only changes properties. Both independent lock indicators must clear.
+    app.lock(None, None, 'Lock', None)
+    change(Locked=True)
+    change(LockedHint=True)
+    wait(lambda: not app.child)
+    change(LockedHint=False)
     check_presence_only()
     # Fail the automatic listener once. A retry only clears the warning
     # when the helper has actually bound the port.
     with socket.socket() as conflict:
         conflict.bind(('0.0.0.0', 47322))
         conflict.listen()
-        app.lock(None, None, 'Unlock', None)
+        change(Locked=False)
         wait(lambda: '47322' in app.chat.hint.get_text())
     app.chat.send('listen', on=True)
     wait(lambda: '47322' not in app.chat.hint.get_text())
@@ -337,8 +392,16 @@ try:
     assert 'receiver_failed' in [event['code'] for event in restored['events']]
     ready()
     assert app.chat.child and app.chat.child.poll() is None
+    assert cli('doctor')['unlocked']
+    change(Active=False)
+    wait(lambda: not app.child)
+    check_presence_only()
+    change(Active=True)
+    ready()
     assert cli('host', 'pause')['accepted']
     wait(lambda: not app.child)
+    change(LockedHint=True)
+    change(LockedHint=False)
     check_presence_only()
     assert not app.settings.enabled()
     assert cli('host', 'resume')['accepted']

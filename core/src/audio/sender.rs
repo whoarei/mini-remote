@@ -184,6 +184,14 @@ impl Default for Sender {
     }
 }
 impl Sender {
+    /// Drop the capture subscription without forgetting the viewer's choice.
+    pub fn pause(&mut self) {
+        if self.feed.take().is_some() {
+            self.source = None;
+            self.dirty = true;
+        }
+    }
+
     pub fn select(&mut self, mode: String, volume: u8) {
         if mode.len() <= 32 && (self.mode != mode || self.listen != (volume > 0)) {
             self.mode = mode;

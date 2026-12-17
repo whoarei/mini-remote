@@ -8,35 +8,105 @@ import access_settings
 
 
 class HostAccess:
-    def unlocked(self):
-        if not self.proxy or self.locked:
-            return False
-        active = self.proxy.get_cached_property('Active')
-        locked = self.proxy.get_cached_property('LockedHint')
-        return bool(self.proxy.get_name_owner() and active is not None and active.unpack()
-                    and locked is not None and not locked.unpack())
+    @staticmethod
+    def session_property(proxy, name):
+        if proxy and proxy.get_name_owner():
+            value = proxy.get_cached_property(name)
+            if value is not None:
+                return value.unpack()
 
-    def session_changed(self, proxy, changes, invalidated):
-        self.desktop_changed(self.unlocked())
+    def active_session(self):
+        return (self.session_property(self.proxy, 'Active') is True
+                and self.session_property(self.proxy, 'LockedHint') is not None)
+
+    def screen_locked(self):
+        return (self.session_property(self.proxy, 'LockedHint') is True
+                or self.session_property(self.dde_session, 'Locked') is True)
+
+    @property
+    def locked(self):
+        # A virtual display may have no logind seat. It still cannot enable
+        # unattended access, which requires a confirmed active session.
+        return (self.lock_pending or self.screen_locked()
+                or self.session_property(self.proxy, 'Active') is False)
+
+    def unlocked(self):
+        return self.active_session() and not self.locked
+
+    def unattended(self):
+        return (self.settings.enabled() and not self.cli_stopped
+                and self.settings.data.get('confirm', True) is False)
+
+    def can_listen(self):
+        # Never interpret a lock request, a missing seat, or a switch to
+        # another user as permission to start an unattended listener.
+        return self.unlocked() or (self.active_session() and not self.lock_pending
+                                   and self.screen_locked() and self.unattended())
+
+    def session_changed(self, proxy, changes, invalidated=()):
+        # Lock/Unlock are requests. In particular, authenticating locally can
+        # clear LockedHint without ever emitting an Unlock request.
+        if isinstance(changes, GLib.Variant):
+            fields = changes.unpack()
+            prop = 'LockedHint' if proxy is self.proxy else 'Locked'
+            if prop in fields:
+                self.lock_pending = False
+            elif prop not in invalidated and 'Active' not in fields and 'Active' not in invalidated:
+                return
+        self.desktop_changed()
+
+    def dde_signal(self, proxy, sender, event, args):
+        if event == 'LockedChanged' and (self.lock_pending or
+                self.session_property(proxy, 'Locked') != args.unpack()[0]):
+            proxy.set_cached_property('Locked', args.get_child_value(0))
+            self.lock_pending = False
+            self.desktop_changed()
 
     def lock(self, proxy, sender, event, args):
         if event in ('Lock', 'Unlock'):
-            self.locked = event == 'Lock'
-            self.desktop_changed(not self.locked)
+            self.lock_pending = event == 'Lock' and not self.screen_locked()
+            self.desktop_changed()
 
-    def desktop_changed(self, available):
-        if available:
+    def keep_worker(self):
+        return (self.child and not self.stopping and not self.watch
+                and self.active_session() and self.locked
+                and (self.connected_at is not None or (self.standby and self.unattended())))
+
+    def worker_desktop(self, state):
+        try:
+            self.child.stdin.write(f'DESKTOP {state}\n'.encode())
+        except OSError:
+            self.stop()
+
+    def desktop_changed(self):
+        if self.unlocked():
+            if self.child and not self.stopping and not self.watch:
+                self.worker_desktop('OPEN')
             self.chat.start()
             self.maintain()
             return
-        self.retry = None
+        if not (self.active_session() and self.unattended()):
+            self.retry = None
         self.listener_recovered()
         if self.diagnostics_dialog:
             self.diagnostics_dialog.destroy()
-        self.stop()
+        if self.keep_worker():
+            # The worker admits only configured unattended credentials once
+            # the lock is confirmed. Invitations and approvals never carry over.
+            self.worker_desktop('LOCKING' if self.lock_pending else 'LOCKED')
+            self.pending_grant = self.request_info = self.until = None
+            if self.prompt:
+                self.prompt.destroy()
+                self.prompt = None
+            if self.members:
+                self.show_members()
+        else:
+            self.stop()
         self.chat.stop()
         self.finish_access(resume=False)
         self.close_viewers()
+        if not self.child and self.can_listen():
+            self.maintain()
 
     def sync_access(self):
         cfg = self.settings.data
@@ -132,7 +202,7 @@ class HostAccess:
         self.recovery.hide()
 
     def listener_failed(self):
-        if not self.settings.enabled() or self.exiting or self.cli_stopped or self.locked:
+        if not self.settings.enabled() or self.exiting or self.cli_stopped or not self.can_listen():
             return
         delay = min(30, 3 * 2**min(self.listen_failures, 4))
         self.listen_failures += 1
@@ -161,10 +231,10 @@ class HostAccess:
             return True
         if self.retry_seconds():
             return True
-        if not self.unlocked():
-            if self.child:
+        if not self.can_listen():
+            if self.child and not self.keep_worker():
                 self.stop()
-            else:
+            elif not self.child:
                 self.hint.set_text('常驻访问等待本机解锁并确认登录状态。')
             return True
         try:
@@ -186,6 +256,12 @@ class HostAccess:
         return True
 
     def request_access(self, child, fields):
+        if self.locked:
+            try:
+                child.stdin.write(f'NO {fields[-1]}\n'.encode())
+            except OSError:
+                self.stop()
+            return
         if self.diagnostics_dialog:
             self.diagnostics_dialog.destroy()
         kind, ip, key, *names, request = fields
@@ -208,7 +284,7 @@ class HostAccess:
             self.hint.set_text(f'{method}已验证，请核对申请绑定的电脑。')
             title = '允许这台电脑控制本机并成为可信设备？'
             policy = ('以后每次连接仍需你确认。' if self.settings.data.get('confirm', True) else
-                      '以后登录并解锁时，对方可直接控制本机，无需再次确认。')
+                      '以后对方可直接控制已登录的桌面，包括锁屏界面，无需再次确认。')
             detail = (f'{names[0]}  ·  {ip}  ·  {key[:8]}\n{method}验证通过。对方可查看并操作所有显示器。'
                       f'\n允许并信任后，对方无需再输入配对码或密码。{policy}')
         else:
