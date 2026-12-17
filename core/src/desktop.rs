@@ -3,7 +3,7 @@ use crate::pairing::{scan, Device};
 use anyhow::{Context, Result};
 use std::{net::Ipv4Addr, path::PathBuf, time::Duration};
 
-pub(crate) fn config_dir() -> Result<PathBuf> {
+pub fn config_dir() -> Result<PathBuf> {
     #[cfg(windows)]
     let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(unix)]

@@ -14,6 +14,7 @@ mod tray;
 mod update;
 mod viewer;
 mod viewer_cli;
+mod window_state;
 use access::Request;
 use anyhow::{ensure, Context, Result};
 use mini_core::{
@@ -424,6 +425,11 @@ fn main() {
             update::discard_update,
             update::install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("unable to start UI");
+        .build(tauri::generate_context!())
+        .expect("unable to start UI")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                window_state::flush(app);
+            }
+        });
 }

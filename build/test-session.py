@@ -241,7 +241,7 @@ with TemporaryDirectory() as config:
         (host / 'VERSION').write_text(version)
     sys.path.insert(0, str(host))
     module = runpy.run_path(str(host / 'mini-remote.py'), run_name='session_test')
-    for name in ('diagnostics','host_session','host_access','viewer_controls','conversation','chat_transfers','device_name','login_screen'):
+    for name in ('diagnostics','host_session','host_access','viewer_controls','conversation','chat_transfers','device_name','login_screen','window_state'):
         assert Path(sys.modules[name].__file__).parent == host
     app = module['Pairing']()
     app.unlocked = lambda: not app.locked
@@ -249,6 +249,32 @@ with TemporaryDirectory() as config:
     app.set_application_id('com.mini.Remote.SessionTest')
     assert app.register()
     context = module['GLib'].MainContext.default()
+    # Use only this test's temporary XDG profile and virtual desktop.
+    state_dir = Path(config) / 'mini-remote'
+    state_dir.mkdir(exist_ok=True)
+    main_path = state_dir / 'main-window.json'
+    main_path.write_text('{"page":"settings"}')
+    fit = sys.modules['window_state'].fit
+    primary = Mock(x=0, y=32, width=1280, height=992)
+    left = Mock(x=-1600, y=0, width=1600, height=900)
+    bounds = (-1460, 40, 950, 600)
+    assert fit(bounds, [left, primary], primary) == bounds
+    assert fit(bounds, [primary], primary) == (165, 228, 950, 600)
+    assert fit((70, 30, 4096, 2160), [primary], primary, (0, 46)) == (0, 32, 1280, 946)
+    viewer_path = state_dir / 'viewer-window.json'
+    viewer_path.write_text('{')
+    viewer = module['Gtk'].Window()
+    state = module['WindowState'](viewer, 'viewer', (960, 620))
+    assert viewer.get_default_size() == (960, 620)
+    viewer.show_all()
+    viewer.move(53, 61)
+    viewer.resize(825, 551)
+    wait(lambda: state.bounds == (53, 61, 825, 551))
+    viewer.destroy()
+    restored = module['Gtk'].Window()
+    state = module['WindowState'](restored, 'viewer', (960, 620))
+    assert restored.get_default_size() == (825, 551) and restored.get_position() == (53, 61)
+    restored.destroy()
     # Keep the GTK test off the LAN. Model helper lifetime using stdin EOF.
     helper = Path(config) / 'presence'
     helper.write_text('#!/usr/bin/python3\nimport sys\n'
@@ -289,8 +315,10 @@ with TemporaryDirectory() as config:
     assert app.clients_item.get_label() == '客户端'
     assert app.end_item in app.clients_item.get_submenu().get_children()
     app.interfaces = lambda: {'192.168.1.2': 'test0'}
-    app.update_ips()
-    app.window.show_all()
+    assert not app.window.get_visible()
+    app.show_window()
+    assert app.pages.get_visible_child_name() == 'settings'
+    app.host_tab.set_active(True)
     header = app.window.get_titlebar()
     assert not header.get_show_close_button()
     assert app.window.get_default_size() == tuple(contract['window'])
@@ -409,10 +437,15 @@ with TemporaryDirectory() as config:
                 assert app.help_key(None, shortcut)
                 tab = next(t for t in (app.chat_tab,app.remote_tab,app.host_tab,app.settings_tab) if t.get_active())
                 assert tab.get_accessible().get_name()==name
+                assert app.window_state.page == app.pages.get_visible_child_name()
                 if i==1:
                     discover.reset_mock()
                     assert app.help_key(None, Mock(keyval=module['Gdk'].KEY_F5, state=0))
                     discover.assert_called_once()
+        app.window_state.flush()
+        saved = json.loads(main_path.read_text())
+        assert saved['page'] == 'settings' and saved['width'] == app.window.get_size()[0]
+        assert set(saved) == {'page','x','y','width','height','maximized','frame'}
         with patch.object(app.settings, 'enabled', return_value=True):
             for delay in contract['retrySeconds']:
                 app.listener_failed()

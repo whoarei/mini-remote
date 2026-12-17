@@ -351,6 +351,16 @@ function activate(tab) {
   if (tab === $('#chats')) window.devicesPage?.show();
   if (tab === $('#settings')) void refreshLogin();
 }
+// Approval prompts and CLI commands may switch pages temporarily.
+function selectTab(tab) {
+  activate(tab);
+  try { localStorage.setItem('mainTab', tab.id); } catch {}
+}
+function restoreTab() {
+  let id;
+  try { id = localStorage.getItem('mainTab'); } catch {}
+  activate(tabs.find(tab => tab.id === id) || $('#chats'));
+}
 document.addEventListener('keydown', e => {
   if (e.key==='F5' || (e.ctrlKey && e.key.toLowerCase()==='r')) e.preventDefault();
   if (e.altKey || e.shiftKey || e.metaKey || e.isComposing) return;
@@ -358,20 +368,20 @@ document.addEventListener('keydown', e => {
   if (slot < 0 && e.key !== 'F5') return;
   e.preventDefault(); // never reload the WebView during a session
   if (e.repeat || $('dialog[open]') || $(':popover-open')) return;
-  if (slot >= 0) activate(tabs[slot]);
+  if (slot >= 0) selectTab(tabs[slot]);
   else if (!$('#conversations').hidden) void window.devicesPage?.show();
   else if (!$('#controller').hidden) void scan();
   else if (!$('#host').hidden && !sharing) void localInfo();
   else if (!$('#preferences').hidden) void refreshLogin();
 });
 for (const tab of tabs) {
-  tab.onclick = () => activate(tab);
+  tab.onclick = () => selectTab(tab);
   tab.onkeydown = e => {
     if (!['ArrowUp','ArrowDown','Home','End'].includes(e.key)) return;
     e.preventDefault();
     const step = e.key === 'ArrowUp' ? -1 : 1;
     const next = (tabs.indexOf(tab) + step + tabs.length) % tabs.length;
-    activate(e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs.at(-1) : tabs[next]);
+    selectTab(e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs.at(-1) : tabs[next]);
   };
 }
 function addressEntry() {
@@ -853,4 +863,3 @@ function startClient(request) {
   c.task=run(c,request);
   return id;
 }
-scan();

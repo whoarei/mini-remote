@@ -95,8 +95,7 @@ def start_pending(app):
         app.remote_tab.set_active(True)
         return dict(accepted=True, session=sid) if app.start_viewer(view, sid) else FAILED
     if invitation:
-        app.host_tab.set_active(True)
-        app.show_window()
+        app.show_window(tab=app.host_tab)
         if not app.addr.set_active_id(invitation):
             app.host_error = 'host_failed'
             app.maintain()
@@ -335,8 +334,7 @@ def dispatch(app, q):
         if app.members:
             if len(app.members) >= 16 or q.get('ip', app.listen_ip) != app.listen_ip:
                 return BUSY
-            app.host_tab.set_active(True)
-            app.show_window()
+            app.show_window(tab=app.host_tab)
             app.invite_again()
             return ACCEPTED
         if app.child and not app.standby:

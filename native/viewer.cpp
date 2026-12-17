@@ -455,11 +455,17 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         running = false;
         return 0;
     }
-    if (m == WM_SIZE && canvas) {
-        if (!full && wp == SIZE_RESTORED && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
-            preferences.width = dip(LOWORD(lp));
-            preferences.height = dip(HIWORD(lp));
+    if ((m == WM_MOVE || m == WM_SIZE) && canvas && !full && !IsIconic(hwnd)) {
+        preferences.maximized = IsZoomed(hwnd) != FALSE;
+        RECT bounds;
+        if (!preferences.maximized && GetWindowRect(hwnd, &bounds)) {
+            preferences.x = bounds.left;
+            preferences.y = bounds.top;
+            preferences.width = dip(bounds.right - bounds.left);
+            preferences.height = dip(bounds.bottom - bounds.top);
         }
+    }
+    if (m == WM_SIZE && canvas) {
         layout();
         return 0;
     }
@@ -586,19 +592,29 @@ int createWindow(int displays, int isDual) {
         wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));
         wc.hbrBackground = nullptr;
         RegisterClassW(&wc);
-        RECT room;
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &room, 0);
-        int ww = std::min<int>(px(preferences.width), room.right - room.left - px(24));
-        int hh = std::min<int>(px(preferences.height), room.bottom - room.top - px(24));
-        window = CreateWindowW(
-            L"MiniRemoteNative", clientTitle.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            room.left + (room.right - room.left - ww) / 2, room.top + (room.bottom - room.top - hh) / 2,
-            ww, hh, nullptr, nullptr, wc.hInstance, nullptr);
+        MONITORINFO monitor{sizeof(monitor)};
+        auto target = MonitorFromPoint({preferences.x, preferences.y}, MONITOR_DEFAULTTONULL);
+        const bool placed = target && GetMonitorInfoW(target, &monitor);
+        RECT room = monitor.rcWork;
+        if (!placed && !SystemParametersInfoW(SPI_GETWORKAREA, 0, &room, 0))
+            return -1;
+        window =
+            CreateWindowW(L"MiniRemoteNative", clientTitle.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                          room.left, room.top, px(552), px(310), nullptr, nullptr, wc.hInstance, nullptr);
         if (!window)
             return -1;
+        // Only the created window knows the DPI of the destination monitor.
         dpi = GetDpiForWindow(window);
-        SetWindowPos(window, nullptr, 0, 0, 0, 0,
-                     SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        int margin = placed ? 0 : px(24);
+        int ww = std::min<int>(px(preferences.width), room.right - room.left - margin);
+        int hh = std::min<int>(px(preferences.height), room.bottom - room.top - margin);
+        int x = placed ? std::clamp<int>(preferences.x, room.left, room.right - ww)
+                       : room.left + (room.right - room.left - ww) / 2;
+        int y = placed ? std::clamp<int>(preferences.y, room.top, room.bottom - hh)
+                       : room.top + (room.bottom - room.top - hh) / 2;
+        SetWindowPos(window, nullptr, x, y, ww, hh, SWP_NOZORDER | SWP_FRAMECHANGED);
+        preferences.x = x;
+        preferences.y = y;
         viewport =
             CreateWindowW(L"MiniViewport", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                           0, 0, 1, 1, window, nullptr, wc.hInstance, nullptr);
@@ -646,7 +662,6 @@ void runUi(int count, int dual, std::promise<int> ready) {
         DispatchMessageW(&msg);
     }
     running = false;
-    preferences.maximized = full ? normal.showCmd == SW_SHOWMAXIMIZED : IsZoomed(window) != FALSE;
     preferences.sharpness = sharpness;
     preferences.zoomPermille = zoomPermille;
     preferences.pinned = pinned;

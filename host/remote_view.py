@@ -9,6 +9,7 @@ import gi
 from gi.repository import Gtk, Gdk, GLib, GdkPixbuf, Pango
 import access_settings
 import clipboard_text
+from window_state import WindowState
 
 EXTENDED = dict(zip((96,97,98,99,100,102,103,104,105,106,107,108,109,110,111,125,126,127),
                     (0x11c,0x11d,0x135,0x137,0x138,0x147,0x148,0x149,0x14b,0x14d,
@@ -141,7 +142,7 @@ class Viewer:
         self.input = queue.Queue(128)
         self.output = queue.Queue(8)
         self.window = Gtk.ApplicationWindow(application=app, title='mini-remote · 正在连接')
-        self.window.set_default_size(960, 620)
+        self.window_state = WindowState(self.window, 'viewer', (960, 620))
         self.window.connect('delete-event', lambda *_: self.close())
         self.window.connect('focus-out-event', self.release)
         self.window.connect('key-press-event', self.key, True)

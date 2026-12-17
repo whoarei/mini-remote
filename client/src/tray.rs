@@ -102,6 +102,7 @@ pub fn show(app: &AppHandle) {
         if window.is_minimized().unwrap_or(false) {
             let _ = window.unminimize();
         }
+        let _ = crate::window_state::before_show(&window);
         let _ = window.show();
         let _ = window.set_focus();
     }
@@ -275,6 +276,7 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
     if tray.is_err() {
         // Without a tray, minimize to the taskbar and offer a native exit button.
         window.set_decorations(true)?;
+        crate::window_state::track(&window);
         let handle = app.handle().clone();
         window.on_window_event(move |event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -289,6 +291,7 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
         disconnect,
         login: login_item,
     });
+    crate::window_state::track(&window);
     handle_window_events(&window);
     if !silent || SHOW_REQUESTS.load(Ordering::Acquire) != 0 {
         show(app.handle());

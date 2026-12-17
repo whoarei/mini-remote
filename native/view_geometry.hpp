@@ -6,8 +6,10 @@
 namespace desktop {
 struct Preferences {
     int32_t width, height, maximized, zoomPermille, sharpness, pinned, quality, volume;
+    // Physical desktop coordinates. Older settings only have the size in DIPs.
+    int32_t x = INT32_MIN, y = INT32_MIN;
 };
-static_assert(sizeof(Preferences) == 32);
+static_assert(sizeof(Preferences) == 40);
 
 inline int scaleStep(double current, int steps) {
     double factor = std::pow(1.125, std::clamp(steps, -16, 16));

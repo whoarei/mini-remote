@@ -46,7 +46,17 @@ int main() {
     ULONG_PTR token = 0;
     Gdiplus::GdiplusStartupInput init;
     assert(Gdiplus::GdiplusStartup(&token, &init, nullptr) == Gdiplus::Ok);
+    RECT room;
+    assert(SystemParametersInfoW(SPI_GETWORKAREA, 0, &room, 0));
+    preferences.x = room.left + 25;
+    preferences.y = room.top + 30;
     assert(createWindow(2, 1) == 0);
+    RECT bounds;
+    assert(GetWindowRect(window, &bounds));
+    assert(bounds.left == preferences.x && bounds.top == preferences.y);
+    assert(SetWindowPos(window, nullptr, room.left + 9, room.top + 7, 0, 0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+    assert(preferences.x == room.left + 9 && preferences.y == room.top + 7);
     wchar_t path[MAX_PATH]{};
     assert(GetFullPathNameW(L"client\\icons\\icon.ico", MAX_PATH, path, nullptr));
     assert(GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);

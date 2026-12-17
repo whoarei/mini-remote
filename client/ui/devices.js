@@ -503,9 +503,8 @@ window.devicesPage=(()=>{
   folder=dir||'';
   for(const b of inbox)transfer.describe(b,'打开接收目录',folder);
  }).catch(()=>{});
- activate($('#chats'));
  void startReceiver();
  return {show,get receiver(){return receiver},get names(){return nearby.map(d=>d.name)}};
 })();
-window.devicesPage.show();
+restoreTab();
 window.addEventListener('focus',()=>window.devicesPage.show());

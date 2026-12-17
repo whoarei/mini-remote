@@ -26,6 +26,7 @@ from host_access import HostAccess
 import conversation
 import diagnostics
 import device_name
+from window_state import WindowState
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
 
@@ -70,7 +71,6 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.confirmation = None
         self.diagnostics_dialog = None
         self.name_dialog = None
-        self.presented = False
         self.listen_failures = 0
         self.listen_next = 0
         self.installing = False
@@ -111,13 +111,14 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.prepare()
         self.show_window()
 
-    def show_window(self, *_):
-        if not self.presented:
-            (self.remote_tab if self.viewer else self.host_tab if self.child and not self.standby
-             else self.chat_tab).set_active(True)
-            self.presented = True
-        elif self.prompt:
+    def show_window(self, *_, tab=None):
+        if self.prompt:
             self.host_tab.set_active(True)
+        elif tab is not None:
+            tab.set_active(True)
+        elif not self.window.get_realized():
+            (self.remote_tab if self.viewer else self.host_tab if self.child and not self.standby
+             else self.tabs.get(self.window_state.page, self.chat_tab)).set_active(True)
         elif self.chat_tab.get_active():
             self.chat.refresh()
         elif self.remote_tab.get_active():
@@ -157,11 +158,10 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, 600)
         self.window = Gtk.ApplicationWindow(application=self,title='mini-remote',name='main')
         self.window.connect('key-press-event', self.help_key)
-        self.window.set_default_size(950, 600)
         self.theme_picker = appearance.ThemePicker(self)
-        self.window.set_position(Gtk.WindowPosition.CENTER)
         self.window.connect('delete-event', self.close)
         self.make_caption()
+        self.window_state = WindowState(self.window, 'main', (950, 600))
         self.make_content()
         self.bar = session_bar.SessionBar(self)
         self.make_tray()
@@ -245,11 +245,11 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
 
     def help_key(self, _, event):
         modifiers = event.state & Gtk.accelerator_get_default_mod_mask()
-        tabs = [self.chat_tab, self.remote_tab, self.host_tab, self.settings_tab]
         if modifiers == Gdk.ModifierType.CONTROL_MASK and Gdk.KEY_1 <= event.keyval <= Gdk.KEY_4:
             if not self.editing:
-                tab = tabs[event.keyval-Gdk.KEY_1]
+                page, tab = list(self.tabs.items())[event.keyval-Gdk.KEY_1]
                 tab.set_active(True)
+                self.remember_tab(page)
                 tab.grab_focus()
             return True
         if not modifiers and event.keyval == Gdk.KEY_F5:
@@ -279,6 +279,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         layout.pack_start(content, True, True, 0)
         content.pack_start(self.pages, True, True, 0)
+        self.tabs = {}
         self.chat_tab = self.make_tab(rail, '设备', 'conversations', None)
         self.remote_tab = self.make_tab(rail, '连接', 'controller', self.chat_tab)
         self.host_tab = self.make_tab(rail, '本机', 'host', self.remote_tab)
@@ -549,8 +550,14 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.local_ip.set_text((ip or '暂无地址') if single else '')
         self.address_view.set_visible_child_name('active' if single else 'choose')
 
+    def remember_tab(self, page):
+        if self.window_state.page != page:
+            self.window_state.page = page
+            self.window_state.schedule()
+
     def make_tab(self, rail, label, page, group):
         button = Gtk.RadioButton.new_from_widget(group) if group else Gtk.RadioButton()
+        self.tabs[page] = button
         button.set_mode(False)
         button.get_accessible().set_name(label)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
@@ -577,6 +584,9 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
                 if self.access_page is not None:
                     self.finish_access()
                 self.pages.set_visible_child_name(page)
+                # Ignore initial selection and changes requested by workers or CLI.
+                if self.window.get_mapped() and Gtk.get_current_event() is not None:
+                    self.remember_tab(page)
                 if page == 'controller':
                     self.discover()
                 else:
@@ -760,6 +770,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
             if error is None:
                 try:
                     self.stop_presence()
+                    self.window_state.flush()
                     updates.restart()
                     return False
                 except OSError:
@@ -989,8 +1000,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         try:
             autostart.save(source.get_active())
         except (GLib.Error,OSError):
-            self.settings_tab.set_active(True)
-            self.show_window()
+            self.show_window(tab=self.settings_tab)
             self.preferences_notice.set_text('无法保存开机自启动设置，请检查配置目录权限。')
         self.sync_autostart()
 
@@ -1049,6 +1059,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
             self.window.present()
             return
         self.exiting = True
+        self.window_state.flush()
         self.chat.stop()
         self.stop_presence()
         if self.viewer:

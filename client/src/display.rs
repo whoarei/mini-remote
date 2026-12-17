@@ -1,8 +1,8 @@
-use anyhow::{Context, Result};
-use mini_core::{telemetry::log, Quality};
+use anyhow::Result;
+use mini_core::{desktop::config_dir, telemetry::log, Quality};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{fs, io::ErrorKind, path::PathBuf};
+use std::{fs, io::ErrorKind};
 
 // The native UI thread receives a copy before it starts and returns it after
 // joining. Width and height are in DIPs, and zero zoom means fit to viewport.
@@ -18,6 +18,8 @@ pub struct Preferences {
     pub pinned: i32,
     pub quality: i32,
     pub volume: i32,
+    pub x: i32,
+    pub y: i32,
 }
 
 impl Default for Preferences {
@@ -31,6 +33,8 @@ impl Default for Preferences {
             pinned: 0,
             quality: Quality::default() as i32,
             volume: 70,
+            x: i32::MIN,
+            y: i32::MIN,
         }
     }
 }
@@ -63,12 +67,6 @@ impl Preferences {
         self.volume = self.volume.clamp(0, 100);
         self
     }
-    fn directory() -> Result<PathBuf> {
-        Ok(
-            PathBuf::from(std::env::var_os("LOCALAPPDATA").context("no local app directory")?)
-                .join("mini-remote"),
-        )
-    }
     fn read_from(dir: &std::path::Path) -> Result<Self> {
         match fs::read(dir.join("viewer.json")) {
             Ok(bytes) => Ok(serde_json::from_slice::<Self>(&bytes)?.validated()),
@@ -77,7 +75,7 @@ impl Preferences {
         }
     }
     pub fn load() -> Self {
-        Self::directory()
+        config_dir()
             .and_then(|dir| Self::read_from(&dir))
             .unwrap_or_else(|_| {
                 log("viewer_settings_error", json!({"action":"load"}));
@@ -85,7 +83,7 @@ impl Preferences {
             })
     }
     pub fn save(self) -> Result<()> {
-        self.save_to(&Self::directory()?)
+        self.save_to(&config_dir()?)
     }
     fn save_to(self, dir: &std::path::Path) -> Result<()> {
         fs::create_dir_all(dir)?;
@@ -125,6 +123,8 @@ mod tests {
             pinned: 1,
             quality: 3,
             volume: 64,
+            x: -1024,
+            y: 45,
         };
         let folder =
             std::env::temp_dir().join(format!("mini-remote-display-test-{}", std::process::id()));

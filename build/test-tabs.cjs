@@ -808,6 +808,8 @@ async function run() {
     assert.deepEqual(await page.evaluate(() => window.installs),['0.6.1','0.6.1']);
     assert.deepEqual(errors,[]);
     await page.goto(url+'?recovery');
+    assert(await get('#preferences').isVisible());
+    assert.equal(await get('dialog[open]').count(),0);
     await page.evaluate(()=>{window.inTray=false;window.scanFailed=true});
     await click('#out');
     await page.waitForFunction(()=>document.querySelector('#empty').textContent.includes('未能获取'));
@@ -816,8 +818,20 @@ async function run() {
     await page.keyboard.press('F5');
     await get('.quick').first().waitFor();
     assert.doesNotMatch(await get('#info').textContent(),/查找失败/);
+    await get('#code').fill('12345678');
+    await page.evaluate(() => activate(document.getElementById('in')));
     await page.goto(url + '?native');
     await get('#minimize').waitFor({state:'hidden'});
+    assert(await get('#controller').isVisible());
+    assert.equal(await get('#code').inputValue(),'');
+    assert.equal(await page.evaluate(() => window.scans),0);
+    await page.keyboard.press('Control+3');
+    await page.reload();
+    assert(await get('#host').isVisible());
+    await page.evaluate(() => localStorage.setItem('mainTab', 'approval'));
+    await page.reload();
+    assert(await get('#conversations').isVisible());
+    assert.deepEqual(errors,[]);
     console.log('Window controls, stop recovery, updates, tabs, LAN, disconnect and narrow window passed');
   } finally { await browser.close(); }
 }
