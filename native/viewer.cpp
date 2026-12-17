@@ -24,6 +24,7 @@
 #include <cmath>
 #include "desktop_scaler.hpp"
 #include "view_geometry.hpp"
+#include "taskbar.hpp"
 using Microsoft::WRL::ComPtr;
 namespace {
 void check(HRESULT hr) {
@@ -49,6 +50,9 @@ struct SoundMenu {
 };
 std::mutex soundLock;
 SoundMenu pendingSound;
+std::mutex themeLock;
+std::wstring pendingIcon;
+DWORD pendingAccent = 0x92baff;
 void emit(Event e) {
     std::lock_guard<std::mutex> guard(eventLock);
     if (e.type == 1 && e.c == 0 && !events.empty() && events.back().type == 1 && events.back().c == 0)
@@ -407,10 +411,19 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (m == UpdateTheme) {
-        applyTheme(hwnd, DWORD(wp));
+        std::wstring file;
+        DWORD color;
+        {
+            std::lock_guard guard(themeLock);
+            file = pendingIcon;
+            color = pendingAccent;
+        }
+        applyTheme(hwnd, color, file.c_str());
         return 0;
     }
     if (m == WM_NCDESTROY && themeIcon) {
+        SetClassLongPtrW(hwnd, GCLP_HICON, 0);
+        SetClassLongPtrW(hwnd, GCLP_HICONSM, 0);
         DestroyIcon(themeIcon);
         themeIcon = nullptr;
     }
@@ -598,6 +611,7 @@ int createWindow(int displays, int isDual) {
         lastTouch = GetTickCount64();
         SetTimer(window, 1, 120, nullptr);
         layout();
+        SendMessageW(window, UpdateTheme, 0, 0);
         if (!hidden)
             ShowWindow(window, maximize ? SW_SHOWMAXIMIZED : SW_SHOW);
         return 0;
@@ -608,6 +622,14 @@ int createWindow(int displays, int isDual) {
 // DefWindowProc runs a nested loop during move/size, menu tracking and modal
 // dialogs. It must never own the WebRTC pump, heartbeat or decoder.
 void runUi(int count, int dual, std::promise<int> ready) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    struct ComCleanup {
+        bool initialized;
+        ~ComCleanup() {
+            if (initialized)
+                CoUninitialize();
+        }
+    } cleanup{SUCCEEDED(com)};
     Gdiplus::GdiplusStartupInput setup;
     ULONG_PTR token = 0;
     if (Gdiplus::GdiplusStartup(&token, &setup, nullptr) != Gdiplus::Ok) {
@@ -743,7 +765,16 @@ extern "C" void viewer_cursor(int x, int y) {
     cursorX = x;
     cursorY = y;
 }
-extern "C" void viewer_theme(uint32_t rgb) { PostMessageW(window, UpdateTheme, rgb, 0); }
+extern "C" bool apply_taskbar_icon(HWND hwnd, const wchar_t *file) {
+    return taskbar::apply(hwnd, file);
+}
+extern "C" void viewer_theme(uint32_t rgb, const wchar_t *file) {
+    std::lock_guard guard(themeLock);
+    pendingAccent = rgb;
+    pendingIcon = file;
+    if (window)
+        PostMessageW(window, UpdateTheme, 0, 0);
+}
 extern "C" void viewer_status(int id, int fps, int rtt, int active, uint32_t kbps) {
     PostMessageW(window, UpdateStatus, MAKEWPARAM(active ? id : 0, fps),
                  LPARAM((uint64_t(kbps) << 16) | uint16_t(rtt)));

@@ -7,6 +7,7 @@ mod conversation;
 mod display;
 mod help;
 mod host_access;
+mod taskbar;
 mod tray;
 mod update;
 mod viewer_cli;
@@ -25,7 +26,7 @@ use std::{
     io::Write,
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -34,7 +35,7 @@ use tauri::Manager;
 
 extern "C" {
     fn viewer_identity(id: *const u16, ip: *const u16);
-    fn viewer_theme(rgb: u32);
+    fn viewer_theme(rgb: u32, icon: *const u16);
     fn viewer_init(count: i32, dual: i32, hidden: i32, prefs: *const Preferences) -> i32;
     fn viewer_hevc() -> bool;
     fn viewer_size(w: i32, h: i32, fps: i32, view: i32, quality: i32, hevc: bool) -> i32;
@@ -90,6 +91,11 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         let id: Vec<_> = request.client_id.encode_utf16().chain([0]).collect();
         let address: Vec<_> = remote.to_string().encode_utf16().chain([0]).collect();
         unsafe { viewer_identity(id.as_ptr(), address.as_ptr()) };
+        if let Ok(value) = std::env::var("MINI_REMOTE_WINDOW_THEME") {
+            if let Ok(theme) = value.parse() {
+                taskbar::viewer(theme);
+            }
+        }
     }
     native(unsafe { viewer_init(list.len() as i32, dual as i32, hidden as i32, &prefs) })?;
     let _v = Viewer {
@@ -111,8 +117,9 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 }
                 if let Some(payload) = line.strip_prefix("CLI ") {
                     let _ = commands.try_send(payload.to_owned());
-                } else if let Some(rgb) = line.strip_prefix("THEME ").and_then(|s| s.parse().ok()) {
-                    unsafe { viewer_theme(rgb) };
+                } else if let Some(theme) = line.strip_prefix("THEME ").and_then(|s| s.parse().ok())
+                {
+                    taskbar::viewer(theme);
                 }
             }
         });
@@ -654,7 +661,7 @@ fn forget(id: String) -> Result<(), String> {
 }
 
 static STOP_VIEWER: AtomicBool = AtomicBool::new(false);
-static VIEWER_COLOR: AtomicU32 = AtomicU32::new(0x92baff);
+static WINDOW_THEME: AtomicU64 = AtomicU64::new(0x225de9_92baff);
 static SESSION: Mutex<Sessions> = Mutex::new(Sessions {
     host: None,
     viewers: BTreeMap::new(),
@@ -1036,6 +1043,10 @@ fn run_worker(
     }
     let mut worker = Command::new(std::env::current_exe()?)
         .arg("--worker")
+        .env(
+            "MINI_REMOTE_WINDOW_THEME",
+            WINDOW_THEME.load(Ordering::Relaxed).to_string(),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -1049,7 +1060,7 @@ fn run_worker(
             let _ = worker.wait();
             return Ok("closed".into());
         }
-        let color = VIEWER_COLOR.load(Ordering::Relaxed);
+        let color = WINDOW_THEME.load(Ordering::Relaxed);
         writeln!(pipe, "{}\nTHEME {color}", serde_json::to_string(request)?)?;
         slot.pipe = Some(pipe);
     }

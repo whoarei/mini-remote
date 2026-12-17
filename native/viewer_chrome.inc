@@ -220,17 +220,24 @@ void brand(Graphics &g, int x, int y, int size) {
     g.DrawLines(&pen, graph, 4);
     g.Restore(state);
 }
-void applyTheme(HWND hwnd, DWORD rgb) {
+void applyTheme(HWND hwnd, DWORD rgb, const wchar_t *file) {
     accent = 0xff000000 | rgb;
-    Bitmap bitmap(64, 64, PixelFormat32bppARGB);
-    {
-        Graphics g(&bitmap);
-        g.Clear(Color(0, 0, 0, 0));
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
-        brand(g, 0, 0, 64);
-    }
     HICON icon = nullptr;
-    if (bitmap.GetHICON(&icon) == Ok) {
+    if (taskbar::apply(hwnd, file))
+        icon = static_cast<HICON>(LoadImageW(nullptr, file, IMAGE_ICON, 64, 64, LR_LOADFROMFILE));
+    if (!icon) {
+        Bitmap bitmap(64, 64, PixelFormat32bppARGB);
+        {
+            Graphics g(&bitmap);
+            g.Clear(Color(0, 0, 0, 0));
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            brand(g, 0, 0, 64);
+        }
+        bitmap.GetHICON(&icon);
+    }
+    if (icon) {
+        SetClassLongPtrW(hwnd, GCLP_HICON, LONG_PTR(icon));
+        SetClassLongPtrW(hwnd, GCLP_HICONSM, LONG_PTR(icon));
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL, LPARAM(icon));
         SendMessageW(hwnd, WM_SETICON, ICON_BIG, LPARAM(icon));
         if (themeIcon)

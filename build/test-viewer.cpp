@@ -27,7 +27,19 @@ static void menuSelect(int item, int entry) {
     dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(px(popupX + 20), px(75 + 36 * entry)));
     assert(!menu);
 }
+static std::wstring property(HWND hwnd, REFPROPERTYKEY key) {
+    ComPtr<IPropertyStore> store;
+    assert(SUCCEEDED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&store))));
+    PROPVARIANT value{};
+    assert(SUCCEEDED(store->GetValue(key, &value)));
+    assert(value.vt == VT_LPWSTR);
+    std::wstring text(value.pwszVal);
+    PropVariantClear(&value);
+    return text;
+}
+
 int main() {
+    assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
     hidden = true;
     preferences = {800, 520, 0, 0, 2, 0, 2};
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -35,11 +47,25 @@ int main() {
     Gdiplus::GdiplusStartupInput init;
     assert(Gdiplus::GdiplusStartup(&token, &init, nullptr) == Gdiplus::Ok);
     assert(createWindow(2, 1) == 0);
+    wchar_t path[MAX_PATH]{};
+    assert(GetFullPathNameW(L"client\\icons\\icon.ico", MAX_PATH, path, nullptr));
+    assert(GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
+    for (const auto &file : {std::wstring(path), std::wstring(path) + L".missing", std::wstring(path)}) {
+        viewer_theme(0x4acdb9, file.c_str());
+        proc(window, UpdateTheme, 0, 0);
+        assert(property(window, PKEY_AppUserModel_ID) == taskbar::AppId);
+        assert(property(window, PKEY_AppUserModel_RelaunchIconResource) == file + L",0");
+        assert(property(window, PKEY_AppUserModel_RelaunchCommand).find(L"--worker") == std::wstring::npos);
+        assert(accent == 0xff4acdb9 && themeIcon);
+    }
     for (DWORD rgb : {0xffbbaa, 0xbbaaff}) {
-        proc(window, UpdateTheme, rgb, 0);
+        viewer_theme(rgb, L"");
+        proc(window, UpdateTheme, 0, 0);
         assert(accent == (rgb | 0xff000000) && themeIcon);
         assert(SendMessageW(window, WM_GETICON, ICON_SMALL, 0) == LPARAM(themeIcon));
         assert(SendMessageW(window, WM_GETICON, ICON_BIG, 0) == LPARAM(themeIcon));
+        assert(GetClassLongPtrW(window, GCLP_HICON) == ULONG_PTR(themeIcon));
+        assert(GetClassLongPtrW(window, GCLP_HICONSM) == ULONG_PTR(themeIcon));
     }
     positionDock();
     assert(!tools.empty() && (tools.front().id == More || tools.front().id == Monitor + 1));
@@ -128,6 +154,7 @@ int main() {
     DestroyWindow(window);
     assert(!themeIcon);
     Gdiplus::GdiplusShutdown(token);
+    CoUninitialize();
     puts("Viewer: zoom menu, sharpening, shortcuts, anchored Ctrl+wheel, input mapping, dual-screen crop "
          "passed");
 }

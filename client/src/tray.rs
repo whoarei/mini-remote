@@ -1,4 +1,4 @@
-use crate::{autostart, Activity, EXITING, SESSION, VIEWER_COLOR};
+use crate::{autostart, taskbar, Activity, EXITING, SESSION, WINDOW_THEME};
 use std::{
     io::Write,
     ptr::null_mut,
@@ -15,6 +15,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 static SHOW_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static APPLIED_THEME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+extern "C" {
+    fn apply_taskbar_icon(hwnd: windows_sys::Win32::Foundation::HWND, file: *const u16) -> bool;
+}
 
 #[tauri::command]
 pub fn set_theme_icon(
@@ -22,14 +27,13 @@ pub fn set_theme_icon(
     rgb: [u8; 3],
     viewer_rgb: [u8; 3],
 ) -> Result<(), String> {
-    let [r, g, b] = viewer_rgb;
-    let color = u32::from_be_bytes([0, r, g, b]);
-    if VIEWER_COLOR.swap(color, Ordering::Relaxed) != color {
+    let color = taskbar::theme(rgb, viewer_rgb);
+    if WINDOW_THEME.swap(color, Ordering::Relaxed) != color {
         // Pipe I/O must not block the UI. Read the latest selection after
         // taking the lock, since several changes can arrive in quick succession.
         tauri::async_runtime::spawn_blocking(|| {
             let mut sessions = SESSION.lock().unwrap();
-            let color = VIEWER_COLOR.load(Ordering::Relaxed);
+            let color = WINDOW_THEME.load(Ordering::Relaxed);
             for viewer in sessions.viewers.values_mut() {
                 if let Some(pipe) = &mut viewer.pipe {
                     let _ = writeln!(pipe, "THEME {color}");
@@ -45,14 +49,29 @@ pub fn set_theme_icon(
     }
     let icon = tauri::image::Image::new_owned(pixels, mask.width(), mask.height());
     window.set_icon(icon.clone()).map_err(|e| e.to_string())?;
-    // Tao sets ICON_SMALL only. Reuse its window-owned handle for the taskbar.
-    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
-    unsafe {
-        let handle = SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0);
-        if handle != 0 {
-            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, handle);
-        }
-    }
+    let path = taskbar::resource(color);
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            if WINDOW_THEME.load(Ordering::Relaxed) != color {
+                return;
+            }
+            let Ok(hwnd) = target.hwnd() else { return };
+            unsafe {
+                if apply_taskbar_icon(hwnd.0, path.as_ptr()) {
+                    #[cfg(test)]
+                    APPLIED_THEME.store(color, Ordering::Relaxed);
+                } else {
+                    crate::log("taskbar_icon_unavailable", serde_json::json!({}));
+                }
+                // Tao owns ICON_SMALL. Set ICON_BIG after Tao's UI-thread update.
+                let handle = SendMessageW(hwnd.0, WM_GETICON, ICON_SMALL as usize, 0);
+                if handle != 0 {
+                    SendMessageW(hwnd.0, WM_SETICON, ICON_BIG as usize, handle);
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
     if let Some(tray) = app.tray_by_id("main") {
         tray.set_icon(Some(icon)).map_err(|e| e.to_string())?;
     }
@@ -286,7 +305,11 @@ fn theme_icon_in_webview() {
     for action in [
         "",
         "document.querySelector('#swatches input[value=\"#ff8066\"]').click()",
+        "document.querySelector('#modes input[value=dark]').click()",
+        "document.querySelector('#modes input[value=light]').click()",
+        "document.querySelector('#swatches input[value=\"#00b89c\"]').click()",
     ] {
+        APPLIED_THEME.store(0, Ordering::Relaxed);
         window.eval(action).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -294,7 +317,13 @@ fn theme_icon_in_webview() {
             app.run_iteration(|_, _| {});
             let small = unsafe { SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0) };
             let big = unsafe { SendMessageW(hwnd, WM_GETICON, ICON_BIG as usize, 0) };
-            if small != 0 && small != previous && big == small {
+            let applied = APPLIED_THEME.load(Ordering::Relaxed);
+            if small != 0
+                && small != previous
+                && big == small
+                && applied != 0
+                && applied == WINDOW_THEME.load(Ordering::Relaxed)
+            {
                 previous = small;
                 break;
             }
