@@ -63,6 +63,8 @@ async function run() {
     await page.fill('#password','test-secret');
     await submit('enroll_password');
     assert.match(await page.textContent('#toast'),/未绑定/);
+    // On a narrow screen the transient message can overlap the next device.
+    assert.equal(await page.locator('#toast').evaluate(el=>getComputedStyle(el).pointerEvents),'none');
     await remember.check();
     await page.evaluate(()=>{window.rows[0].enroll_v2=false});
     await page.click('#refresh');

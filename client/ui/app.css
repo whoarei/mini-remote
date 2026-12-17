@@ -204,7 +204,7 @@ input,select{background:var(--paper);color:inherit;accent-color:var(--accent)}
 #menu{margin:0;padding:5px;width:130px;box-shadow:0 8px 30px #14233e26;background:var(--paper);border:1px solid var(--border);border-radius:12px}
 #menu button{width:100%;justify-content:flex-start;padding:7px 12px}
 #menu-forget,#peer-list button{color:var(--red)}
-#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:54px;padding:8px 18px;background:var(--ink);color:var(--paper);border-radius:10px;z-index:2}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:54px;padding:8px 18px;background:var(--ink);color:var(--paper);border-radius:10px;z-index:2;pointer-events:none}
 .machine .address{margin:0}
 #alias{border:1px solid var(--border);border-radius:8px;padding:8px;font:inherit;width:100%;margin-top:14px}
 #save-rename{background:var(--accent);color:var(--paper);padding-inline:18px}
