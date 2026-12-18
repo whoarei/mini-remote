@@ -14,6 +14,11 @@ use std::{
 };
 
 extern "C" {
+    fn win_console_open(peer: u32) -> bool;
+    fn win_console_live() -> bool;
+    fn win_console_stopped() -> bool;
+    fn win_console_close();
+    fn win_console_call(command: *const i32, buffer: *mut u8, capacity: u32) -> i32;
     fn win_available() -> bool;
     fn win_bar(id: u64, ip: u32, disconnect: extern "C" fn(u64), view_only: bool) -> bool;
     fn win_bar_update(id: u64, connected: bool);
@@ -25,10 +30,44 @@ extern "C" {
     fn win_video_stop();
 }
 
+pub struct Console;
+impl Console {
+    pub fn open(ip: Ipv4Addr) -> Option<Self> {
+        if unsafe { win_console_open(ip.into()) } {
+            Some(Self)
+        } else {
+            None
+        }
+    }
+}
+impl Drop for Console {
+    fn drop(&mut self) {
+        cancel_console();
+    }
+}
+pub fn cancel_console() {
+    unsafe { win_console_close() }
+}
+pub fn locally_stopped() -> bool {
+    unsafe { win_console_stopped() }
+}
+fn call(args: &[i32], out: &mut [u8]) -> i32 {
+    let mut request = [0i32; 10];
+    request[..args.len()].copy_from_slice(args);
+    unsafe { win_console_call(request.as_ptr(), out.as_mut_ptr(), out.len() as u32) }
+}
+
 pub fn available() -> bool {
+    if super::unattended() {
+        return unsafe { win_console_live() };
+    }
     unsafe { win_available() }
 }
 pub fn add_peer(id: u64, ip: Ipv4Addr, view_only: bool) -> Result<()> {
+    if super::unattended() {
+        ensure!(!view_only && available());
+        return Ok(());
+    }
     ensure!(
         unsafe { win_bar(id, u32::from(ip), super::access::disconnect, view_only) },
         "cannot show local disconnect control"
@@ -36,6 +75,10 @@ pub fn add_peer(id: u64, ip: Ipv4Addr, view_only: bool) -> Result<()> {
     Ok(())
 }
 pub fn connected(id: u64) {
+    if super::unattended() {
+        call(&[7], &mut []);
+        return;
+    }
     unsafe { win_bar_update(id, true) }
 }
 pub fn remove_peer(id: u64) {
@@ -55,8 +98,18 @@ impl Desktop {
         Ok(d)
     }
     pub fn monitors(&self) -> Result<Vec<Display>> {
-        let mut raw = [[0; 5]; 16];
-        let n = unsafe { win_monitors(raw.as_mut_ptr(), 16) };
+        let mut raw = [[0i32; 5]; 16];
+        let n = if super::unattended() {
+            let mut bytes = [0u8; 320];
+            let n = call(&[1], &mut bytes);
+            ensure!(n > 0 && n % 20 == 0, "invalid monitor list");
+            for (v, b) in raw.iter_mut().flatten().zip(bytes.chunks_exact(4)) {
+                *v = i32::from_le_bytes(b.try_into().unwrap());
+            }
+            n / 20
+        } else {
+            unsafe { win_monitors(raw.as_mut_ptr(), 16) }
+        };
         ensure!((1..=16).contains(&n), "display enumeration failed");
         let list = &mut raw[..n as usize];
         list.sort();
@@ -77,15 +130,21 @@ impl Desktop {
         matches!(&self.list[..],[a,b] if a.y==b.y && a.w==b.w && a.h==b.h && a.x+a.w as i32==b.x)
     }
     pub fn cursor(&self) -> Result<Option<(i32, i32)>> {
+        if super::unattended() {
+            let mut bytes = [0; 8];
+            return Ok((call(&[2], &mut bytes) == 8).then(|| {
+                (
+                    i32::from_le_bytes(bytes[..4].try_into().unwrap()),
+                    i32::from_le_bytes(bytes[4..].try_into().unwrap()),
+                )
+            }));
+        }
         let (mut x, mut y) = (0, 0);
         Ok(unsafe { win_cursor(&mut x, &mut y) }.then_some((x, y)))
     }
     fn toggle(&mut self, kind: i32, code: u16, down: bool) -> Result<()> {
         self.held.toggle((kind == 1, code), down, || {
-            ensure!(
-                unsafe { win_inject(kind, code, down, 0, 0) },
-                "input unavailable"
-            );
+            ensure!(inject(kind, code, down, 0, 0), "input unavailable");
             Ok(())
         })
     }
@@ -97,16 +156,10 @@ impl Desktop {
     }
     pub fn mouse(&mut self, id: u32, x: u16, y: u16, button: u8, down: bool) -> Result<(i32, i32)> {
         let (x, y) = self.list[(id - 1) as usize].map(x, y);
-        ensure!(
-            unsafe { win_inject(0, 0, false, x, y) },
-            "pointer unavailable"
-        );
+        ensure!(inject(0, 0, false, x, y), "pointer unavailable");
         match button {
             1..=3 => self.toggle(2, button.into(), down)?,
-            4..=7 => ensure!(
-                unsafe { win_inject(3, button.into(), true, 0, 0) },
-                "wheel unavailable"
-            ),
+            4..=7 => ensure!(inject(3, button.into(), true, 0, 0), "wheel unavailable"),
             _ => {}
         }
         Ok((x, y))
@@ -120,6 +173,13 @@ impl Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.release()
+    }
+}
+fn inject(kind: i32, code: u16, down: bool, x: i32, y: i32) -> bool {
+    if super::unattended() {
+        call(&[3, kind, code as i32, down as i32, x, y], &mut []) == 0
+    } else {
+        unsafe { win_inject(kind, code, down, x, y) }
     }
 }
 pub struct Video {
@@ -183,16 +243,29 @@ impl VideoBackend for Backend {
         let rate = fps.clone();
         let worker = thread::spawn(move || {
             let mut buf = vec![0; MAX_VIDEO];
-            if !unsafe {
-                win_video_start(rect.as_ptr(), rate.load(Ordering::Acquire), quality.mbps())
-            } {
+            let machine = super::unattended();
+            let fps = rate.load(Ordering::Acquire);
+            let started = if machine {
+                let mut command = [4; 9];
+                command[1..7].copy_from_slice(&rect);
+                command[7] = fps as i32;
+                command[8] = quality.mbps() as i32;
+                call(&command, &mut []) == 0
+            } else {
+                unsafe { win_video_start(rect.as_ptr(), fps, quality.mbps()) }
+            };
+            if !started {
                 return;
             }
 
             'encode: while !end.load(Ordering::Acquire) && active() {
                 let interval = Duration::from_secs_f64(1. / rate.load(Ordering::Acquire) as f64);
                 let now = Instant::now();
-                let n = unsafe { win_frame(buf.as_mut_ptr(), buf.len() as i32) };
+                let n = if machine {
+                    call(&[5], &mut buf)
+                } else {
+                    unsafe { win_frame(buf.as_mut_ptr(), buf.len() as i32) }
+                };
                 if n < 0 {
                     break;
                 }
@@ -213,7 +286,11 @@ impl VideoBackend for Backend {
                 }
                 thread::sleep(interval.saturating_sub(now.elapsed()));
             }
-            unsafe { win_video_stop() }
+            if machine {
+                call(&[6], &mut []);
+            } else {
+                unsafe { win_video_stop() }
+            }
         });
         Ok(Video {
             frames,

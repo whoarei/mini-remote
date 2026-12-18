@@ -125,6 +125,16 @@ Section "Uninstall"
   !insertmacro CheckUnlocked "mini-remote.exe"
   !insertmacro CheckUnlocked "mrctl.exe"
   !insertmacro CheckUnlocked "datachannel.dll"
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\MiniRemoteSession" "ImagePath"
+  ${If} $0 != ""
+    MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "检测到 Windows 无人值守服务。是否同时移除当前账户的服务？移除需要管理员确认。选择否会保留服务，卸载应用后仍可远控。" /SD IDCANCEL IDNO keepSessionService IDCANCEL quitUninstall
+    ExecWait '"$INSTDIR\mini-remote.exe" --remove-session-service' $1
+    StrCmp $1 0 keepSessionService
+    MessageBox MB_OK|MB_ICONEXCLAMATION "未能移除无人值守服务。已取消卸载，您可以在「本机 → 管理权限」中卸载服务后重试。" /SD IDOK
+    quitUninstall:
+    Abort
+    keepSessionService:
+  ${EndIf}
   ReadRegStr $0 HKCU "${RUN_KEY}" "mini-remote"
   ${If} $0 == '"$INSTDIR\mini-remote.exe" --tray'
     DeleteRegValue HKCU "${RUN_KEY}" "mini-remote"

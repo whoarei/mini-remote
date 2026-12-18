@@ -52,7 +52,11 @@ impl Store {
         })
     }
     fn load() -> Result<Self> {
-        Self::read(&path()?)
+        let mut store = Self::read(&path()?)?;
+        for (key, grant) in &mut store.devices {
+            grant.paused |= crate::session_service::suspended(key);
+        }
+        Ok(store)
     }
     fn read(source: &std::path::Path) -> Result<Self> {
         match fs::read(source) {
@@ -66,6 +70,7 @@ impl Store {
         }
     }
     fn save(&self) -> Result<()> {
+        crate::session_service::sync_grants(&self.keys.public, self.ip, &self.permissions())?;
         self.write(&path()?)
     }
     fn write(&self, dest: &std::path::Path) -> Result<()> {
@@ -108,12 +113,15 @@ impl Store {
     }
 
     fn snapshot(&self) -> Value {
+        let approved = crate::session_service::approved();
         let devices: Vec<_> = self
             .devices
             .iter()
-            .map(|(key, g)| json!({"name":g.name,"id":fingerprint(key),"suspended":g.paused}))
+            .map(|(key, g)| json!({"name":g.name,"id":fingerprint(key),"suspended":g.paused,"machine":approved.contains(&fingerprint(key))}))
             .collect();
+        let service = crate::session_service::status();
         json!({
+            "service": service,
             "ip":self.ip,"password":self.password.is_some(),
             "paused":self.paused,"trust_enabled":self.trust,
             "enabled": !self.paused && self.ip.is_some() &&
@@ -153,6 +161,37 @@ impl Store {
         }
         Ok(())
     }
+}
+
+pub fn machine_profile(selected: &[String]) -> Result<Value> {
+    let store = Store::load()?;
+    let ip = store.ip.context("请先保存本机 IP")?;
+    ensure!(
+        mini_core::desktop::local().addresses.contains(&ip),
+        "请重新选择本机 IP 并保存"
+    );
+    let mut rules = store.permissions();
+    let allowed = rules.allowed();
+    ensure!(
+        !selected.is_empty() && selected.len() <= 64,
+        "请先选择允许无人值守的可信设备"
+    );
+    let mut approved = Vec::new();
+    for id in selected {
+        let mut matches = allowed.iter().filter(|key| fingerprint(key) == *id);
+        let key = matches.next().context("请选择已保存且未暂停的可信设备")?;
+        ensure!(
+            matches.next().is_none() && !approved.contains(key),
+            "设备编号无效"
+        );
+        approved.push(key.clone());
+    }
+    rules.devices.retain(|key, _| approved.contains(key));
+    rules.blocked.clear();
+    let identity = mini_core::identity::service_snapshot(&store.keys.public, &approved)
+        .context("无法准备设备身份，请先核验可信设备")?;
+    Ok(json!({"ip":ip,"name":mini_core::desktop::local().name,
+       "keys":store.keys,"grants":rules,"identity":identity}))
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

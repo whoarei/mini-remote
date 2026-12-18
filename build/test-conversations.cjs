@@ -33,8 +33,11 @@ async function run(){
      }
      if(cmd==='list_devices')return rows;
      if(cmd==='access_status')return config;
-     if(cmd==='windows_login_status')return '已启用 NLA';
-     if(cmd==='windows_login_settings'){window.rdpOpened=true;return}
+     if(cmd==='windows_service_status')return window.broker||'absent';
+     if(cmd==='windows_service_manage'){
+       if(window.cancelElevation)throw '已取消管理员授权';
+       window.serviceRequest=args;window.broker=args.install?'ready':'absent';config.service=window.broker;return window.broker;
+     }
      if(cmd==='access_change'){
       const c=args.change;
       window.lastSave=c;
@@ -315,10 +318,10 @@ async function run(){
   await page.setViewportSize({width:430,height:440});
   await click('#access-open');await get('#policy-pass').check();
   assert.equal(await get('#policy-confirm').count(),0);
-  assert.match(await get('#rdp-status').textContent(),/NLA/);
-  await click('#rdp-settings');
-  assert(await page.evaluate(()=>window.rdpOpened));
+  assert.equal(await get('#rdp-settings').count(),0);
   assert(!await get('#policy-trust').isChecked());
+  assert(await get('#service-manage').isDisabled());
+  assert.equal(await get('#service-manage').textContent(),'安装服务');
   await page.evaluate(()=>{window.failListen=true});
   await click('#random-password');await click('#access-save');
   for(const [i,seconds] of contract.retrySeconds.entries()){
@@ -354,11 +357,27 @@ async function run(){
   await get('#access-policy').waitFor();
   assert(!await get('#peers').isVisible());
   assert(await get('#policy-trust').isChecked());
+  assert(await get('#service-manage').isDisabled());
   await get('#grants button').first().click();
   assert.equal(await get('#grants button').first().textContent(),'恢复连接');
   await click('#access-cancel');
   await click('#access-open');
   assert.equal(await get('#grants button').first().textContent(),'暂停');
+  await get('#service-grants input').check();
+  page.once('dialog',d=>d.dismiss());await click('#service-manage');
+  assert.equal(await page.evaluate(()=>window.serviceRequest),undefined);
+  await page.evaluate(()=>window.cancelElevation=true);
+  page.once('dialog',d=>d.accept());await click('#service-manage');
+  assert.match(await get('#service-status').textContent(),/取消/);
+  await page.evaluate(()=>window.cancelElevation=false);
+  page.once('dialog',d=>d.accept());await click('#service-manage');
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{install:true,devices:['12345678abcdef01']});
+  await get('#access-policy').waitFor({state:'hidden'});
+  await click('#access-open');
+  assert.equal(await get('#service-manage').textContent(),'卸载服务');
+  page.once('dialog',d=>d.accept());await click('#service-manage');
+  await get('#access-policy').waitFor({state:'hidden'});
+  await click('#access-open');
   await get('#grants button').first().click();
   await click('#access-save');
   assert.deepEqual(await page.evaluate(()=>window.lastSave.edits),[{id:'12345678abcdef01',action:'pause'}]);

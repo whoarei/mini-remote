@@ -1,5 +1,47 @@
 use super::*;
 use std::{sync::mpsc, thread};
+#[cfg(windows)]
+#[test]
+fn machine_identity_survives_without_a_profile_and_keeps_only_selected_pins() -> Result<()> {
+    // Run in a fresh process. No service snapshot or test environment can
+    // affect an unrelated test or a developer's real desktop credentials.
+    if std::env::var_os("MINI_TEST_PROFILELESS").is_none() {
+        let tmp = tempfile::tempdir()?;
+        let status=std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact","identity::tests::machine_identity_survives_without_a_profile_and_keeps_only_selected_pins"])
+            .env("MINI_TEST_PROFILELESS","1").env("LOCALAPPDATA",tmp.path()).status()?;
+        ensure!(status.success());
+        return Ok(());
+    }
+    let owner = initialize()?;
+    let host = "aa".repeat(32);
+    let active = "bb".repeat(32);
+    let other = "cc".repeat(32);
+    let first = relation(&host, &active, true)?;
+    let second = relation(&host, &other, true)?;
+    let peer = id(&[8; 32]);
+    with(&local()?, false, true, |v| {
+        for rel in [&first, &second] {
+            v.links.insert(
+                rel.clone(),
+                Link {
+                    peer: peer.clone(),
+                    committed: true,
+                },
+            );
+        }
+        v.mark(&peer, "binding")
+    })?;
+    let value = service_snapshot(&host, &[active])?;
+    ensure!(value["links"].as_object().unwrap().len() == 1);
+    use_service_snapshot(value)?;
+    std::env::remove_var("LOCALAPPDATA");
+    assert_eq!(current()?, owner);
+    assert_eq!(pinned(&first)?, Some(peer.clone()));
+    assert_eq!(pinned(&second)?, None);
+    assert!(unverify(&peer).is_err());
+    Ok(())
+}
 #[test]
 fn concurrent_start_corruption_and_loss() -> Result<()> {
     let root = tempfile::tempdir()?;

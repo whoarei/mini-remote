@@ -63,11 +63,6 @@ async function run() {
             }
             if (cmd === 'chat' && args.request.op==='listen') { window.chatListening=args.request.on; return; }
             if (cmd === 'set_theme_icon') { window.iconColor = args.rgb; return; }
-            if (cmd === 'windows_login') {
-              if (args.ip !== '192.168.1.52') throw '请检查局域网地址';
-              window.rdpRequest = args;
-              return;
-            }
             if (cmd === 'open_help') { (window.helpTopics ||= []).push(args.topic); return; }
             if (cmd === 'login_setting') {
               if (window.loginDenied) throw '拒绝写入';
@@ -292,15 +287,7 @@ async function run() {
     assert.deepEqual(await page.evaluate(()=>window.helpTopics),['top','controller']);
     assert(await get('#controller').isVisible());
     await get('#code').fill('192.168.1.52');
-    await click('#windows-login');
-    assert.equal(await get('#rdp-ip').inputValue(),'192.168.1.52');
-    await get('#rdp-ip').fill('8.8.8.8');
-    await click('#rdp-start');
-    assert.match(await get('#rdp-error').textContent(),/局域网/);
-    await get('#rdp-ip').fill('192.168.1.52');
-    await click('#rdp-start');
-    assert.deepEqual(await page.evaluate(()=>window.rdpRequest),{ip:'192.168.1.52'});
-    assert(await get('#rdp').isHidden());
+    assert.equal(await get('#windows-login, #rdp').count(), 0);
     await get('#code').fill('12345678');
     assert(await get('#manual').isVisible());
     await click('#manual');

@@ -8,7 +8,7 @@ mod display;
 mod help;
 mod host_access;
 mod host_session;
-mod remote_login;
+mod session_service;
 mod taskbar;
 mod tray;
 mod update;
@@ -451,6 +451,16 @@ async fn storage(request: serde_json::Value) -> Result<serde_json::Value, String
 }
 fn main() {
     let cmd = std::env::args().nth(1).unwrap_or_default();
+    if cmd == "--access-service" {
+        std::process::exit(session_service::dispatch());
+    }
+    if cmd == "--remove-session-service" {
+        std::process::exit(if session_service::remove_for_uninstall() {
+            0
+        } else {
+            1
+        });
+    }
     if cmd == "--cleanup-uninstall" {
         let ok = mini_core::storage::request(serde_json::json!({"op":"purge_history"})).is_ok();
         std::process::exit(if ok { 0 } else { 1 });
@@ -496,9 +506,8 @@ fn main() {
             tray::login_setting,
             diagnostics,
             help::open_help,
-            remote_login::windows_login_status,
-            remote_login::windows_login_settings,
-            remote_login::windows_login,
+            session_service::windows_service_status,
+            session_service::windows_service_manage,
             cli::cli_register,
             cli::cli_publish,
             cli::cli_reply,

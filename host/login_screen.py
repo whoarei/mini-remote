@@ -1,4 +1,4 @@
-"""Manage the LightDM service locally, and open native Windows sign-in."""
+"""Manage the LightDM service locally."""
 import ipaddress
 import json
 import subprocess
@@ -109,47 +109,3 @@ def manage(app, button, notice):
         GLib.idle_add(done, message)
 
     threading.Thread(target=apply, daemon=True).start()
-
-
-def rdp_address(value):
-    ip = ipaddress.IPv4Address(value)
-    data = subprocess.check_output(['/usr/sbin/ip', '-j', '-4', 'addr', 'show', 'up'], timeout=2)
-    local = [entry for dev in json.loads(data) for entry in dev['addr_info']]
-    if (any(ip in net for net in LAN) and all(ip != ipaddress.ip_address(a['local']) for a in local)
-            and any(a['prefixlen'] and ip in ipaddress.ip_interface(
-                (a['local'], a['prefixlen'])).network for a in local)):
-        return str(ip)
-    raise ValueError()
-
-
-def windows(app):
-    if app.locked or app.members or app.prompt or app.until:
-        return
-    dialog, box = prompt(app, '登录 Windows',
-                         '通过 Remmina 连接已开启系统远程桌面的电脑。核对证书后在远程桌面客户端输入 Windows 账户。连接可能锁定对方的本地屏幕。')
-    field = Gtk.Entry(max_length=15, placeholder_text='Windows 电脑的局域网 IPv4 地址')
-    if app.address_entry():
-        field.set_text(app.secret.get_text().strip())
-    elif app.target_ip.get_visible():
-        field.set_text(app.target_ip.get_text().strip())
-    box.add(field)
-    error = Gtk.Label(name='danger', xalign=0, wrap=True, max_width_chars=40)
-    box.add(error)
-    dialog.add_button('打开远程桌面', Gtk.ResponseType.OK)
-    dialog.set_default_response(Gtk.ResponseType.OK)
-    field.set_activates_default(True)
-    dialog.show_all()
-    field.grab_focus()
-    try:
-        while (dialog.run() == Gtk.ResponseType.OK and not app.locked
-               and not app.members and not app.prompt and not app.until):
-            try:
-                ip = rdp_address(field.get_text().strip())
-                subprocess.Popen(['/usr/bin/remmina', '-c', 'rdp://' + ip])
-                return
-            except ValueError:
-                error.set_text('请输入同一局域网内其他电脑的 IPv4 地址。')
-            except (OSError, subprocess.SubprocessError):
-                error.set_text('请安装 remmina 和 remmina-plugin-rdp 后重试。')
-    finally:
-        dialog.destroy()

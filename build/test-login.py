@@ -16,7 +16,6 @@ import gi
 gi.require_version('Gtk', '3.0')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
 import login_service as service
-import login_screen as screen
 
 
 def refused(fn, *args):
@@ -55,10 +54,8 @@ def policy():
             dict(ifname='test0', addr_info=[dict(local='192.168.88.1', prefixlen=24)])]).encode()):
         assert not service.address('missing')
         assert service.address('test0') == '192.168.88.1'
-        assert screen.rdp_address('192.168.88.2') == '192.168.88.2'
-        for addr in ('192.168.88.1', '192.168.88.2 /admin', '192.168.89.9', '8.8.8.8', 'localhost'):
-            refused(screen.rdp_address, addr)
-    print('Greeter session, display, local network and Windows destination checks passed')
+
+    print('Greeter session, display and local network checks passed')
 
 
 def configuration():

@@ -1,0 +1,175 @@
+// Restricted local protocol. The network process sends only bounded display,
+// encoding and input requests. No clipboard, files or arbitrary messages.
+namespace {
+using namespace machine;
+DWORD consoleId;
+std::wstring selected;
+std::atomic<bool> dismissed{false};
+bool consoleDesktop(bool bind);
+// Release held keys/buttons on pipe loss, but never replay input onto
+// another desktop. Only the current down state is kept.
+bool downKeys[512]{}, downButtons[4]{};
+void releaseInput() {
+    if (!consoleDesktop(false))
+        return;
+    for (unsigned short i = 1; i < ARRAYSIZE(downKeys); ++i)
+        if (downKeys[i])
+            win_inject(1, i, false, 0, 0);
+    for (unsigned short i = 1; i < ARRAYSIZE(downButtons); ++i)
+        if (downButtons[i])
+            win_inject(2, i, false, 0, 0);
+}
+
+bool activeSession() {
+    return consoleId && consoleId != 0xffffffff && consoleId == WTSGetActiveConsoleSessionId();
+}
+
+bool lockedOrSigningIn(DWORD session) {
+    LPWSTR data = nullptr;
+    DWORD size = 0;
+    if (WTSQuerySessionInformationW(nullptr, session, WTSUserName, &data, &size)) {
+        const bool login = data && size >= sizeof(wchar_t) && !data[0];
+        WTSFreeMemory(data);
+        if (login)
+            return true;
+    }
+    if (!WTSQuerySessionInformationW(nullptr, session, WTSSessionInfoEx, &data, &size))
+        return false;
+    const auto info = reinterpret_cast<WTSINFOEXW *>(data);
+    const bool locked = info && size >= sizeof(WTSINFOEXW) && info->Level == 1 &&
+                        info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK;
+    WTSFreeMemory(data);
+    return locked;
+}
+
+bool consoleDesktop(bool bind) {
+    if (!activeSession())
+        return false;
+    HDESK desktop =
+        OpenInputDesktop(0, FALSE,
+                         bind ? (DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS |
+                                 DESKTOP_CREATEMENU | DESKTOP_ENUMERATE)
+                              : DESKTOP_READOBJECTS);
+    if (!desktop)
+        return false;
+    wchar_t name[128]{};
+    DWORD bytes;
+    bool ok = GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), &bytes) &&
+              (!_wcsicmp(name, L"Default") || !_wcsicmp(name, L"Winlogon"));
+    if (ok && selected.empty() && bind) {
+        if (!_wcsicmp(name, L"Winlogon") && !lockedOrSigningIn(consoleId))
+            ok = false;
+        if (ok)
+            selected = name;
+    }
+    ok = ok && !_wcsicmp(name, selected.c_str());
+    if (bind && ok && SetThreadDesktop(desktop)) {
+        // Desktop ownership lasts for this one-shot process. CloseDesktop
+        // cannot close a handle currently in use by a thread.
+        return true;
+    }
+    CloseDesktop(desktop);
+    return !bind && ok;
+}
+bool defaultDesktop() { return !dismissed && consoleDesktop(false); }
+void endByUser(uint64_t) { dismissed = true; }
+
+int handleRequest(const Request &r, BYTE *out, bool &encoding) {
+    if (!win_available())
+        return dismissed ? -2 : -1;
+    switch (r[0]) {
+    case Monitors: {
+        int count = win_monitors(reinterpret_cast<int(*)[5]>(out), 16);
+        return count > 0 && count <= 16 ? count * 20 : -1;
+    }
+    case Cursor: {
+        int xy[2] = {};
+        if (!win_cursor(&xy[0], &xy[1]))
+            return 0;
+        memcpy(out, xy, sizeof(xy));
+        return sizeof(xy);
+    }
+    case Input:
+        if (!validInput(r))
+            return -1;
+        if (!win_inject(r[1], static_cast<unsigned short>(r[2]), r[3] != 0, r[4], r[5]))
+            return -1;
+        if (r[1] == 1)
+            downKeys[r[2]] = r[3] != 0;
+        if (r[1] == 2)
+            downButtons[r[2]] = r[3] != 0;
+        return 0;
+    case StartVideo:
+        if (encoding || !validVideo(r))
+            return -1;
+        encoding = win_video_start(&r[1], r[7], r[8]);
+        return encoding ? 0 : -1;
+    case Frame:
+        return encoding ? win_frame(out, MaxVideo) : -1;
+    case EndVideo:
+        win_video_stop();
+        encoding = false;
+        return 0;
+    case Connected:
+        win_bar_update(1, true);
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+int agent() {
+    if (currentUser() != L"S-1-5-18" || !ProcessIdToSessionId(GetCurrentProcessId(), &consoleId) ||
+        !activeSession())
+        return 1;
+    const auto sid = serviceSid();
+    if (sid.empty())
+        return 1;
+    auto sd = security(L"D:P(A;;GA;;;SY)(A;;0x00120083;;;" + sid + L")");
+    if (!sd)
+        return 1;
+    SECURITY_ATTRIBUTES sa{sizeof(sa), sd.get(), FALSE};
+    Handle pipe(
+        CreateNamedPipeW(Channel, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
+                         65536, 4096, 100, &sa));
+    const DWORD ready = GetCurrentProcessId();
+    if (pipe.get() == INVALID_HANDLE_VALUE ||
+        RegSetKeyValueW(HKEY_LOCAL_MACHINE, Root, L"ReadyPid", REG_DWORD, &ready, sizeof(ready)) !=
+            ERROR_SUCCESS ||
+        (!ConnectNamedPipe(pipe.get(), nullptr) && GetLastError() != ERROR_PIPE_CONNECTED))
+        return 1;
+    DWORD peer = 0;
+    auto network = machine::open(Access, SERVICE_QUERY_STATUS);
+    if (!GetNamedPipeClientProcessId(pipe.get(), &peer) || !peer || peer != pid(network.get()))
+        return 1;
+    Request request{};
+    if (!machine::read(pipe.get(), request.data(), sizeof(request)) || request[0] != Begin ||
+        !request[1] || !bindConsoleThread() || !win_bar(1, request[1], endByUser, false))
+        return 1;
+    int length = 0;
+    if (!machine::write(pipe.get(), &length, sizeof(length)))
+        return 1;
+    std::vector<BYTE> buffer(MaxVideo);
+    bool encoding = false;
+    while (machine::read(pipe.get(), request.data(), sizeof(request))) {
+        length = handleRequest(request, buffer.data(), encoding);
+        if (!defaultDesktop())
+            length = dismissed ? -2 : -1;
+        if (length > int(MaxVideo) || !machine::write(pipe.get(), &length, sizeof(length)))
+            break;
+        if (length < 0) {
+            if (length == -2)
+                FlushFileBuffers(pipe.get());
+            break;
+        }
+        if (!machine::write(pipe.get(), buffer.data(), length))
+            break;
+    }
+    releaseInput();
+    if (encoding)
+        win_video_stop();
+    return 0;
+}
+} // namespace
+static bool bindConsoleThread() { return consoleDesktop(true); }

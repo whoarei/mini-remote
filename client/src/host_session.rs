@@ -205,6 +205,11 @@ fn share_worker(
     };
     let ticket = RETRY.lock().unwrap().take();
     ensure!(mini_host::desktop_available(), "请先解锁本机");
+    let _lease = if !standby && !viewing {
+        crate::session_service::reserve_invitation(ip)?
+    } else {
+        None
+    };
     if standby {
         if let Some((key, at)) = ticket {
             let remaining = RETRY_TTL.saturating_sub(at.elapsed()).as_millis() as u64;

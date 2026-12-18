@@ -131,7 +131,20 @@ fn load_or_generate(path: &Path) -> Result<Option<String>> {
     Ok(Some(name))
 }
 
+#[cfg(windows)]
+static SERVICE_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+pub fn set_service_name(name: String) -> Result<()> {
+    ensure!(valid_peer(&name) && SERVICE_NAME.set(name).is_ok());
+    Ok(())
+}
+
 pub(crate) fn custom() -> Option<String> {
+    #[cfg(windows)]
+    if let Some(name) = SERVICE_NAME.get() {
+        return Some(name.clone());
+    }
     crate::desktop::config_dir()
         .and_then(|dir| {
             let path = dir.join("device-name");

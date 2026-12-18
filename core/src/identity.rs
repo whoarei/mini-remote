@@ -28,7 +28,7 @@ fn id(key: &[u8; 32]) -> String {
 pub fn valid(s: &str) -> bool {
     s.strip_prefix("mr1-").is_some_and(crate::access::valid_key)
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Vault {
     version: u32,
@@ -41,7 +41,7 @@ struct Vault {
     #[serde(default)]
     suspended: std::collections::BTreeSet<String>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Link {
     peer: String,
     committed: bool,
@@ -69,7 +69,47 @@ impl Vault {
     }
 }
 fn local() -> Result<PathBuf> {
+    #[cfg(windows)]
+    if SERVICE.get().is_some() {
+        return Ok(PathBuf::new());
+    }
     Ok(crate::desktop::config_dir()?.join("identity"))
+}
+// A service cannot open the interactive user's DPAPI vault before login.
+// Only carry inbound identity pins approved at provisioning time. This
+// in-memory snapshot is read-only and never used for outbound operations.
+#[cfg(windows)]
+static SERVICE: std::sync::OnceLock<Vault> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+pub fn service_snapshot(host: &str, grants: &[String]) -> Result<serde_json::Value> {
+    let pins = grants
+        .iter()
+        .map(|key| relation(host, key, true))
+        .collect::<Result<Vec<_>>>()?;
+    with(&local()?, false, false, |v| {
+        v.links.retain(|relation, _| pins.contains(relation));
+        ensure!(
+            v.links
+                .values()
+                .all(|link| !v.suspended.contains(&link.peer)),
+            "请先重新核验设备"
+        );
+        v.verified
+            .retain(|id, _| v.links.values().any(|l| l.committed && &l.peer == id));
+        v.suspended.clear();
+        ensure!(!v.rotate && !grants.is_empty());
+        Ok(serde_json::to_value(v)?)
+    })
+}
+
+#[cfg(windows)]
+pub fn use_service_snapshot(value: serde_json::Value) -> Result<()> {
+    let vault: Vault = serde_json::from_value(value)?;
+    vault.signing()?;
+    ensure!(!vault.rotate && vault.links.keys().all(|k| k.starts_with("in/")));
+    ensure!(SERVICE.set(vault).is_ok());
+    Ok(())
 }
 fn safe(path: &Path, dir: bool) -> Result<()> {
     let m = path.symlink_metadata()?;
@@ -121,6 +161,12 @@ fn with<T>(
     write: bool,
     f: impl FnOnce(&mut Vault) -> Result<T>,
 ) -> Result<T> {
+    #[cfg(windows)]
+    if let Some(snapshot) = SERVICE.get() {
+        ensure!(!create && !write, "系统身份只读");
+        let mut copy = snapshot.clone();
+        return f(&mut copy);
+    }
     if create {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -306,6 +352,10 @@ pub(crate) fn hints(devices: &mut [crate::pairing::Device]) -> Result<()> {
     })
 }
 pub fn pinned(relation: &str) -> Result<Option<String>> {
+    #[cfg(windows)]
+    if let Some(v) = SERVICE.get() {
+        return Ok(v.links.get(relation).map(|l| l.peer.clone()));
+    }
     let dir = local()?;
     if !dir.try_exists()? && !dir.parent().unwrap().join("identity-id").try_exists()? {
         return Ok(None);

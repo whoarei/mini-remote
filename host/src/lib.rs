@@ -13,6 +13,15 @@ use shared::{Subscription, Update};
 mod view;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use access::system;
+
+fn unattended() -> bool {
+    #[cfg(windows)]
+    return system::running();
+    #[cfg(unix)]
+    false
+}
 #[cfg(unix)]
 use anyhow::Context;
 use anyhow::{ensure, Result};
@@ -125,7 +134,8 @@ fn session(
         "pairing stopped or display list changed"
     );
     control.connected()?;
-    let _history = mini_core::storage::history::ConnectionLog::start(remote, false, identity);
+    let _history = (!unattended())
+        .then(|| mini_core::storage::history::ConnectionLog::start(remote, false, identity));
     log("session_connected", json!({}));
     #[cfg(windows)]
     windows::connected(id);
@@ -172,7 +182,7 @@ fn stream(
     let mut total = 0u64;
     let mut last_switch = None;
     let mut stalled = false;
-    let mut audio = peer.audio.then(mini_core::audio::Sender::default);
+    let mut audio = (peer.audio && !unattended()).then(mini_core::audio::Sender::default);
     let mut text = text::Transfer::default();
     let mut desktop = access::desktop_state();
     while active() && !cancelled.load(Ordering::Acquire) {
@@ -230,7 +240,7 @@ fn stream(
                     op,
                     value,
                 } if peer.text => {
-                    if desktop.locked {
+                    if desktop.locked || unattended() {
                         text::result(peer, request, "disabled", String::new())?;
                     } else if !can_input
                         || !enabled
@@ -455,6 +465,9 @@ fn stream(
     }
     d.release();
     drop(video);
+    if unattended() && !cancelled.load(Ordering::Acquire) {
+        anyhow::bail!("console changed");
+    }
     if peer.send(&Msg::Stop).is_ok() {
         thread::sleep(Duration::from_millis(50));
     }

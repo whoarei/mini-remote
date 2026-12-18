@@ -724,42 +724,10 @@ $('#controller form').addEventListener('keydown', event => {
   choose('code');
 });
 refresh.onclick = scan;
-const rdp = $('#rdp'), rdpIp = $('#rdp-ip'), rdpError = $('#rdp-error');
-$('#windows-login').onclick = () => {
-  if (sharing && !standbyIdle) {
-    info.textContent = '请先结束配对或被控连接。';
-    return;
-  }
-  rdpIp.value = addressEntry() ? code.value.trim() : ip.value.trim();
-  password.value = rdpError.textContent = '';
-  updateEntry();
-  rdp.showModal();
-  rdpIp.focus();
-  rdpIp.select();
-};
-$('#rdp-cancel').onclick = () => rdp.close();
-$('#rdp form').onsubmit = async e => {
-  e.preventDefault();
-  if (!rdp.open || $('#rdp-start').disabled) return;
-  if (sharing && !standbyIdle) {
-    rdpError.textContent = '请先结束配对或被控连接。';
-    return;
-  }
-  $('#rdp-start').disabled = true;
-  try {
-    await invoke('windows_login', {ip:rdpIp.value.trim()});
-    rdp.close();
-  } catch (error) {
-    rdpError.textContent = String(error);
-  } finally {
-    $('#rdp-start').disabled = false;
-  }
-};
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     password.value = '';
     updateEntry();
-    if (rdp.open) rdp.close();
     if ($('#access-policy').open) $('#access-policy').close();
   }
   else scan();

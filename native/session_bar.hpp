@@ -52,7 +52,7 @@ struct Drawer {
         const int w = width(), h = height();
         const auto elapsed = GetTickCount64() - fadeStart;
         const BYTE alpha = open ? 255 : elapsed >= 150 ? 140 : BYTE(255 - 115 * elapsed / 150);
-        SolidBrush bg(Color(alpha, 24, 42, 68)), red(Color(255, 103, 101)), white(Color::White);
+        SolidBrush bg(Color(alpha, 24, 42, 68)), red(Color(255, 103, 101)), white(Color(255, 255, 255));
         SolidBrush action(Color(196, 47, 67)), muted(Color(85, 100, 122)), blue(Color(192, 212, 240));
         Pen line(Color(75, 99, 125));
         auto box = [&](int x, int y, int width, int high, int r, SolidBrush &brush) {
@@ -77,7 +77,7 @@ struct Drawer {
                          &format, &brush);
         };
         int cx = open ? w - 18 : 15, cy = open ? 18 : h - 12, dir = open == right ? 3 : -3;
-        Pen arrow(Color::White, 1.7f);
+        Pen arrow(Color(255, 255, 255), 1.7f);
         g.DrawLine(&arrow, cx - dir, cy - 5, cx + dir, cy);
         g.DrawLine(&arrow, cx + dir, cy, cx - dir, cy + 5);
         if (!open) {
@@ -332,6 +332,12 @@ extern "C" bool win_bar(uint64_t id, uint32_t ip, session_bar::Disconnect discon
         if (!ready)
             return false;
         std::thread([ready, disconnect, viewOnly] {
+#ifdef MR_DESKTOP_AGENT
+            if (!bindConsoleThread()) {
+                SetEvent(ready);
+                return;
+            }
+#endif
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             Gdiplus::GdiplusStartupInput input;
             ULONG_PTR token = 0;

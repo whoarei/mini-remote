@@ -6,7 +6,6 @@ import threading
 from gi.repository import Gdk, GLib, Gtk, Pango
 import access_settings
 import appearance
-import login_screen
 import remote_view
 
 
@@ -17,10 +16,6 @@ class ViewerControls:
         self.pages.add_named(page, 'controller')
         title = Gtk.Box(spacing=8)
         title.pack_start(Gtk.Label(label='控制其他设备', name='title', xalign=0), True, True, 0)
-        self.login_windows = Gtk.Button(label='登录 Windows', name='login',
-                                        tooltip_text='通过系统远程桌面登录已开启该功能的电脑')
-        self.login_windows.connect('clicked', lambda _: login_screen.windows(self))
-        title.add(self.login_windows)
         page.add(title)
         form = appearance.card('form', 9)
         entry = Gtk.Box(spacing=10)

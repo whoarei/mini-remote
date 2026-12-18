@@ -32,7 +32,9 @@ window.hostAccess=(()=>{
       if(settings.paused)hostPaused=true;
       if(!settings.enabled||hostPaused)recovered();
       const count=settings.trust_enabled ? settings.devices.filter(d=>!d.suspended).length : 0;
-      summary.textContent='长期密码'+(settings.password?'已开启':'已关闭')+' · '+count+' 台可信设备可用';
+      summary.textContent=settings.service==='ready' ?
+        '无人值守'+(settings.paused?'已暂停':'服务运行中')+' · '+settings.devices.filter(d=>d.machine&&!d.suspended&&settings.trust_enabled).length+' 台设备已授权':
+        '长期密码'+(settings.password?'已开启':'已关闭')+' · '+count+' 台可信设备可用';
     } catch {
       if(ticket!==revision)return;
       summary.textContent='无法读取访问设置，长期访问已停用';
@@ -70,23 +72,13 @@ window.hostAccess=(()=>{
         <label><input type="checkbox" id="policy-pass">允许长期密码连接</label>
         <div id="pass-tools"><input id="new-password" type="password" autocomplete="new-password" maxlength="256" aria-label="设置长期密码"><button id="random-password">生成密码</button></div>
         <h3>可信设备</h3><div id="grants"></div>
-        <div class="row rdp-heading"><strong>登录前远控</strong><button id="rdp-settings">系统远程桌面 ↗</button></div>
-        <small id="rdp-status">正在读取系统服务状态…</small>
-        <small>通过 Windows 账户登录。系统单独管理，暂停或撤销桌面访问不会关闭此服务。</small>
+        <div class="row service-heading"><strong>Windows 无人值守</strong><button id="service-manage" disabled>安装服务</button></div>
+        <small id="service-status" role="status">正在检查服务…</small>
+        <div id="service-grants"></div>
+        <small id="service-risk">开机后和退出托盘后仍可连接，能查看登录、锁屏和切换用户后的桌面。解锁需通过 Windows 验证。现场人员也能看到操作。</small>
+        <button id="service-pause" hidden>暂停访问</button>
         <p role="alert" id="access-warning"></p>
         <div class="row"><button id="revoke-all">撤销桌面访问</button><button id="access-cancel">取消</button><button class="main-action" id="access-save">保存</button></div>`;
-      const service=$('#rdp-status');
-      const readService=async()=>{
-        try{service.textContent=await invoke('windows_login_status')||'请检查系统远程桌面设置。'}
-        catch{service.textContent='无法读取系统远程桌面状态。'}
-      };
-      void readService();
-      window.addEventListener('focus',readService);
-      box.addEventListener('close',()=>window.removeEventListener('focus',readService),{once:true});
-      $('#rdp-settings').onclick=async()=>{
-        try{await invoke('windows_login_settings')}
-        catch(e){service.textContent=String(e)}
-      };
       const address=$('#policy-ip'),use=$('#policy-pass'),secret=$('#new-password');
       const trust=$('#policy-trust'), edits=new Map();
       trust.checked=!!accessPolicy.trust_enabled;
@@ -120,7 +112,7 @@ window.hostAccess=(()=>{
           if(edit==='remove')continue;
           const suspended=edit ? edit==='pause' : d.suspended;
           const line=document.createElement('div'),name=document.createElement('span');
-          name.textContent=d.name+' · '+d.id.slice(0,8);
+          name.textContent=d.name+' · '+d.id.slice(0,8)+(d.machine?' · 无人值守':'');
           line.append(name);
           for(const [action,label] of [[suspended?'resume':'pause',suspended?'恢复连接':'暂停'],['remove','移除']]){
             const b=document.createElement('button');b.textContent=label;
@@ -136,7 +128,59 @@ window.hostAccess=(()=>{
         if(!grants.childElementCount)grants.textContent='暂无绑定。对方申请时可选择「允许并信任」。';
       }
       draw();
-      $('#revoke-all').onclick=()=>{if(confirm('清除当前用户的可信设备和长期密码？Windows 远程桌面需单独关闭。'))apply({kind:'reset'})};
+      const manage=$('#service-manage'),hint=$('#service-status'), choices=$('#service-grants'), pause=$('#service-pause');
+      const installed={ready:'运行中。仅接受已授权的可信设备，长期密码仅用于普通模式。',stopped:'服务已停止，请检查 Windows 服务。',outdated:'已安装的服务版本不同。请卸载后重新安装。'};
+      let state='unknown', busy=false;
+      const chosen=()=>Array.from(choices.querySelectorAll('input:checked')).map(c=>c.value);
+      function showService(value){
+        if(!manage.isConnected)return;
+        state=value;
+        const install=state==='absent';
+        manage.textContent=install?'安装服务':'卸载服务';
+        manage.hidden=!install&&!installed[state];
+        manage.disabled=busy||(install&&!chosen().length);
+        pause.hidden=state!=='ready';
+        pause.textContent=hostPaused?'恢复访问':'暂停访问';
+        choices.hidden=!install;
+        hint.textContent=install?(choices.childElementCount?'勾选允许访问整台电脑的设备，安装需当前账户确认管理员授权。':'请先保存本机 IP，并至少允许一台可信设备免码连接。'):
+          installed[state]||(state==='other_user'?'由其他 Windows 账户管理。':'暂时无法读取服务状态。');
+        if(state==='ready')hint.textContent+=(hostPaused?'已暂停。':'')+'更改授权范围需重新安装服务。';
+      }
+      for(const d of accessPolicy.devices){
+        if(!accessPolicy.trust_enabled||d.suspended||hostPaused)continue;
+        const label=document.createElement('label'),c=document.createElement('input');
+        c.type='checkbox';c.value=d.id;c.onchange=()=>showService(state);
+        label.append(c,document.createTextNode(d.name+' · '+d.id.slice(0,8)));
+        choices.append(label);
+      }
+      invoke('windows_service_status').then(showService,()=>showService('unknown'));
+      pause.onclick=async()=>{
+        if(!hostPaused&&!confirm('暂停远程访问并断开当前无人值守连接？'))return;
+        try{await setHostPaused(!hostPaused);box.close()}catch(e){hint.textContent=String(e)}
+      };
+      manage.onclick=async()=>{
+        const install=state==='absent', devices=install?chosen():[];
+        if(busy||install&&!devices.length)return;
+        if(install&&(edits.size||!trust.checked||use.checked!==!!accessPolicy.password||secret.value||address.value!==accessPolicy.ip)){
+          hint.textContent='请先保存上方设置，然后重新打开本页选择设备。';return;
+        }
+        if(!confirm(install?'允许所选 '+devices.length+' 台设备在登录前、锁屏和切换用户后控制本机？将安装开机服务，并允许专用和域网络的本地子网访问。操作立即生效。':'卸载无人值守服务并断开系统连接？普通桌面绑定会保留。'))return;
+        busy=accessBusy=true;
+        for(const el of box.querySelectorAll('button,input,select'))el.disabled=true;
+        box.oncancel=e=>e.preventDefault();
+        try{
+          const result=await invoke('windows_service_manage',{install,devices});
+          await reload();
+          box.close();
+          showToast(result==='ready'?'无人值守服务已启用':result==='absent'?'已卸载无人值守服务':'请检查 Windows 服务状态');
+        }catch(e){hint.textContent=String(e)}
+        finally{
+          busy=accessBusy=false;box.oncancel=null;
+          for(const el of box.querySelectorAll('button,input,select'))el.disabled=false;
+          $('#access-save').disabled=accessPolicy.readable===false;
+        }
+      };
+      $('#revoke-all').onclick=()=>{if(confirm('清除当前用户的可信设备和长期密码，同时撤销这些设备的无人值守访问？'))apply({kind:'reset'})};
       $('#access-cancel').onclick=()=>box.close();
       $('#access-save').onclick=()=>{
         apply({kind:'save',ip:address.value,trust:trust.checked,
@@ -149,6 +193,7 @@ window.hostAccess=(()=>{
   $('#settings-access').onclick=$('#access-open').onclick=open;
   function eligible(){
     return !accessBusy&&!sharing&&!connecting&&!hostPaused&&accessPolicy.enabled&&
+      !['ready','outdated','other_user'].includes(accessPolicy.service)&&
       !document.querySelector('dialog[open]')&&!checking;
   }
   async function maintain(){

@@ -78,9 +78,9 @@ CSS = """
 #main #member #elapsed { font-family:monospace; }
 #main #badge { padding:7px; min-height:22px; background:@canvas; border-radius:7px; color:@subtle; }
 #main #quick { background:@neutral; color:@ink; min-width:54px; border-radius:6px; }
-#main #diagnose, #main #login, #main #peers #quick {
+#main #diagnose, #main #peers #quick {
     background:@paper; color:@ink; border:1px solid @edge; padding:5px 10px; border-radius:6px; }
-#main #theme:hover, #main #quick:hover, #main #diagnose:hover, #main #login:hover,
+#main #theme:hover, #main #quick:hover, #main #diagnose:hover,
 #main #peers #quick:hover { background:@hover; }
 #diagnostics, #diagnostics viewport, #device-name { background:@paper; color:@ink; font-size:13px; }
 #diagnostics label, #device-name label { color:inherit; }

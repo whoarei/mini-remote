@@ -31,6 +31,18 @@ pub(super) struct Policy {
     permissions: Option<Permissions>,
 }
 impl Policy {
+    #[cfg(windows)]
+    pub fn machine(keys: Keys, permissions: Permissions) -> Result<Self> {
+        permissions.validate()?;
+        let allowed = permissions.allowed();
+        ensure!(valid_key(&keys.public) && !allowed.is_empty());
+        Ok(Self {
+            keys: Some(keys),
+            permissions: Some(permissions),
+            allowed,
+            ..Self::default()
+        })
+    }
     // There is no user profile and nobody to approve grants on the greeter.
     // Never deserialize ordinary desktop permissions in this mode.
     #[cfg(unix)]
@@ -136,6 +148,10 @@ impl Policy {
         retry: Option<&HashMap<String, Instant>>,
     ) -> Result<Option<TrustDenied>> {
         if !self.allowed.iter().any(|k| k == key) {
+            // A desktop-only grant may still exist. Never cause a client to
+            // forget it merely because it wasn't approved for this machine.
+            #[cfg(windows)]
+            ensure!(!super::system::running(), "machine access unavailable");
             // An old launcher supplies only a filtered list, which cannot
             // distinguish a suspended device from one that was removed.
             let rules = self.permissions.as_ref().context("trust unavailable")?;
@@ -218,6 +234,27 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn machine_requires_a_live_grant_and_rechecks_the_retry_window() -> Result<()> {
+        let peer = Keys::new()?;
+        let mut permissions = Permissions::default();
+        assert!(Policy::machine(Keys::new()?, permissions.clone()).is_err());
+        permissions.grant(&peer.public, "Office")?;
+        let mut blocked = permissions.clone();
+        blocked.suspend(&peer.public);
+        assert!(Policy::machine(Keys::new()?, blocked).is_err());
+        let policy = Policy::machine(Keys::new()?, permissions)?;
+        assert!(policy.password.is_none() && !policy.allows_locked_method("password"));
+        assert!(policy.allows_locked_method(&peer.public));
+        assert!(policy
+            .trust_decision(&peer.public, Some(&HashMap::new()))
+            .is_err());
+        let tickets =
+            HashMap::from([(peer.public.clone(), Instant::now() + Duration::from_secs(5))]);
+        assert_eq!(policy.trust_decision(&peer.public, Some(&tickets))?, None);
+        Ok(())
+    }
 
     #[test]
     fn only_this_grant_matters_and_expired_retries_do_not_revoke() -> Result<()> {

@@ -29,10 +29,10 @@ svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .brand{color:var(--accent);width:24px;height:24px;stroke-width:5.5}
 small{font:600 12px "Segoe UI";color:var(--sub);pointer-events:none}
 button{cursor:pointer;border:none;border-radius:6px;background:transparent;font:inherit;font-size:13px;color:var(--accent);gap:6px;padding:6px;justify-content:center}
-.preference>button,.settings-heading button,.quick,#windows-login,#access-open,#chat-local{
+.preference>button,.settings-heading button,.quick,#access-open,#chat-local{
  color:var(--ink);background:var(--neutral);min-height:32px;border:1px solid var(--border);padding:5px 12px
 }
-.settings-heading button,.quick,#windows-login{background:var(--paper);border-color:var(--edge)}
+.settings-heading button,.quick{background:var(--paper);border-color:var(--edge)}
 .preference>button,.settings-heading button{min-width:104px}
 button:hover:enabled{background:var(--hover)}
 button:focus-visible,input:focus{outline:2px solid var(--accent);outline-offset:0}
@@ -86,11 +86,11 @@ section{max-width:876px;margin:0 auto;padding:26px 40px 22px}
 h1,h2{margin:0;font-size:19px;font-weight:600}
 h2{font-size:14px}
 .controller-title{margin-bottom:16px}
-#windows-login:hover:enabled,#access-open:hover:enabled,#chat-local:hover:enabled{background:var(--hover)}
-#rdp .row{margin-bottom:0}
-#rdp p{color:var(--sub);line-height:1.65}
-#rdp #rdp-error{color:var(--red)}
-#access-policy .rdp-heading{margin:14px 0 2px;border-top:1px solid var(--border);padding-top:10px}
+#access-open:hover:enabled,#chat-local:hover:enabled{background:var(--hover)}
+#access-policy .service-heading{margin:14px 0 2px;border-top:1px solid var(--border);padding-top:10px}
+#service-grants label{display:flex;align-items:center;gap:6px;overflow-wrap:anywhere;margin:8px 0}
+#service-risk{color:var(--sub);margin-top:8px}
+#service-pause{margin-top:6px;color:var(--accent)}
 #preferences{padding-block:22px 12px}
 .settings-heading{margin-bottom:12px}
 #diagnose svg{width:16px;height:16px}

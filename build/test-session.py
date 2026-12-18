@@ -758,16 +758,7 @@ with TemporaryDirectory() as config:
         assert 'IPv4' in app.remote_hint.get_text() and not app.viewer
         app.secret.set_text(ip)
         assert app.start_remote.get_label() == '下一步'
-        with patch.object(sys.modules['login_screen'], 'rdp_address', return_value=ip) as address, \
-                patch.object(subprocess, 'Popen') as launch:
-            def enter_rdp():
-                app.login_dialog.response(module['Gtk'].ResponseType.OK)
-                return False
-            module['GLib'].idle_add(enter_rdp)
-            app.login_windows.clicked()
-            address.assert_called_once_with(ip)
-            launch.assert_called_once_with(['/usr/bin/remmina', '-c', 'rdp://' + ip])
-            assert app.login_dialog is None
+        assert not hasattr(app, 'login_windows')
         app.start_remote.clicked()
         assert app.target_ip.get_text() == ip and app.target_ip.get_visible()
         assert not app.secret.get_text() and not app.viewer

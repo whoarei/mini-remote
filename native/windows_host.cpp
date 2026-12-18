@@ -17,6 +17,9 @@
 #include <vector>
 #include <cstdio>
 #include "session_bar.hpp"
+#ifndef MR_DESKTOP_AGENT
+#include "session_client.inc"
+#endif
 using Microsoft::WRL::ComPtr;
 namespace {
 using session_bar::stopped;
@@ -39,6 +42,12 @@ BOOL CALLBACK addScreen(HMONITOR m, HDC, LPRECT, LPARAM arg) {
     return TRUE;
 }
 } // namespace
+#ifdef MR_DESKTOP_AGENT
+namespace {
+static bool activeSession();
+static bool defaultDesktop();
+}
+#else
 static bool activeSession() {
     LPWSTR data = nullptr;
     DWORD bytes = 0;
@@ -62,6 +71,7 @@ static bool defaultDesktop() {
 extern "C" bool win_desktop_unlocked() {
     return activeSession() && defaultDesktop();
 }
+#endif
 extern "C" bool win_available() {
     if (stopped)
         return false;
@@ -203,7 +213,7 @@ struct Encoder {
         if (FAILED(codec.As(&api)))
             return;
         VARIANT v{};
-        v.vt = flag ? VT_BOOL : VT_UI4;
+        v.vt = static_cast<VARTYPE>(flag ? VT_BOOL : VT_UI4);
         if (flag)
             v.boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
         else

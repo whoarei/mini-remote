@@ -3,6 +3,8 @@ mod auth;
 #[cfg(unix)]
 mod config;
 mod local;
+#[cfg(windows)]
+pub mod system;
 
 use super::active;
 use anyhow::{ensure, Context, Result};
