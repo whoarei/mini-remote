@@ -3,9 +3,8 @@
 use anyhow::{bail, ensure, Context, Result};
 use base64::prelude::*;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::File,
     io::{Read, Seek, Write},
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
@@ -23,14 +22,18 @@ pub mod request;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod transfer;
+use transfer::{Job, Outbound};
 mod verify;
-const CHUNK: usize = 32768;
+const CHAT_VERSION: u64 = 4;
 const MAX_SIZE: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_FILES: usize = 16;
 const NOISE: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
 type Emit = Arc<dyn Fn(Value) + Send + Sync>;
 enum Event {
     Local(Value),
+    Bytes(String, u64, Vec<u8>),
+    Pump,
     Frame(Vec<u8>),
     Closed,
 }
@@ -55,6 +58,17 @@ fn remote(ip: Ipv4Addr) -> bool {
     crate::pairing::local_peer(ip) && !crate::desktop::local().addresses.contains(&ip)
 }
 impl Hub {
+    /// In-memory clipboard content only. Files with a path never cross UI IPC.
+    pub fn file_bytes(&self, sid: &str, id: &str, offset: u64, data: &[u8]) -> Result<()> {
+        ensure!(data.len() <= transfer::BATCH);
+        self.links
+            .lock()
+            .unwrap()
+            .get(sid)
+            .context("会话已关闭")?
+            .try_send(Event::Bytes(id.to_owned(), offset, data.to_vec()))
+            .map_err(|_| anyhow::anyhow!("会话繁忙"))
+    }
     pub fn command(self: &Arc<Self>, v: Value, emit: Emit) -> Result<()> {
         match string(&v, "op")? {
             "save_copy" => {
@@ -166,7 +180,9 @@ impl Hub {
             if let Some(h) = hub.upgrade() {
                 h.links.lock().unwrap().remove(&sid);
             }
-            let mut closed = json!({"t":"closed","failed":result.is_err(),"out":caller,"identity_error":result.is_err()&&target.is_some()});
+            let upgrade = result.as_ref().is_err_and(|e| e.is::<UpgradeRequired>());
+            let mut closed = json!({"t":"closed","failed":result.is_err(),"out":caller,
+                "upgrade":upgrade,"identity_error":!upgrade&&result.is_err()&&target.is_some()});
             if let Some(mismatch) = result
                 .as_ref()
                 .err()
@@ -206,17 +222,44 @@ impl Drop for Channel {
 }
 impl Channel {
     fn send(&mut self, v: Value) -> Result<()> {
-        let mut buf = [0; 65535];
-        let n = self
-            .state
-            .write_message(&serde_json::to_vec(&v)?, &mut buf)?;
-        send_frame(&mut self.socket, &buf[..n])
+        self.send_bytes(&serde_json::to_vec(&v)?)
+    }
+    fn send_bytes(&mut self, data: &[u8]) -> Result<()> {
+        // Coalesce the frame length and ciphertext into a single TCP write.
+        let mut buf = vec![0; data.len() + 18];
+        let n = self.state.write_message(data, &mut buf[2..])?;
+        buf[..2].copy_from_slice(&u16::try_from(n)?.to_be_bytes());
+        self.socket.write_all(&buf[..n + 2])?;
+        Ok(())
+    }
+    fn decrypt(&mut self, b: &[u8]) -> Result<Vec<u8>> {
+        let mut buf = vec![0; b.len()];
+        let n = self.state.read_message(b, &mut buf)?;
+        buf.truncate(n);
+        Ok(buf)
     }
     fn decode(&mut self, b: &[u8]) -> Result<Value> {
-        let mut buf = [0; 65535];
-        let n = self.state.read_message(b, &mut buf)?;
-        Ok(serde_json::from_slice(&buf[..n])?)
+        Ok(serde_json::from_slice(&self.decrypt(b)?)?)
     }
+}
+#[derive(Debug)]
+struct UpgradeRequired;
+impl std::fmt::Display for UpgradeRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("会话协议版本不一致，请将两台设备的 mini-remote 都更新到最新版")
+    }
+}
+impl std::error::Error for UpgradeRequired {}
+
+fn check_ready(hello: &Value, version: u64) -> Result<()> {
+    ensure!(
+        hello["t"] == "ready" && hello["version"].is_u64(),
+        "invalid chat greeting"
+    );
+    if hello["version"] != version {
+        return Err(UpgradeRequired.into());
+    }
+    Ok(())
 }
 fn handshake(socket: TcpStream, caller: bool, target: Option<&str>) -> Result<Channel> {
     open_channel(socket, caller, target, false)
@@ -313,13 +356,12 @@ fn open_channel(
         )?;
         channel.peer = Some(peer);
     }
-    let hello = json!({"t":"ready","version":if modern{3}else{2}});
-    channel.send(hello.clone())?;
+    // Keep the authenticated preface so both directions can recognize old
+    // peers before offering any content. MRQ is a separate control protocol.
+    let version = if control_request { 3 } else { CHAT_VERSION };
+    channel.send(json!({"t":"ready","version":version}))?;
     let frame = read_frame(&mut channel.socket)?;
-    ensure!(
-        channel.decode(&frame)? == hello,
-        "incompatible chat protocol"
-    );
+    check_ready(&channel.decode(&frame)?, version)?;
     Ok(channel)
 }
 fn run(
@@ -337,9 +379,15 @@ fn run(
         .socket
         .set_read_timeout(Some(Duration::from_secs(90)))?;
     let mut reader = channel.socket.try_clone()?;
+    // Reserve half the bounded event queue for UI actions (notably pause
+    // and cancel) even when the disk is slower than the incoming stream.
+    let (permit, permits) = mpsc::sync_channel(16);
+    for _ in 0..16 {
+        permit.send(())?;
+    }
     thread::spawn(move || {
         while let Ok(frame) = read_frame(&mut reader) {
-            if tx.send(Event::Frame(frame)).is_err() {
+            if permits.recv().is_err() || tx.send(Event::Frame(frame)).is_err() {
                 return;
             }
         }
@@ -366,15 +414,31 @@ fn run(
     let mut ping = start;
     let mut window = start;
     let mut count = 0;
+    let mut tick = start;
+    let mut received = 0;
     loop {
         if ping.elapsed() >= Duration::from_secs(15) {
             channel.send(json!({"t":"ping"}))?;
             ping = Instant::now();
         }
-        let event = match rx.recv_timeout(Duration::from_millis(400)) {
-            Ok(e) => e,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            _ => return Ok(()),
+        if tick.elapsed() >= transfer::SAMPLE {
+            tick = Instant::now();
+            flow.progress(tick, emit);
+        }
+        // Never wait for a round trip while there is credit. Interleave both
+        // directions and control events, even on a permanently busy socket.
+        let event = if flow.writable() {
+            if received >= 2 {
+                Event::Pump
+            } else {
+                rx.try_recv().unwrap_or(Event::Pump)
+            }
+        } else {
+            match rx.recv_timeout(transfer::SAMPLE) {
+                Ok(e) => e,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                _ => return Ok(()),
+            }
         };
         // Collect only the normalized local events. Never persist raw peer frames,
         // sharing tickets, blob IDs or clipboard operations.
@@ -390,6 +454,18 @@ fn run(
         };
         let reply = match event {
             Event::Closed => return Ok(()),
+            Event::Pump => {
+                received = 0;
+                match flow.pump(&capture) {
+                    Some(Outbound::Data(bytes)) => {
+                        channel.send_bytes(&bytes)?;
+                        None
+                    }
+                    Some(Outbound::Cancel(v)) => Some(v),
+                    None => None,
+                }
+            }
+            Event::Bytes(id, offset, data) => flow.supply(&id, offset, data, &capture),
             Event::Local(v) => {
                 if v["op"] == "close" {
                     return Ok(());
@@ -401,22 +477,29 @@ fn run(
                 }
             }
             Event::Frame(b) => {
-                let v = channel.decode(&b)?;
-                if v["t"] == "ping" {
-                    continue;
-                }
-                if !matches!(v["t"].as_str(), Some("chunk" | "pull")) {
-                    if window.elapsed() >= Duration::from_secs(1) {
-                        window = Instant::now();
-                        count = 0
-                    }
-                    count += 1;
-                    ensure!(count <= 100, "too many messages");
-                }
-                if v["t"] == "verify" {
-                    verify.step(false, &v, peer.as_mut().context("旧版无法核验")?, emit)?
+                let _ = permit.send(());
+                received = (received + 1).min(2);
+                let plain = channel.decrypt(&b)?;
+                if plain.first() == Some(&transfer::DATA) {
+                    flow.receive(&plain, &capture)?
                 } else {
-                    flow.peer(v, &capture)?
+                    let v: Value = serde_json::from_slice(&plain)?;
+                    if v["t"] == "ping" {
+                        continue;
+                    }
+                    if v["t"] != "window" {
+                        if window.elapsed() >= Duration::from_secs(1) {
+                            window = Instant::now();
+                            count = 0
+                        }
+                        count += 1;
+                        ensure!(count <= 100, "too many messages");
+                    }
+                    if v["t"] == "verify" {
+                        verify.step(false, &v, peer.as_mut().context("旧版无法核验")?, emit)?
+                    } else {
+                        flow.peer(v, &capture)?
+                    }
                 }
             }
         };
@@ -511,103 +594,13 @@ fn valid_text(s: &str) -> bool {
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
 }
-struct Job {
-    name: String,
-    size: u64,
-    offset: u64,
-    hash: Sha256,
-    source: Option<File>,
-    blob: Option<String>,
-    destination: Option<storage::Destination>,
-    outgoing: bool,
-    paused: bool,
-    pending: bool,
-    reading: bool,
-    picture: Option<Vec<u8>>,
-    sent_final: bool,
-    last: Instant,
-}
-impl Job {
-    fn new(name: String, size: u64, outgoing: bool) -> Result<Self> {
-        ensure!(
-            valid_name(&name) && size <= MAX_SIZE,
-            "文件名无效或超过 16 GiB"
-        );
-        Ok(Self {
-            name,
-            size,
-            offset: 0,
-            hash: Sha256::new(),
-            source: None,
-            blob: None,
-            destination: None,
-            outgoing,
-            paused: false,
-            pending: false,
-            reading: false,
-            picture: None,
-            sent_final: false,
-            last: Instant::now(),
-        })
-    }
-    fn advance(&mut self, id: &str, emit: &dyn Fn(Value)) -> Result<Option<Value>> {
-        if self.paused || self.reading {
-            return Ok(None);
-        }
-        if !self.outgoing {
-            if self.pending || (self.destination.is_none() && self.picture.is_none()) {
-                return Ok(None);
-            }
-            self.pending = true;
-            return Ok(Some(json!({"t":"pull","id":id,"offset":self.offset})));
-        }
-        if !self.pending {
-            return Ok(None);
-        }
-        let n = (self.size - self.offset).min(CHUNK as u64) as usize;
-        if let Some(source) = self.source.as_mut() {
-            let mut data = vec![0; n];
-            source.read_exact(&mut data)?;
-            self.chunk(id, data, emit)
-        } else {
-            self.reading = true;
-            emit(json!({"t":"read","id":id,"blob":self.blob,"offset":self.offset,"length":n}));
-            Ok(None)
-        }
-    }
-    fn chunk(&mut self, id: &str, data: Vec<u8>, emit: &dyn Fn(Value)) -> Result<Option<Value>> {
-        ensure!(self.outgoing && self.pending && self.offset + data.len() as u64 <= self.size);
-        ensure!(data.len() as u64 == (self.size - self.offset).min(CHUNK as u64));
-        self.reading = false;
-        self.pending = false;
-        let offset = self.offset;
-        if let Some(buf) = &mut self.picture {
-            buf.extend_from_slice(&data)
-        }
-        self.hash.update(&data);
-        self.offset += data.len() as u64;
-        self.sent_final = self.offset == self.size;
-        let digest = self
-            .sent_final
-            .then(|| hex::encode(self.hash.clone().finalize()));
-        self.progress(id, emit);
-        Ok(Some(
-            json!({"t":"chunk","id":id,"offset":offset,"data":BASE64_STANDARD.encode(data),"hash":digest}),
-        ))
-    }
-    fn progress(&mut self, id: &str, emit: &dyn Fn(Value)) {
-        if self.offset == self.size || self.last.elapsed() > Duration::from_millis(160) {
-            self.last = Instant::now();
-            emit(json!({"t":"progress","id":id,"bytes":self.offset}))
-        }
-    }
-}
 struct Flow {
     images: photos::Photos,
     caller: bool,
     next: u64,
     last_peer: u64,
     files: HashMap<String, Job>,
+    senders: VecDeque<String>,
     offered: Option<(String, bool)>,
     invited: Option<(String, bool)>,
 }
@@ -631,6 +624,7 @@ impl Flow {
             next: 0,
             last_peer: 0,
             files: HashMap::new(),
+            senders: VecDeque::new(),
             offered: None,
             invited: None,
         }
@@ -713,6 +707,7 @@ impl Flow {
                     json!({"t":"file","id":id,"name":j.name,"size":j.size,"out":true,"blob":j.blob,"source":v["path"],"image":picture}),
                 );
                 let offer = json!({"t":"file","id":id,"name":j.name,"size":j.size,"image":picture});
+                self.senders.push_back(id.clone());
                 self.files.insert(id, j);
                 Ok(Some(offer))
             }
@@ -783,7 +778,7 @@ impl Flow {
                 emit(
                     json!({"t":"file","id":id,"name":j.name,"size":j.size,"out":false,"image":picture}),
                 );
-                let request = j.advance(id, emit)?;
+                let request = j.grant(id, true);
                 self.files.insert(id.to_owned(), j);
                 return Ok(request);
             }
@@ -824,113 +819,5 @@ impl Flow {
             _ => return self.file_action(op, &v, false, emit),
         }
         Ok(None)
-    }
-    fn file_action(
-        &mut self,
-        op: &str,
-        v: &Value,
-        local: bool,
-        emit: &dyn Fn(Value),
-    ) -> Result<Option<Value>> {
-        let id = string(v, "id")?;
-        let Some(j) = self.files.get_mut(id) else {
-            return Ok(None);
-        };
-        let result = (|| -> Result<Option<Value>> {
-            match (local, op) {
-                (true, "accept") => {
-                    if j.outgoing || j.picture.is_some() || j.destination.is_some() {
-                        return Ok(None);
-                    }
-                    let Ok(destination) = storage::Destination::new(v, &j.name) else {
-                        // Nothing has been pulled. Keep the offer available for another location.
-                        emit(
-                            json!({"t":"error","id":id,"retry":true,"message":"无法接收，请检查目录权限、文件名或扩展名，再试另存为"}),
-                        );
-                        return Ok(None);
-                    };
-                    j.destination = Some(destination);
-                    emit(json!({"t":"started","id":id}));
-                }
-                (true, "pause" | "resume") => {
-                    j.paused = op == "pause";
-                    emit(json!({"t":"paused","id":id,"paused":j.paused}));
-                }
-                (true, "data") => {
-                    ensure!(j.reading);
-                    return j.chunk(id, BASE64_STANDARD.decode(string(v, "data")?)?, emit);
-                }
-                (false, "pull") => {
-                    ensure!(
-                        j.outgoing
-                            && !j.pending
-                            && !j.reading
-                            && v["offset"] == j.offset
-                            && !j.sent_final
-                    );
-                    if j.offset == 0 {
-                        emit(json!({"t":"started","id":id}))
-                    }
-                    j.pending = true;
-                }
-                (false, "chunk") => {
-                    ensure!(!j.outgoing && j.pending && v["offset"] == j.offset);
-                    let data = BASE64_STANDARD.decode(string(v, "data")?)?;
-                    ensure!(data.len() as u64 == (j.size - j.offset).min(CHUNK as u64));
-                    j.pending = false;
-                    if let Some(buf) = &mut j.picture {
-                        if j.offset == 0 {
-                            ensure!(photos::supported(&j.name, &data));
-                        }
-                        buf.extend_from_slice(&data)
-                    } else {
-                        j.destination
-                            .as_mut()
-                            .context("unaccepted")?
-                            .file
-                            .write_all(&data)?;
-                    }
-                    j.hash.update(&data);
-                    j.offset += data.len() as u64;
-                    j.progress(id, emit);
-                    if j.offset == j.size {
-                        let digest = hex::encode(j.hash.clone().finalize());
-                        ensure!(string(v, "hash")? == digest);
-                        if j.picture.is_some() {
-                            self.images.finish(id, j, emit)?;
-                        } else {
-                            let path = j.destination.take().context("destination")?.finish()?;
-                            emit(storage::saved("done", id, &path));
-                        }
-                        return Ok(Some(json!({"t":"done","id":id})));
-                    }
-                }
-                (false, "done") => {
-                    ensure!(j.outgoing && j.sent_final && !j.pending);
-                    if j.picture.is_some() {
-                        self.images.finish(id, j, emit)?
-                    } else {
-                        emit(json!({"t":"done","id":id,"blob":j.blob}));
-                    }
-                    return Ok(None);
-                }
-                (_, "cancel") => bail!("cancelled"),
-                _ => bail!("invalid transition"),
-            }
-            j.advance(id, emit)
-        })();
-        match result {
-            Ok(reply) => {
-                if op == "done" || reply.as_ref().is_some_and(|r| r["t"] == "done") {
-                    self.files.remove(id);
-                }
-                Ok(reply)
-            }
-            Err(_) => {
-                emit(json!({"t":"cancel","id":id,"blob":j.blob,"error":op!="cancel"}));
-                self.files.remove(id);
-                Ok((local || op != "cancel").then(|| json!({"t":"cancel","id":id})))
-            }
-        }
     }
 }

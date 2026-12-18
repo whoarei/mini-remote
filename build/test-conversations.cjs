@@ -24,8 +24,13 @@ async function run(){
     }
    let config={ip:local,password:false,confirm:true,enabled:false,devices:[]};
    window.__TAURI__={
-    app:{getVersion:async()=>version},window:{getCurrentWindow:()=>({isVisible:async()=>true})},
-    core:{Channel:class{},invoke:async(cmd,args)=>{
+    app:{getVersion:async()=>version},window:{getCurrentWindow:()=>({isVisible:async()=>true,
+     onDragDropEvent:async cb=>{window.nativeDrop=cb}
+    })},
+    core:{Channel:class{},invoke:async(cmd,args,options)=>{
+     if(cmd==='chat_file_bytes'){
+      window.raw={headers:options.headers,data:Array.from(args)};return;
+     }
      if(cmd==='list_devices')return rows;
      if(cmd==='access_status')return config;
      if(cmd==='windows_login_status')return '已启用 NLA';
@@ -113,6 +118,10 @@ async function run(){
   await event({t:'closed',ip:'192.168.2.9',out:true});
   assert.equal(await get('#draft').inputValue(),'你好');
   await get('#draft').press('Enter');
+  await event({t:'closed',ip:'192.168.2.9',out:true,upgrade:true});
+  assert.match(await get('#info').textContent(),/更新到最新版/);
+  assert.equal(await get('#draft').inputValue(),'你好');
+  await get('#draft').press('Enter');
   await get('.chat-peer').nth(1).click();
   const peer='mr1-'+'b'.repeat(64),binding='a'.repeat(64);
   await event({t:'ready',ip:'192.168.2.9',local:'192.168.2.10',out:true,peer,binding,verified:false});
@@ -186,7 +195,7 @@ async function run(){
   });
   await imageBtn('复制图片').click();assert.equal((await last()).op,'copy_image');
   await event({t:'copy_image',id:'2',data:picture});await page.waitForFunction(()=>window.copied>0);
-  await event({t:'file',id:'4',name:'测试计划.pdf',size:12345,out:false});
+  await event({t:'file',id:'4',name:'测试计划.pdf',size:2000*1048576,out:false});
   await get('#toast').waitFor({state:'hidden'});
   await shot('device-chat');
   await page.setViewportSize({width:1024,height:810});
@@ -209,17 +218,34 @@ async function run(){
   await page.evaluate(()=>window.saveTarget=['D:\\归档','验收.pdf']);
   await fileBtn('另存为').click();
   assert.deepEqual(await last(),{op:'accept',sid:'s1',id:'4',dir:'D:\\归档',name:'验收.pdf'});
-  await event({t:'started',id:'4'});await fileBtn('暂停传输').click();assert.equal((await last()).op,'pause');
+  await event({t:'started',id:'4'});
+  await event({t:'progress',id:'4',bytes:835*1048576,bytes_per_second:18350080,eta_seconds:67});
+  assert.match(await get('.transfer-rate').innerText(),/17\.5 MB\/s\s*剩余 1 分 7 秒/);
+  await shot('transfer-rate');
+  await event({t:'progress',id:'4',bytes:835*1048576,bytes_per_second:0,eta_seconds:null});
+  assert.match(await get('.transfer-rate').innerText(),/0 B\/s\s*剩余 估算中/);
+  await fileBtn('暂停传输').click();assert.equal((await last()).op,'pause');
   assert.doesNotMatch(await get('#info').textContent(),/不能写入/);
-  await event({t:'paused',id:'4',paused:true});await event({t:'progress',id:'4',bytes:6100});
+  await event({t:'paused',id:'4',paused:true});await event({t:'progress',id:'4',bytes:980*1048576});
   assert.match(await get('.file-status').innerText(),/已暂停.*49%/);
+  assert.equal(await get('.transfer-rate').count(),0);
   await fileBtn('继续传输').click();assert.equal((await last()).op,'resume');
+  await event({t:'paused',id:'4',paused:false});
+  assert.match(await get('.transfer-rate').innerText(),/测速中/);
   await fileBtn('取消传输').click();await click('#modal-close');assert.equal((await last()).op,'resume');
   await event({t:'done',id:'4',name:'验收.pdf',path:'D:\\归档\\验收.pdf'});
+  assert.equal(await get('.transfer-rate').count(),0);
   await fileBtn('打开所在目录').click();assert.equal(await page.evaluate(()=>window.reveal),'D:\\归档\\验收.pdf');
   await fileBtn('另存为').click();assert.equal((await last()).op,'save_copy');
   await event({t:'saved',id:'4',name:'验收 (1).pdf',path:'D:\\归档\\验收 (1).pdf'});
   await click('#chat-inbox');assert.equal(await page.evaluate(()=>window.reveal),null);
+  await page.evaluate(()=>{
+   const {x,y}=document.getElementById('messages').getBoundingClientRect();
+   window.nativeDrop({payload:{type:'drop',paths:['C:\\设计\\大文件.zip'],
+    position:{x:(x+10)*devicePixelRatio,y:(y+10)*devicePixelRatio}}});
+  });
+  assert.match(await get('#staged').innerText(),/大文件\.zip/);
+  await get('#staged [aria-label="移除附件"]').click();
   await click('#add-image');assert(await page.evaluate(()=>window.images));
   await click('#chat-send');await page.waitForFunction(()=>window.commands.at(-1).op==='file');
   assert.equal((await last()).path,'C:\\设计\\项目 1.png');
@@ -234,8 +260,10 @@ async function run(){
   await page.waitForFunction(()=>window.commands.at(-1).blob);
   const file=await last();assert.equal(file.name,'文档.txt');
   await event({t:'read',id:'3',blob:file.blob,offset:0,length:5});
-  await page.waitForFunction(()=>window.commands.at(-1).op==='data');
-  assert.equal((await last()).data,'aGVsbG8=');
+  await page.waitForFunction(()=>window.raw);
+  assert.deepEqual(await page.evaluate(()=>window.raw),{
+   headers:{'x-chat-sid':'s1','x-chat-id':'3','x-chat-offset':'0'},data:[104,101,108,108,111]
+  });
   await event({t:'done',id:'3'});
   await click('#chat-files');assert.equal(await get('.file-card').count(),2);
   await get('.file-card').first().getByRole('button',{name:'定位到消息'}).click();

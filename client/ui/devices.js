@@ -37,6 +37,7 @@ window.devicesPage=(()=>{
  }
  const error=e=>{info.textContent=String(e)};
  const sendFailed='发送失败，未提交的内容已保留，请重试';
+ const upgrade='会话版本不兼容，请将两台设备的 mini-remote 都更新到最新版后重试。';
  function showSendStatus(room){
   if(room.sendFailed)error(sendFailed);
   else if(info.textContent===sendFailed)info.textContent='';
@@ -105,7 +106,7 @@ window.devicesPage=(()=>{
   if(!r||r.closed||r.offline||r.busy)return;
   if(r.ready)return run(r);
   if(pending.has(r.ip))return error('正在连接这台设备');
-  if(info.textContent.startsWith('连接失败'))info.textContent='';
+  if(info.textContent.startsWith('连接失败')||info.textContent===upgrade)info.textContent='';
   r.busy=true;
   pending.set(r.ip,{r,run});
   renderList();if(active===r)render();
@@ -466,9 +467,9 @@ window.devicesPage=(()=>{
     if(sharePending===r&&hostSession?.watch)await endShare.onclick();
     renderList();if(active===r||!r.items.length){input.value=active?.draft||'';render()}
    }else if(e.out){
-    failed(e.ip,e.identity_error?'设备身份无法确认，未发送内容。请核对对方设备 ID 和版本。':'');
+    failed(e.ip,e.upgrade?upgrade:e.identity_error?'设备身份无法确认，未发送内容。请核对对方设备 ID 和版本。':'');
     if(e.conflict)showDialog('设备身份已变化','<p>已保留待发送的内容，请在对方设备上核对身份。</p><p>原设备 ID<br>'+safe(e.conflict.expected)+'</p><p>当前设备 ID<br>'+safe(e.conflict.actual)+'</p>');
-   }
+   }else if(e.upgrade)error(upgrade);
    return;
   }
   if(e.t==='error'){
@@ -540,14 +541,21 @@ window.devicesPage=(()=>{
    if(b?.r!==r)return;
    try{
     const chunk=await b.file.slice(e.offset,e.offset+e.length).arrayBuffer();
-    await send('data',r,{id:e.id,data:btoa(String.fromCharCode(...new Uint8Array(chunk)))});
+    if(blobs.get(e.blob)!==b)return;
+    await invoke('chat_file_bytes',new Uint8Array(chunk),{headers:{
+     'x-chat-sid':r.sid,'x-chat-id':e.id,'x-chat-offset':String(e.offset)
+    }});
    }catch{cmd('cancel',r,{id:e.id})}
    return;
   }
   const m=r.items.find(m=>m.id===e.id);
   if(!m)return;
   if(m.screen){await screenEvent(r,m,e);if(r===active)render();return}
-  if(e.t==='progress'){m.bytes=e.bytes;if(active===r)transfer.updateProgress(m);return}
+  if(e.t==='progress'){
+   Object.assign(m,{bytes:e.bytes,speed:e.bytes_per_second,eta:e.eta_seconds});
+   if(active===r)transfer.updateProgress(m);
+   return;
+  }
   m.saving=false;
   if(e.t==='saved'){
    m.path=e.path;m.name=e.name||m.name;m.state='已保存';
@@ -558,6 +566,7 @@ window.devicesPage=(()=>{
   }else if(e.t==='started'){
    m.started=true;m.retry=false;m.state=m.out?'发送中':'接收中';
   }else if(e.t==='paused'){
+   m.bytes=e.bytes??m.bytes;m.speed=m.eta=null;
    m.paused=e.paused;m.state=m.paused?'已暂停':m.out?'发送中':'接收中';
   }else if(e.t==='cancel'||e.t==='done'){
    if(e.picture)m.picture=URL.createObjectURL(transfer.png(e.picture));
@@ -610,24 +619,38 @@ window.devicesPage=(()=>{
  $('#chat-send').onclick=submit;
  $('#offer-view').onclick=()=>offer().catch(error);
  $('#ask-control').onclick=()=>control(active).catch(error);
+ function stagePaths(room,paths){
+  stage(room,paths.map(path=>({path,name:path.split(/[\\/]/).at(-1)})));
+ }
  for(const id of ['add-file','add-image'])$('#'+id).onclick=async()=>{
   const room=active;
   try{
    const paths=await invoke('choose_chat_files',{images:id==='add-image'});
-   if(paths.length)stage(room,paths.map(path=>({path,name:path.split(/[\\/]/).at(-1)})));
+   if(paths.length)stagePaths(room,paths);
   }catch(e){error(e)}
  };
  input.oninput=()=>{if(active){active.draft=input.value;update()}};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
- document.addEventListener('paste',e=>{
-  if(!panel.hidden&&active&&!document.querySelector('dialog[open]')&&e.clipboardData.files.length){
-   e.preventDefault();stage(active,e.clipboardData.files);
-  }
+ document.addEventListener('paste',async e=>{
+  if(panel.hidden||!active||document.querySelector('dialog[open]')||!e.clipboardData)return;
+  const room=active,files=Array.from(e.clipboardData.files);
+  if(!files.length&&e.clipboardData.types.includes('text/plain'))return;
+  if(files.length)e.preventDefault();
+  // Only an actual user paste may read file paths from the system clipboard.
+  const paths=e.isTrusted?await invoke('chat_paste_files').catch(()=>[]):[];
+  if(paths?.length)stagePaths(room,paths);
+  else if(files.length)stage(room,files);
  });
+ appWindow.onDragDropEvent?.(({payload})=>{
+  if(payload.type!=='drop'||panel.hidden||!active||document.querySelector('dialog[open]'))return;
+  const {x,y}=payload.position;
+  if(document.elementFromPoint(x/devicePixelRatio,y/devicePixelRatio)?.closest('.chat-body'))
+   stagePaths(active,payload.paths);
+ }).catch(()=>error('无法启用拖放，请使用“添加文件”'));
  window.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()});
  window.addEventListener('drop',e=>{
   e.preventDefault();
-  if(!panel.hidden&&e.target.closest('.chat-body'))stage(active,e.dataTransfer.files);
+  if(!panel.hidden&&!document.querySelector('dialog[open]')&&e.target.closest('.chat-body'))stage(active,e.dataTransfer.files);
  });
  const inbox=[$('#chat-storage'),$('#chat-inbox')];
  for(const b of inbox)b.onclick=()=>reveal();

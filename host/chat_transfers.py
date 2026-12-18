@@ -75,6 +75,16 @@ def size(n):
     return f'{n} B'
 
 
+def remaining(seconds):
+    if seconds is None:
+        return '估算中…'
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f'{hours} 小时 {minutes} 分'
+    return (f'{minutes} 分 ' if minutes else '') + f'{seconds} 秒'
+
+
 def bitmap(data, preview=False):
     # Both thumbnail and copy come from the bounded PNG decoder in mini-core.
     loader = GdkPixbuf.PixbufLoader.new_with_type('png')
@@ -283,6 +293,10 @@ class Transfers:
             m['bar'].set_fraction(fraction)
             text += f'  {int(fraction*100)}%'
         m['status_label'].set_text(size(m['size'])+'  ·  '+text)
+        if m.get('rate_label'):
+            speed = m.get('speed')
+            m['rate_label'].set_text('测速中…' if speed is None else size(speed)+'/s')
+            m['eta_label'].set_text('剩余 '+remaining(m.get('eta')))
 
     def card(self, r, m):
         picture = m.get('picture')
@@ -332,9 +346,16 @@ class Transfers:
             line.pack_start(text, True, True, 0)
             line.pack_end(tools, False, False, 0)
             card.add(line)
-            m['bar'] = None
+            m.update(bar=None, rate_label=None, eta_label=None)
             if m.get('started') and not m.get('done') and not r.get('closed'):
                 m['bar'] = Gtk.ProgressBar(margin_top=8)
                 card.add(m['bar'])
+                if not m.get('paused'):
+                    row = Gtk.Box(spacing=8, margin_top=5)
+                    m['rate_label'] = caption('', True)
+                    m['eta_label'] = caption('', True)
+                    row.pack_start(m['rate_label'], False, False, 0)
+                    row.pack_end(m['eta_label'], False, False, 0)
+                    card.add(row)
             self.progress(m)
         return card

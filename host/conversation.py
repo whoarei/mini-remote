@@ -522,8 +522,10 @@ class Conversations:
                     box.format_secondary_text('请在对方设备上核对身份。\n原设备 ID\n'+e['conflict']['expected']+'\n当前设备 ID\n'+e['conflict']['actual'])
                     box.connect('response',lambda b,_: b.destroy())
                     box.show_all()
-                if e.get('identity_error'):
+                if e.get('identity_error') and not e.get('upgrade'):
                     self.hint.set_text('设备身份无法确认，未发送内容。请核对对方设备 ID 和版本。')
+            if kind=='closed' and e.get('upgrade'):
+                self.hint.set_text('会话版本不兼容，请将两台设备的 mini-remote 都更新到最新版后重试。')
             return
         if kind.startswith('verify_') or kind=='verified':
             self.identity_event(r,e)
@@ -572,14 +574,15 @@ class Conversations:
                 m.update(accepted=False,state='仅观看')
                 self.screen(r,m,e['key'])
             elif kind=='progress':
-                m['bytes'] = e['bytes']
+                m.update(bytes=e['bytes'],speed=e.get('bytes_per_second'),eta=e.get('eta_seconds'))
                 if r is self.current and m.get('bar'):
                     self.transfers.progress(m)
                 return
             elif kind=='started':
                 m.update(started=True,retry=False,saving=False,state='发送中' if m['out'] else '接收中')
             elif kind=='paused':
-                m.update(paused=e['paused'],state='已暂停' if e['paused'] else '发送中' if m['out'] else '接收中')
+                m.update(paused=e['paused'],bytes=e.get('bytes',m.get('bytes',0)),speed=None,eta=None,
+                         state='已暂停' if e['paused'] else '发送中' if m['out'] else '接收中')
             elif kind=='expired':
                 m.update(picture=None,state='已保存' if m.get('path') else '已发送' if m['out'] else '图片已过期')
             elif kind in ('done','saved'):

@@ -217,13 +217,19 @@ def check_transfers(chat, send, clipboard):
         send.assert_called_with('accept',room,id='6',dir=str(folder),name='验收.pdf')
     event('started','6')
     assert chat.hint.get_text()!='不可写'
+    event('progress','6',bytes=1024,bytes_per_second=1572864,eta_seconds=3720)
+    assert doc['rate_label'].get_text()=='1.5 MB/s'
+    assert doc['eta_label'].get_text()=='剩余 1 小时 2 分'
     action(doc,'暂停传输').clicked()
     send.assert_called_with('pause',room,id='6')
     event('paused','6',paused=True)
     event('progress','6',bytes=2048)
     assert doc['bar'].get_fraction()==.5 and '已暂停' in doc['status_label'].get_text()
+    assert doc['rate_label'] is None
     action(doc,'继续传输').clicked()
     send.assert_called_with('resume',room,id='6')
+    event('paused','6',paused=False)
+    assert doc['rate_label'].get_text()=='测速中…'
     wait(lambda:not app.pages.get_transition_running())
     screenshot('transfers')
     event('done','6',path=str(folder/'验收.pdf'),name='验收.pdf')

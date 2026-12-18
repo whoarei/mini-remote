@@ -516,6 +516,8 @@ fn main() {
             host_access::set_access_paused,
             conversation::chat,
             conversation::chat_action,
+            conversation::chat_file_bytes,
+            conversation::files::chat_paste_files,
             conversation::receive_folder,
             conversation::files::choose_chat_files,
             conversation::files::chat_save_as,

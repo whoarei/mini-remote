@@ -313,7 +313,8 @@ try:
     assert store('identity',True)['verified'][ida]=='code'
     assert not list(root.glob('mini-remote/trusted/*'))
     src=root/'资料.txt'
-    src.write_bytes(os.urandom(1024*128+17))
+    # Cross two complete credit windows and verify the short final record.
+    src.write_bytes(os.urandom(4*1024*1024+17))
     dest=root/'received'
     dest.mkdir()
     image=Path('docs/help/images/windows-devices.png').resolve()

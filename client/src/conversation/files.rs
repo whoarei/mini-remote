@@ -8,15 +8,54 @@ use std::{
 use tauri::Manager;
 use windows_sys::Win32::{
     System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+    System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
+    System::Ole::CF_HDROP,
     UI::{
         Controls::Dialogs::*,
-        Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW},
+        Shell::{
+            DragQueryFileW, ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW,
+        },
         WindowsAndMessaging::SW_SHOWNORMAL,
     },
 };
 
 type DialogResult<T> = Result<T, String>;
 const FAILED: &str = "无法打开文件对话框，请稍后重试";
+
+// Explorer's copied files have real paths. A screenshot (no CF_HDROP)
+// stays in the browser and is supplied in bounded binary batches instead.
+#[tauri::command]
+pub fn chat_paste_files() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    // SAFETY: read the borrowed HDROP only while the clipboard is open.
+    // DragQueryFileW writes at most the provided number of UTF-16 units.
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return paths;
+        }
+        let drop = GetClipboardData(CF_HDROP.into());
+        if !drop.is_null() {
+            let count = DragQueryFileW(drop, u32::MAX, null_mut(), 0);
+            for i in 0..count.min(17) {
+                let len = DragQueryFileW(drop, i, null_mut(), 0);
+                if !(1..=32767).contains(&len) {
+                    continue;
+                }
+                let mut path = vec![0; len as usize + 1];
+                if DragQueryFileW(drop, i, path.as_mut_ptr(), len + 1) == len {
+                    if let Ok(text) = String::from_utf16(&path[..len as usize]) {
+                        let path = PathBuf::from(text);
+                        if path.is_absolute() {
+                            paths.push(path);
+                        }
+                    }
+                }
+            }
+        }
+        CloseClipboard();
+    }
+    paths
+}
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()

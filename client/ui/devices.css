@@ -104,6 +104,8 @@
 .transfer-card progress{display:block;margin:10px 0 1px;height:5px;appearance:none}
 .transfer-card progress::-webkit-progress-bar{border-radius:4px;background:var(--border)}
 .transfer-card progress::-webkit-progress-value{border-radius:4px;background:var(--accent)}
+.transfer-card .transfer-rate{display:flex;justify-content:space-between;flex-wrap:wrap;gap:3px 12px;font-variant-numeric:tabular-nums}
+.transfer-rate span:first-child{color:var(--accent);font-weight:600}
 #conversation-box:has(#picture){width:min(850px,95vw)}
 #conversation-box p,#conversation-box h2,#toast{overflow-wrap:anywhere}
 #toast{max-width:90vw}

@@ -1,4 +1,24 @@
 use super::*;
+use sha2::{Digest, Sha256};
+use transfer::{CHUNK, WINDOW};
+mod stream;
+
+fn next_frame(flow: &mut Flow, emit: &dyn Fn(Value)) -> Vec<u8> {
+    match flow.pump(emit) {
+        Some(Outbound::Data(frame)) => frame,
+        _ => panic!("expected binary data"),
+    }
+}
+
+fn final_frame(id: &str, offset: u64, data: &[u8]) -> Vec<u8> {
+    let mut frame = vec![transfer::DATA];
+    frame.extend_from_slice(&id.parse::<u64>().unwrap().to_be_bytes());
+    frame.extend_from_slice(&offset.to_be_bytes());
+    frame.extend_from_slice(data);
+    frame.extend_from_slice(&Sha256::digest(data));
+    frame
+}
+
 use std::{cell::RefCell, fs};
 #[test]
 fn reject_unsafe_names() {
@@ -83,7 +103,7 @@ fn socket_pair_direct_chat_and_disconnect() {
 }
 #[test]
 fn chunked_file_pause_resume_and_zero_bytes() {
-    for size in [0, 1, CHUNK, CHUNK * 2 + 13] {
+    for size in [0, 1, CHUNK, CHUNK * 2 + 13, 2 * WINDOW as usize + 11] {
         let src = tempfile::tempdir().unwrap();
         let dest = tempfile::tempdir().unwrap();
         let name = "测试文件.txt";
@@ -100,23 +120,19 @@ fn chunked_file_pause_resume_and_zero_bytes() {
         let id = out["id"].clone();
         b.peer(out, &|_| {}).unwrap();
         assert_eq!(dest.path().read_dir().unwrap().count(), 0);
-        let pull = b
+        let grant = b
             .local(json!({"op":"accept","id":id,"dir":dest.path()}), &|_| {})
             .unwrap()
             .unwrap();
         a.local(json!({"op":"pause","id":id}), &|_| {}).unwrap();
-        assert!(a.peer(pull, &|_| {}).unwrap().is_none());
-        let mut chunk = a
-            .local(json!({"op":"resume","id":id}), &|_| {})
-            .unwrap()
-            .unwrap();
-        loop {
-            let answer = b.peer(chunk, &|_| {}).unwrap().unwrap();
-            if answer["t"] == "done" {
+        assert!(a.peer(grant, &|_| {}).unwrap().is_none());
+        assert!(!a.writable());
+        a.local(json!({"op":"resume","id":id}), &|_| {}).unwrap();
+        while !a.files.is_empty() {
+            let frame = next_frame(&mut a, &|_| {});
+            if let Some(answer) = b.receive(&frame, &|_| {}).unwrap() {
                 a.peer(answer, &|_| {}).unwrap();
-                break;
             }
-            chunk = a.peer(answer, &|_| {}).unwrap().unwrap();
         }
         assert_eq!(fs::read(dest.path().join(name)).unwrap(), bytes);
         assert!(a.files.is_empty() && b.files.is_empty());
@@ -148,9 +164,11 @@ fn corrupt_cancelled_and_unaccepted_files_leave_nothing() {
             }
             "disconnect" => {}
             _ => {
-                let bad = json!({"t":"chunk","id":id,"offset":if action=="wrong_offset"{2}else{0},
-      "data":"YWJj","hash":if action=="corrupt"{String::new()}else{hex::encode(Sha256::digest(b"abc"))}});
-                assert_eq!(f.peer(bad, &|_| {}).unwrap().unwrap()["t"], "cancel");
+                let mut bad = final_frame(id, if action == "wrong_offset" { 2 } else { 0 }, b"abc");
+                if action == "corrupt" {
+                    *bad.last_mut().unwrap() ^= 1;
+                }
+                assert_eq!(f.receive(&bad, &|_| {}).unwrap().unwrap()["t"], "cancel");
             }
         }
         drop(f);
@@ -176,10 +194,11 @@ fn inline_image_is_automatic_and_only_saved_on_request() {
         .unwrap();
     let id = offer["id"].clone();
     assert_eq!(offer["image"], true);
-    let pull = receiver.peer(offer, &emit).unwrap().unwrap();
-    assert_eq!(pull["t"], "pull");
-    let data = sender.peer(pull, &emit).unwrap().unwrap();
-    let ack = receiver.peer(data, &emit).unwrap().unwrap();
+    let grant = receiver.peer(offer, &emit).unwrap().unwrap();
+    assert_eq!(grant["t"], "window");
+    sender.peer(grant, &emit).unwrap();
+    let data = next_frame(&mut sender, &emit);
+    let ack = receiver.receive(&data, &emit).unwrap().unwrap();
     sender.peer(ack, &emit).unwrap();
     assert_eq!(
         events
@@ -244,16 +263,16 @@ fn rename_and_collisions_are_local_atomic_and_retryable() {
             assert_eq!(events.borrow().last().unwrap()["retry"], true);
         }
         let request = json!({"op":"accept","id":id,"dir":dir.path(),"name":"报告.pdf"});
-        let pull = flow.local(request.clone(), &emit).unwrap().unwrap();
-        assert_eq!(pull, json!({"t":"pull","id":id,"offset":0}));
+        let grant = flow.local(request.clone(), &emit).unwrap().unwrap();
+        assert_eq!(grant, json!({"t":"window","id":id,"offset":0}));
         assert!(flow.local(request, &emit).unwrap().is_none());
         assert!(!original.exists());
     }
     fs::write(&original, "keep").unwrap();
     for (i, id) in ["5", "3"].into_iter().enumerate() {
-        let chunk = json!({"t":"chunk","id":id,"offset":0,"data":"YWJj","hash":hex::encode(Sha256::digest(b"abc"))});
+        let chunk = final_frame(id, 0, b"abc");
         assert_eq!(
-            flow.peer(chunk, &emit).unwrap().unwrap(),
+            flow.receive(&chunk, &emit).unwrap().unwrap(),
             json!({"t":"done","id":id})
         );
         let name = format!("报告 ({}).pdf", i + 1);
@@ -292,16 +311,12 @@ fn browser_images_use_the_same_direct_path_and_ignore_misleading_extensions() {
         let offer = sender.local(request, &|_| {}).unwrap().unwrap();
         assert_eq!(offer["image"], true, "{ext}");
         let id = offer["id"].clone();
-        let pull = recipient.peer(offer, &|_| {}).unwrap().unwrap();
-        assert!(sender.peer(pull, &|_| {}).unwrap().is_none());
-        let chunk = sender
-            .local(
-                json!({"op":"data","id":id,"data":BASE64_STANDARD.encode(data)}),
-                &|_| {},
-            )
-            .unwrap()
-            .unwrap();
-        let ack = recipient.peer(chunk, &|_| {}).unwrap().unwrap();
+        let grant = recipient.peer(offer, &|_| {}).unwrap().unwrap();
+        assert!(sender.peer(grant, &|_| {}).unwrap().is_none());
+        assert!(sender.pump(&|e| assert_eq!(e["t"], "read")).is_none());
+        sender.supply(id.as_str().unwrap(), 0, data, &|_| panic!());
+        let chunk = next_frame(&mut sender, &|_| {});
+        let ack = recipient.receive(&chunk, &|_| {}).unwrap().unwrap();
         assert_eq!(ack["t"], "done", "{ext}");
         sender.peer(ack, &|_| {}).unwrap();
     }
@@ -324,9 +339,9 @@ fn fake_or_oversized_images_cannot_be_saved_automatically() {
     let id = "5";
     f.peer(offer(id, "bad.png", data.len() as u64), &|_| {})
         .unwrap();
-    let chunk = json!({"t":"chunk","id":id,"offset":0,"data":BASE64_STANDARD.encode(data),"hash":hex::encode(Sha256::digest(data))});
+    let chunk = final_frame(id, 0, data);
     let reply = f
-        .peer(chunk, &|e| assert_ne!(e["t"], "done"))
+        .receive(&chunk, &|e| assert_ne!(e["t"], "done"))
         .unwrap()
         .unwrap();
     assert_eq!(reply["t"], "cancel");
@@ -336,7 +351,7 @@ fn fake_or_oversized_images_cannot_be_saved_automatically() {
     .unwrap();
 }
 #[test]
-fn no_empty_file_ack_before_pull_or_duplicate_pull() {
+fn no_empty_file_ack_before_accept_or_duplicate_window() {
     for premature in [true, false] {
         let mut f = Flow::new(true);
         let offer = f
@@ -347,14 +362,13 @@ fn no_empty_file_ack_before_pull_or_duplicate_pull() {
             .unwrap()
             .unwrap();
         let id = offer["id"].clone();
-        let pull = json!({"t":"pull","id":id,"offset":0});
+        let grant = json!({"t":"window","id":id,"offset":0});
         let invalid = if premature {
             json!({"t":"done","id":id})
         } else {
-            f.peer(pull.clone(), &|_| {}).unwrap();
-            f.local(json!({"op":"data","id":id,"data":""}), &|_| {})
-                .unwrap();
-            pull
+            f.peer(grant.clone(), &|_| {}).unwrap();
+            next_frame(&mut f, &|_| {});
+            grant
         };
         assert_eq!(f.peer(invalid, &|_| {}).unwrap().unwrap()["t"], "cancel");
     }

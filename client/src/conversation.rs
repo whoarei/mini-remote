@@ -5,6 +5,32 @@ use tauri::Manager;
 pub mod files;
 
 #[tauri::command]
+pub fn chat_file_bytes(
+    hub: tauri::State<'_, Arc<Hub>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|h| h.to_str().ok())
+            .ok_or("附件参数无效")
+    };
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("附件数据无效".into());
+    };
+    hub.file_bytes(
+        header("x-chat-sid")?,
+        header("x-chat-id")?,
+        header("x-chat-offset")?
+            .parse()
+            .map_err(|_| "附件偏移无效")?,
+        bytes,
+    )
+    .map_err(|_| "无法读取附件，请重新发送".into())
+}
+
+#[tauri::command]
 pub fn receive_folder(app: tauri::AppHandle, create: bool) -> Result<PathBuf, String> {
     let dir = if let Some(Value::String(folder)) = mini_core::storage::value("receive_directory") {
         let path = PathBuf::from(folder);

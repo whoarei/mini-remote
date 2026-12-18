@@ -25,6 +25,18 @@ window.chatTransfers=(()=>{
  const svg=k=>'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[k]+'"/></svg>';
  const size=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';
  const percent=m=>Math.min(100,Math.floor((m.bytes||0)*100/Math.max(1,m.size)));
+ function remaining(seconds){
+  if(!Number.isFinite(seconds))return '估算中…';
+  const h=Math.floor(seconds/3600),min=Math.floor(seconds/60)%60,s=seconds%60;
+  if(h)return h+' 小时 '+min+' 分';
+  return (min?min+' 分 ':'')+s+' 秒';
+ }
+ function updateRate(root,m){
+  const row=root.querySelector('.transfer-rate');
+  if(!row)return;
+  row.firstChild.textContent=m.speed==null?'测速中…':size(m.speed)+'/s';
+  row.lastChild.textContent='剩余 '+remaining(m.eta);
+ }
  function node(tag,cls,text){
   const el=document.createElement(tag);
   if(cls)el.className=cls;
@@ -78,6 +90,7 @@ window.chatTransfers=(()=>{
   if(!progress)return;
   progress.value=percent(m);
   m.element.querySelector('.file-status').textContent=status(m).textContent;
+  updateRate(m.element,m);
  }
  function actions(m,opts,preview=false){
   const {closed,folder,save,run,reveal,locate,stop,retry}=opts;
@@ -142,6 +155,11 @@ window.chatTransfers=(()=>{
    if(m.started&&!m.done){
     const bar=node('progress');bar.max=100;bar.value=percent(m);
     bar.setAttribute('aria-label',m.out?'发送进度':'接收进度');root.append(bar);
+    if(!m.paused){
+     const rate=node('small','transfer-rate');
+     rate.append(node('span'),node('span'));root.append(rate);
+     updateRate(root,m);
+    }
    }
   }
   return root;

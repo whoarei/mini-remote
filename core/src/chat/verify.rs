@@ -1,6 +1,7 @@
 //! Optional user confirmation. This has no access to desktop grants.
 use super::*;
 use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 
 const TTL: Duration = Duration::from_secs(120);
