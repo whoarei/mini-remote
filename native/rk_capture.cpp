@@ -23,6 +23,7 @@
 #include <string>
 #include <csignal>
 #include <ctime>
+#include "capture_sync.hpp"
 using namespace std::chrono;
 namespace {
 void require(bool ok, const char *stage) {
@@ -41,6 +42,7 @@ struct View {
     uint32_t x, y, w, h, width, height, fps, mbps, hevc;
 };
 struct Encoder {
+    CaptureSync sync;
     MppCtx ctx = nullptr;
     MppApi *api = nullptr;
     MppBufferGroup group = nullptr;
@@ -144,6 +146,8 @@ struct Encoder {
             drmCloseBufferHandle(drm, fb->handles[0]);
         drmModeFreeFB2(fb);
         ok(ret, "unsupported_framebuffer");
+        if (!sync.ready(source.fd))
+            return false;
         auto src = wrapbuffer_fd(source.fd, int(width), int(height), RK_FORMAT_BGRA_8888, int(pitch / 4),
                                  int(height));
         auto dst = wrapbuffer_fd(mpp_buffer_get_fd(buf), w, h, RK_FORMAT_YCbCr_420_SP, stride, rows);
@@ -299,26 +303,28 @@ int main() {
                 require(!locked || lock_view || streaming, "session_locked");
                 check = steady_clock::now() + milliseconds(500);
             }
-            // Deepin briefly unbinds the primary plane during a lock-screen
-            // modeset. Don't resend the last desktop frame or change planes.
-            if (!enc.encode(drm.fd, plane, v, sock,
-                            duration_cast<microseconds>(steady_clock::now() - started).count())) {
-                require(steady_clock::now() - last_frame < seconds(1), "framebuffer");
-                std::this_thread::sleep_for(milliseconds(20));
-                continue;
-            }
-            streaming = true;
-            ++frames;
+            bool sent = enc.encode(drm.fd, plane, v, sock,
+                                   duration_cast<microseconds>(steady_clock::now() - started).count());
             auto now = steady_clock::now();
-            last_frame = now;
+            if (sent) {
+                streaming = true;
+                ++frames;
+                last_frame = now;
+            } else {
+                // A busy buffer or a temporarily unbound plane during modeset:
+                // retry on the next tick without replaying the last desktop.
+                require(now - last_frame < seconds(1), "framebuffer");
+            }
             if (now - sample >= seconds(5)) {
                 double elapsed = duration<double>(now - sample).count();
                 auto t = std::clock();
                 fprintf(stderr,
                         "{\"event\":\"capture_stats\",\"pid\":%d,\"fps\":%.2f,\"cpu_pct_one_core\":%.2f,"
-                        "\"width\":%u,\"height\":%u,\"target_mbps\":%u,\"target_fps\":%u}\n",
+                        "\"width\":%u,\"height\":%u,\"target_mbps\":%u,\"target_fps\":%u,"
+                        "\"source_waits\":%u,\"source_skips\":%u}\n",
                         int(getpid()), frames / elapsed, 100.0 * (t - cpu) / CLOCKS_PER_SEC / elapsed,
-                        v.width, v.height, v.mbps, v.fps);
+                        v.width, v.height, v.mbps, v.fps, enc.sync.waits, enc.sync.skips);
+                enc.sync = {};
                 cpu = t;
                 frames = 0;
                 sample = now;
