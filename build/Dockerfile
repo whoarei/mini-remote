@@ -1,5 +1,5 @@
 FROM debian:bookworm-slim AS deps
-RUN dpkg --add-architecture arm64 && apt-get update && apt-get install -y --no-install-recommends g++-aarch64-linux-gnu cmake ninja-build libssl-dev:arm64 libdrm-dev:arm64 libx11-dev:arm64 libxtst-dev:arm64 pkg-config unzip git ca-certificates curl && rm -rf /var/lib/apt/lists/*
+RUN dpkg --add-architecture arm64 && apt-get update && apt-get install -y --no-install-recommends g++-aarch64-linux-gnu cmake ninja-build libsqlite3-dev:arm64 libssl-dev:arm64 libdrm-dev:arm64 libx11-dev:arm64 libxtst-dev:arm64 pkg-config unzip git ca-certificates curl && rm -rf /var/lib/apt/lists/*
 ENV PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
 WORKDIR /build
 FROM deps AS rtc

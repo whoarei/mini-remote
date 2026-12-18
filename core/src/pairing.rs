@@ -156,6 +156,7 @@ fn publish(
             .iter()
             .copied()
             .chain([("os", std::env::consts::OS)])
+            .chain(crate::identity::current().ok().map(|_| ("identity", "1")))
             .map(|(k, v)| (k.into(), v.into()))
             .collect(),
     };
@@ -164,6 +165,11 @@ fn publish(
 }
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct Device {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub identity: bool,
+    // Set only by the local desktop after discovery. Never parse an expected ID from TXT.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
     pub ip: Ipv4Addr,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub idle: bool,
@@ -226,6 +232,8 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
         .iter()
         .filter_map(|addr| match addr {
             IpAddr::V4(ip) => Some(Device {
+                expected: None,
+                identity: info.get_property_val_str("identity") == Some("1"),
                 ip: *ip,
                 idle,
                 temporary_only: !index.is_empty() && info.get_property_val_str("bind") == Some("0"),
@@ -308,15 +316,17 @@ fn merge_devices(
 }
 
 pub fn discover(code: &str, port: u16) -> Result<Ipv4Addr> {
+    Ok(discover_device(code, port)?.ip)
+}
+pub fn discover_device(code: &str, port: u16) -> Result<Device> {
     ensure!(valid(code));
     let ips: Vec<_> = scan(port, Duration::from_secs(4))?
         .into_iter()
         .filter(|d| d.index == code[..2])
-        .map(|d| d.ip)
         .collect();
     ensure!(!ips.is_empty(), "没有发现设备，请检查网络或输入 IP");
     ensure!(ips.len() == 1, "多个设备编号相同，请输入 IP");
-    Ok(*ips.first().unwrap())
+    Ok(ips.into_iter().next().unwrap())
 }
 pub fn local_peer(remote: Ipv4Addr) -> bool {
     if !remote.is_private() && !remote.is_link_local() {
@@ -340,7 +350,32 @@ pub fn code_timeout(socket: &TcpStream) -> Result<()> {
     socket.set_nodelay(true)?;
     Ok(())
 }
-// Fixed record order: two confirmations, optional enrollment request/reply,
+/// The preface selects the extension only. The method and relationship
+/// are bound into both HKDF and the signed transcript.
+pub struct Proof {
+    pub context: Vec<u8>,
+    pub expected: String,
+}
+impl Proof {
+    pub fn control(tag: u8, expected: &str) -> Self {
+        Self {
+            context: [b"control/1/".as_slice(), &[tag]].concat(),
+            expected: expected.into(),
+        }
+    }
+    pub fn trusted(tag: u8, host: &str, controller: &str, expected: &str) -> Result<Self> {
+        let mut proof = Self::control(tag, expected);
+        proof.context.extend(hex::decode(host)?);
+        proof.context.extend(hex::decode(controller)?);
+        Ok(proof)
+    }
+}
+struct Duplex {
+    send: u64,
+    recv: u64,
+    other: AeadBox,
+}
+// Legacy fixed record order: two confirmations, optional enrollment request/reply,
 // then the two SDP records. Each step uses a unique nonce per fresh key.
 pub struct Signal {
     pub(crate) view_only: bool,
@@ -348,6 +383,8 @@ pub struct Signal {
     pub modern: bool,
     socket: TcpStream,
     key: AeadBox,
+    duplex: Option<Duplex>,
+    peer: Option<crate::identity::Peer>,
     step: u8,
     enrollment: bool,
     server: bool,
@@ -361,10 +398,19 @@ impl Signal {
         Self::spake(socket, code, server, false)
     }
     pub(crate) fn spake(
+        socket: TcpStream,
+        code: &str,
+        server: bool,
+        enrollment: bool,
+    ) -> Result<Self> {
+        Self::spake_for(socket, code, server, enrollment, None)
+    }
+    pub fn spake_for(
         mut socket: TcpStream,
         code: &str,
         server: bool,
         enrollment: bool,
+        proof: Option<Proof>,
     ) -> Result<Self> {
         ensure!(valid(code), "需要 8 位配对码");
         code_timeout(&socket)?;
@@ -386,25 +432,54 @@ impl Signal {
         let shared = s
             .finish(&incoming)
             .map_err(|_| anyhow!("invalid pairing response"))?;
-        Self::confirm(socket, &shared, server, enrollment)
+        Self::confirm_for(socket, &shared, server, enrollment, proof)
     }
-    pub(crate) fn confirm(
+    pub(crate) fn confirm_for(
         socket: TcpStream,
         shared: &[u8],
         server: bool,
         enrollment: bool,
+        proof: Option<Proof>,
     ) -> Result<Self> {
         let mut bytes = [0u8; 40];
-        Hkdf::<Sha256>::new(None, shared)
-            .expand(b"mini-remote/signal/v1", &mut bytes)
-            .unwrap();
-        let key = AeadBox::new_from_slice(&bytes[..32]).unwrap();
+        let mut channel = [0u8; 32];
+        let (key, duplex) = if let Some(spec) = &proof {
+            let hk = Hkdf::<Sha256>::new(Some(b"mini-remote/signal/identity/1"), shared);
+            let derive = |label: &[u8], out: &mut [u8]| {
+                hk.expand_multi_info(&[label, &spec.context], out)
+                    .map_err(|_| anyhow!("identity KDF"))
+            };
+            derive(b"binding/", &mut channel)?;
+            derive(b"telemetry/", &mut bytes[32..])?;
+            let mut a = [0; 32];
+            let mut b = [0; 32];
+            derive(b"client/", &mut a)?;
+            derive(b"host/", &mut b)?;
+            if server {
+                std::mem::swap(&mut a, &mut b);
+            }
+            (
+                AeadBox::new(&a.into()),
+                Some(Duplex {
+                    send: 0,
+                    recv: 0,
+                    other: AeadBox::new(&b.into()),
+                }),
+            )
+        } else {
+            Hkdf::<Sha256>::new(None, shared)
+                .expand(b"mini-remote/signal/v1", &mut bytes)
+                .unwrap();
+            (AeadBox::new_from_slice(&bytes[..32]).unwrap(), None)
+        };
         let mut link = Self {
             view_only: false,
             screen: None,
             modern: true,
             socket,
             key,
+            duplex,
+            peer: None,
             step: 0,
             enrollment,
             server,
@@ -420,6 +495,20 @@ impl Signal {
             link.send("client-v2")?;
             ensure!(link.recv()? == "host-v2", "请升级被控端至 0.5.0");
         }
+        if let Some(proof) = proof {
+            let peer = crate::identity::authenticate(
+                !server,
+                &channel,
+                &proof.context,
+                &proof.expected,
+                |msg| {
+                    link.send(&hex::encode(msg))?;
+                    Ok(hex::decode(link.receive(4096)?)?)
+                },
+            )?;
+            let _ = crate::storage::seen(&peer.id);
+            link.peer = Some(peer);
+        }
         crate::telemetry::session(format!(
             "{:016x}",
             u64::from_be_bytes(bytes[32..].try_into().unwrap())
@@ -431,6 +520,13 @@ impl Signal {
         Ok(link)
     }
     fn nonce(&mut self, sending: bool) -> Result<[u8; 12]> {
+        if let Some(d) = self.duplex.as_mut() {
+            let counter = if sending { &mut d.send } else { &mut d.recv };
+            let mut nonce = [0; 12];
+            nonce[4..].copy_from_slice(&counter.to_be_bytes());
+            *counter = counter.checked_add(1).context("signal limit")?;
+            return Ok(nonce);
+        }
         let order: &[bool] = if self.enrollment {
             &[false, true, false, true, true, false]
         } else {
@@ -456,18 +552,61 @@ impl Signal {
         self.socket.write_all(&c)?;
         Ok(())
     }
+    pub fn identity(&self) -> Option<(String, bool)> {
+        self.peer.as_ref().map(|p| (p.id.clone(), p.verified))
+    }
+    /// Called after desktop approval and successful binding persistence.
+    /// No writes during locked sessions or short-lived retry authentication.
+    pub fn bind_identity(&mut self, host: &str, client: &str, may_link: bool) -> Result<()> {
+        let Some(peer) = self.peer.clone() else {
+            return Ok(());
+        };
+        let relation = crate::identity::relation(host, client, self.server)?;
+        let context = format!("{host}/{client}/{}", hex::encode(peer.binding));
+        let ready = format!("ready/{context}");
+        if self.server {
+            if !may_link {
+                self.send("transient")?;
+                return Ok(());
+            }
+            crate::identity::link(&peer, &relation, false)?;
+            self.send(&ready)?;
+            ensure!(self.receive(4096)? == ready);
+        } else {
+            let status = self.receive(4096)?;
+            if status == "transient" {
+                return Ok(());
+            }
+            ensure!(status == ready && may_link);
+            crate::identity::link(&peer, &relation, false)?;
+            self.send(&ready)?;
+        }
+        crate::identity::link(&peer, &relation, true)?;
+        if !self.server {
+            let _ = crate::storage::inherit_profile(host, &peer.id);
+        }
+        self.send("linked")?;
+        ensure!(self.receive(4096)? == "linked");
+        self.peer.as_mut().unwrap().verified = true;
+        Ok(())
+    }
     pub fn recv(&mut self) -> Result<String> {
+        self.receive(65536)
+    }
+    fn receive(&mut self, limit: usize) -> Result<String> {
         let nonce = self.nonce(false)?;
         let mut len = [0; 4];
         self.socket.read_exact(&mut len).context("pairing closed")?;
         let n = u32::from_be_bytes(len) as usize;
-        if !(16..=65536).contains(&n) {
+        if !(16..=limit).contains(&n) {
             bail!("signal size")
         }
         let mut data = vec![0; n];
         self.socket.read_exact(&mut data)?;
         let text = self
-            .key
+            .duplex
+            .as_ref()
+            .map_or(&self.key, |d| &d.other)
             .decrypt((&nonce).into(), data.as_slice())
             .map_err(|_| anyhow!("pairing failed"))?;
         Ok(String::from_utf8(text)?)
@@ -534,6 +673,12 @@ mod code_tests {
 
     #[test]
     fn presence_has_no_connection_parameters() {
+        let capable = devices(
+            "192.168.1.42",
+            0,
+            &[("v", "3"), ("identity", "1"), ("expected", "spoof")],
+        );
+        assert!(capable[0].identity && capable[0].expected.is_none());
         let ip = "192.168.1.42";
         let idle = devices(ip, 0, &[("v", "3"), ("name", "office"), ("os", "windows")]);
         assert_eq!(

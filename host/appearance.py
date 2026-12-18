@@ -2,6 +2,7 @@
 import re
 import tempfile
 from pathlib import Path
+import user_store
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
 
@@ -160,6 +161,9 @@ CSS = """
 #main #option switch slider { margin:0; min-width:16px; min-height:16px; border:0; border-radius:16px; background:white; box-shadow:none; }
 #main #access-form { padding:0 2px; }
 #main #access-form checkbutton { color:@ink; }
+"""
+
+VIEWER_CSS = """
 #viewer-tools { background:@paper; padding:6px 12px; }
 #viewer-tools label { color:@subtle; font-size:13px; }
 #viewer-tools button { background:@canvas; border:0; border-radius:7px; padding:4px 12px;
@@ -183,12 +187,13 @@ def foreground(color, dark):
 
 
 class Appearance:
-    def __init__(self):
+    def __init__(self, zoom=100):
+        self.zoom = zoom
         self.path = Path(GLib.get_user_config_dir()) / 'mini-remote' / 'appearance'
         self.mode = 'system'
         self.accent = DEFAULT
         try:
-            mode, _, accent = self.path.read_text().strip().partition(' ')
+            mode, _, accent = user_store.read(self.path).strip().partition(' ')
             if mode in MODES:
                 self.mode = mode
             if re.fullmatch('#[0-9a-f]{6}', accent):
@@ -204,6 +209,9 @@ class Appearance:
         self.settings.connect('notify::gtk-application-prefer-dark-theme', self.apply)
         self.apply()
 
+    def px(self, size):
+        return round(size * self.zoom / 100)
+
     def apply(self, *_):
         dark = self.mode == 'dark'
         if self.mode == 'system':
@@ -217,7 +225,11 @@ class Appearance:
         colors += ''.join(f'#appearance #color{i} {{ background:{value}; }}\n'
                           for i, value in enumerate(PRESETS))
         colors += f'#appearance #custom.selected {{ background:{self.accent}; }}\n'
-        self.provider.load_from_data((colors + CSS).encode())
+        # Start from the original dimensions on every change. Leave 1px dividers
+        # and the independent viewer toolbar at their native size.
+        css = re.sub(r'\b(\d+)px\b', lambda m: f'{self.px(int(m[1]))}px'
+                     if m[1] != '1' else m[0], CSS)
+        self.provider.load_from_data((colors + css + VIEWER_CSS).encode())
         for draw in self.icon_updates:
             draw()
 
@@ -230,6 +242,7 @@ class Appearance:
         self.path.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
         value = mode if accent == DEFAULT else f'{mode} {accent}'
         GLib.file_set_contents(str(self.path), value.encode())
+        user_store.mirror(self.path)
         self.mode, self.accent = mode, accent
         self.apply()
 

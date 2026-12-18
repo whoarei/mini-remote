@@ -194,6 +194,9 @@ class HostSession:
             self.retry = None
             if watch:
                 policy=dict(remote=watch['room']['ip'],screen=watch['screen'])
+                peer=watch['room'].get('peer')
+                if peer:
+                    policy['source']=dict(expected=peer,binding=watch['room']['binding'],invite=watch['id'],display=watch['screen']['id'])
             self.child = subprocess.Popen([access_settings.HOST, ip, '--watch' if watch else '--access' if standby else '--invite'],
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
             self.child.stdin.write(json.dumps(policy).encode()+b'\n')

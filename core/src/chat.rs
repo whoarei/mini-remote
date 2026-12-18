@@ -18,10 +18,11 @@ use std::{
     time::{Duration, Instant},
 };
 const PORT: u16 = 47322;
-mod photos;
+pub(crate) mod photos;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod verify;
 const CHUNK: usize = 32768;
 const MAX_SIZE: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_FILES: usize = 16;
@@ -89,7 +90,7 @@ impl Hub {
                         if let Ok((stream, a)) = listener.accept() {
                             if let (Some(h), Ok(ip)) = (hub.upgrade(), addr(a)) {
                                 if remote(ip) {
-                                    let _ = h.open(ip, Some(stream), emit.clone());
+                                    let _ = h.open(ip, Some(stream), emit.clone(), None);
                                 }
                             }
                         }
@@ -99,7 +100,14 @@ impl Hub {
             "connect" => {
                 let ip = string(&v, "ip")?.parse()?;
                 ensure!(remote(ip), "请选择同网段的其他电脑");
-                self.open(ip, None, emit)?;
+                let expected = v["expected"].as_str().unwrap_or("");
+                ensure!(expected.is_empty() || crate::identity::valid(expected));
+                let target = if v["identity"] == false && expected.is_empty() {
+                    None
+                } else {
+                    Some(expected.to_owned())
+                };
+                self.open(ip, None, emit, target)?;
             }
             "stop" => {
                 self.listener.lock().unwrap().take();
@@ -118,7 +126,13 @@ impl Hub {
         }
         Ok(())
     }
-    fn open(self: &Arc<Self>, ip: Ipv4Addr, stream: Option<TcpStream>, emit: Emit) -> Result<()> {
+    fn open(
+        self: &Arc<Self>,
+        ip: Ipv4Addr,
+        stream: Option<TcpStream>,
+        emit: Emit,
+        target: Option<String>,
+    ) -> Result<()> {
         let (tx, rx) = mpsc::sync_channel(32);
         let mut links = self.links.lock().unwrap();
         ensure!(links.len() < 16, "会话已满");
@@ -138,12 +152,28 @@ impl Hub {
                     None => TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(5))?,
                 };
                 s.set_nonblocking(false)?;
-                run(s, caller, tx, rx, &notify)
+                run(
+                    s,
+                    caller,
+                    tx,
+                    rx,
+                    &notify,
+                    Some((&sid, ip)),
+                    target.as_deref(),
+                )
             })();
             if let Some(h) = hub.upgrade() {
                 h.links.lock().unwrap().remove(&sid);
             }
-            notify(json!({"t":"closed","failed":result.is_err(),"out":caller}));
+            let mut closed = json!({"t":"closed","failed":result.is_err(),"out":caller,"identity_error":result.is_err()&&target.is_some()});
+            if let Some(mismatch) = result
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<crate::identity::Mismatch>())
+            {
+                closed["conflict"] = json!({"expected":mismatch.expected,"actual":mismatch.actual});
+            }
+            notify(closed);
         });
         Ok(())
     }
@@ -165,6 +195,7 @@ fn send_frame(s: &mut TcpStream, bytes: &[u8]) -> Result<()> {
 struct Channel {
     socket: TcpStream,
     state: snow::TransportState,
+    peer: Option<crate::identity::Peer>,
 }
 impl Drop for Channel {
     fn drop(&mut self) {
@@ -185,13 +216,41 @@ impl Channel {
         Ok(serde_json::from_slice(&buf[..n])?)
     }
 }
-fn handshake(mut socket: TcpStream, caller: bool) -> Result<Channel> {
+fn handshake(mut socket: TcpStream, caller: bool, target: Option<&str>) -> Result<Channel> {
     crate::pairing::code_timeout(&socket)?;
+    // A zero frame is invalid on v2. Never reinterpret failed v3 as legacy.
+    let mut initial = None;
+    let modern = if caller {
+        if target.is_some() {
+            socket.write_all(b"\0\0MR3")?;
+        }
+        target.is_some()
+    } else {
+        let mut size = [0; 2];
+        socket.read_exact(&mut size)?;
+        let n = u16::from_be_bytes(size) as usize;
+        if n == 0 {
+            let mut magic = [0; 3];
+            socket.read_exact(&mut magic)?;
+            ensure!(&magic == b"MR3");
+            true
+        } else {
+            ensure!(n == 32);
+            let mut first = vec![0; n];
+            socket.read_exact(&mut first)?;
+            initial = Some(first);
+            false
+        }
+    };
     let builder = snow::Builder::new(NOISE.parse()?);
     let pair = builder.generate_keypair()?;
     let builder = builder
         .local_private_key(&pair.private)?
-        .prologue(b"mini-remote/share/2")?;
+        .prologue(if modern {
+            b"mini-remote/share/3"
+        } else {
+            b"mini-remote/share/2"
+        })?;
     let mut state = if caller {
         builder.build_initiator()?
     } else {
@@ -203,15 +262,37 @@ fn handshake(mut socket: TcpStream, caller: bool) -> Result<Channel> {
             let n = state.write_message(&[], &mut buf)?;
             send_frame(&mut socket, &buf[..n])?
         } else {
-            ensure!(state.read_message(&read_frame(&mut socket)?, &mut buf)? == 0)
+            let input = match initial.take() {
+                Some(first) => first,
+                None => read_frame(&mut socket)?,
+            };
+            ensure!(state.read_message(&input, &mut buf)? == 0)
         }
     }
+    let digest: [u8; 32] = state.get_handshake_hash().try_into()?;
     let mut channel = Channel {
+        peer: None,
         socket,
         state: state.into_transport_mode()?,
     };
     // Wait for both sides to complete the handshake before releasing a queued send.
-    let hello = json!({"t":"ready","version":2});
+    if modern {
+        let peer = crate::identity::authenticate(
+            caller,
+            &digest,
+            b"chat/3",
+            target.unwrap_or(""),
+            |msg| {
+                channel.send(json!({"proof":hex::encode(msg)}))?;
+                let f = read_frame(&mut channel.socket)?;
+                ensure!(f.len() <= 4096);
+                let data = channel.decode(&f)?;
+                Ok(hex::decode(string(&data, "proof")?)?)
+            },
+        )?;
+        channel.peer = Some(peer);
+    }
+    let hello = json!({"t":"ready","version":if modern{3}else{2}});
     channel.send(hello.clone())?;
     let frame = read_frame(&mut channel.socket)?;
     ensure!(
@@ -226,9 +307,11 @@ fn run(
     tx: SyncSender<Event>,
     rx: Receiver<Event>,
     emit: &dyn Fn(Value),
+    archive: Option<(&str, Ipv4Addr)>,
+    target: Option<&str>,
 ) -> Result<()> {
     let local = addr(socket.local_addr()?)?;
-    let mut channel = handshake(socket, caller)?;
+    let mut channel = handshake(socket, caller, target)?;
     channel
         .socket
         .set_read_timeout(Some(Duration::from_secs(90)))?;
@@ -241,8 +324,19 @@ fn run(
         }
         let _ = tx.send(Event::Closed);
     });
-    emit(json!({"t":"ready","local":local,"out":caller}));
+    let mut peer = channel.peer.take();
+    let mut verify = verify::Check::default();
+    let mut ready = json!({"t":"ready","local":local,"out":caller});
+    if let Some(p) = peer.as_ref() {
+        let _ = crate::storage::seen(&p.id);
+        ready["peer"] = json!(p.id);
+        ready["verified"] = json!(p.verified);
+        ready["binding"] = json!(hex::encode(p.binding));
+    }
+    emit(ready);
     let mut flow = Flow::new(caller);
+    let mut files = HashMap::<String, Value>::new();
+    let mut warned = false;
     let start = Instant::now();
     let mut ping = start;
     let mut window = start;
@@ -257,13 +351,29 @@ fn run(
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             _ => return Ok(()),
         };
+        // Collect only the normalized local events. Never persist raw peer frames,
+        // sharing tickets, blob IDs or clipboard operations.
+        let pending = std::cell::RefCell::new(Vec::new());
+        let capture = |v: Value| {
+            if archive.is_some()
+                && matches!(v["t"].as_str(), Some("text" | "file" | "done" | "cancel"))
+            {
+                pending.borrow_mut().push(json!({"t":v["t"],"id":v["id"],"text":v["text"],"out":v["out"],
+                "name":v["name"],"size":v["size"],"image":v["image"],"path":v["path"],"error":v["error"]}));
+            }
+            emit(v)
+        };
         let reply = match event {
             Event::Closed => return Ok(()),
             Event::Local(v) => {
                 if v["op"] == "close" {
                     return Ok(());
                 }
-                flow.local(v, emit)?
+                if v["op"].as_str().is_some_and(|s| s.starts_with("verify_")) {
+                    verify.step(true, &v, peer.as_mut().context("旧版无法核验")?, emit)?
+                } else {
+                    flow.local(v, &capture)?
+                }
             }
             Event::Frame(b) => {
                 let v = channel.decode(&b)?;
@@ -278,13 +388,68 @@ fn run(
                     count += 1;
                     ensure!(count <= 100, "too many messages");
                 }
-                flow.peer(v, emit)?
+                if v["t"] == "verify" {
+                    verify.step(false, &v, peer.as_mut().context("旧版无法核验")?, emit)?
+                } else {
+                    flow.peer(v, &capture)?
+                }
             }
         };
         if let Some(v) = reply {
             channel.send(v)?;
         }
+        if let Some((sid, ip)) = archive {
+            for mut e in pending.into_inner() {
+                let id = e["id"].as_str().unwrap_or("").to_owned();
+                if e["t"] == "file" {
+                    files.insert(id, e);
+                    continue;
+                }
+                let mut kind = "chat";
+                let mut picture = None;
+                if e["t"] != "text" {
+                    let Some(offer) = files.remove(&id) else {
+                        continue;
+                    };
+                    if offer["image"] == true {
+                        if e["t"] != "done" {
+                            continue;
+                        }
+                        picture = flow.images.original(&id);
+                    } else {
+                        kind = "transfer";
+                    }
+                    for key in ["out", "size", "name"] {
+                        e[key] = offer[key].clone();
+                    }
+                }
+                e["ip"] = json!(ip);
+                e["session"] = json!(sid);
+                if let Some(p) = &peer {
+                    e["peer"] = json!(p.id);
+                    e["verified"] = json!(p.verified_now());
+                    e["version"] = json!(2);
+                }
+                if crate::storage::history::record(kind, e, picture).is_err() && !warned {
+                    warned = true;
+                    emit(
+                        json!({"t":"error","message":"本次会话有记录未能保存，请检查存储空间和密钥"}),
+                    );
+                }
+            }
+        }
     }
+}
+pub(crate) fn save_archived_picture(
+    name: &str,
+    bytes: &[u8],
+    dir: &Value,
+) -> Result<std::path::PathBuf> {
+    ensure!(valid_name(name) && photos::supported(name, bytes));
+    photos::render(bytes, 1)?;
+    let mut output = storage::Destination::new(&json!({"dir":dir}), name)?;
+    output.file.write_all(bytes)?;
+    output.finish()
 }
 fn valid_name(name: &str) -> bool {
     let stem = name

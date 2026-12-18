@@ -39,6 +39,9 @@ async function run() {
       window.discards = 0;
       window.__TAURI__ = {
         app: {getVersion: async () => version},
+        webview: {getCurrentWebview: () => ({
+          setZoom: async scale => { window.pageZoom = scale; }
+        })},
         window: {getCurrentWindow: () => ({
           isDecorated: async () => location.search === '?native',
           minimize: async () => { window.inTray = true; },
@@ -47,6 +50,16 @@ async function run() {
         core: {
           Channel: class {},
           invoke: async (cmd, args) => {
+            if (cmd === 'storage') {
+              const q=args.request;
+              if(q.op==='status')return {root:'demo',database:4096,media:0,logs:0,backups:0,cache:0,devices:[]};
+              if(q.op==='history_policy')return window.historyPolicy||{chat:true,transfer:false,connection:false,days:0};
+              if(q.op==='history_set'){window.historyPolicy=q.policy;return true}
+              if(q.op==='history_list')return [{kind:'chat',id:'1',stamp:123456789,data:{text:'<b>已保存</b>',out:false,ip:'192.168.0.2',session:'abcd'}}];
+              if(q.op==='devices')return [];
+              if(q.op==='web')return q.data;
+              return {};
+            }
             if (cmd === 'chat' && args.request.op==='listen') { window.chatListening=args.request.on; return; }
             if (cmd === 'set_theme_icon') { window.iconColor = args.rgb; return; }
             if (cmd === 'windows_login') {
@@ -307,6 +320,21 @@ async function run() {
     await shot('windows-dark');
     await click('#settings');
     await shot('windows-settings-dark');
+    await click('#open-storage');
+    assert.match(await get('#usage').textContent(),/4 KB/);
+    await click('[data-page=history]');
+    await get('#records article').waitFor();
+    assert(await get('#save-chat').isChecked());
+    assert(!await get('#save-transfer').isChecked());
+    assert.equal(await get('#records article div').textContent(),'<b>已保存</b>');
+    assert.equal(await get('#records b').count(),0);
+    await click('#save-transfer');
+    await click('#history-save');
+    assert.deepEqual(await page.evaluate(()=>window.historyPolicy),{chat:true,transfer:true,connection:false,days:0});
+    await shot('windows-history');
+    await click('[data-page=backup]');
+    assert(await get('#store-pass').isVisible());
+    await click('#close-store');
     await click('#theme');
     await click('#modes input[value=light]');
     await page.keyboard.press('Escape');
@@ -835,6 +863,42 @@ async function run() {
     await page.evaluate(() => localStorage.setItem('mainTab', 'approval'));
     await page.reload();
     assert(await get('#conversations').isVisible());
+    const zoom = () => page.evaluate(async () => { await zoomReady; return window.pageZoom; });
+    await get('#chat-search').fill('Office');
+    await page.keyboard.press('Control+Equal');
+    await page.keyboard.press('Control+Shift+Equal');
+    assert.equal(await zoom(), 1.2);
+    assert.equal(await get('#main-zoom').innerText(),'120%');
+    assert.equal(await get('#chat-search').inputValue(),'Office');
+    assert(await get('#chat-search').evaluate(el => el === document.activeElement));
+    await page.reload();
+    assert.equal(await zoom(), 1.2);
+    await page.keyboard.press('Control+Alt+Minus');
+    await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown',
+      {key:'-',ctrlKey:true,isComposing:true})));
+    assert.equal(await zoom(), 1.2);
+    for (let i=0; i<4; i++) await page.keyboard.press('Control+NumpadAdd');
+    assert.equal(await zoom(), 1.5);
+    // Simulate the CSS viewport of a minimum-size WebView at maximum zoom.
+    await page.setViewportSize({width:Math.round(main.minWidth/1.5),height:Math.round(main.minHeight/1.5)});
+    assert(await get('#chat-list').evaluate(el => el.clientHeight >= 60));
+    assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+    await click('#palette');
+    assert(await get('#appearance').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.keyboard.press('Escape');
+    // Playwright sends Insert for Numpad0 with Num Lock off. Preserve Ctrl+Insert.
+    await page.keyboard.press('Control+Numpad0');
+    assert.equal(await zoom(), 1.5);
+    await page.dispatchEvent('body','keydown',{key:'0',code:'Numpad0',location:3,ctrlKey:true});
+    assert.equal(await zoom(), 1);
+    await page.keyboard.press('Control+NumpadSubtract');
+    assert.equal(await zoom(), 0.9);
+    await page.keyboard.press('Control+Minus');
+    await page.keyboard.press('Control+Minus');
+    assert.equal(await zoom(), 0.8);
+    await page.keyboard.press('Control+0');
+    assert.equal(await zoom(), 1);
+    assert(await get('#main-zoom').isHidden());
     assert.deepEqual(errors,[]);
     console.log('Window controls, stop recovery, updates, tabs, LAN, disconnect and narrow window passed');
   } finally { await browser.close(); }

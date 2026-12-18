@@ -129,6 +129,11 @@ Section "Uninstall"
   ${If} $0 == '"$INSTDIR\mini-remote.exe" --tray'
     DeleteRegValue HKCU "${RUN_KEY}" "mini-remote"
   ${EndIf}
+  MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "是否同时清理当前用户的会话历史、加密图片、数据库快照、运行日志和图标缓存？安装版和便携版共享这些数据。设置、设备绑定、访问权限、导出的备份和接收文件将保留。" /SD IDNO IDNO keepHistory
+  ExecWait '"$INSTDIR\mini-remote.exe" --cleanup-uninstall' $1
+  StrCmp $1 0 keepHistory
+  MessageBox MB_OK|MB_ICONEXCLAMATION "部分数据未能清理，请检查当前用户数据目录。" /SD IDOK
+  keepHistory:
   Delete "$INSTDIR\mini-remote.exe"
   Delete "$INSTDIR\mrctl.exe"
   Delete "$INSTDIR\datachannel.dll"

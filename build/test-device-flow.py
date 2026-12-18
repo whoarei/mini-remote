@@ -10,9 +10,13 @@ import time
 assert os.environ['LAB_IP']=='192.168.88.1' and os.environ['DISPLAY']!=':0'
 root=Path.home()
 children=[]
+def profile(other):
+    if not other:
+        return os.environ.copy()
+    return dict(os.environ,XDG_CONFIG_HOME=str(root/'other-cfg'),XDG_DATA_HOME=str(root/'other-store'))
 def launch(other,*args):
     prefix=['nsenter','-t',os.environ['OTHER_NS'],'-n'] if other else []
-    p=subprocess.Popen(prefix+[os.environ['LAB_BIN'],*args],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0)
+    p=subprocess.Popen(prefix+[os.environ['LAB_BIN'],*args],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,env=profile(other))
     children.append(p)
     return p
 
@@ -49,20 +53,20 @@ def trust_cycle():
     """The Linux controller must persist only a consented, user-private binding."""
     def helper(mode,value=None):
         return json.loads(subprocess.check_output([os.environ['LAB_BIN'],mode],
-                            input=json.dumps(value).encode()+b'\n'))
+                            input=json.dumps(value).encode()+b'\n',env=profile(True)))
     keys=helper('--keys')
     password='access-lab-sample'
     record=helper('--password',password)
-    base=Path(os.environ['XDG_CONFIG_HOME'])/'mini-remote'/'trusted'
+    base=Path(profile(True)['XDG_CONFIG_HOME'])/'mini-remote'/'trusted'
     allowed=[]
-    for method,decision in [('enroll_code','YES'),('enroll_password','TRUST'),('trusted',None)]:
+    for method,decision,new in [('enroll_code','YES',True),('enroll_password','TRUST',False),('trusted',None,True),('trusted',None,False),('enroll_password','TRUST',True),('trusted',None,True)]:
         standby=method!='enroll_code'
         host=launch(False,'192.168.88.1','--access' if standby else '--invite')
         send(host,keys=keys,allowed=allowed,password=record if standby else None,confirm=False)
         status=line(host).split()
         assert status[0]==('READY' if standby else 'PAIR')
         viewer=launch(True,'--view')
-        send(viewer,ip='192.168.88.1',id=keys['public'],code=password if standby else status[1],mode=method)
+        send(viewer,ip='192.168.88.1',id=keys['public'],code=password if standby else status[1],mode=method,identity=new,expected=ida if new else '')
         if decision:
             approval=line(host).split()
             assert approval[:2]==['APPROVE','bind_password' if standby else 'bind_code']
@@ -84,16 +88,62 @@ def trust_cycle():
         send(viewer,t='stop')
         viewer.wait(timeout=6)
         host.wait(timeout=6)
+        if method=='trusted' or (new and decision=='TRUST'):
+            assert store('identity',True)['verified'][ida]=='binding'
+            assert store('identity')['verified'][idb]=='binding'
+    # Isolate the downgrade tests from all real desktop profiles. A lab peer
+    # with a fresh identity is not entitled to the old authenticated session.
+    assert root.name.startswith('tmp.') and os.environ['LAB_IP']=='192.168.88.1'
+    assert store('unverify', True, peer=ida)
+    assert ida not in store('identity',True)['verified']
+    assert helper('--known')==[keys['public']]
+    host=launch(False,'192.168.88.1','--access')
+    send(host,keys=keys,allowed=allowed,confirm=False)
+    assert line(host).startswith('READY')
+    # Legacy prefix alone must be rejected before Noise for a pinned public key.
+    probe = ('import socket,sys; s=socket.create_connection(("192.168.88.1",47321),timeout=3); '
+             's.sendall(b"T"+bytes.fromhex(sys.argv[1])); assert not s.recv(1)')
+    subprocess.run(['nsenter','-t',os.environ['OTHER_NS'],'-n','/usr/bin/python3','-c',probe,allowed[-1]],check=True)
+    viewer=launch(True,'--view')
+    send(viewer,ip='192.168.88.1',mode='trusted',id=keys['public'],code='',identity=True)
+    assert viewer.wait(timeout=6)!=0 and not select.select([host.stdout],[],[],.25)[0]
+    assert store('identity_rotate',True,owner=idb,rotate=True)
+    assert store('identity',True)['id']==idb
+    assert store('initialize',True)
+    assert store('identity',True)['id']!=idb and not store('identity',True)['verified']
+    assert helper('--known')==[keys['public']]
+    host.stdin.close()
+    host.wait(timeout=6)
     assert helper('--forget',keys['public'])
     assert not helper('--known')
-    print('Linux controller: code once, password enrollment, trusted reconnect and forget passed')
+    print('Code once, legacy migration, enrollment, pinning, downgrade refusal, unverify, rotation and forget passed')
 
 try:
+    def store(op, other=False, **fields):
+        return json.loads(subprocess.check_output([os.environ['LAB_BIN'],'--storage'],
+            input=json.dumps(dict(op=op,**fields)).encode()+b'\n',stderr=subprocess.DEVNULL,env=profile(other)))
+    assert store('initialize') and store('initialize',True)
+    ida=store('identity')['id']
+    idb=store('identity',True)['id']
+    assert ida!=idb
+    assert store('history_policy')==dict(chat=True,transfer=False,connection=False,days=0)
     a=launch(False,'--conversation')
     b=launch(True,'--conversation')
     # Both helpers should accept incoming invitations without a UI toggle.
     event(a,'listen_ready')
     event(b,'listen_ready')
+    # A targeted connection must fail before ready or any user data.
+    send(b,op='connect',ip='192.168.88.1',expected='mr1-'+'2'*64)
+    mismatch=event(b,'closed')
+    assert mismatch['identity_error'] and mismatch['conflict']['actual']==ida and event(a,'closed')['failed']
+    assert not store('history_list') and not store('history_list',True)
+    send(b,op='connect',ip='192.168.88.1',identity=False)
+    old_a=event(a,'ready')
+    old_b=event(b,'ready')
+    assert not old_a.get('peer') and not old_b.get('peer')
+    send(b,op='close',sid=old_b['sid'])
+    event(a,'closed')
+    event(b,'closed')
     send(b,op='connect',ip='192.168.88.1')
     aa=event(a,'ready')
     bb=event(b,'ready')
@@ -103,6 +153,34 @@ try:
     text='设备会话 · 第一行\nhttps://example.org'
     left('text',text=text)
     assert event(a,'text')['out'] and event(b,'text')['text']==text
+    assert aa['peer']==idb and bb['peer']==ida and not aa['verified'] and not bb['verified']
+    left('close')
+    event(a,'closed')
+    event(b,'closed')
+    send(a,op='connect',ip='192.168.88.2',expected=idb)
+    aa=event(a,'ready')
+    bb=event(b,'ready')
+    assert aa['peer']==idb and bb['peer']==ida
+    left('text',text=text)
+    assert event(a,'text')['out'] and event(b,'text')['text']==text
+    left('verify_show')
+    display=event(a,'verify_code')
+    ask=event(b,'verify_request')
+    assert 'code' not in ask
+    right('verify_input',token=ask['token'],code='00000001' if display['code']=='00000000' else '00000000')
+    event(a,'verify_failed')
+    event(b,'verify_failed')
+    left('verify_show')
+    display=event(a,'verify_code')
+    ask=event(b,'verify_request')
+    right('verify_input',token=ask['token'],code=display['code'])
+    confirm=event(a,'verify_confirm')
+    assert not store('identity')['verified']
+    left('verify_approve',token=confirm['token'])
+    assert event(a,'verified')['peer']==idb and event(b,'verified')['peer']==ida
+    assert store('identity')['verified'][idb]=='code'
+    assert store('identity',True)['verified'][ida]=='code'
+    assert not list(root.glob('mini-remote/trusted/*'))
     src=root/'资料.txt'
     src.write_bytes(os.urandom(1024*128+17))
     dest=root/'received'
@@ -126,6 +204,19 @@ try:
     assert Path(event(b,'saved')['path']).read_bytes()==image.read_bytes()
     right('save_image',id=picture['id'],dir=str(dest))
     assert event(b,'saved')['name']==image.stem+' (1).png'
+    # Independent helper processes read encrypted data from both peers after startup.
+    for who in (aa,bb):
+        rows=store('history_list',who is bb,session=who['sid'])
+        assert len(rows)==2 and rows[0]['media'] and rows[1]['data']['text']==text
+        assert store('history_image',who is bb,id=rows[0]['id']).startswith('iVBOR')
+        timeline=store('history_list',who is bb,peer=who['peer'])
+        assert len(timeline)==3 and [r['data']['verified'] for r in timeline]==[True,False,False]
+        assert len({r['data']['session'] for r in timeline})==2
+    print('Both directions share one timeline before and after optional identity verification')
+    restored=store('history_save',True,id=rows[0]['id'],dir=str(dest))
+    assert Path(restored['path']).read_bytes()==image.read_bytes()
+    assert store('history_set', policy=dict(chat=True,transfer=True,connection=True,days=30))
+    assert store('history_set',True,policy=dict(chat=True,transfer=True,connection=True,days=30))
     files=set(dest.iterdir())
     right('file',path=str(src))
     file=event(a,'file')
@@ -153,13 +244,15 @@ try:
     assert event(a,'answer')['yes']
     host=launch(False,aa['local'],'--watch')
     displays=json.loads(subprocess.check_output([os.environ['LAB_BIN'],'--audio-settings']))['displays']
-    send(host,remote=aa['ip'],screen=displays[0])
+    def source(who):
+        return dict(expected=who['peer'],binding=who['binding'],invite=sid,display=displays[0]['id'])
+    send(host,remote=aa['ip'],screen=displays[0],source=source(aa))
     ready=line(host).split()
     assert ready[0]=='WATCH_READY'
     left('ticket',id=sid,key=ready[1])
     key=event(b,'ticket')['key']
     viewer=launch(True,'--view')
-    send(viewer,ip=bb['ip'],code=key,mode='watch')
+    send(viewer,ip=bb['ip'],code=key,mode='watch',source=source(bb))
     assert line(host).endswith('1 watch')
     assert line(host)=='CONNECTED 1'
     got_display=got_video=False
@@ -196,6 +289,11 @@ try:
     left('save_copy',id=file['id'],dir=str(dest),name='离线副本.txt',source=downloaded['path'],size=file['size'])
     assert Path(event(a,'saved')['path']).read_bytes()==src.read_bytes()
     print('Two isolated LAN peers: direct messages, inline image, accepted file, view-only WebRTC and chat after disconnect passed')
+    assert all(len(store('history_list',side,kind='connection'))==1 for side in (True,False))
+    assert any(r['data']['name']==src.name for r in store('history_list',kind='transfer'))
+    assert store('history_clear',kind='chat') and not store('history_list',kind='chat')
+    assert copied.read_bytes()==image.read_bytes()
+    print('Encrypted chat, image, connection and transfer history, isolated cleanup passed')
     trust_cycle()
 finally:
     for child in children:

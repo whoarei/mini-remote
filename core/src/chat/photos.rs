@@ -1,4 +1,4 @@
-//! Inline pictures never create a file until a local Save action.
+//! Inline pictures enter the encrypted archive only after decoding. A normal file requires Save.
 //! Send the UI only a bounded, re-encoded bitmap, not an untrusted file/URL.
 use super::{storage, Job};
 use anyhow::{ensure, Context, Result};
@@ -30,7 +30,7 @@ pub(super) fn supported(name: &str, header: &[u8]) -> bool {
         && ImageFormat::from_path(name).ok() == Some(format)
 }
 
-fn render(bytes: &[u8], bound: u32) -> Result<String> {
+pub(crate) fn render(bytes: &[u8], bound: u32) -> Result<String> {
     // Limit peak decode memory across simultaneous LAN peers.
     let _guard = DECODING
         .lock()
@@ -63,6 +63,12 @@ struct Picture {
 #[derive(Default)]
 pub(super) struct Photos(VecDeque<Picture>);
 impl Photos {
+    pub(super) fn original(&self, id: &str) -> Option<&[u8]> {
+        self.0
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.bytes.as_slice())
+    }
     pub(super) fn finish(
         &mut self,
         id: &str,

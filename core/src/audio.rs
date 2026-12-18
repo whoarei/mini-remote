@@ -137,6 +137,7 @@ pub fn save(config: &Config) -> Result<()> {
         file.sync_all()?;
         drop(file);
         fs::rename(&tmp, &path)?;
+        let _ = crate::storage::mirror(&path);
         Ok(())
     })();
     if result.is_err() {

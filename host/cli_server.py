@@ -327,6 +327,8 @@ def dispatch(app, q):
         app.pending_view = dict(ip=str(ipaddress.IPv4Address(q.get('ip'))), mode=mode, code=code)
         if mode=='trusted':
             app.pending_view['id']=q['_resolved']
+            if q.get('_identity'):
+                app.pending_view['identity']=True
         app.pending_sid = app.new_client_id()
     elif cmd == 'host.invite':
         if app.viewers or host['paused']:
@@ -472,13 +474,15 @@ class Server:
                 result = FAILED
         else:
             q.pop('_resolved',None)
+            q.pop('_identity',None)
             if q.get('cmd')=='client.connect' and q.get('mode')=='trusted':
                 try:
                     known=set(access_settings.helper('--known'))
-                    matches=[d['id'] for d in access_settings.helper('--nearby')
+                    matches=[d for d in access_settings.helper('--nearby')
                              if d.get('ip')==q.get('ip') and d.get('trusted') and d.get('id') in known]
                     if len(matches)==1:
-                        q['_resolved']=matches[0]
+                        q['_resolved']=matches[0]['id']
+                        q['_identity']=matches[0].get('identity',False)
                 except (ValueError, OSError,subprocess.SubprocessError):
                     pass
             future = Future()

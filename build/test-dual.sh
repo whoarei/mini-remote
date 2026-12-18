@@ -4,7 +4,7 @@ set -eu
 test "$(ip -o link | wc -l)" = 1
 test "$(id -u)" = 0
 dir=$(mktemp -d)
-export HOME=$dir XDG_RUNTIME_DIR=$dir XDG_CONFIG_HOME=$dir NO_AT_BRIDGE=1
+export HOME=$dir XDG_DATA_HOME=$dir/profile XDG_RUNTIME_DIR=$dir XDG_CONFIG_HOME=$dir NO_AT_BRIDGE=1
 export MINI_CAPTURE_SOCKET=$dir/frames.sock LAB_IP=192.168.88.1 LAB_INPUT=xvfb
 ip link set lo up
 unshare -n sleep 50 &

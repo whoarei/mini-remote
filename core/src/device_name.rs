@@ -97,7 +97,7 @@ pub(crate) fn hostname() -> String {
 
 // Single spaces are permitted inside a name. Keep line-based worker messages
 // unambiguous and exclude markup, control characters and invisible formatting.
-fn valid(name: &str) -> bool {
+pub(crate) fn valid(name: &str) -> bool {
     (1..=32).contains(&name.chars().count())
         && name.trim() == name
         && !name.contains("  ")
@@ -133,7 +133,22 @@ fn load_or_generate(path: &Path) -> Result<Option<String>> {
 
 pub(crate) fn custom() -> Option<String> {
     crate::desktop::config_dir()
-        .and_then(|dir| load_or_generate(&dir.join("device-name")))
+        .and_then(|dir| {
+            let path = dir.join("device-name");
+            if !path.try_exists()? {
+                if let Some(serde_json::Value::String(name)) = crate::storage::read_file(&path) {
+                    ensure!(name.is_empty() || valid(&name));
+                    stage(&path, &name)?.persist_noclobber(&path).ok();
+                }
+            }
+            let result = load_or_generate(&path)?;
+            if crate::storage::read_file(&path).as_ref()
+                != Some(&serde_json::json!(result.as_deref().unwrap_or("")))
+            {
+                let _ = crate::storage::mirror(&path);
+            }
+            Ok(result)
+        })
         // A read or write failure must not expose the system hostname.
         .unwrap_or_else(|_| Some("mini-remote".to_owned()))
 }
@@ -160,6 +175,7 @@ pub fn save(name: &str) -> Result<String> {
     );
     write(&crate::desktop::config_dir()?.join("device-name"), name)
         .context("无法保存设备名称，请检查配置目录权限")?;
+    let _ = crate::storage::mirror(&crate::desktop::config_dir()?.join("device-name"));
     Ok(if name.is_empty() {
         hostname()
     } else {
@@ -211,6 +227,20 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_use_every_animal_before_repeating_one() {
+        let mut taken = HashSet::from(["机灵的狐猴".to_owned(), "温柔的狐猴".to_owned()]);
+        let mut seen = HashSet::from(["狐猴".to_owned()]);
+        while seen.len() < ANIMALS.len() {
+            let name = suggest(&taken).unwrap();
+            let (adjective, animal) = name.split_once('的').unwrap();
+            assert!(ADJECTIVES.contains(&adjective) && ANIMALS.contains(&animal));
+            assert!(seen.insert(animal.to_owned()), "重复的动物：{animal}");
+            assert!(taken.insert(name));
+        }
+        assert!(taken.insert(suggest(&taken).unwrap()));
+    }
+
+    #[test]
     fn only_bounded_printable_names_cross_the_wire() {
         assert!(valid("书房 PC-02_测试.1"));
         assert!(valid(&"猫".repeat(32)));
@@ -232,20 +262,6 @@ mod tests {
         ] {
             assert!(!valid_peer(bad));
         }
-    }
-
-    #[test]
-    fn suggestions_use_every_animal_before_repeating_one() {
-        let mut taken = HashSet::from(["机灵的狐猴".to_owned(), "温柔的狐猴".to_owned()]);
-        let mut seen = HashSet::from(["狐猴".to_owned()]);
-        while seen.len() < ANIMALS.len() {
-            let name = suggest(&taken).unwrap();
-            let (adjective, animal) = name.split_once('的').unwrap();
-            assert!(ADJECTIVES.contains(&adjective) && ANIMALS.contains(&animal));
-            assert!(seen.insert(animal.to_owned()), "重复的动物：{animal}");
-            assert!(taken.insert(name));
-        }
-        assert!(taken.insert(suggest(&taken).unwrap()));
     }
 
     #[test]

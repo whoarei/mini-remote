@@ -59,9 +59,15 @@
     if (target.name === 'theme') mode = target.value;
     else color = target.value;
     apply();
-    localStorage.setItem('theme', mode);
-    localStorage.setItem('accent', color);
+    userStore.save('theme', mode);
+    userStore.save('accent', color);
   };
+  window.addEventListener('preferences-ready',()=>{
+    const next=localStorage.getItem('theme'),hex=localStorage.getItem('accent');
+    if(Object.hasOwn(modes,next))mode=next;
+    if(/^#[a-f0-9]{6}$/i.test(hex))color=hex;
+    apply();
+  });
   system.onchange = () => { if (mode === 'system') apply(); };
   apply();
 })();

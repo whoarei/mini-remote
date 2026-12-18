@@ -1,6 +1,6 @@
 //! Long-lived access methods. Each produces a fresh authenticated Signal.
 //! Enrollment is explicit and separate from an ordinary code/password login.
-use crate::pairing::{code_timeout, Signal};
+use crate::pairing::{code_timeout, Proof, Signal};
 use anyhow::{ensure, Result};
 use opaque_ke::{
     argon2::Argon2, CipherSuite, ClientLogin, ClientLoginFinishParameters, ClientRegistration,
@@ -71,12 +71,17 @@ impl PasswordFile {
         })
     }
     pub fn accept(&self, s: TcpStream) -> Result<Signal> {
-        self.authenticate(s, false)
+        self.authenticate(s, false, None)
     }
     pub fn accept_enrollment(&self, s: TcpStream) -> Result<Signal> {
-        self.authenticate(s, true)
+        self.authenticate(s, true, None)
     }
-    fn authenticate(&self, mut s: TcpStream, enroll: bool) -> Result<Signal> {
+    pub fn authenticate(
+        &self,
+        mut s: TcpStream,
+        enroll: bool,
+        proof: Option<Proof>,
+    ) -> Result<Signal> {
         code_timeout(&s)?;
         let setup = ServerSetup::<Suite>::deserialize(&hex::decode(&self.setup)?)?;
         let record = ServerRegistration::<Suite>::deserialize(&hex::decode(&self.record)?)?;
@@ -97,13 +102,56 @@ impl PasswordFile {
             CredentialFinalization::deserialize(&recv(&mut s)?)?,
             Default::default(),
         )?;
-        Signal::confirm(s, &result.session_key, true, enroll)
+        Signal::confirm_for(s, &result.session_key, true, enroll, proof)
+    }
+}
+pub fn bound_target<'a>(
+    requested: Option<&'a str>,
+    pinned: Option<&'a str>,
+) -> Result<Option<&'a str>> {
+    if let Some(id) = requested.filter(|s| !s.is_empty()) {
+        ensure!(
+            crate::identity::valid(id) && pinned.is_none_or(|p| p == id),
+            "目标设备身份冲突"
+        );
+    }
+    Ok(pinned.or(requested))
+}
+pub fn temporary(
+    mut s: TcpStream,
+    secret: &str,
+    password: bool,
+    target: Option<&str>,
+) -> Result<Signal> {
+    if target.is_some() {
+        s.write_all(b"I")?;
+    }
+    if password {
+        password_exchange(
+            s,
+            secret,
+            false,
+            target.map(|id| Proof::control(PASSWORD, id)),
+        )
+    } else {
+        Signal::spake_for(
+            s,
+            secret,
+            false,
+            false,
+            target.map(|id| Proof::control(b'A', id)),
+        )
     }
 }
 pub fn password_login(s: TcpStream, password: &str) -> Result<Signal> {
-    password_exchange(s, password, false)
+    password_exchange(s, password, false, None)
 }
-fn password_exchange(mut s: TcpStream, password: &str, enroll: bool) -> Result<Signal> {
+fn password_exchange(
+    mut s: TcpStream,
+    password: &str,
+    enroll: bool,
+    proof: Option<Proof>,
+) -> Result<Signal> {
     ensure!(valid_password(password), "密码需要 6 至 128 个字符");
     code_timeout(&s)?;
     s.write_all(&[if enroll { PASSWORD_ENROLL } else { PASSWORD }])?;
@@ -120,7 +168,7 @@ fn password_exchange(mut s: TcpStream, password: &str, enroll: bool) -> Result<S
         },
     )?;
     send(&mut s, &result.message.serialize())?;
-    Signal::confirm(s, &result.session_key, false, enroll)
+    Signal::confirm_for(s, &result.session_key, false, enroll, proof)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -189,17 +237,46 @@ impl Keys {
     }
     pub fn request_trust(
         &self,
-        mut socket: TcpStream,
+        socket: TcpStream,
         credential: Credential<'_>,
         name: &str,
     ) -> Result<(Signal, Option<String>)> {
+        self.request_device(socket, credential, name, None)
+    }
+    pub fn request_device(
+        &self,
+        mut socket: TcpStream,
+        credential: Credential<'_>,
+        name: &str,
+        target: Option<&str>,
+    ) -> Result<(Signal, Option<String>)> {
+        if target.is_some() {
+            socket.write_all(b"I")?;
+        }
         let (mut link, method) = match credential {
             Credential::Code(code) => {
                 code_timeout(&socket)?;
                 socket.write_all(&[ENROLL])?;
-                (Signal::spake(socket, code, false, true)?, "code")
+                (
+                    Signal::spake_for(
+                        socket,
+                        code,
+                        false,
+                        true,
+                        target.map(|id| Proof::control(ENROLL, id)),
+                    )?,
+                    "code",
+                )
             }
-            Credential::Password(pass) => (password_exchange(socket, pass, true)?, "password"),
+            Credential::Password(pass) => (
+                password_exchange(
+                    socket,
+                    pass,
+                    true,
+                    target.map(|id| Proof::control(PASSWORD_ENROLL, id)),
+                )?,
+                "password",
+            ),
         };
         link.send(&serde_json::to_string(&(&self.public, name, method))?)?;
         let host = link.recv()?;
@@ -237,22 +314,73 @@ impl Keys {
         code_timeout(&s)?;
         s.write_all(&[if retry { RETRY } else { TRUSTED }])?;
         s.write_all(&hex::decode(&self.public)?)?;
-        self.handshake(s, host, false, retry)
+        self.handshake(s, host, false, retry, None)
+    }
+    pub fn login_device(
+        &self,
+        mut s: TcpStream,
+        host: &str,
+        retry: bool,
+        target: Option<&str>,
+    ) -> Result<Signal> {
+        let rel = crate::identity::relation(host, &self.public, false)?;
+        let pinned = crate::identity::pinned(&rel)?;
+        let Some(expected) = bound_target(target, pinned.as_deref())? else {
+            return self.login(s, host, retry);
+        };
+        code_timeout(&s)?;
+        let tag = if retry { RETRY } else { TRUSTED };
+        s.write_all(&[b'I', tag])?;
+        s.write_all(&hex::decode(&self.public)?)?;
+        let proof = Proof::trusted(tag, host, &self.public, expected)?;
+        let mut link = self.handshake(s, host, false, retry, Some(proof))?;
+        link.bind_identity(host, &self.public, !retry)?;
+        Ok(link)
     }
     pub fn accept(
+        &self,
+        s: TcpStream,
+        allowed: &[String],
+        retry: bool,
+    ) -> Result<(Signal, String)> {
+        code_timeout(&s)?;
+        self.accept_device(s, allowed, retry, false)
+    }
+    pub fn accept_device(
         &self,
         mut s: TcpStream,
         allowed: &[String],
         retry: bool,
+        identity: bool,
     ) -> Result<(Signal, String)> {
         code_timeout(&s)?;
         let mut key = [0; 32];
         s.read_exact(&mut key)?;
         let key = hex::encode(key);
         ensure!(allowed.contains(&key));
-        Ok((self.handshake(s, &key, true, retry)?, key))
+        let rel = crate::identity::relation(&self.public, &key, true)?;
+        let pinned = crate::identity::pinned(&rel)?;
+        ensure!(identity || pinned.is_none(), "已关联设备不能降级");
+        let proof = if identity {
+            Some(Proof::trusted(
+                if retry { RETRY } else { TRUSTED },
+                &self.public,
+                &key,
+                pinned.as_deref().unwrap_or(""),
+            )?)
+        } else {
+            None
+        };
+        Ok((self.handshake(s, &key, true, retry, proof)?, key))
     }
-    fn handshake(&self, mut s: TcpStream, peer: &str, server: bool, retry: bool) -> Result<Signal> {
+    fn handshake(
+        &self,
+        mut s: TcpStream,
+        peer: &str,
+        server: bool,
+        retry: bool,
+        proof: Option<Proof>,
+    ) -> Result<Signal> {
         ensure!(valid_key(peer));
         let local = hex::decode(&self.private)?;
         let remote = hex::decode(peer)?;
@@ -281,7 +409,7 @@ impl Keys {
             ensure!(state.read_message(&recv(&mut s)?, &mut buf)? == 32);
             secret.copy_from_slice(&buf[..32]);
         }
-        Signal::confirm(s, &secret, server, false)
+        Signal::confirm_for(s, &secret, server, false, proof)
     }
 }
 
@@ -410,9 +538,9 @@ mod tests {
             std::thread::scope(|scope| {
                 let server = scope.spawn(|| {
                     assert_eq!(tag(&mut s), if caller { PASSWORD_ENROLL } else { PASSWORD });
-                    file.authenticate(s, receiver)
+                    file.authenticate(s, receiver, None)
                 });
-                assert!(password_exchange(c, value, caller).is_err());
+                assert!(password_exchange(c, value, caller, None).is_err());
                 assert!(server.join().unwrap().is_err());
             });
         }

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import user_store
 import re
 import subprocess
 import tempfile
@@ -33,7 +34,7 @@ WEEK = 7 * 24 * 60 * 60
 
 def read_check(path):
     try:
-        data = json.loads(path.read_text(encoding='ascii'))
+        data = json.loads(user_store.read(path))
         if data['current'] == CURRENT and type(data['checked']) is int:
             latest = data['latest']
             if not latest or version_number(latest) > version_number(CURRENT):

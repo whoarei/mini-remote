@@ -30,13 +30,13 @@ fn encrypted_roundtrip_and_replay() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = listener.local_addr().unwrap();
     let worker = thread::spawn(move || {
-        let mut c = handshake(listener.accept().unwrap().0, false).unwrap();
+        let mut c = handshake(listener.accept().unwrap().0, false, None).unwrap();
         let frame = read_frame(&mut c.socket).unwrap();
         assert!(!frame.windows(6).any(|w| w == b"secret"));
         assert_eq!(c.decode(&frame).unwrap()["text"], "secret");
         assert!(c.decode(&frame).is_err());
     });
-    let mut c = handshake(TcpStream::connect(endpoint).unwrap(), true).unwrap();
+    let mut c = handshake(TcpStream::connect(endpoint).unwrap(), true, None).unwrap();
     c.send(json!({"t":"text","text":"secret"})).unwrap();
     worker.join().unwrap();
 }
@@ -48,8 +48,17 @@ fn socket_pair_direct_chat_and_disconnect() {
         let (tx, rx) = mpsc::sync_channel(32);
         let (notify, events) = mpsc::channel();
         let tx2 = tx.clone();
-        let join =
-            thread::spawn(move || run(socket, caller, tx2, rx, &|v| notify.send(v).unwrap()));
+        let join = thread::spawn(move || {
+            run(
+                socket,
+                caller,
+                tx2,
+                rx,
+                &|v| notify.send(v).unwrap(),
+                None,
+                None,
+            )
+        });
         (tx, events, join)
     };
     let (a, ar, aj) = side(socket, true);
@@ -377,4 +386,30 @@ fn screen_ticket_requires_matching_accepted_invitation() {
     b.peer(ticket.clone(), &emit).unwrap();
     b.peer(ticket, &|_| panic!()).unwrap();
     assert_eq!(seen.borrow().last().unwrap()["key"], key);
+}
+
+// build/test-identity-bridge.py supplies a loopback-only relay and a disposable
+// profile. The remote endpoint uses the actual GTK mini-host conversation flow.
+#[ignore = "requires a separately isolated ARM64 worker and a temporary user directory"]
+#[test]
+fn platform_bridge() -> Result<()> {
+    let root = crate::desktop::config_dir()?;
+    ensure!(root.join(".identity-lab").is_file());
+    let port = std::env::var("MINI_IDENTITY_PORT")?.parse::<u16>()?;
+    crate::storage::initialize()?;
+    let local = crate::identity::current()?;
+    let mut expected = String::new();
+    for i in 0..2 {
+        let socket = TcpStream::connect(("127.0.0.1", port))?;
+        let mut conn = handshake(socket, true, Some(&expected))?;
+        let peer = conn.peer.as_ref().unwrap();
+        assert_ne!(local, peer.id);
+        assert!(!peer.verified);
+        expected = peer.id.clone();
+        conn.send(json!({"t":"text","text":format!("Windows 测试 {i}")}))?;
+        let frame = read_frame(&mut conn.socket)?;
+        let answer = conn.decode(&frame)?;
+        assert_eq!(answer["text"], format!("Deepin 测试 {i}"));
+    }
+    Ok(())
 }

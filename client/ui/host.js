@@ -416,7 +416,7 @@ async function beginHost(standby=false, watch=null) {
   };
   try {
     sessionTask = runHost({ip:addresses.value,clipboard:clipboardEnabled.checked,standby,
-      watch:watch?{remote:watch.remote,screen:watch.screen}:null}, onStatus);
+      watch:watch?{remote:watch.remote,screen:watch.screen,source:watch.source}:null}, onStatus);
     await sessionTask;
   }
   catch (e) {

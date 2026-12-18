@@ -408,7 +408,15 @@ fn theme_icon_in_webview() {
     window
         .eval(
             r#"
-        window.runtimeDiagnostics.read().then(report=>{
+        // Check native zoom and its capability in a real WebView2 profile.
+        const originalWidth = innerWidth;
+        const zoomed = new Promise(resolve => {
+          addEventListener('resize', () => {
+            if (innerWidth < originalWidth) resolve();
+          });
+        });
+        document.dispatchEvent(new KeyboardEvent('keydown', {key:'=', ctrlKey:true}));
+        zoomed.then(() => window.runtimeDiagnostics.read()).then(report=>{
           if(report.schema!==1 || report.checks.length!==5 || !report.summary) throw Error('diagnostics unavailable');
           return runHost({ip:'127.0.0.1',clipboard:false,standby:false,watch:null}, ()=>{});
         })

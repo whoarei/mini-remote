@@ -10,6 +10,7 @@ appWindow.isDecorated?.().then(native => { $('#minimize').hidden = native; }).ca
 const password = $('#password'), remember = $('#remember'), cancel = $('#cancel');
 const modes = ['code', 'password', 'trusted'];
 const key = d => d.id || (d.ip + '/' + d.index);
+let controlTarget='',controlAddress='';
 let mode = 'code', selected, scanning = false, connecting = false;
 let scheduled, lastSnapshot;
 const tabs = [...document.querySelectorAll('nav [role=tab]')];
@@ -193,7 +194,7 @@ function showVersion() {
 
 function saveCheck() {
   try {
-    localStorage.setItem('updateCheck', JSON.stringify({currentVersion, lastCheck, newerVersion}));
+    userStore.save('updateCheck', JSON.stringify({currentVersion, lastCheck, newerVersion}));
   } catch { /* Keep the in-memory schedule if storage is unavailable. */ }
 }
 
@@ -354,16 +355,41 @@ function activate(tab) {
 // Approval prompts and CLI commands may switch pages temporarily.
 function selectTab(tab) {
   activate(tab);
-  try { localStorage.setItem('mainTab', tab.id); } catch {}
+  try { userStore.save('mainTab', tab.id); } catch {}
 }
 function restoreTab() {
   let id;
   try { id = localStorage.getItem('mainTab'); } catch {}
   activate(tabs.find(tab => tab.id === id) || $('#chats'));
 }
+const zoomStep = 10;
+let mainZoom = 100;
+async function setMainZoom(percent, save) {
+  if (percent === mainZoom || percent < 80 || percent > 150 || percent % zoomStep !== 0) return;
+  try {
+    // Native page zoom also updates the viewport used by the compact layouts.
+    await window.__TAURI__.webview.getCurrentWebview().setZoom(percent / 100);
+    mainZoom = percent;
+    $('#main-zoom').textContent = percent + '%';
+    $('#main-zoom').hidden = percent === 100;
+    if (save) userStore.save('mainZoom', String(percent));
+  } catch {
+    showToast('无法调整界面缩放');
+  }
+}
+// Apply successive keystrokes in order, even while restoring the saved scale.
+let zoomReady = userStore.ready.then(() => {
+  try { return setMainZoom(Number(localStorage.getItem('mainZoom')), false); } catch {}
+});
 document.addEventListener('keydown', e => {
   if (e.key==='F5' || (e.ctrlKey && e.key.toLowerCase()==='r')) e.preventDefault();
-  if (e.altKey || e.shiftKey || e.metaKey || e.isComposing) return;
+  if (e.altKey || e.metaKey || e.isComposing || (e.shiftKey && e.key !== '+')) return;
+  if (e.ctrlKey && ['+', '=', '-', '0'].includes(e.key)) {
+    e.preventDefault();
+    const step = e.key === '-' ? -zoomStep : zoomStep;
+    zoomReady = zoomReady.then(() => setMainZoom(e.key === '0' ? 100 : mainZoom + step, true));
+    return;
+  }
   const slot = e.ctrlKey && /^[1-4]$/.test(e.key) ? Number(e.key)-1 : -1;
   if (slot < 0 && e.key !== 'F5') return;
   e.preventDefault(); // never reload the WebView during a session
@@ -465,7 +491,7 @@ function showOffline() {
 }
 offlineToggle.onclick = () => {
   collapsed = !collapsed;
-  localStorage.setItem('collapseOffline', String(collapsed));
+  userStore.save('collapseOffline', String(collapsed));
   showOffline();
 };
 const aliasKey = d => 'alias:' + d.id;
@@ -492,8 +518,8 @@ function openMenu(device, row, x, y) {
     input.value = alias(device) || '';
     rename.querySelector('form').onsubmit = () => {
       const text = input.value.trim();
-      if (text) localStorage.setItem(aliasKey(device), text);
-      else localStorage.removeItem(aliasKey(device));
+      if (text) userStore.save(aliasKey(device), text);
+      else userStore.save(aliasKey(device),null);
       for (const item of list.children) {
         if (item.dataset.key === key(device)) showName(item, device);
       }
@@ -577,6 +603,7 @@ function render(devices) {
         code.value = password.value = '';
         remember.checked = false;
       }
+      if(controlAddress!==device.ip)controlTarget=controlAddress="";
       selected = device;
       ip.value = device.ip;
       choose(trusted ? 'trusted' : device.password ? 'password' : 'code');
@@ -642,6 +669,7 @@ async function scan() {
 }
 
 ip.oninput = () => {
+  controlTarget=controlAddress="";
   if (!(sharing && !standbyIdle) && !connecting) info.textContent = '';
   if (mode !== 'trusted' && selected) {
     selected = undefined;
@@ -709,7 +737,7 @@ $('#remove').onclick = async () => {
   try {
     const device = selected;
     await invoke('forget', {id:device.id});
-    localStorage.removeItem(aliasKey(device));
+    userStore.save(aliasKey(device),null);
     selected = undefined;
     ip.value = '';
     choose('code');
@@ -846,6 +874,9 @@ $('form').onsubmit = async e => {
   const auth = !remember.checked ? mode : selected?.enroll_v2 ? 'enroll_' + mode : 'enroll';
   const request = {ip:ip.value.trim(), mode:auth,
     code:mode === 'password' ? password.value : digits, id:selected?.id || '', name:selected?.name || ''};
+  if(controlTarget&&request.ip===controlAddress)request.expected=controlTarget;
+  else if(selected?.expected)request.expected=selected.expected;
+  if(request.expected||selected?.identity)request.identity=true;
   if (auth.startsWith('enroll') && selected?.utf8_name) request.utf8Name = true;
   startClient(request);
 };

@@ -359,8 +359,28 @@ fn run_worker(
         ),
     }
 }
+#[tauri::command]
+fn open_data_directory() -> Result<(), String> {
+    let path = mini_core::desktop::config_dir().map_err(|_| "找不到数据目录")?;
+    std::process::Command::new("explorer.exe")
+        .arg(path)
+        .spawn()
+        .map_err(|_| "无法打开目录".to_string())?;
+    Ok(())
+}
+#[tauri::command]
+async fn storage(request: serde_json::Value) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || mini_core::storage::request(request))
+        .await
+        .map_err(|_| "存储服务异常")?
+        .map_err(|_| "数据操作失败，请检查文件、密码或目录权限".to_string())
+}
 fn main() {
     let cmd = std::env::args().nth(1).unwrap_or_default();
+    if cmd == "--cleanup-uninstall" {
+        let ok = mini_core::storage::request(serde_json::json!({"op":"purge_history"})).is_ok();
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     if cmd == "--host" {
         let Some(ip) = std::env::args().nth(2).and_then(|s| s.parse().ok()) else {
             std::process::exit(1)
@@ -383,8 +403,21 @@ fn main() {
                 tray::show(app);
             }
         }))
-        .setup(move |app| tray::setup(app, cmd == "--tray"))
+        .setup(move |app| {
+            if let Err(e) = mini_core::storage::initialize() {
+                mini_core::telemetry::failure("migration_error", &e);
+            }
+            if let Ok(v) = winreg::HKCU
+                .open_subkey(r"Software\mini-remote")
+                .and_then(|k| k.get_value::<u32, _>("SessionBar"))
+            {
+                let _ = mini_core::storage::session_bar(v);
+            }
+            tray::setup(app, cmd == "--tray")
+        })
         .invoke_handler(tauri::generate_handler![
+            storage,
+            open_data_directory,
             tray::set_theme_icon,
             tray::login_setting,
             diagnostics,

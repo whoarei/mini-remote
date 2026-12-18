@@ -7,7 +7,7 @@ Section: net
 Recommends: remmina, remmina-plugin-rdp
 Priority: optional
 Maintainer: mini-remote maintainers <maintainers@mini-remote.invalid>
-Depends: libc6 (>= 2.36), libstdc++6, libssl3, libdrm2, libsystemd0, systemd, libgtk-3-0, python3, python3-gi, gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1, iproute2, rockchip-mpp, librga,
+Depends: libc6 (>= 2.36), libstdc++6, libsqlite3-0, libssl3, libdrm2, libsystemd0, systemd, libgtk-3-0, python3, python3-gi, gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1, iproute2, rockchip-mpp, librga,
  gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-bad, gstreamer1.0-libav, libpulse0, libopus0, ca-certificates, pkexec, apt
 Description: LAN remote desktop for Rockchip Linux X11
  Control Windows and Linux desktops or share the logged-in desktop after authorization.

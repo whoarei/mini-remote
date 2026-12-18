@@ -6,12 +6,19 @@ pub mod files;
 
 #[tauri::command]
 pub fn receive_folder(app: tauri::AppHandle, create: bool) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .document_dir()
-        .map_err(|_| "无法获取系统文档目录，请使用另存为")?
-        .join("mini-remote")
-        .join("received");
+    let dir = if let Some(Value::String(folder)) = mini_core::storage::value("receive_directory") {
+        let path = PathBuf::from(folder);
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("接收目录不可用，请更改目录或另存为".into());
+        }
+        path
+    } else {
+        app.path()
+            .document_dir()
+            .map_err(|_| "无法获取系统文档目录，请使用另存为")?
+            .join("mini-remote")
+            .join("received")
+    };
     if create {
         std::fs::create_dir_all(&dir).map_err(|_| "无法创建默认接收目录，请使用另存为")?;
     }

@@ -12,17 +12,18 @@ window.devicesPage=(()=>{
  const button=(id,k,label,show=false)=>`<button id="${id}" title="${label}" aria-label="${label}">${svg(k)}${show?label:''}</button>`;
  const transfer=window.chatTransfers;
  const tool=(id,icon,label)=>`<button class="transfer-tool" id="${id}" data-hint="${label}" aria-label="${label}">${transfer.svg(icon)}</button>`;
- panel.innerHTML=`<aside><div class="chat-head"><h2>设备会话</h2>${button('chat-refresh','refresh','刷新')}${button('chat-add','plus','添加设备')}</div>
+ panel.innerHTML=`<aside><div class="chat-head"><h2>设备会话</h2><button id="open-records" title="历史记录" aria-label="历史记录"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-5v6l4 2"/></svg></button>${button('chat-refresh','refresh','刷新')}${button('chat-add','plus','添加设备')}</div>
  <input type="search" id="chat-search" placeholder="搜索设备名或 IP" aria-label="搜索设备"><div id="chat-list"></div>
  <button id="chat-storage" class="transfer-tool" aria-label="打开接收目录" data-hint="打开接收目录">${transfer.svg('folder')}<span>默认接收位置<small>文档/mini-remote/received</small></span></button>
  <button id="chat-local">${svg('pc')}本机访问与配对码</button></aside>
- <div class="chat-body"><div class="chat-head">${button('chat-back','back','设备列表')}<div id="chat-title"></div>${button('chat-files','files','会话文件',true)}${tool('chat-inbox','folder','打开接收目录')}${button('chat-close','close','结束会话')}</div>
+ <div class="chat-body"><div class="chat-head">${button('chat-back','back','设备列表')}<div id="chat-title"></div><button id="verify-peer" title="设备身份">身份</button>${button('chat-files','files','会话文件',true)}${tool('chat-inbox','folder','打开接收目录')}${button('chat-close','close','结束会话')}</div>
  <div id="messages" role="log" aria-label="会话记录"></div>
  <div id="compose"><div id="staged"></div>
  <textarea id="draft" maxlength="8192" aria-label="消息" placeholder="输入消息或拖入文件 · Shift + Enter 换行"></textarea>
  <div class="chat-actions">${tool('add-file','clip','添加文件')}${tool('add-image','photo','添加图片')}<i></i>${tool('offer-view','cast','分享屏幕')}${tool('ask-control','pointer','请求控制')}
  ${tool('chat-send','send','发送')}</div></div></div>`;
  const input=$('#draft'),list=$('#chat-list'),feed=$('#messages');
+ let profiles=new Map();
  let active,nearby=[],loading=false,folder='',onlyFiles=false,sharePending=null,copying=null;
  function send(op,room,data={}){
   let events=null;
@@ -42,6 +43,8 @@ window.devicesPage=(()=>{
  }
  const cmd=(...args)=>send(...args).catch(error);
  function showDialog(title,html){
+  delete modal.dataset.verify;
+  modal.oncancel=null;
   modal.innerHTML=`<div class="chat-head"><h2>${title}</h2>${button('modal-close','close','关闭')}</div>${html}`;
   $('#modal-close').onclick=()=>modal.close();if(!modal.open)modal.showModal();
  }
@@ -50,11 +53,13 @@ window.devicesPage=(()=>{
   list.replaceChildren();
   const all=[...rooms.values(),...nearby.filter(d=>![...rooms.values()].some(r=>r.ip===d.ip&&!r.closed))];
   for(const r of all){
-   if(!(r.name+' '+r.ip).toLowerCase().includes(q))continue;
+   const d=profiles.get(r.peer||r.expected||r.id);
+   const label=(d?.favorite?'★ ':'')+(d?.alias||r.name||r.ip);
+   if(!(label+' '+(d?.group||'')+' '+r.name+' '+r.ip).toLowerCase().includes(q))continue;
    const b=document.createElement('button'),last=r.items?.at(-1);
    b.className='chat-peer'+(active===r?' current':'');
    const hint=r.closed?'会话已结束':r.busy?'发送中…':r.ready?(last?.text||(last?.image?'[图片]':last?.name)||'已连接'):r.ip;
-   b.innerHTML=`<i class="${r.offline||r.closed?'offline':''}">${svg('pc')}</i><span><b>${safe(r.name||r.ip)}</b><small>${safe(hint)}</small></span>${r.unread?'<em>●</em>':''}`;
+   b.innerHTML=`<i class="${r.offline||r.closed?'offline':''}">${svg('pc')}</i><span><b>${safe(label)}</b><small>${safe(hint)}</small></span>${r.unread?'<em>●</em>':''}`;
    b.onclick=()=>select(r);list.append(b);
   }
   if(!list.children.length)list.textContent=loading?'正在查找…':q?'没有匹配的设备':'未发现设备，可点 ＋ 输入 IP';
@@ -77,11 +82,14 @@ window.devicesPage=(()=>{
   if(loading)return;
   loading=true;$('#chat-refresh').disabled=true;renderList();
   try{
+   try{profiles=new Map((await userStore.call('devices')).map(d=>[d.id,d]))}catch{}
    const found=await invoke('list_devices');
+   found.sort((a,b)=>Number(!!profiles.get(b.id)?.favorite)-Number(!!profiles.get(a.id)?.favorite));
    nearby=found.map(d=>{
+    d.identity=!!d.identity;
     const old=nearby.find(r=>r.ip===d.ip&&r.name===d.name&&r.id===d.id&&r.offline===d.offline&&!r.sid);
     if(!old)return prepare({...d});
-    for(const k of ['index','password','trusted','saved','idle','enroll_v2','utf8_name','temporary_only'])old[k]=d[k];
+    for(const k of ['identity','index','password','trusted','saved','idle','enroll_v2','utf8_name','temporary_only'])old[k]=d[k];
     return Object.assign(old,d);
    });
    if(info.textContent==='查找失败，请检查网络后刷新')info.textContent='';
@@ -101,7 +109,7 @@ window.devicesPage=(()=>{
   r.busy=true;
   pending.set(r.ip,{r,run});
   renderList();if(active===r)render();
-  send('connect',null,{ip:r.ip}).catch(e=>failed(r.ip,String(e)));
+  send('connect',null,{ip:r.ip,identity:r.identity,expected:r.expected||''}).catch(e=>failed(r.ip,String(e)));
  }
  function failed(ip,why){
   const p=pending.get(ip);
@@ -128,6 +136,8 @@ window.devicesPage=(()=>{
   $('#ask-control').disabled=!r||!!r.offline||!!r.closed;
   $('#chat-send').disabled=!ready||(!input.value.trim()&&!r.files.length);
   $('#chat-close').hidden=!r?.sid||r.closed;
+  $('#verify-peer').disabled=!r||r.busy||r.offline||r.closed;
+  $('#verify-peer').textContent=r?.verifyToken?'输入验证码':r?.peer?(r.verified?'已验证':'未核验'):r?.ready?'旧版':'身份';
   $('#chat-files').disabled=!r?.items?.length;
   $('#chat-files').classList.toggle('selected',onlyFiles);
   $('#staged').replaceChildren();
@@ -261,6 +271,8 @@ window.devicesPage=(()=>{
   if(sharing)return error('请先停止本机屏幕会话');
   activate($('#out'));
   selected=nearby.find(d=>d.ip===r.ip&&!d.offline&&!d.idle);
+  controlTarget=r.peer||r.expected||'';
+  controlAddress=r.ip;
   ip.value=r.ip;code.value=password.value='';remember.checked=false;
   choose(selected?.saved&&selected?.trusted?'trusted':selected?.password?'password':'code');
   info.textContent='请核对目标 IP 和身份，验证后才能控制';
@@ -321,6 +333,9 @@ window.devicesPage=(()=>{
   m.done=true;m.state=yes?'等待对方开启画面':'已拒绝';m.accepted=yes;
   cmd('answer',r,{id:m.id,yes});render();
  }
+ function watchSource(r,m){
+  return r.peer?{expected:r.peer,binding:r.binding,invite:m.id,display:m.screen}:undefined;
+ }
  async function screenEvent(r,m,e){
   if(!m||r.closed)return;
   if(e.t==='answer'&&m.out&&!m.done){
@@ -336,7 +351,7 @@ window.devicesPage=(()=>{
      addresses.value=r.local;
      if(!addresses.value||!r.ready||sharing||connecting||hostPaused)throw Error('设备或网卡状态已变化');
      m.state='正在分享';if(r===active)render();
-     await beginHost(false,{remote:r.ip,screen:m.display,ready:key=>cmd('ticket',r,{id:e.id,key})});
+     await beginHost(false,{remote:r.ip,screen:m.display,source:watchSource(r,m),ready:key=>cmd('ticket',r,{id:e.id,key})});
      m.state='分享已结束';
     }finally{sharePending=null}
    }
@@ -345,7 +360,7 @@ window.devicesPage=(()=>{
    if(standbyIdle)await stopIdle();
    if(sharing||!r.ready)return error('本机正在共享或会话已结束');
    m.state='仅观看';
-   const sid=startClient({ip:r.ip,mode:'watch',code:e.key,name:'仅观看 · '+r.ip});
+   const sid=startClient({ip:r.ip,mode:'watch',source:watchSource(r,m),code:e.key,name:'仅观看 · '+r.ip});
    clients.get(sid)?.task.finally(()=>{m.state='观看已结束';if(r===active)render()});
   }
  }
@@ -356,12 +371,13 @@ window.devicesPage=(()=>{
    if(e.out&&!p)return cmd('close',e);
    if(p)pending.delete(e.ip);
    const d=nearby.find(item=>item.ip===e.ip&&!item.offline);
-   const reuse=!p&&d&&!d.sid&&!d.busy&&!d.draft&&!d.files.length;
+   const reuse=!p&&d&&(!d.expected||d.expected===e.peer)&&!d.sid&&!d.busy&&!d.draft&&!d.files.length;
    r=prepare(p?.r||(reuse?d:{ip:e.ip,name:d?.name||e.ip}));
-   Object.assign(r,{sid:e.sid,local:e.local,ready:true,busy:false});
+   Object.assign(r,{sid:e.sid,local:e.local,ready:true,busy:false,peer:e.peer,verified:e.verified,binding:e.binding});
+   if(e.peer)r.expected=e.peer;
    rooms.set(e.sid,r);
    const idx=nearby.indexOf(r);
-   if(idx>=0)nearby[idx]=prepare({ip:r.ip,name:r.name,id:r.id,password:r.password,trusted:r.trusted,saved:r.saved,index:r.index,enroll_v2:r.enroll_v2,utf8_name:r.utf8_name,temporary_only:r.temporary_only,idle:r.idle});
+   if(idx>=0)nearby[idx]=prepare({ip:r.ip,name:r.name,id:r.id,identity:r.identity,expected:r.expected,password:r.password,trusted:r.trusted,saved:r.saved,index:r.index,enroll_v2:r.enroll_v2,utf8_name:r.utf8_name,temporary_only:r.temporary_only,idle:r.idle});
    if(!active)active=r;
    renderList();if(r===active)render();
    if(p)await p.run(r);
@@ -369,6 +385,7 @@ window.devicesPage=(()=>{
   }
   if(e.t==='closed'){
    if(r){
+    if(modal.dataset.verify===r.sid)modal.close();
     if(!r.items.length){rooms.delete(e.sid);if(active===r)active=nearby.find(d=>d.ip===r.ip)}
     r.closed=true;r.ready=false;r.files=[];r.draft='';
     for(const [k,b] of blobs)if(b.r===r)blobs.delete(k);
@@ -379,7 +396,10 @@ window.devicesPage=(()=>{
     }
     if(sharePending===r&&hostSession?.watch)await endShare.onclick();
     renderList();if(active===r||!r.items.length){input.value=active?.draft||'';render()}
-   }else if(e.out)failed(e.ip);
+   }else if(e.out){
+    failed(e.ip,e.identity_error?'设备身份无法确认，未发送内容。请核对对方设备 ID 和版本。':'');
+    if(e.conflict)showDialog('设备身份已变化','<p>已保留待发送的内容，请在对方设备上核对身份。</p><p>原设备 ID<br>'+safe(e.conflict.expected)+'</p><p>当前设备 ID<br>'+safe(e.conflict.actual)+'</p>');
+   }
    return;
   }
   if(e.t==='error'){
@@ -394,6 +414,32 @@ window.devicesPage=(()=>{
    error(e.message);return;
   }
   if(!r)return;
+  if(e.t==='verified'||e.t.startsWith('verify_')){
+   if(e.t==='verify_request'){
+    r.verifyToken=e.token;
+    if(active!==r)r.unread=true;
+    info.textContent='对方请求核验，请点会话顶部的「输入验证码」';
+   }else if(e.t==='verify_code'){
+    showDialog('核验设备','<p>请让对方在其设备上输入以下验证码。有效期 120 秒，请勿在本次聊天发送。</p><h2>'+safe(e.code)+'</h2><p>'+safe(r.peer)+'</p>');
+    modal.dataset.verify=r.sid;
+    modal.oncancel=()=>cmd('verify_cancel',r,{token:e.token});
+    $('#modal-close').onclick=()=>{modal.oncancel();modal.close()};
+    modal.dataset.verificationToken=e.token;
+    setTimeout(()=>{if(modal.dataset.verificationToken===e.token&&modal.dataset.verify===r.sid&&modal.querySelector('h2')?.textContent==='核验设备')modal.close()},120000);
+   }else if(e.t==='verify_confirm'){
+    showDialog('确认设备身份','<p>对方已正确输入验证码。确认核验这台设备？不会授予远控权限。</p><p>'+safe(r.peer)+'</p><button class="main-action" id="confirm-peer">确认核验</button>');
+    modal.dataset.verify=r.sid;
+    modal.oncancel=()=>cmd('verify_cancel',r,{token:e.token});
+    $('#modal-close').onclick=()=>{modal.oncancel();modal.close()};
+    $('#confirm-peer').onclick=()=>{modal.close();cmd('verify_approve',r,{token:e.token})};
+   }else{
+    if(modal.dataset.verify===r.sid)modal.close();
+    r.verifyToken=null;
+    if(e.t==='verified'){r.verified=true;info.textContent='设备身份已验证'}
+    else error(e.message);
+   }
+   renderList();if(active===r)render();return;
+  }
   if(e.t==='copy_image'){
    if(copying?.r===r&&copying.m.id===e.id)copying.resolve(transfer.png(e.data));
    return;
@@ -470,6 +516,23 @@ window.devicesPage=(()=>{
  }
  $('#chat-back').onclick=()=>panel.classList.remove('open');
  $('#chat-add').onclick=addDevice;
+ $('#verify-peer').onclick=()=>whenConnected(active,r=>{
+  if(!r.peer)return error('旧版会话未核验，请双方升级后重新连接');
+  const token=r.verifyToken;
+  const form=token?'<input id="peer-code" maxlength="8" inputmode="numeric" placeholder="对方显示的 8 位验证码">':'';
+  showDialog(r.verified?'已验证设备':'设备身份','<p>对端设备 ID</p><p class="peer-key">'+safe(r.peer)+'</p><p>核验仅确认设备身份，不授予控制权限。</p>'+form+
+    '<div class="store-actions"><button id="peer-history">该设备历史</button><button class="main-action" id="peer-check">'+(token?'提交核验':'显示验证码')+'</button></div>');
+  modal.dataset.verify=r.sid;
+  $('#peer-history').onclick=()=>{modal.close();window.openPeerHistory(r.peer)};
+  $('#peer-check').onclick=()=>{
+   if(token){
+    const code=$('#peer-code').value.trim();
+    if(!/^[0-9]{8}$/.test(code))return $('#peer-code').focus();
+    cmd('verify_input',r,{token,code});r.verifyToken=null;
+   }else cmd('verify_show',r);
+   modal.close();
+  };
+ });
  $('#chat-files').onclick=()=>{onlyFiles=!onlyFiles;render()};
  $('#chat-close').onclick=()=>cmd('close',active);
  $('#chat-search').oninput=renderList;
@@ -499,12 +562,25 @@ window.devicesPage=(()=>{
  });
  const inbox=[$('#chat-storage'),$('#chat-inbox')];
  for(const b of inbox)b.onclick=()=>reveal();
- invoke('receive_folder',{create:false}).then(dir=>{
+ function refreshFolder(){invoke('receive_folder',{create:false}).then(dir=>{
   folder=dir||'';
+  $('#chat-storage small').textContent=folder||'文档/mini-remote/received';
   for(const b of inbox)transfer.describe(b,'打开接收目录',folder);
  }).catch(()=>{});
+ }
+ refreshFolder();
+ window.addEventListener('folder-changed',refreshFolder);
+ window.addEventListener('devices-changed',show);
+ window.addEventListener('peer-unverified',e=>{
+  for(const r of rooms.values())if(r.peer===e.detail)r.verified=false;
+  render();
+ });
  void startReceiver();
  return {show,get receiver(){return receiver},get names(){return nearby.map(d=>d.name)}};
 })();
 restoreTab();
+window.addEventListener('preferences-ready',()=>{
+ collapsed=localStorage.getItem('collapseOffline')==='true';
+ if(!info.textContent&&localStorage.getItem('mainTab')&&!document.querySelector('dialog[open]'))restoreTab();
+});
 window.addEventListener('focus',()=>window.devicesPage.show());

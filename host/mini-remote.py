@@ -9,6 +9,7 @@ import time
 import sys
 from concurrent.futures import Future
 from pathlib import Path
+import user_store
 import autostart
 import updates
 import gi
@@ -26,7 +27,7 @@ from host_access import HostAccess
 import conversation
 import diagnostics
 import device_name
-from window_state import WindowState
+from window_state import MAIN_ZOOM, WindowState
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
 
@@ -75,6 +76,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.listen_next = 0
         self.installing = False
         self.background_check = None
+        user_store.optional("initialize")
         self.check_path = Path(GLib.get_user_cache_dir()) / 'mini-remote/update-check.json'
         self.last_check, self.newer_version = updates.read_check(self.check_path)
         self.last_tray_press = None
@@ -154,14 +156,14 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
             return
         provider = Gtk.CssProvider()
         provider.load_from_data(session_bar.CSS)
-        self.appearance = appearance.Appearance()
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, 600)
         self.window = Gtk.ApplicationWindow(application=self,title='mini-remote',name='main')
+        self.window_state = WindowState(self.window, 'main', (950, 600))
+        self.appearance = appearance.Appearance(self.window_state.zoom)
         self.window.connect('key-press-event', self.help_key)
         self.theme_picker = appearance.ThemePicker(self)
         self.window.connect('delete-event', self.close)
         self.make_caption()
-        self.window_state = WindowState(self.window, 'main', (950, 600))
         self.make_content()
         self.bar = session_bar.SessionBar(self)
         self.make_tray()
@@ -243,9 +245,29 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         except (GLib.Error, OSError) as exc:
             self.update_notice('无法打开使用帮助', str(exc))
 
+    def zoom_key(self, key):
+        if key in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+            zoom = self.window_state.zoom + MAIN_ZOOM.step
+        elif key in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+            zoom = self.window_state.zoom - MAIN_ZOOM.step
+        elif key in (Gdk.KEY_0, Gdk.KEY_KP_0):
+            zoom = 100
+        else:
+            return False
+        if zoom in MAIN_ZOOM and zoom != self.window_state.zoom:
+            self.window_state.zoom = self.appearance.zoom = zoom
+            self.appearance.apply()
+            self.window_state.schedule()
+        return True
+
     def help_key(self, _, event):
         modifiers = event.state & Gtk.accelerator_get_default_mod_mask()
-        if modifiers == Gdk.ModifierType.CONTROL_MASK and Gdk.KEY_1 <= event.keyval <= Gdk.KEY_4:
+        ctrl = Gdk.ModifierType.CONTROL_MASK
+        if event.keyval == Gdk.KEY_plus:
+            modifiers &= ~Gdk.ModifierType.SHIFT_MASK
+        if modifiers == ctrl and self.zoom_key(event.keyval):
+            return True
+        if modifiers == ctrl and Gdk.KEY_1 <= event.keyval <= Gdk.KEY_4:
             if not self.editing:
                 page, tab = list(self.tabs.items())[event.keyval-Gdk.KEY_1]
                 tab.set_active(True)
@@ -287,7 +309,8 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.help_button = Gtk.Button(tooltip_text='使用帮助 · F1 查看当前页面说明')
         self.help_button.get_accessible().set_name('使用帮助')
         help_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, valign=Gtk.Align.CENTER)
-        help_box.add(appearance.symbol('help-about', 22))
+        self.help_icon = appearance.symbol('help-about', 22)
+        help_box.add(self.help_icon)
         help_box.add(Gtk.Label(label='帮助'))
         self.help_button.add(help_box)
         self.help_button.connect('clicked', lambda _: self.open_help())
@@ -328,6 +351,10 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         heading.pack_start(Gtk.Label(label='设置', name='title', xalign=0), True, True, 0)
         self.diagnose = Gtk.Button(label='运行诊断', name='diagnose', width_request=108)
         self.diagnose.connect('clicked', lambda _: diagnostics.open_dialog(self))
+        import data_panel
+        data = Gtk.Button(label='数据与存储', name='diagnose')
+        data.connect('clicked', lambda _: data_panel.open_panel(self))
+        heading.add(data)
         heading.add(self.diagnose)
         page.add(heading)
         self.preferences = appearance.card('preferences', 0)
@@ -389,8 +416,11 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
 
     def refresh_appearance(self):
         self.theme_picker.refresh()
+        self.zoom_label.set_text(f'{self.appearance.zoom}%')
+        self.zoom_label.set_visible(self.appearance.zoom != 100)
+        self.help_icon.set_pixel_size(self.appearance.px(22))
         try:
-            self.brand.set_from_pixbuf(self.appearance.icon(28))
+            self.brand.set_from_pixbuf(self.appearance.icon(self.appearance.px(28)))
             icon = self.appearance.icon(128)
             Gtk.Window.set_default_icon(icon)
             self.window.set_icon(icon)
@@ -569,13 +599,14 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         icon = appearance.symbol('emblem-system', 22) if page == 'settings' else Gtk.Image()
         def draw(active):
             if page == 'settings':
+                icon.set_pixel_size(self.appearance.px(22))
                 return
             color = self.appearance.color('accent' if active else 'subtle')
             svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
                 fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="{paths[page]}"/></svg>"""
             try:
-                icon.set_from_pixbuf(appearance.render_svg(svg, 21))
+                icon.set_from_pixbuf(appearance.render_svg(svg, self.appearance.px(21)))
             except GLib.Error:
                 icon.set_from_icon_name('computer-symbolic', Gtk.IconSize.LARGE_TOOLBAR)
         def switch(tab):
@@ -636,11 +667,13 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.minimize_button.set_tooltip_text('最小化到托盘，保留配对码或当前连接')
         self.minimize_button.connect('clicked', self.hide_to_tray)
         bar.pack_end(self.minimize_button)
-        self.palette = Gtk.Button(name='palette', tooltip_text='主题与配色')
+        self.palette = Gtk.Button(name='palette', tooltip_text='主题与配色 · 按住 Ctrl，按 + 放大、- 缩小、0 还原')
         self.palette.get_accessible().set_name('主题与配色')
         self.palette.add(appearance.symbol('applications-graphics', 20))
         self.palette.connect('clicked', self.theme_picker.open)
         bar.pack_end(self.palette)
+        self.zoom_label = Gtk.Label(name='detail', no_show_all=True)
+        bar.pack_end(self.zoom_label)
         self.window.set_titlebar(bar)
 
     def update_needs_disconnect(self):
@@ -662,6 +695,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         try:
             self.check_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             GLib.file_set_contents(str(self.check_path), json.dumps(data).encode())
+            user_store.mirror(self.check_path)
         except (OSError, GLib.Error):
             pass  # Keep the in-memory schedule even if the cache is unwritable.
 

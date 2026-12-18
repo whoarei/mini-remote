@@ -25,6 +25,8 @@ class ViewerControls:
         form = appearance.card('form', 9)
         entry = Gtk.Box(spacing=10)
         self.pair_index = ''
+        self.remote_identity = False
+        self.expected_peer = ""
         self.selected_ip = None
         self.selected_identity = None
         self.peer_snapshot = None
@@ -101,6 +103,8 @@ class ViewerControls:
 
     def entry_changed(self, field=None):
         if field is self.target_ip:
+            self.remote_identity=False
+            self.expected_peer=""
             self.selected_ip = None
             self.selected_identity = None
             self.can_enroll = False
@@ -183,6 +187,8 @@ class ViewerControls:
         self.secret.set_text('')
         self.target_ip.set_text(device['ip'])
         self.selected_ip = device['ip']
+        self.remote_identity = device.get('identity',False)
+        self.expected_peer = device.get('expected','')
         self.selected_identity = self.peer_identity(device)
         self.can_enroll = bool(device.get('enroll_v2') and device.get('id') not in self.known)
         self.utf8_name = bool(device.get('utf8_name'))
@@ -275,6 +281,10 @@ class ViewerControls:
             return
         self.secret.set_text('')
         request = dict(ip=ip, mode=mode, code=value)
+        if self.expected_peer:
+            request['expected']=self.expected_peer
+        if self.remote_identity:
+            request['identity']=True
         if self.enroll.get_visible() and self.enroll.get_active():
             request.update(mode='enroll_' + mode, utf8_name=self.utf8_name)
             self.enroll.set_active(False)
@@ -288,7 +298,12 @@ class ViewerControls:
             self.after_stop = lambda: self.trusted_view(None, device)
             self.stop()
             return
-        self.start_viewer(dict(ip=device['ip'], mode='trusted', id=device['id'], code=''))
+        request=dict(ip=device['ip'],mode='trusted',id=device['id'],code='')
+        if device.get('identity'):
+            request['identity']=True
+        if self.expected_peer and self.selected_ip==device['ip']:
+            request['expected']=self.expected_peer
+        self.start_viewer(request)
 
     def forget_view(self, _, device):
         if not self.confirm_action('忘记这台设备？', '仅删除本机凭据，再次绑定需要重新配对。', '确定忘记'):
@@ -364,7 +379,7 @@ class ViewerControls:
 
     @staticmethod
     def peer_identity(device):
-        return tuple(device.get(k) for k in ('ip', 'id', 'index', 'password', 'enroll_v2', 'trusted'))
+        return tuple(device.get(k) for k in ('ip', 'id', 'index', 'password', 'enroll_v2', 'trusted','identity'))
 
     def discover(self, *_):
         if not self.refresh.get_sensitive() or self.exiting or self.locked:

@@ -19,7 +19,7 @@ FROM rust:1.95-bookworm AS toolchain
 ENV CARGO_BUILD_JOBS=2 CMAKE_BUILD_PARALLEL_LEVEL=2
 RUN test "$(dpkg --print-architecture)" = arm64 && \
     apt-get update && apt-get install -y --no-install-recommends \
-    cmake ninja-build pkg-config libclang-dev libssl-dev libdrm-dev \
+    cmake ninja-build pkg-config libclang-dev libsqlite3-dev libssl-dev libdrm-dev \
     libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
     librsvg2-dev libx11-dev libxrandr-dev libxtst-dev libxfixes-dev \
     libavahi-client-dev file patchelf dpkg-dev && rm -rf /var/lib/apt/lists/*

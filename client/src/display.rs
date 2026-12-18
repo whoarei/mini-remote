@@ -68,6 +68,11 @@ impl Preferences {
         self
     }
     fn read_from(dir: &std::path::Path) -> Result<Self> {
+        if let Some(v) = mini_core::storage::read_file(&dir.join("viewer.json")) {
+            if let Ok(p) = serde_json::from_value::<Self>(v) {
+                return Ok(p.validated());
+            }
+        }
         match fs::read(dir.join("viewer.json")) {
             Ok(bytes) => Ok(serde_json::from_slice::<Self>(&bytes)?.validated()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self::default()),
@@ -90,6 +95,7 @@ impl Preferences {
         let temp = dir.join(format!("viewer.{}.tmp", std::process::id()));
         fs::write(&temp, serde_json::to_vec_pretty(&self.validated())?)?;
         fs::rename(temp, dir.join("viewer.json"))?;
+        let _ = mini_core::storage::mirror(&dir.join("viewer.json"));
         Ok(())
     }
 }

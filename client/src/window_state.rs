@@ -40,7 +40,9 @@ impl Placement {
     }
 
     fn read(path: &Path) -> Option<Self> {
-        let p: Self = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let p: Self = mini_core::storage::read_file(path)
+            .and_then(|v| serde_json::from_value(v).ok())
+            .or_else(|| serde_json::from_slice(&fs::read(path).ok()?).ok())?;
         ((0.5..=8.0).contains(&p.scale)
             && (1..=65536).contains(&p.width)
             && (1..=65536).contains(&p.height))
@@ -53,6 +55,7 @@ impl Placement {
         let temp = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer(&temp, &self)?;
         temp.persist(path)?;
+        let _ = mini_core::storage::mirror(path);
         Ok(())
     }
 

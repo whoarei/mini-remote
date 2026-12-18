@@ -89,6 +89,35 @@ def walk(widget):
             yield from walk(child)
 
 
+def check_main_zoom():
+    from gi.repository import Gdk, Gtk
+    ctrl = Gdk.ModifierType.CONTROL_MASK
+
+    def press(key, state=ctrl):
+        return app.help_key(None, Mock(keyval=key, state=state))
+
+    assert not press(Gdk.KEY_minus, 0)
+    assert not press(Gdk.KEY_equal, ctrl | Gdk.ModifierType.MOD1_MASK)
+    assert press(Gdk.KEY_plus, ctrl | Gdk.ModifierType.SHIFT_MASK)
+    assert press(Gdk.KEY_equal)
+    assert app.zoom_label.get_visible() and app.zoom_label.get_text() == '120%'
+    assert app.brand.get_pixbuf().get_width() == 34
+    app.window_state.flush()
+    other = Gtk.Window()
+    assert module['WindowState'](other, 'main', (950, 600)).zoom == 120
+    other.destroy()
+    for _ in range(4):
+        assert press(Gdk.KEY_KP_Add)
+    assert app.appearance.zoom == 150
+    screenshot('zoom-in')
+    assert press(Gdk.KEY_KP_0) and app.appearance.zoom == 100
+    assert press(Gdk.KEY_KP_Subtract) and app.appearance.zoom == 90
+    assert press(Gdk.KEY_minus) and press(Gdk.KEY_minus)
+    assert app.appearance.zoom == 80
+    assert press(Gdk.KEY_0) and not app.zoom_label.get_visible()
+    assert app.brand.get_pixbuf().get_width() == 28
+
+
 def check_login_settings():
     from gi.repository import GLib, Gtk
     import login_screen
@@ -353,6 +382,7 @@ with TemporaryDirectory() as config:
         assert app.tray.get_pixbuf().get_pixels() != orange
         picker.buttons['#225de9'].clicked()
         picker.popdown()
+        check_main_zoom()
         screenshot('idle')
         if os.getenv('MINI_UI_PREVIEW'):
             app.menu.popup(None, None, None, None, 0, 0)
@@ -375,6 +405,31 @@ with TemporaryDirectory() as config:
                 and r.get_children()[-1] is not app.theme] == contract['actions']
         assert app.host_access_button.get_label() == app.access_button.get_label()
         screenshot('settings')
+        import data_panel
+        checks = []
+        def simulated(op, **fields):
+            if op=='history_policy':
+                return dict(chat=True, transfer=False, connection=False, days=0)
+            if op=='history_list':
+                return [dict(kind='chat', stamp=123456789, media=False,
+                             data=dict(text='示例消息', out=False, ip='192.168.1.1',session='abcd'))]
+        def inspect_history():
+            windows=[w for w in module['Gtk'].Window.list_toplevels() if w.get_title()=='数据与存储']
+            if not windows:
+                return True
+            panel=windows[0]
+            book=panel.get_content_area().get_children()[0]
+            if not book.get_sensitive():
+                return True
+            controls=book.get_nth_page(1).get_children()
+            checks.append([c.get_active() for c in controls[0].get_children()])
+            screenshot('history',panel)
+            panel.response(module['Gtk'].ResponseType.CLOSE)
+            return False
+        with patch.object(data_panel.user_store,'optional',side_effect=simulated):
+            module['GLib'].timeout_add(80, inspect_history)
+            data_panel.open_panel(app,True)
+        assert checks==[[True,False,False]]
         app.name_button.clicked()
         assert app.name_dialog and app.device_name == '机灵的耳廓狐'
         app.name_dialog.response(module['Gtk'].ResponseType.CANCEL)
@@ -519,14 +574,24 @@ with TemporaryDirectory() as config:
             assert chat.editor.get_sensitive()
             chat.editor.get_buffer().set_text('第一条消息')
             chat.submit()
-            send.assert_called_with('connect',devices[0],ip=ip)
+            send.assert_called_with('connect',chat.current,ip=ip,identity=False,expected='')
             assert not chat.editor.get_sensitive()
             chat.event(dict(t='closed',sid='bad',ip=ip,out=True))
             assert chat.text()=='第一条消息' and chat.editor.get_sensitive()
             chat.submit()
-            chat.event(dict(t='ready',sid='r1',ip=ip,local='192.168.1.2',out=True))
+            chat.event(dict(t='ready',sid='r1',ip=ip,local='192.168.1.2',out=True,peer='mr1-'+'a'*64,binding='b'*64,verified=False))
             send.assert_called_with('text',chat.rooms['r1'],text='第一条消息')
             assert chat.editor.get_sensitive()
+            chat.event(dict(t='verify_request',sid='r1',token='check'))
+            assert chat.verify_button.get_label()=='输入验证码'
+            chat.verify_button.clicked()
+            box=chat.rooms['r1']['identity_box']
+            field=next(w for w in walk(box) if isinstance(w,module['Gtk'].Entry))
+            field.set_text('07364028')
+            box.response(module['Gtk'].ResponseType.OK)
+            send.assert_called_with('verify_input',chat.rooms['r1'],token='check',code='07364028')
+            chat.event(dict(t='verified',sid='r1',peer='mr1-'+'a'*64))
+            assert chat.verify_button.get_label()=='已验证'
             chat.editor.get_buffer().set_text('第一台的草稿')
             chat.event(dict(t='ready',sid='r2',ip='192.168.1.36',local='192.168.1.2',out=False))
             chat.event(dict(t='text',sid='r2',text='直接接收',out=False))

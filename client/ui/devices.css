@@ -155,3 +155,18 @@
  #chat-files{font-size:0;gap:0}
  #access-policy .row{flex-wrap:wrap}
 }
+@media(max-height:390px){
+ #conversations{min-height:240px}
+ #conversations aside{padding-block:3px}
+ #conversations aside .chat-head{min-height:34px}
+ #chat-search,#chat-local,#conversations #chat-storage{margin-block:2px}
+ #chat-storage small{display:none}
+}
+@media(max-width:390px){
+ .chat-body .chat-head{padding-inline:4px;gap:1px}
+ #compose{margin:0 4px 4px}
+}
+
+#verify-peer{font-size:12px;white-space:nowrap;color:var(--accent);padding:5px}
+#conversation-box p{overflow-wrap:anywhere;user-select:text}
+#peer-code{width:100%;padding:9px;border-radius:6px;border:1px solid var(--border);letter-spacing:.12em}

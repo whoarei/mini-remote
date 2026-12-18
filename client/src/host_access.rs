@@ -273,6 +273,55 @@ pub fn set_access_paused(paused: bool) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "opt-in upgrade rehearsal on a temporary profile copy"]
+    fn upgrade_copied_profile() -> Result<()> {
+        if std::env::var_os("MINI_REHEARSAL_CHILD").is_none() {
+            let tmp = tempfile::tempdir()?;
+            let dir = tmp.path().join("mini-remote");
+            let src = mini_core::desktop::config_dir()?;
+            fs::create_dir_all(dir.join("trusted"))?;
+            let mut files = vec![
+                "device-name".into(),
+                "host-access.bin".into(),
+                "viewer.json".into(),
+                "main-window.json".into(),
+            ];
+            for f in fs::read_dir(src.join("trusted"))? {
+                let f = f?;
+                if f.file_type()?.is_file()
+                    && mini_core::access::valid_key(&f.file_name().to_string_lossy())
+                {
+                    files.push(std::path::Path::new("trusted").join(f.file_name()));
+                }
+            }
+            for f in &files {
+                fs::copy(src.join(f), dir.join(f))?;
+            }
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args(["--ignored", "upgrade_copied_profile"])
+                .env("LOCALAPPDATA", tmp.path())
+                .env("MINI_REHEARSAL_CHILD", "1")
+                .status()?;
+            ensure!(status.success() && dir.join("data/mini-remote.db").exists());
+            for f in files {
+                ensure!(fs::read(src.join(&f))? == fs::read(dir.join(f))?);
+            }
+            return Ok(());
+        }
+        let before = Store::load()?.snapshot();
+        let mut owner = None;
+        let bindings = super::super::access::rows(vec![]);
+        ensure!(!bindings.is_empty());
+        for _ in 0..2 {
+            mini_core::storage::initialize()?;
+            let current = mini_core::identity::current()?;
+            ensure!(owner.get_or_insert(current.clone()) == &current);
+            ensure!(Store::load()?.snapshot() == before);
+            ensure!(super::super::access::rows(vec![]).len() == bindings.len());
+        }
+        Ok(())
+    }
+    #[test]
     fn existing_profiles_keep_explicit_consent_and_device_suspensions() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("profile");

@@ -14,23 +14,70 @@ pub const PORT: u16 = 47323;
 pub fn token() -> String {
     hex::encode(rand::random::<[u8; 32]>())
 }
-pub fn accept(stream: TcpStream, ticket: &str, screen: Display) -> Result<Signal> {
-    let mut signal = exchange(stream, ticket, true)?;
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub expected: String,
+    pub binding: String,
+    pub invite: String,
+    pub display: u32,
+}
+impl Source {
+    fn proof(&self) -> Result<crate::pairing::Proof> {
+        ensure!(
+            crate::identity::valid(&self.expected)
+                && self.binding.len() == 64
+                && self.invite.len() == 32
+                && (1..=16).contains(&self.display)
+        );
+        let mut context = b"watch/1/".to_vec();
+        context.extend(hex::decode(&self.binding)?);
+        context.extend(hex::decode(&self.invite)?);
+        context.extend(self.display.to_be_bytes());
+        Ok(crate::pairing::Proof {
+            context,
+            expected: self.expected.clone(),
+        })
+    }
+}
+pub fn accept(
+    stream: TcpStream,
+    ticket: &str,
+    screen: Display,
+    source: Option<&Source>,
+) -> Result<Signal> {
+    ensure!(source.is_none_or(|s| s.display == screen.id));
+    let mut signal = exchange(stream, ticket, true, source)?;
     signal.screen = Some(screen);
     Ok(signal)
 }
-pub fn connect(ip: Ipv4Addr, ticket: &str) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
+pub fn connect(
+    ip: Ipv4Addr,
+    ticket: &str,
+    source: Option<&Source>,
+) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
     ensure!(crate::pairing::local_peer(ip) && !crate::desktop::local().addresses.contains(&ip));
     let stream = TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(5))?;
     let std::net::IpAddr::V4(local) = stream.local_addr()?.ip() else {
         anyhow::bail!("IPv4 required")
     };
-    Ok((exchange(stream, ticket, false)?, local, ip))
+    Ok((exchange(stream, ticket, false, source)?, local, ip))
 }
-fn exchange(stream: TcpStream, ticket: &str, server: bool) -> Result<Signal> {
+fn exchange(
+    stream: TcpStream,
+    ticket: &str,
+    server: bool,
+    source: Option<&Source>,
+) -> Result<Signal> {
     ensure!(crate::access::valid_key(ticket));
     code_timeout(&stream)?;
-    let mut signal = Signal::confirm(stream, &hex::decode(ticket)?, server, false)?;
+    let mut signal = Signal::confirm_for(
+        stream,
+        &hex::decode(ticket)?,
+        server,
+        false,
+        source.map(Source::proof).transpose()?,
+    )?;
     signal.view_only = true;
     Ok(signal)
 }
@@ -123,10 +170,10 @@ mod tests {
             let secret = token();
             let key = if valid { secret.clone() } else { token() };
             let t = std::thread::spawn(move || {
-                exchange(server.accept().unwrap().0, &secret, true).is_ok()
+                exchange(server.accept().unwrap().0, &secret, true, None).is_ok()
             });
             assert_eq!(
-                exchange(TcpStream::connect(addr).unwrap(), &key, false).is_ok(),
+                exchange(TcpStream::connect(addr).unwrap(), &key, false, None).is_ok(),
                 valid
             );
             assert_eq!(t.join().unwrap(), valid);

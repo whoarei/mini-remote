@@ -1,68 +1,16 @@
 use anyhow::{ensure, Context, Result};
+use mini_core::storage::bindings_dir as directory;
+pub(crate) use mini_core::storage::crypto::dpapi;
 use mini_core::{
-    access::{password_login, valid_key, valid_password, Credential, Keys},
+    access::{temporary, valid_key, valid_password, Credential, Keys},
     pairing::*,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     net::{Ipv4Addr, SocketAddr, TcpStream},
-    path::PathBuf,
-    ptr::{null, null_mut},
     time::Duration,
 };
-use windows_sys::Win32::{
-    Foundation::LocalFree,
-    Security::Cryptography::{
-        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-    },
-};
-
-pub(crate) fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>> {
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: data.len().try_into()?,
-        pbData: data.as_ptr().cast_mut(),
-    };
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    // Per-user DPAPI, never machine scope. Both APIs allocate with LocalAlloc.
-    unsafe {
-        let ok = if protect {
-            CryptProtectData(
-                &input,
-                null(),
-                null(),
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        } else {
-            CryptUnprotectData(
-                &input,
-                null_mut(),
-                null(),
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
-        };
-        ensure!(
-            ok != 0 && !out.pbData.is_null(),
-            "无法访问 Windows 受保护凭据"
-        );
-        let value = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
-        LocalFree(out.pbData.cast());
-        Ok(value)
-    }
-}
-fn directory() -> Result<PathBuf> {
-    Ok(
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("找不到用户配置目录")?)
-            .join("mini-remote")
-            .join("trusted"),
-    )
-}
 #[derive(Serialize, Deserialize)]
 struct Binding {
     id: String,
@@ -86,6 +34,7 @@ impl Binding {
         let tmp = dir.join(format!("{}.tmp", self.keys.public));
         fs::write(&tmp, blob)?;
         fs::rename(tmp, dir.join(&self.id))?;
+        let _ = mini_core::storage::index_binding(&self.id);
         Ok(())
     }
 }
@@ -126,6 +75,8 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
         if !result.iter().any(|r| r.device.id.as_ref() == Some(&b.id)) {
             result.push(Row {
                 device: Device {
+                    identity: false,
+                    expected: None,
                     idle: false,
                     ip: b.ip,
                     temporary_only: false,
@@ -159,11 +110,14 @@ pub struct Request {
     pub name: String,
     pub utf8_name: bool,
     pub retry_ms: u64,
+    pub identity: bool,
+    pub expected: String,
+    pub source: Option<mini_core::watch::Source>,
 }
 impl Request {
     pub fn open(&self) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
         if self.mode == "watch" {
-            return mini_core::watch::connect(self.ip.parse()?, &self.code);
+            return mini_core::watch::connect(self.ip.parse()?, &self.code, self.source.as_ref());
         }
         match self.mode.as_str() {
             "code" | "enroll" | "enroll_code" => ensure!(valid(&self.code), "配对码格式错误"),
@@ -174,10 +128,13 @@ impl Request {
             "trusted" => ensure!(valid_key(&self.id), "请选择已绑定的设备"),
             _ => anyhow::bail!("未知连接方式"),
         }
+        let mut identity = self.identity;
         let remote = if self.ip.is_empty()
             && matches!(self.mode.as_str(), "code" | "enroll" | "enroll_code")
         {
-            discover(&self.code, 47321)?
+            let found = discover_device(&self.code, 47321)?;
+            identity |= found.identity;
+            found.ip
         } else {
             self.ip
                 .parse::<Ipv4Addr>()
@@ -196,14 +153,15 @@ impl Request {
         let std::net::IpAddr::V4(local) = sock.local_addr()?.ip() else {
             anyhow::bail!("IPv4 required")
         };
+        let target = (identity || !self.expected.is_empty()).then_some(self.expected.as_str());
         let link = match self.mode.as_str() {
-            "password" => password_login(sock, &self.code)
+            "password" => temporary(sock, &self.code, true, target)
                 .context("长期密码验证失败，请核对密码或稍后重试")?,
             "trusted" => {
                 let mut record = Binding::load(&self.id).context("无法读取设备凭据，请重新配对")?;
                 let link = record
                     .keys
-                    .login(sock, &record.id, self.retry_ms > 0)
+                    .login_device(sock, &record.id, self.retry_ms > 0, target)
                     .map_err(|e| login_error(e, self.retry_ms > 0))?;
                 if record.ip != remote {
                     record.ip = remote;
@@ -214,12 +172,16 @@ impl Request {
             "enroll" | "enroll_code" | "enroll_password" => {
                 let keys = Keys::new()?;
                 let label = mini_core::device_name::enrollment(self.utf8_name, "Windows");
-                let (link, id) = match self.mode.as_str() {
-                    "enroll" => keys
+                let (mut link, id) = match self.mode.as_str() {
+                    "enroll" if target.is_none() => keys
                         .enroll(sock, &self.code, &label)
                         .map(|(link, id)| (link, Some(id))),
-                    "enroll_code" => keys.request_trust(sock, Credential::Code(&self.code), &label),
-                    _ => keys.request_trust(sock, Credential::Password(&self.code), &label),
+                    "enroll" | "enroll_code" => {
+                        keys.request_device(sock, Credential::Code(&self.code), &label, target)
+                    }
+                    _ => {
+                        keys.request_device(sock, Credential::Password(&self.code), &label, target)
+                    }
                 }
                 .context("未完成可信设备申请，请检查凭据、对方版本和本机授权")?;
                 let Some(id) = id else {
@@ -231,17 +193,20 @@ impl Request {
                 } else {
                     self.name.chars().take(64).collect()
                 };
-                Binding {
+                let record = Binding {
                     id,
                     keys,
                     name,
                     ip: remote,
-                }
-                .save()
-                .context("无法保存设备凭据，请在被控端移除后重新配对")?;
+                };
+                record
+                    .save()
+                    .context("无法保存设备凭据，请在被控端移除后重新配对")?;
+                link.bind_identity(&record.id, &record.keys.public, true)?;
                 link
             }
-            _ => Signal::pair(sock, &self.code, false).context("配对失败，请检查配对码和有效期")?,
+            _ => temporary(sock, &self.code, false, target)
+                .context("配对失败，请检查配对码和有效期")?,
         };
         Ok((link, local, remote))
     }

@@ -38,6 +38,14 @@ fn edit_permissions() -> Result<()> {
 
 pub fn configure(action: &str) -> Result<()> {
     match action {
+        "--storage" => {
+            let mut line = String::new();
+            io::stdin().read_line(&mut line)?;
+            println!(
+                "{}",
+                mini_core::storage::request(serde_json::from_str(&line)?)?
+            );
+        }
         "--diagnostics" => {
             let state = serde_json::from_str(&input()?)?;
             println!("{}", mini_core::diagnostics::report(state));

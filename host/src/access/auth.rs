@@ -1,6 +1,10 @@
 //! Authentication and the permitted credentials for this worker's lifetime.
 use anyhow::{bail, ensure, Context, Result};
-use mini_core::{access::*, host_policy::Permissions, pairing::Signal};
+use mini_core::{
+    access::*,
+    host_policy::Permissions,
+    pairing::{Proof, Signal},
+};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -149,8 +153,9 @@ impl Policy {
         limits: &mut Limits,
         retry: &HashMap<String, Instant>,
         locked: bool,
+        protocol: (bool, u8),
     ) -> Result<(Signal, String)> {
-        let tag = method(&s)?;
+        let (identity, tag) = protocol;
         if locked {
             ensure!(
                 self.unattended() && matches!(tag, PASSWORD | TRUSTED | RETRY),
@@ -163,9 +168,15 @@ impl Policy {
                 limits.check(ip)?;
                 if tag == PASSWORD_ENROLL {
                     ensure!(self.keys.is_some(), "trust disabled");
-                    (file.accept_enrollment(s)?, "bind_password".to_owned())
+                    (
+                        file.authenticate(s, true, identity.then(|| Proof::control(tag, "")))?,
+                        "bind_password".to_owned(),
+                    )
                 } else {
-                    (file.accept(s)?, "password".to_owned())
+                    (
+                        file.authenticate(s, false, identity.then(|| Proof::control(tag, "")))?,
+                        "password".to_owned(),
+                    )
                 }
             }
             tag @ (TRUSTED | RETRY) => {
@@ -186,11 +197,11 @@ impl Policy {
                 } else {
                     self.allowed.as_slice()
                 };
-                let (link, key) = self.keys.as_ref().context("trust disabled")?.accept(
-                    s,
-                    allowed,
-                    tag == RETRY,
-                )?;
+                let (link, key) = self
+                    .keys
+                    .as_ref()
+                    .context("trust disabled")?
+                    .accept_device(s, allowed, tag == RETRY, identity)?;
                 (link, key)
             }
             _ => bail!("unsupported method"),

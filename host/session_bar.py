@@ -1,6 +1,7 @@
 """Local, non-activating edge tab for the current desktop sharing sessions."""
 import time
 from pathlib import Path
+import user_store
 from gi.repository import Gtk, Gdk, GLib
 
 CSS = b"""
@@ -49,7 +50,7 @@ class SessionBar(Gtk.Window):
         self.path = Path(GLib.get_user_config_dir()) / 'mini-remote' / 'session-bar'
         self.right, self.offset = True, .40
         try:
-            side, offset = self.path.read_text().split()
+            side, offset = user_store.read(self.path).split()
             self.right = side != 'left'
             self.offset = max(0, min(1, float(offset)))
         except (ValueError, OSError):
@@ -142,6 +143,7 @@ class SessionBar(Gtk.Window):
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self.path.write_text(f'{"right" if self.right else "left"} {self.offset}')
+                user_store.mirror(self.path)
             except OSError:
                 pass
         self.expand(self.expanded if moved else not self.expanded, 1)

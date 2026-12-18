@@ -116,6 +116,7 @@ fn session(
             && !control.cancelled.load(Ordering::Acquire)
             && control.admission == access::desktop_state()
     };
+    let identity = link.identity();
     let peer = Peer::connect_while(link, true, ip, remote, running)?;
     control.signaling.lock().unwrap().take();
     let d = Desktop::open()?;
@@ -124,6 +125,7 @@ fn session(
         "pairing stopped or display list changed"
     );
     control.connected()?;
+    let _history = mini_core::storage::history::ConnectionLog::start(remote, false, identity);
     log("session_connected", json!({}));
     #[cfg(windows)]
     windows::connected(id);
@@ -470,7 +472,11 @@ pub extern "C" fn mini_host() -> i32 {
         Some("--conversation") => "conversation",
         Some("--nearby" | "--presence") => "discovery",
         Some(
-            "--diagnostics" | "--local-desktop" | "--suggest-device-name" | "--save-device-name",
+            "--storage"
+            | "--diagnostics"
+            | "--local-desktop"
+            | "--suggest-device-name"
+            | "--save-device-name",
         ) => {
             return if run().is_ok() { 0 } else { 1 };
         }

@@ -92,7 +92,10 @@ impl std::fmt::Display for Lost {
 }
 fn session(request: &Request, smoke: bool) -> Result<()> {
     let (link, local, remote) = request.open()?;
+    let identity = link.identity();
     let peer = Peer::connect(link, false, local, remote)?;
+    let _history =
+        (!smoke).then(|| mini_core::storage::history::ConnectionLog::start(remote, true, identity));
     let t = Instant::now();
     let (list, dual) = loop {
         if let Some(Msg::Displays { list, dual }) = peer.receive()? {

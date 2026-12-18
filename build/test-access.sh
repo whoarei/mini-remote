@@ -14,7 +14,7 @@ ip link add test0 type dummy
 ip addr add 192.168.88.1/24 dev test0
 ip link set test0 multicast on up
 work=$(mktemp -d)
-export XDG_CONFIG_HOME="$work" XDG_STATE_HOME="$work" XDG_RUNTIME_DIR="$work" NO_AT_BRIDGE=1
+export XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work" XDG_STATE_HOME="$work" XDG_RUNTIME_DIR="$work" NO_AT_BRIDGE=1
 export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export HOME="$work"
 target="$CARGO_TARGET_DIR/debug"
@@ -26,7 +26,8 @@ void mini_local() {} void mini_remote() {} void mini_ready() {} void mini_video_
 void mini_next() {} void mini_send() {} void mini_stop() {}
 }
 CPP
-g++ -std=c++20 native/host_main.cpp native/linux_audio.cpp "$work/no-video.cpp" "$target/libmini_host.a" -ldl -lpthread -lm -o "$work/mini-host"
+g++ -std=c++20 native/host_main.cpp native/linux_audio.cpp "$work/no-video.cpp" "$target/libmini_host.a" -lsqlite3 -ldl -lpthread -lm -o "$work/mini-host"
+/usr/bin/python3 build/test-storage.py "$work/mini-host"
 set -- -L "dependency=$target/deps"
 for path in "$target"/build/*/*/out; do
     set -- "$@" -L "dependency=$path"

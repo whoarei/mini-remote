@@ -244,10 +244,15 @@ impl Listener {
 struct Watch {
     remote: Ipv4Addr,
     screen: mini_core::Display,
+    source: Option<mini_core::watch::Source>,
 }
 
 fn publish_screen(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
-    let Watch { remote, screen } = serde_json::from_str(&input()?)?;
+    let Watch {
+        remote,
+        screen,
+        source,
+    } = serde_json::from_str(&input()?)?;
     mini_core::watch::project(&displays, &screen)?;
     ensure!(local_peer(remote) && !mini_core::desktop::local().addresses.contains(&remote));
     let listener = TcpListener::bind((ip, mini_core::watch::PORT))?;
@@ -261,7 +266,7 @@ fn publish_screen(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()>
             Ok((s, addr)) if addr.ip() == IpAddr::V4(remote) => {
                 drop(listener);
                 s.set_nonblocking(false)?;
-                let link = mini_core::watch::accept(s, &token, screen)?;
+                let link = mini_core::watch::accept(s, &token, screen, source.as_ref())?;
                 ensure!(active());
                 let session = Session::start(
                     1,
@@ -463,17 +468,46 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     policy.allowed.retain(|key| *key != s.method);
                 }
             }
+            let first = method(&s).unwrap_or_default();
+            let identity = first == b'I';
+            if identity && greeter {
+                continue;
+            }
+            let tag = if identity {
+                method(&s).unwrap_or_default()
+            } else {
+                first
+            };
             let auth = if let Some(code) = &incoming.code {
                 incoming.attempts += 1;
-                match method(&s).unwrap_or_default() {
-                    b'A' => Signal::pair(s, code, true).map(|link| (link, "code".to_string())),
-                    ENROLL if policy.keys.is_some() && sessions.is_empty() => {
-                        accept_enrollment(s, code).map(|link| (link, "bind".to_string()))
-                    }
+                match tag {
+                    b'A' => Signal::spake_for(
+                        s,
+                        code,
+                        true,
+                        false,
+                        identity.then(|| Proof::control(tag, "")),
+                    )
+                    .map(|link| (link, "code".to_string())),
+                    ENROLL if policy.keys.is_some() && sessions.is_empty() => Signal::spake_for(
+                        s,
+                        code,
+                        true,
+                        true,
+                        identity.then(|| Proof::control(tag, "")),
+                    )
+                    .map(|link| (link, "bind".to_string())),
                     _ => Err(anyhow::anyhow!("unsupported method")),
                 }
             } else {
-                policy.authenticate(s, remote, &mut limits, &retries, desktop.locked)
+                policy.authenticate(
+                    s,
+                    remote,
+                    &mut limits,
+                    &retries,
+                    desktop.locked,
+                    (identity, tag),
+                )
             };
             let Ok((link, mut kind)) = auth else {
                 log("pair_failed", json!({"standby":!invite}));
@@ -500,7 +534,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             {
                 continue;
             }
-            let link = if matches!(kind.as_str(), "bind" | "bind_password") {
+            let mut link = if matches!(kind.as_str(), "bind" | "bind_password") {
                 let password = kind == "bind_password";
                 let method = if password { "password" } else { "code" };
                 let reviewed = policy.keys.as_ref().context("trust disabled")?.review(
@@ -557,6 +591,27 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     .any(|s| s.method == kind && s.control.cancelled.load(Ordering::Acquire))
             {
                 continue;
+            }
+            if identity && valid_key(&kind) {
+                let host = &policy.keys.as_ref().context("trust disabled")?.public;
+                if link
+                    .bind_identity(host, &kind, !desktop.locked && tag != RETRY)
+                    .is_err()
+                {
+                    println!("REJECTED");
+                    if invite || (!standby && sessions.is_empty()) {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                if !active()
+                    || desktop_state() != desktop
+                    || sessions.iter().any(|session| {
+                        session.method == kind && session.control.cancelled.load(Ordering::Acquire)
+                    })
+                {
+                    continue;
+                }
             }
             next_id += 1;
             let id = next_id;

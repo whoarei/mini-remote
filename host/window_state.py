@@ -1,8 +1,11 @@
 """Per-user GTK window placement. Coordinates and sizes are in GTK units."""
 import json
 from pathlib import Path
+import user_store
 
 from gi.repository import Gdk, GLib, Gtk
+
+MAIN_ZOOM = range(80, 151, 10)
 
 
 def fit(bounds, areas, primary, frame=(0, 0)):
@@ -31,13 +34,16 @@ class WindowState:
         self.path = Path(GLib.get_user_config_dir()) / 'mini-remote' / f'{name}-window.json'
         self.timer = None
         self.bounds = self.page = None
+        self.zoom = 100
         self.frame = (0, 0)
         self.maximized = False
         try:
-            data = json.loads(self.path.read_bytes())
+            data = json.loads(user_store.read(self.path))
             if isinstance(data, dict):
                 if name == 'main' and data.get('page') in ('conversations', 'controller', 'host', 'settings'):
                     self.page = data['page']
+                if name == 'main' and type(data.get('zoom')) is int and data['zoom'] in MAIN_ZOOM:
+                    self.zoom = data['zoom']
                 bounds = tuple(data.get(k) for k in ('x', 'y', 'width', 'height'))
                 if (all(type(n) is int for n in bounds)
                         and 1 <= bounds[2] <= 65536 and 1 <= bounds[3] <= 65536):
@@ -108,9 +114,12 @@ class WindowState:
             data.update(zip(('x', 'y', 'width', 'height'), self.bounds))
         if self.page:
             data['page'] = self.page
+        if self.zoom != 100:
+            data['zoom'] = self.zoom
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             GLib.file_set_contents(str(self.path), json.dumps(data).encode())
+            user_store.mirror(self.path)
         except (OSError, GLib.Error):
             pass
         return False

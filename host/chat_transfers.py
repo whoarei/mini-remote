@@ -59,6 +59,10 @@ def tool(name, title, callback, detail=None):
 
 
 def receive_directory():
+    import user_store
+    custom = user_store.optional('read', key='receive_directory')
+    if isinstance(custom, str) and Path(custom).is_absolute():
+        return Path(custom)
     docs = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOCUMENTS)
     return (Path(docs) if docs else Path.home()/'Documents') / 'mini-remote' / 'received'
 

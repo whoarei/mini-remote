@@ -2,7 +2,7 @@
 //! No desktop capture privileges, credentials, or media files are needed.
 use anyhow::{bail, ensure, Context, Result};
 use mini_core::{
-    access::{password_login, valid_password},
+    access::{temporary, valid_password},
     pairing::*,
     rtc::Peer,
     Msg, MAX_VIDEO,
@@ -26,19 +26,19 @@ struct Request {
     hevc: bool,
     #[serde(default)]
     utf8_name: bool,
+    #[serde(default)]
+    identity: bool,
+    #[serde(default)]
+    expected: String,
+    source: Option<mini_core::watch::Source>,
+}
+impl Request {
+    fn target(&self) -> Option<&str> {
+        (self.identity || !self.expected.is_empty()).then_some(&self.expected)
+    }
 }
 
-fn bindings() -> Result<std::path::PathBuf> {
-    let root = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|p| !p.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
-        })
-        .context("配置目录不可用")?;
-    ensure!(root.is_absolute());
-    Ok(root.join("mini-remote/trusted"))
-}
+use mini_core::storage::bindings_dir as bindings;
 pub fn known() -> Result<Vec<String>> {
     let dir = bindings()?;
     if !dir.exists() {
@@ -62,7 +62,9 @@ fn binding(socket: TcpStream, r: &Request) -> Result<Signal> {
     if r.mode == "trusted" {
         ensure!(valid_key(&r.id));
         let keys: Keys = serde_json::from_slice(&std::fs::read(dir.join(&r.id))?)?;
-        return keys.login(socket, &r.id, false).context("可信设备验证失败");
+        return keys
+            .login_device(socket, &r.id, false, r.target())
+            .context("可信设备验证失败");
     }
     let keys = Keys::new()?;
     let name = mini_core::device_name::enrollment(r.utf8_name, "Deepin");
@@ -71,8 +73,8 @@ fn binding(socket: TcpStream, r: &Request) -> Result<Signal> {
     } else {
         Credential::Code(&r.code)
     };
-    let (link, id) = keys
-        .request_trust(socket, credential, &name)
+    let (mut link, id) = keys
+        .request_device(socket, credential, &name, r.target())
         .context("申请绑定失败")?;
     if let Some(id) = id {
         std::fs::DirBuilder::new()
@@ -88,13 +90,15 @@ fn binding(socket: TcpStream, r: &Request) -> Result<Signal> {
         let result = (|| -> Result<()> {
             f.write_all(&serde_json::to_vec(&keys)?)?;
             f.sync_all()?;
-            std::fs::rename(&tmp, dir.join(id))?;
+            std::fs::rename(&tmp, dir.join(&id))?;
             Ok(())
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(tmp);
         }
         result.context("无法保存本机绑定")?;
+        let _ = mini_core::storage::index_binding(&id);
+        link.bind_identity(&id, &keys.public, true)?;
     } else {
         packet(b'J', br#"{"t":"access_once"}"#)?;
     }
@@ -119,7 +123,7 @@ pub fn run() -> Result<()> {
 fn connect() -> Result<()> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
-    let r: Request = serde_json::from_str(&line).context("连接参数无效")?;
+    let mut r: Request = serde_json::from_str(&line).context("连接参数无效")?;
     let password = r.mode == "password";
     if r.mode == "watch" || r.mode == "trusted" {
         ensure!(!r.ip.is_empty());
@@ -132,7 +136,9 @@ fn connect() -> Result<()> {
         );
     }
     let remote = if r.ip.is_empty() && !password {
-        discover(&r.code, 47321)?
+        let found = discover_device(&r.code, 47321)?;
+        r.identity |= found.identity;
+        found.ip
     } else {
         r.ip.parse::<Ipv4Addr>().context("请填写设备 IPv4 地址")?
     };
@@ -142,7 +148,7 @@ fn connect() -> Result<()> {
         "不能连接本机"
     );
     let (link, local, remote) = if r.mode == "watch" {
-        mini_core::watch::connect(remote, &r.code)?
+        mini_core::watch::connect(remote, &r.code, r.source.as_ref())?
     } else {
         let socket = TcpStream::connect_timeout(&(remote, 47321).into(), Duration::from_secs(5))
             .context("无法连接，请检查设备和端口")?;
@@ -152,15 +158,17 @@ fn connect() -> Result<()> {
         let link = if r.mode == "trusted" || r.mode.starts_with("enroll_") {
             binding(socket, &r)?
         } else if password {
-            password_login(socket, &r.code).context("密码验证失败")?
+            temporary(socket, &r.code, true, r.target()).context("密码验证失败")?
         } else {
-            Signal::pair(socket, &r.code, false).context("配对失败，请核对配对码")?
+            temporary(socket, &r.code, false, r.target()).context("配对失败，请核对配对码")?
         };
         (link, local, remote)
     };
+    let identity = link.identity();
     let peer =
         Peer::connect(link, false, local, remote).context("未建立连接，请检查本机授权及网络")?;
     peer.send(&Msg::Capabilities { hevc: r.hevc })?;
+    let _history = mini_core::storage::history::ConnectionLog::start(remote, true, identity);
     packet(b'I', remote.to_string().as_bytes())?;
     packet(
         b'J',

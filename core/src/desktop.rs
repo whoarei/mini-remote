@@ -53,5 +53,6 @@ pub fn nearby() -> Result<Vec<Device>> {
         .inspect_err(|e| crate::telemetry::failure("discovery_failed", e))?;
     let addresses = local().addresses;
     devices.retain(|d| !addresses.contains(&d.ip));
+    let _ = crate::identity::hints(&mut devices);
     Ok(devices)
 }

@@ -12,6 +12,7 @@ from gi.repository import Gtk, GLib, Gdk, Gio, Pango
 from chat_transfers import Transfers, bitmap, tool
 import access_settings
 import appearance
+import user_store
 
 LISTEN_FAILED = '暂时无法接收会话，请检查端口 47322，稍后自动重试'
 SERVICE_FAILED = '会话服务已停止，稍后自动重试'
@@ -31,6 +32,7 @@ def label(text, **kwargs):
 class Conversations:
     def __init__(self, app):
         self.app = app
+        self.profiles = {d["id"]: d for d in user_store.optional("devices") or []}
         self.transfers = Transfers(self)
         self.child = self.current = None
         self.read_source = None
@@ -59,6 +61,8 @@ class Conversations:
         inbox = tool('folder', '打开接收目录', self.transfers.inbox, self.transfers.folder)
         inbox.set_label('默认接收位置')
         self.side.add(inbox)
+        import data_panel
+        self.side.add(button('历史记录', lambda: data_panel.open_panel(app, True)))
         self.side.add(button('本机访问与配对码', lambda: app.host_tab.set_active(True), name='chatlocal'))
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
         self.page.pack_start(body, True, True, 0)
@@ -68,6 +72,8 @@ class Conversations:
         top.pack_start(self.title, True, True, 0)
         self.filter = Gtk.ToggleButton(label='会话文件')
         self.filter.connect('toggled', lambda _: self.draw())
+        self.verify_button = button('身份', self.inspect_peer)
+        top.add(self.verify_button)
         top.add(self.filter)
         top.add(tool('folder', '打开接收目录', self.transfers.inbox, self.transfers.folder))
         top.add(button('结束会话', lambda: self.send('close') if self.current else None, name='endchat'))
@@ -148,14 +154,17 @@ class Conversations:
         if self.hint.get_text() == SCAN_FAILED:
             self.hint.set_text('')
         nearby = []
-        for d in rows:
+        for entry in rows:
+            d=dict(entry)
+            d.setdefault("identity",False)
             old = next((item for item in self.nearby if not item.get('sid') and
                         all(item.get(k) == d.get(k) for k in ('ip','name','id'))), None)
             if old and old is not d:
-                for k in ('index','password','trusted','idle','enroll_v2','utf8_name','temporary_only'):
+                for k in ('identity','index','password','trusted','idle','enroll_v2','utf8_name','temporary_only'):
                     old.pop(k, None)
                 old.update(d)
             nearby.append(old or d)
+        nearby.sort(key=lambda d: not self.profiles.get(d.get('id'), {}).get('favorite'))
         self.nearby = nearby
         if not self.current and nearby:
             self.select(nearby[0])
@@ -178,9 +187,11 @@ class Conversations:
         open_ips = {r['ip'] for r in self.rooms.values() if not r.get('closed')}
         for r in list(self.rooms.values())[::-1] + [d for d in self.nearby if d['ip'] not in open_ips]:
             name = r.get('name') or r['ip']
-            if q not in (name+' '+r['ip']).lower():
+            d = self.profiles.get(r.get('peer') or r.get('expected') or r.get('id'), {})
+            if q not in (name+' '+r['ip']+' '+d.get('alias','')+' '+d.get('group','')).lower():
                 continue
             state = '已结束' if r.get('closed') else '已连接' if r.get('ready') else '连接中' if r.get('busy') else r['ip']
+            name = ('★ ' if d.get('favorite') else '') + (d.get('alias') or name)
             self.list.add(self.device_row(r, name, state))
         if not self.list.get_children():
             self.list.add(label('没有匹配的设备' if q else '未发现设备，可点 ＋ 输入 IP', name='detail'))
@@ -247,7 +258,7 @@ class Conversations:
         self.pending[r['ip']]=(r,run)
         r['busy']=True
         self.draw()
-        if not self.send('connect',r,ip=r['ip']):
+        if not self.send('connect',r,ip=r['ip'],identity=r.get('identity'),expected=r.get('expected','')):
             self.failed(r['ip'])
 
     def failed(self,ip):
@@ -319,6 +330,9 @@ class Conversations:
     def close_room(self, r):
         if self.transfers.copying and self.transfers.copying[0] == r.get('sid'):
             self.transfers.copying = None
+        box=r.pop('identity_box',None)
+        if box:
+            box.destroy()
         r.update(closed=True, ready=False, files=[])
         for m in r['items']:
             m['saving'] = False
@@ -393,7 +407,9 @@ class Conversations:
                 return
             d=next((d for d in self.nearby if d['ip']==e['ip']),{})
             editing=self.current is d and self.text()
-            r=pending[0] if pending else (d if d and not (editing or d.get('busy') or d.get('draft') or d.get('files')) else {'name':d.get('name')})
+            r=pending[0] if pending else (d if d and (not d.get('expected') or d['expected']==e.get('peer')) and not (editing or d.get('busy') or d.get('draft') or d.get('files')) else {'name':d.get('name')})
+            if e.get('peer'):
+                r['expected']=e['peer']
             if d is r:
                 self.nearby[self.nearby.index(d)]={k:v for k,v in d.items() if k not in ('items','files','busy','draft')}
             r.update(e,ready=True,busy=False,unread=False)
@@ -413,6 +429,17 @@ class Conversations:
         if not r:
             if kind=='closed' and e['out']:
                 self.failed(e['ip'])
+                if e.get('conflict'):
+                    box=Gtk.MessageDialog(transient_for=self.app.window,modal=True,
+                        message_type=Gtk.MessageType.WARNING,buttons=Gtk.ButtonsType.CLOSE,text='设备身份已变化，已保留待发送的内容')
+                    box.format_secondary_text('请在对方设备上核对身份。\n原设备 ID\n'+e['conflict']['expected']+'\n当前设备 ID\n'+e['conflict']['actual'])
+                    box.connect('response',lambda b,_: b.destroy())
+                    box.show_all()
+                if e.get('identity_error'):
+                    self.hint.set_text('设备身份无法确认，未发送内容。请核对对方设备 ID 和版本。')
+            return
+        if kind.startswith('verify_') or kind=='verified':
+            self.identity_event(r,e)
             return
         if kind in ('preview','copy_image'):
             if not r.get('closed') and (r is self.current or kind=='copy_image'):
@@ -485,11 +512,84 @@ class Conversations:
         if kind!='progress':
             self.list_devices()
 
+    def inspect_peer(self):
+        self.when_connected(self.current, lambda r:self.identity_event(r,dict(t='inspect')))
+
+    def identity_event(self,room,e):
+        kind=e['t']
+        if not room.get('peer'):
+            self.hint.set_text('旧版会话未核验，请双方升级后重新连接')
+            return
+        if kind=='verify_request':
+            room['verify_token']=e['token']
+            self.hint.set_text('对方请求核验，请点击会话顶部的「输入验证码」')
+            self.draw()
+            return
+        old=room.pop('identity_box',None)
+        if old:
+            old.destroy()
+        if kind in ('verified','verify_failed'):
+            room.pop('verify_token',None)
+            if kind=='verified':
+                room['verified']=True
+            self.hint.set_text(e.get('message','设备身份已验证'))
+            self.draw()
+            return
+        dialog=Gtk.Dialog(title='设备身份', transient_for=self.app.window,modal=True)
+        room['identity_box']=dialog
+        box=dialog.get_content_area()
+        box.set_spacing(12)
+        box.set_border_width(15)
+        dialog.add_button('关闭',Gtk.ResponseType.CANCEL)
+        box.add(Gtk.Label(label='对端设备 ID\n'+room['peer'],xalign=0,selectable=True,wrap=True,wrap_mode=2,max_width_chars=40))
+        token=room.get('verify_token')
+        if kind=='verify_code':
+            box.add(label('请让对方在其设备上输入验证码，120 秒有效。请勿通过本次聊天发送。'))
+            box.add(label(e['code'],name='title'))
+            def expire_code():
+                if room.get('identity_box') is dialog:
+                    room.pop('identity_box').destroy()
+                return False
+            GLib.timeout_add_seconds(120,expire_code)
+        elif kind=='verify_confirm':
+            box.add(label('对方已正确输入验证码，是否核验这台设备？不会授予远控权限。'))
+            dialog.add_button('确认核验',Gtk.ResponseType.OK)
+        else:
+            box.add(label('核验仅确认设备身份，不授予控制权限。'))
+            if token:
+                entry=Gtk.Entry(max_length=8,placeholder_text='对方显示的 8 位验证码')
+                box.add(entry)
+            dialog.add_button('该设备历史',Gtk.ResponseType.APPLY)
+            dialog.add_button('提交核验' if token else '显示验证码',Gtk.ResponseType.OK)
+
+        def reply(_,response):
+            if response==Gtk.ResponseType.OK and token and kind=='inspect':
+                code=entry.get_text()
+                if len(code)!=8 or not code.isascii() or not code.isdecimal():
+                    return
+                room.pop('verify_token',None)
+                self.send('verify_input',room,token=token,code=code)
+            elif response==Gtk.ResponseType.OK:
+                if kind=='verify_confirm':
+                    self.send('verify_approve',room,token=e['token'])
+                else:
+                    self.send('verify_show',room)
+            elif kind in ('verify_code','verify_confirm'):
+                self.send('verify_cancel',room,token=e['token'])
+            room.pop('identity_box',None)
+            dialog.destroy()
+            if response==Gtk.ResponseType.APPLY:
+                import data_panel
+                data_panel.open_panel(self.app,True,room['peer'])
+        dialog.connect('response',reply)
+        dialog.show_all()
+
     def request_control(self):
         r = self.current
         if r:
             self.app.remote_tab.set_active(True)
-            self.app.choose_peer(None,next((d for d in self.nearby if d['ip']==r['ip']),r))
+            target=next((d for d in self.nearby if d['ip']==r['ip']),r)
+            self.app.choose_peer(None,dict(target,expected=r.get('peer') or r.get('expected') or target.get('expected','')))
 
     def stage(self, paths):
         if self.current and not self.current.get('closed') and not self.current.get('busy'):
@@ -590,7 +690,10 @@ class Conversations:
                 a.stop()
             return
         if ticket:
-            a.start_viewer(dict(ip=r['ip'],mode='watch',code=ticket))
+            params=dict(ip=r['ip'],mode='watch',code=ticket)
+            if r.get('peer'):
+                params['source']=dict(expected=r['peer'],binding=r['binding'],invite=m['id'],display=m['screen'])
+            a.start_viewer(params)
         else:
             a.launch(r['local'],False,dict(room=r,screen=m['display'],id=m['id']))
 
@@ -611,6 +714,8 @@ class Conversations:
         ready=bool(r) and not r.get('closed') and not r.get('busy')
         for b in self.tools+[self.editor]:
             b.set_sensitive(ready)
+        self.verify_button.set_sensitive(ready)
+        self.verify_button.set_label('输入验证码' if r.get('verify_token') else '已验证' if r.get('verified') else '未核验' if r.get('peer') else '旧版' if r.get('ready') else '身份')
         self.control.set_sensitive(bool(r) and not r.get('closed'))
         self.staged.set_visible(bool(r.get('files')))
         if r.get('files'):

@@ -121,15 +121,15 @@ async function cliCommand(q) {
       if (typeof ip !== 'string' || !ip || !modes.includes(mode) ||
           (mode==='code' && !/^[0-9]{8}$/.test(code)) ||
           (mode==='password' && (typeof code!=='string' || !code))) return fail('invalid_args','连接参数无效');
-      let id = '';
+      let id = '',identity;
       if (mode === 'trusted') {
         const matches = (await invoke('list_devices')).filter(d => d.saved && d.trusted && !d.offline && d.ip===ip);
         if (matches.length !== 1) return fail('not_found','找不到唯一的已绑定在线设备');
-        id = matches[0].id;
+        id = matches[0].id;identity=matches[0].identity;
       }
       if (!cliEnabled.checked || sharing || checking || updateDialog.open) return busy;
       activate($('#out'));
-      return {accepted:true,session:startClient({mode,ip,code:mode==='trusted' ? '' : code,id,name:''})};
+      return {accepted:true,session:startClient({mode,ip,identity,code:mode==='trusted' ? '' : code,id,name:''})};
     }
     case 'client.disconnect':
       if (!client.id) return missing;

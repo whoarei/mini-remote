@@ -99,7 +99,7 @@ jobs:
           NO_AT_BRIDGE: '1'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends dbus-daemon xvfb xauth iproute2 \
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev dbus-daemon xvfb xauth iproute2 \
             python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 librsvg2-common \
             adwaita-icon-theme fonts-wqy-zenhei
           sh build/verify-gtk.sh --ui-only

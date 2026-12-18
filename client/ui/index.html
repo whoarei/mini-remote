@@ -6,6 +6,7 @@
 <title>mini-remote</title>
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="devices.css">
+<script defer src="store.js"></script>
 <script defer src="appearance.js"></script>
 <script defer src="app.js"></script>
 <script defer src="host.js"></script>
@@ -20,7 +21,8 @@
   <svg class="brand" aria-hidden="true" viewBox="0 0 64 64"><rect x="5" y="7" width="54" height="39" rx="6"/><path d="M21 57h22M32 46v11M16 31l10-10 10 11 12-12"/></svg>
   mini-remote
   <button id="version" aria-haspopup="dialog" hidden><span></span><i hidden aria-hidden="true"></i></button>
-  <button id="palette" popovertarget="appearance" title="主题与配色" aria-label="主题与配色">
+  <span id="main-zoom" role="status" hidden></span>
+  <button id="palette" popovertarget="appearance" title="主题与配色 · 按住 Ctrl，按 + 放大、- 缩小、0 还原" aria-label="主题与配色">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0 0 20c3 0 1-3 1-4.5s1-2.5 2.5-2.5H18c6 0 5-13-6-13Z"/><path stroke-width="3" d="M6.5 12h.01M9 7.5h.01M14 6.5h.01M18 10h.01"/></svg>
   </button>
   <button id="minimize" title="最小化到托盘，保留配对码或当前连接" aria-label="最小化到托盘"><svg viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button>
@@ -132,6 +134,7 @@
   </section>
   <section id="preferences" role="tabpanel" aria-labelledby="settings" hidden>
     <div class="row settings-heading"><h1>设置</h1>
+      <button id="open-storage" aria-haspopup="dialog">数据与存储</button>
       <button id="diagnose" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>运行诊断</button>
     </div>
     <div>
@@ -276,5 +279,52 @@
     <button class="more" type="button" aria-label="更多操作" title="更多操作"><svg viewBox="0 0 24 24" fill="currentColor"><path stroke-width="3.6" d="M5 12h.1m6.9 0h.1m6.9 0h.1"/></svg></button>
   </div>
 </template>
+<dialog class="box" id="storage-panel" aria-labelledby="storage-title">
+  <div class="row"><h2 id="storage-title">数据与存储</h2><button id="close-store">关闭</button></div>
+  <div class="store-tabs"><button data-page="summary">存储空间</button><button data-page="history">历史记录</button><button data-page="organize">设备管理</button><button data-page="backup">备份恢复</button></div>
+  <section id="store-summary">
+    <div id="usage"></div>
+    <div class="store-actions"><button id="open-root">打开数据目录</button><button id="clean-cache">清理缓存</button><button id="clean-logs">清理日志</button></div>
+    <label>默认接收目录<input id="store-folder" placeholder="留空使用系统文档目录"></label>
+    <div class="store-actions"><button id="save-folder" class="main-action">保存路径</button><button id="default-folder">恢复默认位置</button></div>
+    <small>更改位置只影响之后接收的文件。清理不会删除已接收的文件或设备绑定。</small>
+    <div class="store-actions"><button id="purge-history">卸载前清理历史和快照…</button></div>
+  </section>
+  <section id="store-history" hidden>
+    <div class="store-actions">
+      <label><input id="save-chat" type="checkbox">聊天和图片</label>
+      <label><input id="save-transfer" type="checkbox">文件传输</label>
+      <label><input id="save-connection" type="checkbox">远控连接</label>
+    </div>
+    <div class="row"><select id="keep-days" aria-label="保留时长"><option value="0">永久保留</option><option value="7">7 天</option><option value="30">30 天</option><option value="90">90 天</option><option value="365">365 天</option></select><button id="history-save" class="main-action">保存设置</button></div>
+    <small>聊天及图片默认加密保存在本机。新版按设备 ID 归档，旧版按会话显示。</small>
+    <div class="row"><select id="history-kind" aria-label="记录类型"><option value="all">全部记录</option><option value="chat">聊天</option><option value="transfer">文件传输</option><option value="connection">远控连接</option></select>
+    <input id="history-search" type="search" placeholder="搜索文字、文件名或 IP"><button id="search-records">搜索</button></div>
+    <div id="records"></div>
+    <div class="store-actions"><button id="previous-records">上一页</button><button id="next-records">下一页</button><button id="clear-records">清除该类记录</button></div>
+  </section>
+  <section id="store-organize" hidden>
+    <label>本机设备 ID<input id="identity-local" readonly></label>
+    <div class="store-actions"><button id="identity-qr">本机二维码</button><button id="rotate-owner">重建设备身份…</button><button id="unverify">取消对端核验…</button></div>
+    <label>设备标识<select id="store-device"></select></label>
+    <small id="identity-peer"></small>
+    <label>本地备注<input id="store-alias" maxlength="64"></label>
+    <label>分组<input id="store-group" maxlength="64" placeholder="例如 办公室"></label>
+    <div class="row"><label><input type="checkbox" id="store-star"> 收藏设备</label><button class="main-action" id="store-edit">保存设备</button></div>
+    <small>收藏设备优先显示，可按分组或备注搜索。设备记录不代表访问权限。</small>
+  </section>
+  <section id="store-backup" hidden>
+    <div class="row"><b>本机快照</b><button id="snapshot">立即备份</button></div>
+    <div class="row"><select id="store-snapshots" aria-label="本机快照"></select><button id="load-snapshot">恢复设置</button></div>
+    <small>保留最近三份快照。可恢复普通设置和设备资料。跨电脑或包含历史请使用加密导出。</small>
+    <label>备份文件<input id="store-path" placeholder="完整路径，扩展名 .mrbak"></label>
+    <label>备份密码<input id="store-pass" type="password" autocomplete="new-password" placeholder="至少 8 个字符"></label>
+    <label><input id="store-full" type="checkbox"> 包含历史记录和会话图片（备份上限 256 MiB）</label>
+    <div class="store-actions"><button id="export-store" class="main-action">加密导出</button><button id="import-store">恢复备份</button></div>
+    <small>恢复会合并普通设置、设备资料和所选历史。不会覆盖访问权限、共享音源和接收目录。</small>
+  </section>
+  <div role="status" id="store-result"></div>
+</dialog>
+<script defer src="data-panel.js"></script>
 </body>
 </html>
