@@ -34,8 +34,7 @@ class HostAccess:
         return self.active_session() and not self.locked
 
     def unattended(self):
-        return (self.settings.enabled() and not self.cli_stopped
-                and self.settings.data.get('confirm', True) is False)
+        return self.settings.enabled() and not self.cli_stopped
 
     def can_listen(self):
         # Never interpret a lock request, a missing seat, or a switch to
@@ -282,10 +281,8 @@ class HostAccess:
             method = '长期密码' if kind == 'bind_password' else '一次性配对码'
             self.hint.set_text(f'{method}已验证，请核对申请绑定的电脑。')
             title = '允许这台电脑控制本机并成为可信设备？'
-            policy = ('以后每次连接仍需你确认。' if self.settings.data.get('confirm', True) else
-                      '以后对方可直接控制已登录的桌面，包括锁屏界面，无需再次确认。')
             detail = (f'{name}  ·  {ip}  ·  {key[:8]}\n{method}验证通过。对方可查看并操作所有显示器。'
-                      f'\n允许并信任后，对方无需再输入配对码或密码。{policy}')
+                      '\n允许并信任后，对方可免码控制本机，包括锁屏界面，无需再次确认。')
         else:
             title = '允许对方加入并共同控制本机？' if self.peer_ip else '允许本次远程控制？'
             source = self.settings.data.get('devices', {}).get(key, '长期密码' if key == 'password' else '一次性配对码')

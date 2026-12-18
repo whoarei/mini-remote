@@ -1,8 +1,10 @@
 use anyhow::{ensure, Context, Result};
+pub use mini_core::storage::binding::forget;
+use mini_core::storage::binding::Binding;
 use mini_core::storage::bindings_dir as directory;
 pub(crate) use mini_core::storage::crypto::dpapi;
 use mini_core::{
-    access::{temporary, valid_key, valid_password, Credential, Keys},
+    access::{temporary, valid_key, valid_password, Credential, Keys, TrustDenied},
     pairing::*,
 };
 use serde::{Deserialize, Serialize};
@@ -11,38 +13,6 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpStream},
     time::Duration,
 };
-#[derive(Serialize, Deserialize)]
-struct Binding {
-    id: String,
-    name: String,
-    ip: Ipv4Addr,
-    keys: Keys,
-}
-impl Binding {
-    fn load(id: &str) -> Result<Self> {
-        ensure!(valid_key(id));
-        let data = fs::read(directory()?.join(id))?;
-        let entry: Self = serde_json::from_slice(&dpapi(&data, false)?)?;
-        ensure!(entry.id == id);
-        Ok(entry)
-    }
-    fn save(&self) -> Result<()> {
-        ensure!(valid_key(&self.id));
-        let dir = directory()?;
-        let blob = dpapi(&serde_json::to_vec(self)?, true)?;
-        fs::create_dir_all(&dir)?;
-        let tmp = dir.join(format!("{}.tmp", self.keys.public));
-        fs::write(&tmp, blob)?;
-        fs::rename(tmp, dir.join(&self.id))?;
-        let _ = mini_core::storage::index_binding(&self.id);
-        Ok(())
-    }
-}
-pub fn forget(id: &str) -> Result<()> {
-    ensure!(valid_key(id));
-    fs::remove_file(directory()?.join(id))?;
-    Ok(())
-}
 #[derive(Serialize)]
 pub struct Row {
     #[serde(flatten)]
@@ -65,6 +35,7 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
         if device.name.is_none() {
             device.name = binding.map(|b| b.name.clone());
         }
+        device.trust_paused = binding.is_some_and(|b| b.paused);
         result.push(Row {
             device,
             saved: binding.is_some(),
@@ -87,6 +58,8 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
                     name: Some(b.name),
                     os: None,
                     trusted: true,
+                    trust_status: false,
+                    trust_paused: b.paused,
                     password: false,
                 },
                 saved: true,
@@ -116,6 +89,10 @@ pub struct Request {
 }
 impl Request {
     pub fn open(&self) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
+        if self.mode == "request" {
+            ensure!(self.code.is_empty() && self.retry_ms == 0);
+            return mini_core::chat::request::connect(self.ip.parse()?, &self.expected);
+        }
         if self.mode == "watch" {
             return mini_core::watch::connect(self.ip.parse()?, &self.code, self.source.as_ref());
         }
@@ -158,19 +135,20 @@ impl Request {
             "password" => temporary(sock, &self.code, true, target)
                 .context("长期密码验证失败，请核对密码或稍后重试")?,
             "trusted" => {
-                let mut record = Binding::load(&self.id).context("无法读取设备凭据，请重新配对")?;
-                let link = record
-                    .keys
-                    .login_device(sock, &record.id, self.retry_ms > 0, target)
-                    .map_err(|e| login_error(e, self.retry_ms > 0))?;
-                if record.ip != remote {
-                    record.ip = remote;
-                    let _ = record.save();
-                }
-                link
+                let record = Binding::load(&self.id).context("无法读取设备凭据，请重新配对")?;
+                record
+                    .login(sock, self.retry_ms > 0, target)
+                    .map_err(|e| login_error(e, self.retry_ms > 0))?
             }
             "enroll" | "enroll_code" | "enroll_password" => {
-                let keys = Keys::new()?;
+                let reapply = self.mode == "enroll_password" && !self.id.is_empty();
+                let keys = if reapply {
+                    Binding::load(&self.id)
+                        .context("无法读取设备凭据，请刷新设备列表")?
+                        .keys
+                } else {
+                    Keys::new()?
+                };
                 let label = mini_core::device_name::enrollment(self.utf8_name, "Windows");
                 let (mut link, id) = match self.mode.as_str() {
                     "enroll" if target.is_none() => keys
@@ -179,6 +157,7 @@ impl Request {
                     "enroll" | "enroll_code" => {
                         keys.request_device(sock, Credential::Code(&self.code), &label, target)
                     }
+                    _ if reapply => keys.reapply(sock, &self.id, &self.code, &label, target),
                     _ => {
                         keys.request_device(sock, Credential::Password(&self.code), &label, target)
                     }
@@ -196,6 +175,7 @@ impl Request {
                 let record = Binding {
                     id,
                     keys,
+                    paused: false,
                     name,
                     ip: remote,
                 };
@@ -222,6 +202,9 @@ impl std::fmt::Display for RetryInterrupted {
 }
 fn login_error(error: anyhow::Error, retry: bool) -> anyhow::Error {
     use std::io::{Error, ErrorKind};
+    if error.is::<TrustDenied>() {
+        return error;
+    }
     if retry
         && error.downcast_ref::<Error>().is_some_and(|e| {
             matches!(
@@ -235,7 +218,7 @@ fn login_error(error: anyhow::Error, retry: bool) -> anyhow::Error {
     {
         return error.context(RetryInterrupted);
     }
-    error.context("设备身份验证失败，请检查授权或重新配对")
+    error.context("设备身份验证失败，请核对授权，或用长期密码、配对码重新申请信任")
 }
 
 #[derive(Debug)]

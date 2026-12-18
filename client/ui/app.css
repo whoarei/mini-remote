@@ -135,7 +135,8 @@ h2{font-size:14px}
 .device:not([hidden])~.device{border-top:1px solid var(--border)}
 .select{padding-inline:0 8px;flex:1;min-width:0;min-height:56px;gap:12px;color:inherit;text-align:left;justify-content:flex-start}
 .select[aria-pressed=true]{background:var(--tint)}
-.idle .select:disabled{opacity:1;pointer-events:none}
+#control-request p{margin:14px 0;line-height:1.6;overflow-wrap:anywhere}
+#control-source{color:var(--sub);font-size:13px}
 .select svg{width:36px;height:36px;padding:8px;border-radius:7px;color:var(--sub);background:var(--bg)}
 .select .windows{padding:10px}
 .select .linux{padding:6px}
@@ -211,7 +212,7 @@ input,select{background:var(--paper);color:inherit;accent-color:var(--accent)}
 #share:hover:enabled,#allow:hover:enabled{background:var(--pressed)}
 #offline-toggle{margin-left:auto;color:var(--sub)}
 .more,#edit-device-name,#copy-ip{color:var(--sub)}
-.waiting .state{color:var(--orange)}
+.waiting .state,.trust-paused .state{color:var(--orange)}
 .select .state:before{width:6px;height:6px}
 #menu{margin:0;padding:5px;width:130px;box-shadow:0 8px 30px #14233e26;background:var(--paper);border:1px solid var(--border);border-radius:12px}
 #menu button{width:100%;justify-content:flex-start;padding:7px 12px}

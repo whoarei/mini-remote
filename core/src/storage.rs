@@ -1,3 +1,4 @@
+pub mod binding;
 pub mod crypto;
 pub mod history;
 mod manage;

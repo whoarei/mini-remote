@@ -213,7 +213,7 @@ def dispatch(app, q):
     if cmd == 'host.stats':
         return [dict(id=f's{app.session_prefix}-{sid}', stats=app.stream_stats.get(sid)) for sid in app.members]
     if cmd == 'host.access.status':
-        return dict(temporary_only=False, paused=host['paused'], confirm=cfg.get('confirm', True), clipboard=app.clipboard_enabled.get_active(),
+        return dict(temporary_only=False, paused=host['paused'], confirm=False, clipboard=app.clipboard_enabled.get_active(),
                     password=bool(cfg.get('password')), trusted_devices=len(devices),
                     trust_enabled=bool(cfg.get('trust')), policy_readable=not app.settings.error)
     if cmd == 'host.password.status':
@@ -251,6 +251,8 @@ def dispatch(app, q):
     if app.stopping:
         return BUSY
     if cmd in ('host.stop', 'host.pause', 'host.resume'):
+        if cmd != 'host.resume':
+            app.chat.dismiss_control()
         if cmd == 'host.stop':
             app.cli_stopped = True
             app.listener_recovered()
@@ -286,6 +288,12 @@ def dispatch(app, q):
         app.maintain()
         return ACCEPTED
     if cmd in ('host.review', 'host.reject'):
+        if app.chat.control_dialog and 'r-'+app.chat.incoming['sid'] == q.get('id'):
+            if cmd == 'host.review':
+                app.chat.control_dialog.present()
+            else:
+                app.chat.dismiss_control()
+            return ACCEPTED
         if not app.prompt or app.request_info['id'] != q.get('id'):
             return MISSING
         if cmd == 'host.review':
@@ -467,9 +475,14 @@ class Server:
         elif q.get('cmd') == 'devices':
             # mDNS takes about two seconds. Keep it off the GTK thread.
             try:
-                fields = ('ip', 'name', 'os', 'idle', 'temporary_only', 'password', 'trusted')
-                result = [{k: row[k] for k in fields if k in row}
-                          for row in access_settings.helper('--nearby')]
+                fields = ('ip', 'name', 'os', 'idle', 'temporary_only', 'password', 'trust_paused')
+                known = set(access_settings.helper('--known'))
+                result = []
+                for row in access_settings.helper('--nearby'):
+                    saved = row.get('id') in known
+                    trusted = bool(saved and (row.get('trust_status') or row.get('trusted'))
+                                   and not row.get('trust_paused'))
+                    result.append({k: row[k] for k in fields if k in row} | dict(saved=saved, trusted=trusted))
             except Exception:
                 result = FAILED
         else:
@@ -479,7 +492,7 @@ class Server:
                 try:
                     known=set(access_settings.helper('--known'))
                     matches=[d for d in access_settings.helper('--nearby')
-                             if d.get('ip')==q.get('ip') and d.get('trusted') and d.get('id') in known]
+                             if d.get('ip')==q.get('ip') and (d.get('trust_status') or d.get('trusted')) and d.get('id') in known]
                     if len(matches)==1:
                         q['_resolved']=matches[0]['id']
                         q['_identity']=matches[0].get('identity',False)

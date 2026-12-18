@@ -118,6 +118,7 @@ class Viewer:
         self.app = app
         self.ip = request['ip']
         self.watch = request['mode']=='watch'
+        self.checks_binding = request['mode']=='trusted' or request['mode'].startswith('enroll')
         self.gst, self.decoder = decoder()
         self.hevc = False
         self.hevc_decoder = next((name for name in ('avdec_h265', 'libde265dec')
@@ -164,7 +165,9 @@ class Viewer:
             bar.pack_start(widget, False, False, 0)
         self.audio = AudioMenu(self)
         bar.pack_start(self.audio.button, False, False, 0)
-        self.label = Gtk.Label(label='正在连接，请留意对方的授权提示…', ellipsize=Pango.EllipsizeMode.END)
+        progress = ('等待对方允许本次控制…' if request['mode'] == 'request' else
+                    '等待对方确认可信设备申请…' if request['mode'].startswith('enroll') else '正在连接…')
+        self.label = Gtk.Label(label=progress, ellipsize=Pango.EllipsizeMode.END)
         bar.pack_start(self.label, True, True, 0)
         self.expand = Gtk.Button(label='全屏', tooltip_text='F11', can_focus=False)
         end = Gtk.Button(name='danger', label='断开', tooltip_text='Alt + F4', can_focus=False)
@@ -468,6 +471,8 @@ class Viewer:
                 if tag == b'I':
                     self.ip = data.decode()
                     self.app.refresh_viewers()
+                    if self.checks_binding:
+                        self.app.refresh_binding_state()
                     self.connected = True
                     sid = next((key for key, viewer in self.app.viewers.items() if viewer is self), None)
                     self.window.set_title('mini-remote · '+('仅观看 · ' if self.watch else '')+(sid+' · ' if sid else '')+self.ip)

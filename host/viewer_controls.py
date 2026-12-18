@@ -29,7 +29,9 @@ class ViewerControls:
         self.expected_peer = ""
         self.selected_ip = None
         self.selected_identity = None
+        self.selected_binding = None
         self.peer_snapshot = None
+        self.rescan_bindings = False
         pair = Gtk.Overlay()
         self.secret = Gtk.Entry(max_length=128, width_chars=14)
         pair.add(self.secret)
@@ -53,6 +55,7 @@ class ViewerControls:
         options = Gtk.Box(spacing=6)
         self.remote_hint = Gtk.Label(name='detail', xalign=0, wrap=True)
         self.enroll = Gtk.CheckButton(label='申请成为可信设备', no_show_all=True)
+        self.enroll.connect('toggled', self.entry_changed)
         self.can_enroll = False
         self.utf8_name = False
         self.enroll_password = False
@@ -107,6 +110,7 @@ class ViewerControls:
             self.expected_peer=""
             self.selected_ip = None
             self.selected_identity = None
+            self.selected_binding = None
             self.can_enroll = False
             self.enroll.set_active(False)
             self.enroll.hide()
@@ -124,7 +128,12 @@ class ViewerControls:
             self.remote_hint.set_text('')
         self.manual.set_visible(not self.password_mode and (
             self.target_ip.get_visible() or bool(self.secret.get_text().strip()) and not self.address_entry()))
-        self.start_remote.set_label('下一步' if self.address_entry() else '连接')
+        self.start_remote.set_label('下一步' if self.address_entry() else
+                                    '请求控制' if self.request_by_ip() else '连接')
+
+    def request_by_ip(self):
+        return bool(self.target_ip.get_text().strip() and not self.secret.get_text()
+                    and not self.enroll.get_active())
 
     def set_auth(self, password):
         self.enroll.set_active(False)
@@ -190,13 +199,19 @@ class ViewerControls:
         self.remote_identity = device.get('identity',False)
         self.expected_peer = device.get('expected','')
         self.selected_identity = self.peer_identity(device)
-        self.can_enroll = bool(device.get('enroll_v2') and device.get('id') not in self.known)
+        self.selected_binding = device.get('id')
+        # Saved credentials can outlive the grant on the other desktop.
+        self.can_enroll = bool(device.get('enroll_v2'))
         self.utf8_name = bool(device.get('utf8_name'))
         self.enroll_password = bool(device.get('password'))
         self.pair_index = device.get('index') or ''
         self.set_auth(bool(device.get('password')))
         if not self.password_mode and not self.pair_index:
-            self.remote_hint.set_text('请先在对方「本机」页生成配对码')
+            self.remote_hint.set_text('仅填 IP 请求本次控制，需对方同意')
+
+    def request_peer(self, button, device):
+        self.choose_peer(button, device)
+        self.connect_remote()
 
     @property
     def viewer(self):
@@ -262,7 +277,9 @@ class ViewerControls:
                 self.remote_hint.set_text('请输入有效的 IPv4 地址')
                 return
         value = self.secret.get_text() if self.password_mode else self.code_digits()
-        if mode == 'code':
+        if self.request_by_ip():
+            mode = 'request'
+        elif mode == 'code':
             if self.pair_index and len(value) == 6:
                 value = self.pair_index + value
             if len(value) != 8 or not value.isascii() or not value.isdigit():
@@ -287,6 +304,8 @@ class ViewerControls:
             request['identity']=True
         if self.enroll.get_visible() and self.enroll.get_active():
             request.update(mode='enroll_' + mode, utf8_name=self.utf8_name)
+            if self.password_mode and self.selected_binding in self.known:
+                request['id'] = self.selected_binding
             self.enroll.set_active(False)
         self.start_viewer(request)
 
@@ -298,6 +317,8 @@ class ViewerControls:
             self.after_stop = lambda: self.trusted_view(None, device)
             self.stop()
             return
+        if self.selected_binding != device['id'] or self.selected_ip != device['ip']:
+            self.choose_peer(None, device)
         request=dict(ip=device['ip'],mode='trusted',id=device['id'],code='')
         if device.get('identity'):
             request['identity']=True
@@ -336,12 +357,20 @@ class ViewerControls:
         self.tray_state('正在远控')
         return sid
 
+    def refresh_binding_state(self):
+        if self.refresh.get_sensitive():
+            self.discover()
+        else:
+            self.rescan_bindings = True
+
     def viewer_done(self, viewer, message):
         sid = next((key for key, item in self.viewers.items() if item is viewer), None)
         if sid is None:
             return False
         del self.viewers[sid]
         self.refresh_viewers()
+        if getattr(viewer, 'checks_binding', False) and not self.exiting:
+            self.refresh_binding_state()
         if message != '远程会话已结束':
             self.viewer_error = 'connection_failed'
         if self.viewers:
@@ -353,7 +382,7 @@ class ViewerControls:
             self.exit_app()
             return False
         self.action.set_sensitive(True)
-        self.start_remote.set_label('连接')
+        self.entry_changed()
         self.remote_hint.set_text(message)
         self.troubleshoot.set_visible(message != '远程会话已结束')
         self.sync_access()
@@ -379,7 +408,7 @@ class ViewerControls:
 
     @staticmethod
     def peer_identity(device):
-        return tuple(device.get(k) for k in ('ip', 'id', 'index', 'password', 'enroll_v2', 'trusted','identity'))
+        return tuple(device.get(k) for k in ('ip', 'id', 'index', 'password', 'enroll_v2', 'identity', 'idle'))
 
     def discover(self, *_):
         if not self.refresh.get_sensitive() or self.exiting or self.locked:
@@ -408,15 +437,19 @@ class ViewerControls:
         self.refresh.set_sensitive(True)
         if self.exiting:
             return False
+        if self.rescan_bindings:
+            self.rescan_bindings = False
+            self.discover()
+            return False
         if devices is None:
             self.peer_snapshot = None
             self.show_peers([], message)
             return False
-        if self.selected_ip and not any(self.peer_identity(d)==self.selected_identity and not d.get('idle') for d in devices):
+        if self.selected_ip and not any(self.peer_identity(d)==self.selected_identity for d in devices):
             idle = any(d['ip']==self.selected_ip and d.get('idle') for d in devices)
             self.target_ip.set_text('')
             self.set_auth(False)
-            self.remote_hint.set_text('设备在线，请先在对方「本机」页生成配对码' if idle else '设备状态已变化，请重新选择')
+            self.remote_hint.set_text('设备在线，可重新选择并请求本次控制' if idle else '设备状态已变化，请重新选择')
         if known is not None:
             self.known = known
         snapshot = (devices, self.known, message)
@@ -447,22 +480,25 @@ class ViewerControls:
             prefix = device.get('index')
             address = device['ip'] + (' · 配对码 ' + prefix + '…' if prefix else '')
             identity.add(Gtk.Label(label=address, name='detail', xalign=0))
+            select = Gtk.Button(name='select-peer')
+            select.add(identity)
+            select.get_accessible().set_name('选择 ' + name + ' ' + device['ip'])
+            select.connect('clicked', self.choose_peer, device)
+            row.pack_start(select, True, True, 0)
             if device.get('idle'):
-                identity.set_name('select-peer')
-                row.pack_start(identity, True, True, 0)
                 kind = '在线 · 未开启被控'
+                choose = Gtk.Button(label='请求控制', name='quick', valign=Gtk.Align.CENTER)
+                choose.connect('clicked', self.request_peer, device)
+                actions.add(choose)
             else:
-                select = Gtk.Button(name='select-peer')
-                select.add(identity)
-                select.get_accessible().set_name('选择 ' + name + ' ' + device['ip'])
-                select.connect('clicked', self.choose_peer, device)
-                row.pack_start(select, True, True, 0)
                 saved = device.get('id') in self.known
-                trusted = saved and device.get('trusted')
-                kind = '已绑定' if trusted else '待配对' if prefix else '长期密码' if device.get('password') else '仅限可信设备'
+                trusted = saved and (device.get('trust_status') or device.get('trusted'))
+                paused = trusted and device.get('trust_paused')
+                kind = ('免码已暂停' if paused else '已绑定' if trusted else '待配对' if prefix else
+                        '长期密码' if device.get('password') else '未绑定')
                 choose = Gtk.Button(label='配对' if prefix else '选择', name='quick', valign=Gtk.Align.CENTER)
                 if trusted:
-                    choose.set_label('连接')
+                    choose.set_label('重试' if paused else '连接')
                     select.connect('button-press-event', self.trusted_double_click, device)
                 choose.connect('clicked', self.trusted_view if trusted else self.choose_peer, device)
                 actions.add(choose)
@@ -470,7 +506,7 @@ class ViewerControls:
                     forget = Gtk.Button(label='忘记', valign=Gtk.Align.CENTER)
                     forget.connect('clicked',self.forget_view,device)
                     actions.add(forget)
-            status = 'pending' if prefix and not device.get('idle') else 'online'
+            status = 'pending' if (prefix or device.get('trust_paused')) and not device.get('idle') else 'online'
             row.add(Gtk.Label(label='●  ' + kind, name=status, width_chars=17, xalign=0))
             row.add(actions)
             row.add(self.copy_button('复制 IP', lambda ip=device['ip']: ip))

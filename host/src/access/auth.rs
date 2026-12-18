@@ -19,8 +19,6 @@ pub(super) struct Policy {
     pub password: Option<PasswordFile>,
     #[serde(default)]
     pub allowed: Vec<String>,
-    #[serde(default)]
-    confirm: bool,
     #[cfg(unix)]
     #[serde(default)]
     pub locked: bool,
@@ -29,7 +27,7 @@ pub(super) struct Policy {
     pub retry: Option<String>,
     pub retry_ms: Option<u64>,
     // New GUI launches supply permissions. Standalone lab processes may
-    // still send the old list of keys and an explicit confirmation policy.
+    // still send the old list of keys.
     permissions: Option<Permissions>,
 }
 impl Policy {
@@ -48,10 +46,7 @@ impl Policy {
         Ok(Self {
             keys: Some(Keys::new()?),
             password: Some(login.password),
-            permissions: Some(Permissions {
-                confirm: false,
-                ..Default::default()
-            }),
+            permissions: Some(Permissions::default()),
             locked: true,
             login_session: Some(login.login_session),
             ..Default::default()
@@ -60,10 +55,7 @@ impl Policy {
 
     pub fn load(standby: bool, managed: bool) -> Result<Self> {
         if !managed {
-            return Ok(Self {
-                confirm: cfg!(windows),
-                ..Self::default()
-            });
+            return Ok(Self::default());
         }
         let mut policy: Self = serde_json::from_str(&super::input()?)
             .map_err(|_| anyhow::anyhow!("invalid access policy"))?;
@@ -71,13 +63,10 @@ impl Policy {
             rules.validate()?;
             ensure!(!rules.paused, "远程访问已暂停");
             policy.allowed = rules.allowed();
-            policy.confirm = rules.confirm;
         }
         if !standby {
-            // Opting out of confirmation is only valid for long-term access.
             policy.allowed.clear();
             policy.password = None;
-            policy.confirm = true;
         }
         if policy
             .retry
@@ -95,7 +84,6 @@ impl Policy {
 
     pub fn unattended(&self) -> bool {
         self.managed_grants()
-            && !self.confirm
             && self.keys.is_some()
             && (self.password.is_some() || !self.allowed.is_empty())
     }
@@ -104,10 +92,6 @@ impl Policy {
         self.unattended()
             && ((method == "password" && self.password.is_some())
                 || self.allowed.iter().any(|key| key == method))
-    }
-
-    pub fn requires_review(&self, method: &str, joining: bool) -> bool {
-        self.confirm || (method == "code" && (joining || self.managed_grants()))
     }
 }
 
@@ -146,6 +130,42 @@ pub(super) fn method(s: &TcpStream) -> Result<u8> {
 }
 
 impl Policy {
+    fn trust_decision(
+        &self,
+        key: &str,
+        retry: Option<&HashMap<String, Instant>>,
+    ) -> Result<Option<TrustDenied>> {
+        if !self.allowed.iter().any(|k| k == key) {
+            // An old launcher supplies only a filtered list, which cannot
+            // distinguish a suspended device from one that was removed.
+            let rules = self.permissions.as_ref().context("trust unavailable")?;
+            return Ok(Some(if rules.devices.contains_key(key) {
+                TrustDenied::Paused
+            } else {
+                TrustDenied::Removed
+            }));
+        }
+        if let Some(windows) = retry {
+            ensure!(
+                windows
+                    .get(key)
+                    .is_some_and(|deadline| Instant::now() < *deadline),
+                "retry disabled"
+            );
+        }
+        Ok(None)
+    }
+
+    pub fn granted(&mut self, key: &str, name: &str) -> Result<()> {
+        if let Some(rules) = self.permissions.as_mut() {
+            rules.grant(key, name)?;
+            if !self.allowed.iter().any(|k| k == key) {
+                self.allowed.push(key.to_owned());
+            }
+        }
+        Ok(())
+    }
+
     pub fn authenticate(
         &self,
         s: TcpStream,
@@ -180,32 +200,43 @@ impl Policy {
                 }
             }
             tag @ (TRUSTED | RETRY) => {
-                let eligible: Vec<_>;
-                let allowed = if tag == RETRY {
-                    eligible = self
-                        .allowed
-                        .iter()
-                        .filter(|k| {
-                            retry
-                                .get(*k)
-                                .is_some_and(|deadline| Instant::now() < *deadline)
-                        })
-                        .cloned()
-                        .collect();
-                    ensure!(!eligible.is_empty(), "retry disabled");
-                    eligible.as_slice()
-                } else {
-                    self.allowed.as_slice()
-                };
                 let (link, key) = self
                     .keys
                     .as_ref()
                     .context("trust disabled")?
-                    .accept_device(s, allowed, tag == RETRY, identity)?;
+                    .accept_device(s, tag == RETRY, identity, |key| {
+                        self.trust_decision(key, (tag == RETRY).then_some(retry))
+                    })?;
                 (link, key)
             }
             _ => bail!("unsupported method"),
         };
         Ok((link, kind))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_this_grant_matters_and_expired_retries_do_not_revoke() -> Result<()> {
+        let a = "ab".repeat(32);
+        let b = "cd".repeat(32);
+        let mut policy = Policy {
+            permissions: Some(Permissions::default()),
+            ..Default::default()
+        };
+        policy.granted(&a, "A")?;
+        policy.granted(&b, "B")?;
+        policy.allowed.retain(|key| key != &a);
+        assert_eq!(policy.trust_decision(&a, None)?, Some(TrustDenied::Paused));
+        policy.permissions.as_mut().unwrap().devices.remove(&a);
+        assert_eq!(policy.trust_decision(&a, None)?, Some(TrustDenied::Removed));
+        assert_eq!(policy.trust_decision(&b, None)?, None);
+        assert!(policy.trust_decision(&b, Some(&HashMap::new())).is_err());
+        policy.granted(&a, "A")?;
+        assert_eq!(policy.trust_decision(&a, None)?, None);
+        Ok(())
     }
 }

@@ -177,6 +177,23 @@ pub enum Approval {
     Trust,
 }
 
+/// Only raised after the bound host has authenticated a decision for this
+/// particular key. A closed socket or missing retry window is never a decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustDenied {
+    Paused,
+    Removed,
+}
+impl std::fmt::Display for TrustDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Paused => "对方暂停了本机的免码访问，请对方恢复后重试",
+            Self::Removed => "对方已移除本机的可信授权，可用长期密码或配对码重新申请",
+        })
+    }
+}
+impl std::error::Error for TrustDenied {}
+
 pub enum Credential<'a> {
     Code(&'a str),
     Password(&'a str),
@@ -242,6 +259,27 @@ impl Keys {
         name: &str,
     ) -> Result<(Signal, Option<String>)> {
         self.request_device(socket, credential, name, None)
+    }
+    /// Reapply with this host's existing key so a suspended or still-active
+    /// grant is updated in place. Keep the same identity checks as login.
+    pub fn reapply(
+        &self,
+        socket: TcpStream,
+        host: &str,
+        password: &str,
+        name: &str,
+        target: Option<&str>,
+    ) -> Result<(Signal, Option<String>)> {
+        let relation = crate::identity::relation(host, &self.public, false)?;
+        let pinned = crate::identity::pinned(&relation)?;
+        let expected = bound_target(target, pinned.as_deref())?;
+        let (link, id) =
+            self.request_device(socket, Credential::Password(password), name, expected)?;
+        ensure!(
+            id.as_deref().is_none_or(|id| id == host),
+            "被控设备的绑定密钥已变化"
+        );
+        Ok((link, id))
     }
     pub fn request_device(
         &self,
@@ -314,7 +352,7 @@ impl Keys {
         code_timeout(&s)?;
         s.write_all(&[if retry { RETRY } else { TRUSTED }])?;
         s.write_all(&hex::decode(&self.public)?)?;
-        self.handshake(s, host, false, retry, None)
+        self.handshake(s, host, false, retry, None, None)
     }
     pub fn login_device(
         &self,
@@ -333,7 +371,7 @@ impl Keys {
         s.write_all(&[b'I', tag])?;
         s.write_all(&hex::decode(&self.public)?)?;
         let proof = Proof::trusted(tag, host, &self.public, expected)?;
-        let mut link = self.handshake(s, host, false, retry, Some(proof))?;
+        let mut link = self.handshake(s, host, false, retry, Some(proof), None)?;
         link.bind_identity(host, &self.public, !retry)?;
         Ok(link)
     }
@@ -344,20 +382,23 @@ impl Keys {
         retry: bool,
     ) -> Result<(Signal, String)> {
         code_timeout(&s)?;
-        self.accept_device(s, allowed, retry, false)
+        self.accept_device(s, retry, false, |key| {
+            ensure!(allowed.iter().any(|k| k == key));
+            Ok(None)
+        })
     }
     pub fn accept_device(
         &self,
         mut s: TcpStream,
-        allowed: &[String],
         retry: bool,
         identity: bool,
+        check: impl FnOnce(&str) -> Result<Option<TrustDenied>>,
     ) -> Result<(Signal, String)> {
         code_timeout(&s)?;
         let mut key = [0; 32];
         s.read_exact(&mut key)?;
         let key = hex::encode(key);
-        ensure!(allowed.contains(&key));
+        let denied = check(&key)?;
         let rel = crate::identity::relation(&self.public, &key, true)?;
         let pinned = crate::identity::pinned(&rel)?;
         ensure!(identity || pinned.is_none(), "已关联设备不能降级");
@@ -371,7 +412,7 @@ impl Keys {
         } else {
             None
         };
-        Ok((self.handshake(s, &key, true, retry, proof)?, key))
+        Ok((self.handshake(s, &key, true, retry, proof, denied)?, key))
     }
     fn handshake(
         &self,
@@ -380,6 +421,7 @@ impl Keys {
         server: bool,
         retry: bool,
         proof: Option<Proof>,
+        mut denied: Option<TrustDenied>,
     ) -> Result<Signal> {
         ensure!(valid_key(peer));
         let local = hex::decode(&self.private)?;
@@ -395,21 +437,45 @@ impl Keys {
         let mut buf = [0; 1024];
         // Deliver a fresh signaling secret inside KK's authenticated second
         // payload. Signal confirmation proves liveness before granting access.
-        let mut secret = [0; 32];
+        // Success retains the original 32-byte Noise KK payload. The encrypted
+        // 33rd byte is a refusal. Older clients reject this length. Both sides
+        // must finish confirmation (including any pinned identity) before
+        // surfacing a refusal. No refused link reaches binding or SDP.
+        let mut payload = [0; 33];
         if server {
             let mut state = builder.build_responder()?;
             ensure!(state.read_message(&recv(&mut s)?, &mut buf)? == 0);
-            secret = rand::random();
-            let n = state.write_message(&secret, &mut buf)?;
+            payload[..32].copy_from_slice(&rand::random::<[u8; 32]>());
+            let len = match denied {
+                None => 32,
+                Some(reason) => {
+                    payload[32] = match reason {
+                        TrustDenied::Paused => 1,
+                        TrustDenied::Removed => 2,
+                    };
+                    33
+                }
+            };
+            let n = state.write_message(&payload[..len], &mut buf)?;
             send(&mut s, &buf[..n])?;
         } else {
             let mut state = builder.build_initiator()?;
             let n = state.write_message(&[], &mut buf)?;
             send(&mut s, &buf[..n])?;
-            ensure!(state.read_message(&recv(&mut s)?, &mut buf)? == 32);
-            secret.copy_from_slice(&buf[..32]);
+            let n = state.read_message(&recv(&mut s)?, &mut buf)?;
+            denied = match &buf[..n] {
+                bytes if bytes.len() == 32 => None,
+                bytes if bytes.len() == 33 && bytes[32] == 1 => Some(TrustDenied::Paused),
+                bytes if bytes.len() == 33 && bytes[32] == 2 => Some(TrustDenied::Removed),
+                _ => anyhow::bail!("invalid trust response"),
+            };
+            payload[..n].copy_from_slice(&buf[..n]);
         }
-        Signal::confirm_for(s, &secret, server, false, proof)
+        let link = Signal::confirm_for(s, &payload[..32], server, false, proof)?;
+        if let Some(reason) = denied {
+            return Err(reason.into());
+        }
+        Ok(link)
     }
 }
 
@@ -543,6 +609,30 @@ mod tests {
                 assert!(password_exchange(c, value, caller, None).is_err());
                 assert!(server.join().unwrap().is_err());
             });
+        }
+        Ok(())
+    }
+    #[test]
+    fn only_authenticated_denials_change_trust() -> Result<()> {
+        let host = Keys::new()?;
+        let other = Keys::new()?;
+        let client = Keys::new()?;
+        for reason in [TrustDenied::Paused, TrustDenied::Removed] {
+            for retry in [true, false] {
+                for responder in [&host, &other] {
+                    let (c, mut s) = sockets();
+                    std::thread::scope(|scope| {
+                        let server = scope.spawn(|| {
+                            assert_eq!(tag(&mut s), if retry { RETRY } else { TRUSTED });
+                            responder.accept_device(s, retry, false, |_| Ok(Some(reason)))
+                        });
+                        let error = client.login(c, &host.public, retry).err().unwrap();
+                        let expected = (responder.public == host.public).then_some(reason);
+                        assert_eq!(error.downcast_ref::<TrustDenied>().copied(), expected);
+                        assert!(server.join().unwrap().is_err());
+                    });
+                }
+            }
         }
         Ok(())
     }

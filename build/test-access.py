@@ -106,13 +106,7 @@ def set_password():
     save.clicked()
     assert app.editing and not app.settings.data.get('password')
     field.set_text('long-password-for-test')
-    confirm = next(w for w in items if isinstance(w, gtk.CheckButton) and w.get_label() == '每次连接均需在本机确认')
-    assert confirm.get_active()
-    confirm.set_active(False)
-    glib.idle_add(lambda: app.confirmation.response(gtk.ResponseType.CANCEL))
-    save.clicked()
-    assert app.editing and not app.settings.data.get('password')
-    glib.idle_add(lambda: app.confirmation.response(gtk.ResponseType.OK))
+    assert not any(isinstance(w, gtk.CheckButton) and w.get_label() == '每次连接均需在本机确认' for w in items)
     save.clicked()
     assert app.pages.get_visible_child_name() == 'settings' and not app.editing
     assert not app.access_page
@@ -397,8 +391,14 @@ try:
     change(LockedHint=False)
     ready()
     wait(lambda: app.chat.receiver=='ready')
-    # A user who requires local consent never gets unattended access.
+    # A legacy confirmation setting no longer changes authentication.
     app.settings.save(dict(app.settings.data, confirm=True))
+    app.stop()
+    ready()
+    send('password', 'long-password-for-test')
+    assert client.stdout.readline().strip() == 'true'
+    wait(lambda: app.peer_ip)
+    assert app.method == 'password' and not app.prompt
     app.stop()
     ready()
     # The original failure: logind requests a lock, but local authentication
@@ -406,9 +406,8 @@ try:
     app.lock(None, None, 'Lock', None)
     change(Locked=True)
     change(LockedHint=True)
-    wait(lambda: not app.child)
     change(LockedHint=False)
-    check_presence_only()
+    assert app.locked and app.can_listen() and not app.chat.child
     # Fail the automatic listener once. A retry only clears the warning
     # when the helper has actually bound the port.
     with socket.socket() as conflict:
@@ -447,13 +446,8 @@ try:
     wait(lambda: app.until)
     send('code', app.code.get_text().replace('-', ''))
     assert client.stdout.readline().strip() == 'true'
-    # Turning off confirmation for long-term access cannot authorize a code.
-    wait(lambda: app.prompt)
-    assert not app.peer_ip and not app.prompt.get_widget_for_response(gtk.ResponseType.APPLY)
-    # A stale reply must not consume the new pending request.
-    app.child.stdin.write(b'YES 0\n')
-    app.prompt.response(gtk.ResponseType.OK)
     wait(lambda: app.peer_ip)
+    assert app.method == 'code' and not app.prompt
     # Simulate PAIRED reaching the UI after a close has already been sent.
     active = app.child
     active.stdin.write(b'CLOSE_WINDOW\nINVITE\n')

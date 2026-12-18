@@ -59,7 +59,7 @@ class Settings:
 
     def permissions(self):
         # The shared Rust rules need no password record, private key or interface.
-        return {k: self.data[k] for k in ('confirm', 'trust', 'paused', 'devices', 'blocked')
+        return {k: self.data[k] for k in ('trust', 'paused', 'devices', 'blocked')
                 if k in self.data}
 
     def edit(self, change, **fields):
@@ -101,7 +101,7 @@ def editor(app):
     box = appearance.card('access-form', 12)
     box.set_valign(Gtk.Align.START)
     viewport.add(box)
-    box.add(Gtk.Label(label='关闭逐次确认后，可信设备或持有长期密码的人可连接锁屏界面。解锁仍需系统验证。',
+    box.add(Gtk.Label(label='配对码验证通过后可直接控制本机。可信设备或持有长期密码的人还可连接锁屏界面。解锁仍需系统验证。',
                       name='detail', xalign=0, wrap=True))
     interface = Gtk.ComboBoxText()
     interface.get_accessible().set_name('允许连接的网卡')
@@ -116,8 +116,6 @@ def editor(app):
     trust.set_active(bool(cfg.get('trust')))
     password = Gtk.CheckButton(label='允许长期密码连接')
     password.set_active(bool(cfg.get('password')))
-    confirm = Gtk.CheckButton(label='每次连接均需在本机确认')
-    confirm.set_active(cfg.get('confirm', True))
     entry = Gtk.Entry(visibility=False, max_length=128)
     page.connect('destroy', lambda _: entry.set_text(''))
     entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
@@ -147,7 +145,7 @@ def editor(app):
     row.show_all()
     row.set_no_show_all(True)
     row.set_visible(password.get_active())
-    for widget in (trust, password, row, confirm, Gtk.Separator(),
+    for widget in (trust, password, row, Gtk.Separator(),
                    Gtk.Label(label='可信设备', name='heading', xalign=0)):
         box.add(widget)
     rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -192,12 +190,6 @@ def editor(app):
         if (password.get_active() or trust.get_active()) and not interface.get_active_id():
             warning.set_text('请选择允许连接的网卡。')
             return
-        if cfg.get('confirm', True) and not confirm.get_active():
-            if not app.confirm_action('关闭长期访问的本机确认？',
-                                      '持有长期密码或可信凭据的设备可直接控制已登录的桌面，包括锁屏界面。解锁仍需系统验证。', '关闭确认'):
-                return
-            if app.access_page is not page or app.locked:
-                return
         changes = dict(cfg)
         try:
             if password.get_active():
@@ -224,7 +216,7 @@ def editor(app):
                 changes.update(helper('--permissions', [app.settings.permissions(), dict(op='batch', edits=edits)]))
             else:
                 changes.update(devices=devices, blocked=sorted(blocked))
-            changes.update(trust=trust.get_active(), confirm=confirm.get_active(),
+            changes.update(trust=trust.get_active(),
                            interface=interface.get_active_id())
             if app.access_page is not page or app.locked:
                 return

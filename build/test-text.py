@@ -11,9 +11,15 @@ from desktop_test import Desktop
 
 assert os.environ['DISPLAY'] != ':0' and os.environ['LAB_IP'] == '192.168.88.1'
 assert os.environ['LAB_INPUT'] == 'xvfb' and os.geteuid() == 0
+if __name__ != 'text_host':
+    # The two desktops need distinct identities even though the harness
+    # shares temporary files to coordinate the clipboard checks.
+    os.environ['XDG_CONFIG_HOME'] = str(Path.home()/'controller-config')
+    os.environ['XDG_DATA_HOME'] = str(Path.home()/'controller-data')
 sys.path.insert(0,str(Path('host').resolve()))
 m = runpy.run_path('host/mini-remote.py', run_name='text_test')
 m['access_settings'].HOST = Path(os.environ['LAB_BIN'])
+m['user_store'].HOST = m['access_settings'].HOST
 gtk, glib = m['Gtk'], m['GLib']
 app = m['Pairing']()
 app.set_application_id('com.mini.Remote.TextTest')
@@ -97,13 +103,20 @@ def login_host():
 
 def host():
     assert not app.clipboard_enabled.get_active()
+    wait(lambda: app.chat.receiver == 'ready')
+    print('request-test', flush=True)
+    wait(lambda: app.chat.control_dialog)
+    assert not app.child and app.chat.incoming['ip']=='192.168.88.2'
+    app.chat.control_dialog.response(gtk.ResponseType.OK)
+    wait(lambda: app.connected_at)
+    assert app.method == 'request' and not app.prompt and not app.settings.data.get('devices')
+    wait(lambda: not app.child)
     app.clipboard_enabled.set_active(True)
     app.launch(os.environ['LAB_IP'], False)
     wait(lambda: app.until)
     print(app.current_code(), flush=True)
-    wait(lambda: app.prompt)
-    app.prompt.response(gtk.ResponseType.OK)
     wait(lambda: app.connected_at)
+    assert not app.prompt
     win = gtk.Window()
     entry = gtk.Entry()
     win.add(entry)
@@ -178,6 +191,13 @@ def client():
         wait(lambda: (root/'greeter-stopped').exists() and not app.viewers)
         print('Greeter OPAQUE, RTC, first frame, input, clipboard rejection, single peer and login cutover passed')
         return
+    next(line for line in sys.stdin if line.startswith('request-test'))
+    app.choose_peer(None,dict(ip=os.environ['LAB_IP'],idle=True))
+    app.start_remote.clicked()
+    wait(lambda: app.viewer and app.viewer.enabled)
+    assert cli('client','disconnect')['accepted']
+    wait(lambda: not app.viewers)
+    print('IP-only control from idle GTK to first frame and input permission passed')
     code=next(line.strip() for line in sys.stdin if len(line.strip())==8 and line.strip().isdigit())
     assert cli('client','connect',os.environ['LAB_IP'],'--code-stdin',secret=code)['accepted']
     wait(lambda: app.viewer and app.viewer.enabled and (root/'focus-ready').exists())

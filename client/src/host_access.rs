@@ -19,6 +19,7 @@ struct Store {
     keys: Keys,
     ip: Option<Ipv4Addr>,
     password: Option<PasswordFile>,
+    // Preserve the old preference for rollback only. Never sent to the worker.
     confirm: bool,
     #[serde(default)]
     paused: bool,
@@ -78,7 +79,6 @@ impl Store {
     }
     fn permissions(&self) -> Permissions {
         Permissions {
-            confirm: self.confirm,
             paused: self.paused,
             trust: self.trust,
             devices: self
@@ -114,7 +114,7 @@ impl Store {
             .map(|(key, g)| json!({"name":g.name,"id":fingerprint(key),"suspended":g.paused}))
             .collect();
         json!({
-            "ip":self.ip,"confirm":self.confirm,"password":self.password.is_some(),
+            "ip":self.ip,"password":self.password.is_some(),
             "paused":self.paused,"trust_enabled":self.trust,
             "enabled": !self.paused && self.ip.is_some() &&
                 (self.password.is_some() || !self.permissions().allowed().is_empty()),
@@ -125,7 +125,6 @@ impl Store {
         match change {
             Change::Save {
                 ip,
-                confirm,
                 enabled,
                 trust,
                 edits,
@@ -143,7 +142,6 @@ impl Store {
                 if let Some(trust) = trust {
                     self.trust = trust;
                 }
-                self.confirm = confirm;
                 self.ip = Some(ip);
             }
             Change::Device { id, action } => {
@@ -161,7 +159,6 @@ impl Store {
 pub enum Change {
     Save {
         ip: Ipv4Addr,
-        confirm: bool,
         enabled: bool,
         trust: Option<bool>,
         #[serde(default)]
@@ -375,7 +372,7 @@ mod tests {
     fn default_off_and_grants_redacted() -> Result<()> {
         let mut store = Store::new()?;
         assert_eq!(store.snapshot()["enabled"], false);
-        assert!(store.confirm);
+        assert!(store.snapshot().get("confirm").is_none());
         let key = Keys::new()?.public;
         store.ip = Some(Ipv4Addr::LOCALHOST);
         let mut rules = store.permissions();

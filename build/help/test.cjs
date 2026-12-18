@@ -25,7 +25,9 @@ async function test() {
     page.setDefaultTimeout(3200);
     const $ = selector => page.locator(selector);
     assert.equal(await $('main section').count(),10);
-    assert.equal(await $('main img').count(),24);
+    assert.equal(await $('main img').count(),25);
+    assert.match(await $('main').textContent(),/仅填 IP/);
+    assert.doesNotMatch(await $('main').textContent(),/每次连接均需在本机确认/);
     assert.equal(await $('.chapter-links a').count(),18);
     assert.equal(await $('#login').count(),1);
     assert.equal(await $('#faq .chapter-links a[href="#diagnostics"]').count(),1);

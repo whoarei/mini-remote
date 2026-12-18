@@ -17,10 +17,12 @@ def host_status(app):
     peers = []
     for sid, (ip, method, start) in app.members.items():
         peers.append(dict(id=f's{app.session_prefix}-{sid}', ip=ip,
-                          auth=method if method in ('code', 'password','watch') else 'trusted',
+                          auth=method if method in ('code', 'password','watch','request') else 'trusted',
                           state='connected' if start else 'connecting',
                           duration_s=int(now-start) if start else 0))
     requests = [app.request_info] if app.prompt and app.request_info else []
+    if app.chat.control_dialog:
+        requests.append(dict(id='r-'+app.chat.incoming['sid'], ip=app.chat.incoming['ip']))
     left = max(0, math.ceil((app.until or 0)-now))
     if app.stopping:
         state = 'stopping'
@@ -160,7 +162,7 @@ class HostSession:
             except OSError:
                 self.stop()
 
-    def launch(self, ip, standby, watch=None):
+    def launch(self, ip, standby, watch=None, request=None):
         if self.child or self.exiting or self.stopping:
             return
         if (standby and not self.can_listen()) or (self.locked and (not standby or watch)):
@@ -178,7 +180,7 @@ class HostSession:
         self.addr.set_sensitive(False)
         self.stopping = False
         try:
-            if not self.settings.data.get('keys') and access_settings.HOST.is_file():
+            if not request and not self.settings.data.get('keys') and access_settings.HOST.is_file():
                 self.settings.save(dict(self.settings.data, keys=access_settings.helper('--keys')))
             policy = self.settings.policy(standby)
             if standby:
@@ -197,8 +199,13 @@ class HostSession:
                 peer=watch['room'].get('peer')
                 if peer:
                     policy['source']=dict(expected=peer,binding=watch['room']['binding'],invite=watch['id'],display=watch['screen']['id'])
-            self.child = subprocess.Popen([access_settings.HOST, ip, '--watch' if watch else '--access' if standby else '--invite'],
+            if request:
+                policy = dict(remote=request['ip'], expected=request['peer'])
+            mode = '--request' if request else '--watch' if watch else '--access' if standby else '--invite'
+            self.child = subprocess.Popen([access_settings.HOST, ip, mode],
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+            if request:
+                request['worker'] = self.child
             self.child.stdin.write(json.dumps(policy).encode()+b'\n')
             if not watch and self.clipboard_enabled.get_active():
                 self.child.stdin.write(b'CLIPBOARD ON\n')
@@ -287,6 +294,11 @@ class HostSession:
         elif line[0]=='WATCH_READY' and self.watch:
             self.chat.send('ticket',self.watch['room'],id=self.watch['id'],key=line[1])
             self.show_info('仅观看','等待连接','等待对方打开画面')
+        elif line[0] == 'REQUEST_READY':
+            if not self.chat.permit_control(child, line[1]):
+                self.stop()
+            else:
+                self.show_info('本次控制', '等待连接', '已允许本次控制，等待对方连接…')
         elif line[0] == 'STATS':
             _, sid, view, fps, kbps, age, codec = line
             if sid in self.members:
@@ -301,6 +313,7 @@ class HostSession:
             self.hint.set_text(text)
             self.tray_state('等待连接')
         elif line[0] == 'APPROVE':
+            self.chat.dismiss_control()
             self.request_access(child, line[1:])
         elif line[0]=='PAIR':
             self.until=time.monotonic()+120
@@ -309,6 +322,7 @@ class HostSession:
             self.hint.set_text('' if not self.peer_ip else '仅向信任的人提供配对码。')
             self.tray_state('正在被控 · 等待配对' if self.peer_ip else '等待配对')
         elif line[0] == 'PAIRED':
+            self.chat.dismiss_control()
             self.until = None
             _, ip, session, method = line
             self.members[session] = (ip, method, None)
@@ -324,6 +338,8 @@ class HostSession:
         elif line[0] in ('REJECTED', 'EXPIRED', 'INVITE_CANCELLED', 'INVITE_FAILED'):
             self.until = None
             self.pending_grant = self.request_info = None
+            if self.chat.incoming and self.chat.incoming.get('worker') is self.child:
+                self.chat.dismiss_control()
             if self.prompt:
                 self.prompt.destroy()
                 self.prompt = None

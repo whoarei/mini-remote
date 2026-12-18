@@ -88,15 +88,12 @@ try:
     print('GTK displayed 640x480 and received input permission',flush=True)
     if os.environ.get('LAB_AUDIO'):
         runpy.run_path('build/test-linux-audio.py')['verify_session'](v, wait)
-    rejected = join()
-    wait(lambda: rejected.closed)
-    assert v.enabled
     if os.environ.get('LAB_CLI'):
         second_id = cli('client', 'connect', os.environ['LAB_IP'], '--code-stdin', secret=invite())['session']
         second = app.viewers[second_id]
     else:
         second = join()
-    wait(lambda: second.enabled, 30 if os.getenv('LAB_SLOW_APPROVAL') else 15)
+    wait(lambda: second.enabled)
     assert second.received and second.frame.get_width() == 640 and v.enabled
     if os.environ.get('LAB_CLI'):
         assert [s['id'] for s in cli('client', 'sessions')] == [first_id, second_id]

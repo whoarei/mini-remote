@@ -288,11 +288,47 @@ fn publish_screen(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()>
     }
     Ok(())
 }
+// Launched only after the local user accepts an IP-only request. Do not
+// advertise an invitation or accept passwords, bindings or other peers here.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovedRequest {
+    remote: Ipv4Addr,
+    expected: String,
+}
+
+fn receive_request(ip: Ipv4Addr, request: ApprovedRequest) -> Result<(Signal, Ipv4Addr)> {
+    let ApprovedRequest { remote, expected } = request;
+    ensure!(local_peer(remote) && !mini_core::desktop::local().addresses.contains(&remote));
+    ensure!(mini_core::identity::valid(&expected));
+    let listener = TcpListener::bind((ip, 47321))?;
+    listener.set_nonblocking(true)?;
+    let ticket = mini_core::watch::token();
+    println!("REQUEST_READY {ticket}");
+    let start = Instant::now();
+    while active() && start.elapsed() < Duration::from_secs(15) {
+        match listener.accept() {
+            Ok((s, addr)) if addr.ip() == IpAddr::V4(remote) => {
+                drop(listener);
+                s.set_nonblocking(false)?;
+                let link = mini_core::chat::request::accept(s, &ticket, &expected)?;
+                return Ok((link, remote));
+            }
+            Err(e) if e.kind() != io::ErrorKind::WouldBlock => return Err(e.into()),
+            _ => thread::sleep(Duration::from_millis(40)),
+        }
+    }
+    anyhow::bail!("本次控制请求已过期")
+}
+
 pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     let mode = std::env::args().nth(if cfg!(windows) { 3 } else { 2 });
     if mode.as_deref() == Some("--watch") {
         return publish_screen(ip, displays);
     }
+    let request = (mode.as_deref() == Some("--request"))
+        .then(|| -> Result<ApprovedRequest> { Ok(serde_json::from_str(&input()?)?) })
+        .transpose()?;
     let greeter = cfg!(unix) && mode.as_deref() == Some("--greeter");
     let standby = greeter || mode.as_deref() == Some("--access");
     let mut policy = match mode.as_deref() {
@@ -332,10 +368,26 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     }
     let mut limits = Limits::default();
     let mut next_id = 0;
-    let mut invite = !standby;
+    let mut invite = !standby && request.is_none();
     let mut listener: Option<Listener> = None;
     let mut last_network_check = Instant::now();
     let result = (|| -> Result<()> {
+        if let Some(request) = request {
+            let desktop = desktop_state();
+            ensure!(!desktop.locked);
+            let (link, remote) = receive_request(ip, request)?;
+            ensure!(active() && desktop == desktop_state());
+            next_id += 1;
+            sessions.push(Session::start(
+                next_id,
+                "request".into(),
+                ip,
+                remote,
+                link,
+                displays.clone(),
+                desktop,
+            )?);
+        }
         while active() {
             if last_network_check.elapsed() >= Duration::from_secs(2) {
                 let desktop = mini_core::desktop::local();
@@ -537,6 +589,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             let mut link = if matches!(kind.as_str(), "bind" | "bind_password") {
                 let password = kind == "bind_password";
                 let method = if password { "password" } else { "code" };
+                let mut grant = None;
                 let reviewed = policy.keys.as_ref().context("trust disabled")?.review(
                     link,
                     password,
@@ -551,11 +604,19 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                         let decision = local.approve(remote, prompt, Some((key, name)))?;
                         kind = match decision {
                             Approval::Once => method.to_owned(),
-                            Approval::Trust => key.to_owned(),
+                            Approval::Trust => {
+                                grant = Some((key.to_owned(), name.to_owned()));
+                                key.to_owned()
+                            }
                         };
                         Ok(decision)
                     },
                 );
+                // The launcher may already have persisted the grant even if
+                // returning the host key to the client failed.
+                if let Some((key, name)) = grant {
+                    policy.granted(&key, &name)?;
+                }
                 match reviewed {
                     Ok(link) => link,
                     Err(_) if standby || !sessions.is_empty() => {
@@ -569,14 +630,8 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     Err(e) => return Err(e),
                 }
             } else {
-                if policy.requires_review(&kind, !sessions.is_empty())
-                    && local.approve(remote, &kind, None).is_err()
-                {
-                    if !standby && sessions.is_empty() {
-                        return Ok(());
-                    }
-                    continue;
-                }
+                // Ordinary code, password and trusted logins have already
+                // authenticated. Only enrollment adds a persistent grant.
                 link
             };
             if !active() {

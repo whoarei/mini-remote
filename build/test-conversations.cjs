@@ -33,7 +33,7 @@ async function run(){
      if(cmd==='access_change'){
       const c=args.change;
       window.lastSave=c;
-      config={...config,confirm:c.confirm,trust_enabled:c.trust,password:c.enabled,enabled:c.enabled};return config;
+      config={...config,trust_enabled:c.trust,password:c.enabled,enabled:c.enabled};return config;
      }
      if(cmd==='cli_publish')window.events.push(args.state);
      if(cmd==='check_update')return {available:false,current:version,latest:version};
@@ -47,7 +47,8 @@ async function run(){
       window.watch=args.watch;window.standby=args.standby;
       window.hostEvent=args.status.onmessage;
       if(args.standby && window.failListen){window.hostEvent('HOST_ERROR 无法监听');return}
-      if(args.watch)window.hostEvent('WATCH_READY '+'b'.repeat(64));
+      if(args.request){window.grant=args.request;window.hostEvent('REQUEST_READY '+'c'.repeat(64))}
+      else if(args.watch)window.hostEvent('WATCH_READY '+'b'.repeat(64));
       else if(args.standby)window.hostEvent('READY');
       else window.hostEvent('PAIR 12345678 1');
       window.finishHost=()=>args.status.onmessage('HOST_ENDED');
@@ -258,8 +259,34 @@ async function run(){
   assert.equal(await imageBtn('复制图片').count(),0);
   await fileBtn('另存为').click();
   assert.equal((await last()).source,'D:\\归档\\验收 (1).pdf');
-  await click('#chat-back');await click('#chat-local');await click('#access-open');await get('#policy-pass').check();
-  assert(await get('#policy-confirm').isChecked());
+  await click('#chat-back');await click('#chat-local');
+  const request=sid=>page.evaluate(({sid,peer})=>window.incoming({
+    t:'control_request',sid,ip:'192.168.2.9',local:'192.168.2.10',peer,verified:false
+  }),{sid,peer});
+  await request('deny');
+  assert.deepEqual(await page.evaluate(()=>window.events.at(-1).host.requests),[{id:'r-deny',ip:'192.168.2.9'}]);
+  assert(await get('#control-deny').evaluate(b=>b===document.activeElement));
+  await click('#control-deny');
+  assert.deepEqual(await last(),{op:'close',sid:'deny'});
+  await request('aborted');
+  await page.evaluate(()=>window.incoming({t:'closed',sid:'aborted',out:false}));
+  assert(!await get('#control-request').isVisible());
+  assert.equal(await page.evaluate(()=>window.grant),undefined);
+  await page.setViewportSize({width,height});
+  await request('approved');
+  await shot('windows-request');
+  await click('#control-allow');
+  await page.waitForFunction(()=>window.commands.at(-1).op==='permit_control');
+  assert.deepEqual(await last(),{op:'permit_control',sid:'approved',key:'c'.repeat(64)});
+  assert.deepEqual(await page.evaluate(()=>window.grant),{remote:'192.168.2.9',expected:peer});
+  assert(!JSON.stringify(await page.evaluate(()=>window.events)).includes('c'.repeat(64)));
+  await page.evaluate(()=>{window.hostEvent('PAIRED 192.168.2.9 1 request');window.hostEvent('CONNECTED 1')});
+  await request('busy');
+  assert.deepEqual(await last(),{op:'close',sid:'busy'});
+  await click('#end-share');
+  await page.setViewportSize({width:430,height:440});
+  await click('#access-open');await get('#policy-pass').check();
+  assert.equal(await get('#policy-confirm').count(),0);
   assert.match(await get('#rdp-status').textContent(),/NLA/);
   await click('#rdp-settings');
   assert(await page.evaluate(()=>window.rdpOpened));

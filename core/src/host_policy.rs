@@ -74,26 +74,13 @@ pub fn fingerprint(key: &str) -> String {
     format!("{:x}", Sha256::digest(key.as_bytes()))[..16].to_owned()
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Permissions {
-    pub confirm: bool,
     pub trust: bool,
     pub paused: bool,
     pub devices: BTreeMap<String, String>,
     pub blocked: BTreeSet<String>,
-}
-
-impl Default for Permissions {
-    fn default() -> Self {
-        Self {
-            confirm: true,
-            trust: false,
-            paused: false,
-            devices: BTreeMap::new(),
-            blocked: BTreeSet::new(),
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -220,7 +207,7 @@ mod tests {
         let a = "ab".repeat(32);
         let b = "ef".repeat(32);
         let mut p: Permissions = serde_json::from_str("{}")?;
-        assert!(p.confirm && p.allowed().is_empty());
+        assert!(p.allowed().is_empty());
         p.grant(&a, "A")?;
         p.trust = false;
         p.grant(&b, "B")?;

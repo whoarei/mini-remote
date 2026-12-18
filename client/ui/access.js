@@ -36,7 +36,7 @@ window.hostAccess=(()=>{
     } catch {
       if(ticket!==revision)return;
       summary.textContent='无法读取访问设置，长期访问已停用';
-      accessPolicy={enabled:false,confirm:true,devices:[],readable:false};
+      accessPolicy={enabled:false,devices:[],readable:false};
       recovered();
     }
   }
@@ -66,8 +66,7 @@ window.hostAccess=(()=>{
       box.innerHTML=`<h2>远程访问设置</h2>
         <label>本机 IP <select id="policy-ip"></select></label>
         <label><input type="checkbox" id="policy-trust">允许可信设备免码连接</label>
-        <label><input type="checkbox" id="policy-confirm">每次连接均需在本机确认</label>
-        <small id="access-risk">关闭后，持有长期密码或可信凭据的人可直接控制本机。</small>
+        <small id="access-risk">可信设备和持有有效密码或配对码的人可直接控制本机。仅凭 IP 请求控制或申请绑定时，需你同意。</small>
         <label><input type="checkbox" id="policy-pass">允许长期密码连接</label>
         <div id="pass-tools"><input id="new-password" type="password" autocomplete="new-password" maxlength="256" aria-label="设置长期密码"><button id="random-password">生成密码</button></div>
         <h3>可信设备</h3><div id="grants"></div>
@@ -88,7 +87,7 @@ window.hostAccess=(()=>{
         try{await invoke('windows_login_settings')}
         catch(e){service.textContent=String(e)}
       };
-      const address=$('#policy-ip'),check=$('#policy-confirm'),use=$('#policy-pass'),secret=$('#new-password');
+      const address=$('#policy-ip'),use=$('#policy-pass'),secret=$('#new-password');
       const trust=$('#policy-trust'), edits=new Map();
       trust.checked=!!accessPolicy.trust_enabled;
       if(accessPolicy.readable===false){
@@ -97,8 +96,6 @@ window.hostAccess=(()=>{
       }
       address.replaceChildren(...local.addresses.map(a=>new Option(a,a)));
       if(local.addresses.includes(accessPolicy.ip))address.value=accessPolicy.ip;
-      check.checked=accessPolicy.confirm;
-      check.onchange=()=>$('#access-risk').hidden=check.checked;check.onchange();
       use.checked=accessPolicy.password;
       use.onchange=()=>{secret.value='';secret.type='password';$('#pass-tools').hidden=!use.checked};use.onchange();
       secret.placeholder=accessPolicy.password?'留空保留原密码':'设置 6 至 128 个字符的独立密码';
@@ -142,8 +139,7 @@ window.hostAccess=(()=>{
       $('#revoke-all').onclick=()=>{if(confirm('清除当前用户的可信设备和长期密码？Windows 远程桌面需单独关闭。'))apply({kind:'reset'})};
       $('#access-cancel').onclick=()=>box.close();
       $('#access-save').onclick=()=>{
-        if(!check.checked&&accessPolicy.confirm&&!confirm('关闭确认后，持有长期密码或可信凭据的设备可在桌面解锁时直接控制本机。继续？'))return;
-        apply({kind:'save',ip:address.value,confirm:check.checked,trust:trust.checked,
+        apply({kind:'save',ip:address.value,trust:trust.checked,
           enabled:use.checked,password:secret.value,edits:Array.from(edits,([id,action])=>({id,action}))});
       };
       box.onclose=()=>secret.value='';

@@ -108,17 +108,28 @@ pub fn close_window(expected: u64) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn show_control_request(app: tauri::AppHandle) -> Result<(), String> {
+    if !mini_host::desktop_available() || host_access::check_enabled().is_err() {
+        return Err("本机无法接收控制请求".into());
+    }
+    tray::show(&app);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn share(
     window: tauri::Window,
     ip: std::net::Ipv4Addr,
     clipboard: bool,
     standby: Option<bool>,
     watch: Option<serde_json::Value>,
+    request: Option<serde_json::Value>,
     status: tauri::ipc::Channel<String>,
 ) -> Result<(), String> {
     let standby = standby.unwrap_or(false);
-    if standby && watch.is_some() {
-        return Err("屏幕分享不能作为常驻访问启动".into());
+    if (standby && (watch.is_some() || request.is_some())) || (watch.is_some() && request.is_some())
+    {
+        return Err("被控方式冲突".into());
     }
     let activity = if standby {
         Activity::Listening
@@ -140,7 +151,7 @@ pub fn share(
     let events = status.clone();
     let worker = tauri::async_runtime::spawn_blocking(move || {
         let _clear = clear;
-        let result = share_worker(window, ip, clipboard, standby, watch, &events);
+        let result = share_worker(window, ip, clipboard, standby, watch, request, &events);
         if SESSION
             .lock()
             .unwrap()
@@ -175,6 +186,7 @@ fn share_worker(
     clipboard: bool,
     standby: bool,
     watch: Option<serde_json::Value>,
+    request: Option<serde_json::Value>,
     status: &tauri::ipc::Channel<String>,
 ) -> Result<()> {
     use std::io::{BufRead, BufReader};
@@ -183,7 +195,8 @@ fn share_worker(
         "请重新选择本机局域网地址"
     );
     let viewing = watch.is_some();
-    let mut policy = match watch {
+    let requested = request.is_some();
+    let mut policy = match watch.or(request) {
         Some(v) => {
             host_access::check_enabled()?;
             v
@@ -209,6 +222,8 @@ fn share_worker(
         .arg(ip.to_string())
         .arg(if viewing {
             "--watch"
+        } else if requested {
+            "--request"
         } else if standby {
             "--access"
         } else {

@@ -128,7 +128,7 @@
       <div id="peers" hidden><h2>当前连接</h2><div id="peer-list"></div></div>
       <div id="instructions">
         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Z M8.5 11.5l2.5 2.5 5-5"/></svg>
-        <div>仅向信任的人提供配对码。临时邀请需要本机确认。<br>最多 16 人可查看所有屏幕并操作键鼠。</div>
+        <div>持有配对码的人可直接控制本机，请仅发给信任的人。<br>最多 16 人可查看所有屏幕并操作键鼠。</div>
       </div>
     </div>
   </section>
@@ -190,6 +190,12 @@
   <div class="options"><button id="diag-close">关闭</button><button id="diag-copy" class="main-action">复制摘要</button></div>
 </dialog>
 <dialog class="box" id="access-policy" aria-label="远程访问设置"></dialog>
+<dialog class="box" id="control-request" aria-labelledby="control-title">
+  <h2 id="control-title">允许本次远程控制？</h2>
+  <p id="control-source"></p>
+  <p>对方未提供密码或配对码。允许后，对方可查看所有屏幕并操作键鼠。请先核对请求人，45 秒内未答复将自动拒绝。</p>
+  <div class="row"><button id="control-deny" autofocus>拒绝</button><button id="control-allow" class="main-action">允许本次控制</button></div>
+</dialog>
 <dialog class="box" id="rdp" aria-labelledby="rdp-title">
   <h2 id="rdp-title">登录 Windows</h2>
   <p>连接已开启系统远程桌面的电脑。请核对证书，在远程桌面客户端输入 Windows 账户。连接可能锁定对方的本地屏幕。</p>

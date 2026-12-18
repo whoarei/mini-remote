@@ -138,6 +138,9 @@ pub fn advertise_access(
             ("names", "utf8"),
             ("enroll", if password && enroll { "2" } else { "0" }),
             ("trusted", if trusted { "1" } else { "0" }),
+            // A saved controller can check its own status even if the last
+            // usable grant was removed. Never publish the individual grants.
+            ("trust_status", "1"),
         ],
     )
 }
@@ -186,6 +189,11 @@ pub struct Device {
     pub password: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub trusted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trust_status: bool,
+    // Local metadata only. A peer cannot set this flag via TXT.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub trust_paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -205,9 +213,17 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
         .filter(|s| crate::access::valid_key(s));
     let id = match info.get_property_val_str("v") {
         Some("3")
-            if ["index", "bind", "id", "password", "trusted", "enroll"]
-                .iter()
-                .all(|k| info.get_property(k).is_none()) =>
+            if [
+                "index",
+                "bind",
+                "id",
+                "password",
+                "trusted",
+                "trust_status",
+                "enroll",
+            ]
+            .iter()
+            .all(|k| info.get_property(k).is_none()) =>
         {
             None
         }
@@ -245,6 +261,9 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
                 id: id.clone(),
                 password,
                 trusted,
+                trust_status: id.is_some()
+                    && info.get_property_val_str("trust_status") == Some("1"),
+                trust_paused: false,
                 name: name.clone(),
                 os: info
                     .get_property_val_str("os")
@@ -689,8 +708,38 @@ mod code_tests {
         );
         assert!(devices(ip, 47321, &[("v", "3")]).is_empty());
         assert!(devices(ip, 0, &[("v", "1"), ("index", "01")]).is_empty());
-        for field in ["index", "bind", "id", "password", "trusted", "enroll"] {
+        for field in [
+            "index",
+            "bind",
+            "id",
+            "password",
+            "trusted",
+            "trust_status",
+            "enroll",
+        ] {
             assert!(devices(ip, 0, &[("v", "3"), (field, "01")]).is_empty());
+        }
+    }
+
+    #[test]
+    fn discovery_can_offer_a_check_but_cannot_supply_a_trust_decision() {
+        let id = "ab".repeat(32);
+        for trusted in ["0", "1"] {
+            let rows = devices(
+                "192.168.1.42",
+                47321,
+                &[
+                    ("v", "2"),
+                    ("id", &id),
+                    ("password", "1"),
+                    ("trusted", trusted),
+                    ("trust_status", "1"),
+                    ("trust_paused", "1"),
+                    ("saved", "1"),
+                ],
+            );
+            assert!(rows[0].trust_status);
+            assert!(!rows[0].trust_paused);
         }
     }
 

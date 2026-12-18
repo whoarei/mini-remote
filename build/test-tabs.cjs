@@ -713,13 +713,18 @@ async function run() {
     await page.evaluate(() => window.officeIdle(true));
     await click('#refresh');
     assert.equal(await get('.idle .state').textContent(),'在线 · 未开启被控');
-    assert(await get('.idle .select').isDisabled());
+    assert(await get('.idle .select').isEnabled());
     assert(await get('#code-prefix').isHidden() && await get('#ip').isHidden());
     assert.equal(await get('#code').inputValue(),'');
     assert.match(await get('#info').textContent(),/设备在线/);
-    await click('.idle .quick');
+    await click('.idle .more');
+    await click('#copy-device');
     assert.equal(await page.evaluate(() => window.copied),'192.168.1.52');
     assert.equal(await page.evaluate(() => window.requests.length),4);
+    await click('.idle .quick');
+    assert.equal((await latest()).mode,'request');
+    assert.equal((await latest()).code,'');
+    await click('#disconnect');
     // A download-only choice during reconnect is never consent to install.
     await click('.device:first-child .quick');
     await page.evaluate(() => window.retry());

@@ -50,55 +50,48 @@ pub fn known() -> Result<Vec<String>> {
         .filter(|s| mini_core::access::valid_key(s))
         .collect())
 }
-pub fn forget(id: &str) -> Result<()> {
-    ensure!(mini_core::access::valid_key(id));
-    std::fs::remove_file(bindings()?.join(id))?;
-    Ok(())
-}
+pub use mini_core::storage::binding::forget;
+use mini_core::storage::binding::Binding;
+
 fn binding(socket: TcpStream, r: &Request) -> Result<Signal> {
-    use mini_core::access::{valid_key, Credential, Keys};
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let dir = bindings()?;
+    use mini_core::access::{Credential, Keys, TrustDenied};
     if r.mode == "trusted" {
-        ensure!(valid_key(&r.id));
-        let keys: Keys = serde_json::from_slice(&std::fs::read(dir.join(&r.id))?)?;
-        return keys
-            .login_device(socket, &r.id, false, r.target())
-            .context("可信设备验证失败");
+        return Binding::load(&r.id)?
+            .login(socket, false, r.target())
+            .map_err(|error| {
+                if error.is::<TrustDenied>() {
+                    error
+                } else {
+                    error.context("可信设备验证失败，请核对授权，或用长期密码、配对码重新申请信任")
+                }
+            });
     }
-    let keys = Keys::new()?;
+    let reapply = r.mode == "enroll_password" && !r.id.is_empty();
+    let keys = if reapply {
+        Binding::load(&r.id)?.keys
+    } else {
+        Keys::new()?
+    };
     let name = mini_core::device_name::enrollment(r.utf8_name, "Deepin");
     let credential = if r.mode == "enroll_password" {
         Credential::Password(&r.code)
     } else {
         Credential::Code(&r.code)
     };
-    let (mut link, id) = keys
-        .request_device(socket, credential, &name, r.target())
-        .context("申请绑定失败")?;
+    let (mut link, id) = if reapply {
+        keys.reapply(socket, &r.id, &r.code, &name, r.target())
+    } else {
+        keys.request_device(socket, credential, &name, r.target())
+    }
+    .context("申请绑定失败")?;
     if let Some(id) = id {
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(&dir)?;
-        let tmp = dir.join(format!(".{}.tmp", keys.public));
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        let result = (|| -> Result<()> {
-            f.write_all(&serde_json::to_vec(&keys)?)?;
-            f.sync_all()?;
-            std::fs::rename(&tmp, dir.join(&id))?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(tmp);
-        }
-        result.context("无法保存本机绑定")?;
-        let _ = mini_core::storage::index_binding(&id);
-        link.bind_identity(&id, &keys.public, true)?;
+        let record = Binding {
+            id,
+            keys,
+            paused: false,
+        };
+        record.save().context("无法保存本机绑定")?;
+        link.bind_identity(&record.id, &record.keys.public, true)?;
     } else {
         packet(b'J', br#"{"t":"access_once"}"#)?;
     }
@@ -125,7 +118,9 @@ fn connect() -> Result<()> {
     io::stdin().read_line(&mut line)?;
     let mut r: Request = serde_json::from_str(&line).context("连接参数无效")?;
     let password = r.mode == "password";
-    if r.mode == "watch" || r.mode == "trusted" {
+    if r.mode == "request" {
+        ensure!(!r.ip.is_empty() && r.code.is_empty());
+    } else if r.mode == "watch" || r.mode == "trusted" {
         ensure!(!r.ip.is_empty());
     } else if password || r.mode == "enroll_password" {
         ensure!(valid_password(&r.code), "长期密码长度应为 6 至 128 个字符");
@@ -147,7 +142,9 @@ fn connect() -> Result<()> {
         !mini_core::desktop::local().addresses.contains(&remote),
         "不能连接本机"
     );
-    let (link, local, remote) = if r.mode == "watch" {
+    let (link, local, remote) = if r.mode == "request" {
+        mini_core::chat::request::connect(remote, &r.expected)?
+    } else if r.mode == "watch" {
         mini_core::watch::connect(remote, &r.code, r.source.as_ref())?
     } else {
         let socket = TcpStream::connect_timeout(&(remote, 47321).into(), Duration::from_secs(5))

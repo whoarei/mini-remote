@@ -36,8 +36,11 @@ async function cliCommand(q) {
     case 'status': return {version:await window.__TAURI__.app.getVersion(), platform:'windows',
       device:(await invoke('local_desktop')).name, management:cliEnabled.checked, client:summary, clients:rows, host};
     case 'client.sessions': return rows;
-    case 'devices': return (await invoke('list_devices')).map(({ip,name,os,idle,temporary_only,password,trusted,saved,offline}) =>
-      ({ip,name,os,idle,temporary_only,password,trusted,saved,offline}));
+    case 'devices': return (await invoke('list_devices')).map(d => {
+      const {ip,name,os,idle,temporary_only,password,trust_paused,saved,offline}=d;
+      return {ip,name,os,idle,temporary_only,password,saved,offline,trust_paused,
+        trusted:canTryTrusted(d) && !trust_paused};
+    });
     case 'host.interfaces': return (await invoke('local_desktop')).addresses;
     case 'host.displays':
     case 'host.audio.devices':
@@ -64,7 +67,7 @@ async function cliCommand(q) {
       return host.peers.map(p=>({id:p.id,stats:hostSession.peers.get(p.id.split('-')[1])?.stats||null}));
     case 'host.access.status': return {
       temporary_only:false, paused:hostPaused, clipboard:clipboardEnabled.checked,
-      confirm:accessPolicy.confirm, password:!!accessPolicy.password,
+      confirm:false, password:!!accessPolicy.password,
       trusted_devices:accessPolicy.devices.length, trust_enabled:!!accessPolicy.trust_enabled,
       policy_readable:accessPolicy.readable !== false
     };
@@ -93,6 +96,7 @@ async function cliCommand(q) {
     case 'host.stop':
     case 'host.pause':
     case 'host.resume':
+      if (cmd !== 'host.resume') window.devicesPage?.dismissControl();
       if (sharing) {
         if (cmd !== 'host.resume') await stopHost({pause:cmd==='host.pause',temporary:cmd==='host.stop'});
       } else if (cmd === 'host.stop') {
@@ -123,7 +127,7 @@ async function cliCommand(q) {
           (mode==='password' && (typeof code!=='string' || !code))) return fail('invalid_args','连接参数无效');
       let id = '',identity;
       if (mode === 'trusted') {
-        const matches = (await invoke('list_devices')).filter(d => d.saved && d.trusted && !d.offline && d.ip===ip);
+        const matches = (await invoke('list_devices')).filter(d => canTryTrusted(d) && !d.offline && d.ip===ip);
         if (matches.length !== 1) return fail('not_found','找不到唯一的已绑定在线设备');
         id = matches[0].id;identity=matches[0].identity;
       }
@@ -163,7 +167,8 @@ async function cliCommand(q) {
     case 'host.review':
     case 'host.reject':
       if (!host.requests.some(r=>r.id===q.id)) return missing;
-      if (cmd==='host.reject') await decide(false);
+      if (cmd==='host.reject' && window.devicesPage?.pendingControl?.id===q.id) window.devicesPage.dismissControl();
+      else if (cmd==='host.reject') await decide(false);
       else { activate($('#in')); await invoke('cli_show'); }
       break;
     case 'host.disconnect':

@@ -89,7 +89,7 @@ window.devicesPage=(()=>{
     d.identity=!!d.identity;
     const old=nearby.find(r=>r.ip===d.ip&&r.name===d.name&&r.id===d.id&&r.offline===d.offline&&!r.sid);
     if(!old)return prepare({...d});
-    for(const k of ['identity','index','password','trusted','saved','idle','enroll_v2','utf8_name','temporary_only'])old[k]=d[k];
+    for(const k of ['identity','index','password','trusted','trust_status','trust_paused','saved','idle','enroll_v2','utf8_name','temporary_only'])old[k]=d[k];
     return Object.assign(old,d);
    });
    if(info.textContent==='查找失败，请检查网络后刷新')info.textContent='';
@@ -270,11 +270,11 @@ window.devicesPage=(()=>{
   if(standbyIdle)await stopIdle();
   if(sharing)return error('请先停止本机屏幕会话');
   activate($('#out'));
-  selected=nearby.find(d=>d.ip===r.ip&&!d.offline&&!d.idle);
+  selected=nearby.find(d=>d.ip===r.ip&&!d.offline);
   controlTarget=r.peer||r.expected||'';
   controlAddress=r.ip;
   ip.value=r.ip;code.value=password.value='';remember.checked=false;
-  choose(selected?.saved&&selected?.trusted?'trusted':selected?.password?'password':'code');
+  choose(canTryTrusted(selected)?'trusted':selected?.password?'password':'code');
   info.textContent='请核对目标 IP 和身份，验证后才能控制';
  }
  function stage(r,files){
@@ -364,7 +364,75 @@ window.devicesPage=(()=>{
    clients.get(sid)?.task.finally(()=>{m.state='观看已结束';if(r===active)render()});
   }
  }
+ // IP requests have a separate, single-use channel. Never treat them as
+ // conversation messages or let a remote controller approve another peer.
+ const prompt=$('#control-request');
+ let incoming=null;
+ function available(){
+  return !connecting && !hostPaused && !accessBusy && !sharePending && !checking &&
+   !hostSession?.stopPending && !hostSession?.peers.size && !hostSession?.pending &&
+   (!sharing || standbyIdle || hostSession?.deadline);
+ }
+ function decline(e){
+  if(incoming!==e)return;
+  incoming=null;
+  clearTimeout(e.timer);
+  prompt.close();
+  publishState();
+  cmd('close',e);
+ }
+ async function accept(e){
+  if(incoming!==e || !prompt.open)return;
+  prompt.close();
+  publishState();
+  try{
+   if(!available() || performance.now()>=e.until)return;
+   if(standbyIdle)await stopIdle();
+   else if(sharing){
+    const task=sessionTask;
+    await stopHost();
+    await task.catch(()=>{});
+   }
+   await localInfo();
+   if(incoming!==e || sharing || !available() || performance.now()>=e.until)return;
+   addresses.value=e.local;
+   if(!addresses.value)throw Error('本机网卡已变化，请重新请求');
+   activate($('#in'));
+   await beginHost(false,null,{...e,ready:key=>{
+    if(incoming!==e || performance.now()>=e.until){void stopHost().catch(error);return}
+    clearTimeout(e.timer);
+    incoming=null;
+    send('permit_control',e,{key}).catch(error);
+   }});
+  }finally{decline(e)}
+ }
+ async function controlRequest(e){
+  if(incoming || !available() || document.querySelector('dialog[open]'))return cmd('close',e);
+  incoming=e;
+  e.until=performance.now()+45000;
+  e.timer=setTimeout(()=>decline(e),45000);
+  try{await invoke('show_control_request')}catch{return decline(e)}
+  if(incoming!==e || !available() || document.querySelector('dialog[open]'))return decline(e);
+  $('#control-source').textContent=e.ip+' · '+(e.verified?'身份已核验':'身份未核验')+' · '+e.peer.slice(0,16);
+  $('#control-deny').onclick=()=>decline(e);
+  $('#control-allow').onclick=()=>accept(e).catch(error);
+  prompt.oncancel=()=>decline(e);
+  prompt.showModal();
+  $('#control-deny').focus();
+  publishState();
+ }
+ document.addEventListener('visibilitychange',()=>{
+  if(document.hidden && incoming)decline(incoming);
+ });
  async function event(e){
+  if(e.t==='control_request')return controlRequest(e);
+  if(e.t==='closed' && incoming && incoming.sid===e.sid){
+   clearTimeout(incoming.timer);
+   incoming=null;
+   prompt.close();
+   publishState();
+   return;
+  }
   let r=rooms.get(e.sid);
   if(e.t==='ready'){
    const p=e.out?pending.get(e.ip):null;
@@ -377,7 +445,7 @@ window.devicesPage=(()=>{
    if(e.peer)r.expected=e.peer;
    rooms.set(e.sid,r);
    const idx=nearby.indexOf(r);
-   if(idx>=0)nearby[idx]=prepare({ip:r.ip,name:r.name,id:r.id,identity:r.identity,expected:r.expected,password:r.password,trusted:r.trusted,saved:r.saved,index:r.index,enroll_v2:r.enroll_v2,utf8_name:r.utf8_name,temporary_only:r.temporary_only,idle:r.idle});
+   if(idx>=0)nearby[idx]=prepare({ip:r.ip,name:r.name,id:r.id,identity:r.identity,expected:r.expected,password:r.password,trusted:r.trusted,trust_status:r.trust_status,trust_paused:r.trust_paused,saved:r.saved,index:r.index,enroll_v2:r.enroll_v2,utf8_name:r.utf8_name,temporary_only:r.temporary_only,idle:r.idle});
    if(!active)active=r;
    renderList();if(r===active)render();
    if(p)await p.run(r);
@@ -576,7 +644,9 @@ window.devicesPage=(()=>{
   render();
  });
  void startReceiver();
- return {show,get receiver(){return receiver},get names(){return nearby.map(d=>d.name)}};
+ return {show,get receiver(){return receiver},get names(){return nearby.map(d=>d.name)},
+  get pendingControl(){return prompt.open && incoming ? {id:'r-'+incoming.sid,ip:incoming.ip} : null},
+  dismissControl(){if(incoming)decline(incoming)}};
 })();
 restoreTab();
 window.addEventListener('preferences-ready',()=>{

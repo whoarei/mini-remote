@@ -250,10 +250,9 @@ fn view_loop(
             .map_err(|_| anyhow::anyhow!("主窗口已关闭"))?;
         // Discovery can change the address, never the saved identity.
         if let Ok(devices) = desktop::nearby() {
-            if let Some(found) = devices
-                .iter()
-                .find(|d| d.trusted && d.id.as_deref() == Some(request.id.as_str()))
-            {
+            if let Some(found) = devices.iter().find(|d| {
+                (d.trust_status || d.trusted) && d.id.as_deref() == Some(request.id.as_str())
+            }) {
                 request.ip = found.ip.to_string();
             }
         } else {
@@ -449,6 +448,7 @@ fn main() {
             host_session::invite_again,
             host_session::disable_clipboard,
             host_session::disconnect_peer,
+            host_session::show_control_request,
             disconnect,
             connect,
             list_devices,

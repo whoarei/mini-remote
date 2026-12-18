@@ -552,7 +552,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         shield = appearance.symbol('changes-prevent')
         shield.set_valign(Gtk.Align.START)
         help_box.add(shield)
-        help_box.add(Gtk.Label(label='仅向信任的人提供配对码。临时邀请需要本机确认。\n最多 16 人可查看所有屏幕并操作键鼠。',
+        help_box.add(Gtk.Label(label='持有配对码的人可直接控制本机，请仅发给信任的人。\n最多 16 人可查看所有屏幕并操作键鼠。',
                                name='explanation', wrap=True, xalign=0))
         help_box.set_name('help')
         self.details.add_named(help_box, 'help')

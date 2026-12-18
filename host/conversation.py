@@ -40,6 +40,8 @@ class Conversations:
         self.scanning = False
         self.rooms = {}
         self.pending = {}
+        self.incoming = None
+        self.control_dialog = None
         self.offers = {}
         self.nearby = []
         self.temp = tempfile.TemporaryDirectory(prefix='mini-chat-')
@@ -160,7 +162,7 @@ class Conversations:
             old = next((item for item in self.nearby if not item.get('sid') and
                         all(item.get(k) == d.get(k) for k in ('ip','name','id'))), None)
             if old and old is not d:
-                for k in ('identity','index','password','trusted','idle','enroll_v2','utf8_name','temporary_only'):
+                for k in ('identity','index','password','trusted','trust_status','trust_paused','idle','enroll_v2','utf8_name','temporary_only'):
                     old.pop(k, None)
                 old.update(d)
             nearby.append(old or d)
@@ -301,6 +303,7 @@ class Conversations:
             self.hint.set_text('会话服务不可用，请检查安装。')
 
     def stop(self):
+        self.dismiss_control(notify=False)
         self.receiver = 'stopped'
         # Closing a pipe before removing its watch leaves GLib polling an
         # invalid fd continuously for the duration of the screen lock.
@@ -371,8 +374,92 @@ class Conversations:
             return False
         return True
 
+    def can_receive_control(self):
+        a = self.app
+        return (a.unlocked() and not (a.exiting or a.installing or a.stopping or a.editing
+                or a.viewer or a.prompt or a.peer_ip or a.after_stop or a.watch or a.cli_stopped
+                or a.settings.error or a.settings.data.get('paused'))
+                and (not a.child or a.standby or a.until))
+
+    def dismiss_control(self, notify=True):
+        request, self.incoming = self.incoming, None
+        if self.control_dialog:
+            self.control_dialog.destroy()
+            self.control_dialog = None
+        if request and notify and self.child:
+            self.send('close', request)
+        if request and self.app.cli:
+            self.app.cli.publish()
+
+    def incoming_control(self, request):
+        if self.incoming or not self.can_receive_control():
+            self.send('close', request)
+            return
+        self.incoming = request
+        request['until'] = time.monotonic() + 45
+        identity = '身份已核验' if request['verified'] else '身份未核验'
+        source = f"{request['ip']} · {identity} · {request['peer'][:16]}"
+        dialog = access_settings.ask(self.app.window, '允许本次远程控制？',
+            source + '\n对方未提供密码或配对码。允许后，对方可查看所有屏幕并操作键鼠。'
+            '请先核对请求人，45 秒内未答复将自动拒绝。', '允许本次控制')
+        self.control_dialog = dialog
+        dialog.get_widget_for_response(Gtk.ResponseType.CANCEL).set_label('拒绝')
+
+        def reply(_, response):
+            if self.control_dialog is not dialog:
+                return
+            self.control_dialog = None
+            dialog.destroy()
+            if response == Gtk.ResponseType.OK:
+                self.begin_control(request)
+            else:
+                self.dismiss_control()
+
+        def expire():
+            if self.incoming is request:
+                self.dismiss_control()
+            return False
+
+        dialog.connect('response', reply)
+        GLib.timeout_add_seconds(45, expire)
+        dialog.show_all()
+        dialog.present()
+        if self.app.cli:
+            self.app.cli.publish()
+
+    def begin_control(self, request):
+        a = self.app
+        if self.incoming is not request:
+            return
+        if not self.can_receive_control() or time.monotonic() >= request['until']:
+            self.dismiss_control()
+            return
+        if a.child:
+            a.after_stop = lambda: self.begin_control(request)
+            a.stop()
+            return
+        a.launch(request['local'], False, request=request)
+        if not a.child:
+            self.dismiss_control()
+
+    def permit_control(self, worker, key):
+        request = self.incoming
+        if not request or request.get('worker') is not worker:
+            return False
+        if not self.app.unlocked() or time.monotonic() >= request['until']:
+            self.dismiss_control()
+            return False
+        self.incoming = None
+        return self.send('permit_control', request, key=key)
+
     def event(self, e):
         kind = e['t']
+        if kind == 'control_request':
+            self.incoming_control(e)
+            return
+        if kind == 'closed' and self.incoming and e['sid'] == self.incoming['sid']:
+            self.dismiss_control(notify=False)
+            return
         if kind in ('listen_ready','listen_restored'):
             self.receiver = 'ready'
             if self.hint.get_text() in (LISTEN_FAILED, SERVICE_FAILED):

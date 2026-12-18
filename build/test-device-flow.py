@@ -14,9 +14,9 @@ def profile(other):
     if not other:
         return os.environ.copy()
     return dict(os.environ,XDG_CONFIG_HOME=str(root/'other-cfg'),XDG_DATA_HOME=str(root/'other-store'))
-def launch(other,*args):
+def launch(other,*args,env=None):
     prefix=['nsenter','-t',os.environ['OTHER_NS'],'-n'] if other else []
-    p=subprocess.Popen(prefix+[os.environ['LAB_BIN'],*args],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,env=profile(other))
+    p=subprocess.Popen(prefix+[os.environ['LAB_BIN'],*args],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,env=env or profile(other))
     children.append(p)
     return p
 
@@ -49,6 +49,35 @@ def packet(p):
         raise AssertionError(data.decode())
     return head[:1],data
 
+def ip_only(hub):
+    # Neither a password nor a public invitation exists on the host.
+    def ask():
+        viewer=launch(True,'--view')
+        send(viewer,ip='192.168.88.1',mode='request',code='',expected=ida)
+        request=event(hub,'control_request')
+        assert request['peer']==idb and request['ip']=='192.168.88.2'
+        assert not select.select([viewer.stdout],[],[],.15)[0]
+        return viewer,request
+    viewer,request=ask()
+    send(hub,op='close',sid=request['sid'])
+    assert event(hub,'closed')['sid']==request['sid']
+    assert viewer.wait(timeout=5)!=0 and viewer.stdout.read(1)==b'E'
+    time.sleep(3)
+    viewer,request=ask()
+    host=launch(False,request['local'],'--request')
+    send(host,remote=request['ip'],expected=request['peer'])
+    ready=line(host).split()
+    assert ready[0]=='REQUEST_READY' and len(ready[1])==64
+    send(hub,op='permit_control',sid=request['sid'],key=ready[1])
+    assert event(hub,'closed')['sid']==request['sid']
+    assert line(host)=='PAIRED 192.168.88.2 1 request'
+    assert line(host)=='CONNECTED 1'
+    assert packet(viewer)[0]==b'I'
+    send(viewer,t='stop')
+    assert viewer.wait(timeout=6)==0 and host.wait(timeout=6)==0
+    assert not store('identity')['verified'] and not store('identity',True)['verified']
+    print('IP-only control denied, then approved for one session without any grant')
+
 def trust_cycle():
     """The Linux controller must persist only a consented, user-private binding."""
     def helper(mode,value=None):
@@ -62,17 +91,28 @@ def trust_cycle():
     for method,decision,new in [('enroll_code','YES',True),('enroll_password','TRUST',False),('trusted',None,True),('trusted',None,False),('enroll_password','TRUST',True),('trusted',None,True)]:
         standby=method!='enroll_code'
         host=launch(False,'192.168.88.1','--access' if standby else '--invite')
-        send(host,keys=keys,allowed=allowed,password=record if standby else None,confirm=False)
+        # An older launcher has no definitive reason for rejecting a key.
+        removed=method=='enroll_password' and new
+        send(host,keys=keys,allowed=[] if removed else allowed,password=record if standby else None)
         status=line(host).split()
         assert status[0]==('READY' if standby else 'PAIR')
+        saved = keys['public'] if (base/keys['public']).exists() else ''
+        if removed:
+            previous=launch(True,'--view')
+            send(previous,ip='192.168.88.1',id=saved,code='',mode='trusted',identity=True,expected=ida)
+            assert previous.wait(timeout=5)!=0 and previous.stdout.read(1)==b'E'
+            assert helper('--known')==[saved]
         viewer=launch(True,'--view')
-        send(viewer,ip='192.168.88.1',id=keys['public'],code=password if standby else status[1],mode=method,identity=new,expected=ida if new else '')
+        send(viewer,ip='192.168.88.1',id=saved,code=password if standby else status[1],mode=method,identity=new,expected=ida if new else '')
         if decision:
             approval=line(host).split()
             assert approval[:2]==['APPROVE','bind_password' if standby else 'bind_code']
             host.stdin.write(f'{decision} {approval[-1]}\n'.encode())
             if decision=='TRUST':
-                allowed.append(approval[3])
+                if saved:
+                    assert approval[3]==allowed[0], 'reapplying must not create a duplicate grant'
+                else:
+                    allowed.append(approval[3])
         assert line(host).startswith('PAIRED ')
         assert line(host)=='CONNECTED 1'
         while True:
@@ -91,6 +131,79 @@ def trust_cycle():
         if method=='trusted' or (new and decision=='TRUST'):
             assert store('identity',True)['verified'][ida]=='binding'
             assert store('identity')['verified'][idb]=='binding'
+    # A managed listener knows the difference between pause and removal.
+    def listen(devices,blocked=(),host_keys=keys):
+        host=launch(False,'192.168.88.1','--access')
+        send(host,keys=host_keys,password=record,
+             permissions=dict(trust=True,devices=devices,blocked=blocked))
+        assert line(host)=='READY'
+        return host
+    def login(env=None):
+        viewer=launch(True,'--view',env=env)
+        send(viewer,ip='192.168.88.1',mode='trusted',id=keys['public'],code='',identity=True,expected=ida)
+        return viewer
+    def rejected(viewer):
+        assert viewer.wait(timeout=6)!=0 and viewer.stdout.read(1)==b'E'
+        return viewer.stdout.read()[4:].decode()
+    def connected(host,viewer):
+        assert line(host).startswith('PAIRED ') and line(host)=='CONNECTED 1'
+        assert packet(viewer)[0]==b'I'
+        send(viewer,t='stop')
+        assert viewer.wait(timeout=6)==0 and host.wait(timeout=6)==0
+    saved_file=base/keys['public']
+    original=saved_file.read_bytes()
+    assert '移除' not in rejected(login()) and saved_file.read_bytes()==original
+    host=listen({},host_keys=helper('--keys'))
+    assert '已移除' not in rejected(login()) and saved_file.read_bytes()==original
+    host.stdin.close()
+    host.wait(timeout=6)
+    original_key=allowed[0]
+    other_key=helper('--keys')
+    peers={original_key:'B',other_key['public']:'C'}
+    host=listen(peers,[original_key])
+    assert '暂停' in rejected(login())
+    assert json.loads(saved_file.read_bytes())['paused'] and helper('--known')==[keys['public']]
+    host.stdin.close()
+    host.wait(timeout=6)
+    connected(listen(peers), login())
+    assert not json.loads(saved_file.read_bytes()).get('paused')
+    del peers[original_key]
+    host=listen(peers)
+    assert '已移除' in rejected(login())
+    assert not saved_file.exists() and not helper('--known')
+    # Another controller with its own identity, even on the same address,
+    # remains authorized. Never copy its credentials into the first profile.
+    third=dict(os.environ,XDG_CONFIG_HOME=str(root/'third-cfg'),XDG_DATA_HOME=str(root/'third-store'))
+    subprocess.run([os.environ['LAB_BIN'],'--storage'],env=third,input=b'{"op":"initialize"}\n',
+                   stdout=subprocess.DEVNULL,check=True)
+    third_file=Path(third['XDG_CONFIG_HOME'])/'mini-remote'/'trusted'/keys['public']
+    third_file.parent.mkdir(mode=0o700)
+    with third_file.open('x') as f:
+        third_file.chmod(0o600)
+        json.dump(other_key,f)
+    connected(host,login(third))
+    assert not helper('--known') and third_file.exists()
+    # Losing the final grant on a password-enabled host behaves identically.
+    host=listen({})
+    assert '已移除' in rejected(login(third)) and not third_file.exists()
+    host.stdin.close()
+    host.wait(timeout=6)
+    peers.clear()
+    # New approval, fresh binding, followed by an ordinary trusted login.
+    host=listen(peers)
+    viewer=launch(True,'--view')
+    send(viewer,ip='192.168.88.1',mode='enroll_password',code=password,identity=True,expected=ida)
+    review=line(host).split()
+    assert review[:2]==['APPROVE','bind_password']
+    host.stdin.write(f'TRUST {review[-1]}\n'.encode())
+    grant=line(host).split()
+    assert grant[:2]==['PERSIST',review[-1]] and grant[2] not in (original_key,other_key['public'])
+    allowed=[grant[2]]
+    peers[grant[2]]='B'
+    host.stdin.write(f'SAVED {review[-1]}\n'.encode())
+    connected(host,viewer)
+    connected(listen(peers),login())
+    print('Offline, wrong host, pause, resume, selective removal, independent login and new enrollment passed')
     # Isolate the downgrade tests from all real desktop profiles. A lab peer
     # with a fresh identity is not entitled to the old authenticated session.
     assert root.name.startswith('tmp.') and os.environ['LAB_IP']=='192.168.88.1'
@@ -132,6 +245,7 @@ try:
     # Both helpers should accept incoming invitations without a UI toggle.
     event(a,'listen_ready')
     event(b,'listen_ready')
+    ip_only(a)
     # A targeted connection must fail before ready or any user data.
     send(b,op='connect',ip='192.168.88.1',expected='mr1-'+'2'*64)
     mismatch=event(b,'closed')

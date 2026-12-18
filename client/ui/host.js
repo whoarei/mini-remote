@@ -171,7 +171,7 @@ async function localInfo() {
 $('#local-refresh').onclick = localInfo;
 function lockControls(locked) {
   for (const item of document.querySelectorAll('#controller button, #controller input')) {
-    item.disabled = locked || item.matches('.idle .select');
+    item.disabled = locked;
   }
   refresh.disabled = locked || scanning;
 }
@@ -230,13 +230,15 @@ share.onclick = async () => {
   }
   return beginHost();
 };
-async function beginHost(standby=false, watch=null) {
+async function beginHost(standby=false, watch=null, request=null) {
   if (hostPaused) {
+    if (request) return;
     try { await setHostPaused(false); }
     catch (e) { info.textContent = String(e); }
     return;
   }
   if (sharing) {
+    if (request) return;
     if (hostSession.stopPending || share.hidden) return;
     share.hidden = true;
     try { await invoke('invite_again'); }
@@ -254,7 +256,7 @@ async function beginHost(standby=false, watch=null) {
   endShare.textContent = '停止配对';
   localStatus.classList.remove('offline');
   $('#in').classList.add('active');
-  hostStatus('正在启动',standby?'正在启动常驻访问…':watch?'正在准备屏幕分享…':'正在生成一次性配对码…');
+  hostStatus('正在启动',standby?'正在启动常驻访问…':watch?'正在准备屏幕分享…':request?'正在准备本次控制…':'正在生成一次性配对码…');
   $('#host-recovery').hidden=true;
   let timer, done = false, summary = '被控会话已结束';
   const peers = new Map();
@@ -316,6 +318,14 @@ async function beginHost(standby=false, watch=null) {
     }
     if(hostSession.stopping)return;
     const fields = line.split(' ');
+    if(fields[0]==='REQUEST_READY' && request){
+      title.textContent='本次控制';
+      value.textContent=request.ip;
+      endShare.textContent='取消连接';
+      hostStatus('等待连接','已允许本次控制，等待对方连接…');
+      request.ready(fields[1]);
+      return;
+    }
     if(fields[0]==='WATCH_READY'){
       if(watch)watch.ready(fields[1]);
       title.textContent='仅观看 · 屏幕 '+watch.screen.id;
@@ -327,10 +337,13 @@ async function beginHost(standby=false, watch=null) {
       standbyIdle=true;lockControls(false);share.hidden=false;approval.hidden=true;
       hostSession.pending=null;title.textContent='长期访问';value.textContent='等待连接';
       share.textContent='生成配对码';endShare.textContent='暂停访问';
-      hostStatus('等待连接',accessPolicy.confirm?'每次连接需本机确认':'已授权的设备可以直接连接');
+      hostStatus('等待连接','已授权的设备可以直接连接');
       scan();publishState();return;
     }
-    if(fields[0]==='APPROVE'||fields[0]==='PAIRED'){standbyIdle=false;lockControls(true)}
+    if(fields[0]==='APPROVE'||fields[0]==='PAIRED'){
+      window.devicesPage?.dismissControl();
+      standbyIdle=false;lockControls(true);
+    }
     if (fields[0] !== 'STATS') queueMicrotask(publishState);
     if (fields[0] === 'STATS') {
       const peer = peers.get(fields[1]);
@@ -395,7 +408,7 @@ async function beginHost(standby=false, watch=null) {
       $('#allow').hidden=fields[1]==='bind';
       if(binding){
         title.textContent='可信设备申请 · '+fields.slice(4,-1).join(' ');
-        invite.textContent=(fields[1]==='bind_password'?'长期密码':'配对码')+'已验证 · '+fields[3]+'。允许并信任后可免码操作本机全部屏幕。'+(accessPolicy.confirm?'以后仍需确认。':'以后无需再次确认。');
+        invite.textContent=(fields[1]==='bind_password'?'长期密码':'配对码')+'已验证 · '+fields[3]+'。允许并信任后，对方可免码控制本机全部屏幕，无需再次确认。';
       }
       info.textContent = '请在 45 秒内核对来源地址并确认';
       $('#deny').focus();
@@ -416,6 +429,7 @@ async function beginHost(standby=false, watch=null) {
   };
   try {
     sessionTask = runHost({ip:addresses.value,clipboard:clipboardEnabled.checked,standby,
+      request:request?{remote:request.ip,expected:request.peer}:null,
       watch:watch?{remote:watch.remote,screen:watch.screen,source:watch.source}:null}, onStatus);
     await sessionTask;
   }
@@ -464,8 +478,10 @@ function hostSnapshot() {
     duration_s:p.connected ? Math.floor((performance.now()-p.start)/1000) : 0
   }));
   const requests = h?.pending && !approval.hidden ? [h.pending] : [];
+  const incoming = window.devicesPage?.pendingControl;
+  if (incoming) requests.push(incoming);
   const expires_in = Math.max(0, Math.ceil(((h?.deadline || 0)-performance.now())/1000));
-  const state = !h ? 'idle' : h.stopping ? 'stopping' : peers.length ? 'hosting' :
+  const state = incoming ? 'pending' : !h ? 'idle' : h.stopping ? 'stopping' : peers.length ? 'hosting' :
     requests.length ? 'pending' : expires_in ? 'inviting' : standbyIdle?'standby':'starting';
   return {state, paused:hostPaused, ip:h?.ip || null, sessions:peers.length, max_sessions:16, peers, requests,
     invitation:{active:expires_in > 0, expires_in}, last_error:lastHostError || null};

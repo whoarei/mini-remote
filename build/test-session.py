@@ -629,10 +629,35 @@ with TemporaryDirectory() as config:
             chat.event(dict(t='closed',sid='r2'))
         app.choose_peer(None,dict(devices[1],enroll_v2=True))
         assert app.enroll.get_visible()
+        with patch.object(app, 'known', {'saved'}):
+            for advertised in (False, True):
+                app.choose_peer(None, dict(devices[1], id='saved', enroll_v2=True, trusted=advertised))
+                assert app.enroll.get_visible() and not app.enroll.get_active()
+                app.enroll.set_active(True)
+                app.set_auth(False)
+                assert not app.enroll.get_visible() and not app.enroll.get_active()
+                app.set_auth(True)
         app.enroll.set_active(True)
         app.target_ip.set_text('')
         app.set_auth(False)
         assert not app.enroll.get_active() and not app.enroll.get_visible()
+        first = dict(devices[1], id='first', trusted=True, trust_status=True, enroll_v2=True)
+        second = dict(devices[2], id='second', trust_status=True)
+        app.finish_discovery([first,second], '', {'first','second'})
+        row = app.peers.get_children()[0].get_children()
+        with patch.object(app, 'start_viewer') as launch_viewer:
+            row[-2].get_children()[0].clicked()
+            launch_viewer.assert_called_once_with(dict(mode='trusted',ip=first['ip'],id='first',code=''))
+        app.finish_discovery([dict(first,trust_paused=True), second], '', {'first','second'})
+        row = app.peers.get_children()[0].get_children()
+        assert '已暂停' in row[-3].get_text() and row[-2].get_children()[0].get_label()=='重试'
+        app.finish_discovery([first,second], '', {'second'})
+        rows = app.peers.get_children()
+        assert '长期密码' in rows[0].get_children()[-3].get_text()
+        assert '已绑定' in rows[1].get_children()[-3].get_text()
+        assert app.enroll.get_visible() and not app.enroll.get_active()
+        app.target_ip.set_text('')
+        app.set_auth(False)
         with patch.object(module['access_settings'], 'helper', return_value=devices):
             app.remote_tab.clicked()
             wait(lambda: app.refresh.get_sensitive())
@@ -647,8 +672,13 @@ with TemporaryDirectory() as config:
         idle = app.peers.get_children()[-1].get_children()
         status, actions, copy_ip = idle[-3:]
         assert '在线 · 未开启被控' in status.get_text()
-        assert not actions.get_children()
-        assert [w for w in idle if isinstance(w, module['Gtk'].Button)] == [copy_ip]
+        request = actions.get_children()[0]
+        assert request.get_label() == '请求控制'
+        with patch.object(app, 'start_viewer') as start_viewer:
+            request.clicked()
+            start_viewer.assert_called_once_with(dict(ip=devices[-1]['ip'], mode='request', code=''))
+        app.target_ip.set_text('')
+        app.set_auth(False)
         copy_ip.clicked()
         assert clipboard.wait_for_text() == devices[-1]['ip']
         assert not app.manual.get_visible()
@@ -705,6 +735,10 @@ with TemporaryDirectory() as config:
         app.start_remote.clicked()
         assert app.target_ip.get_text() == ip and app.target_ip.get_visible()
         assert not app.secret.get_text() and not app.viewer
+        assert app.start_remote.get_label() == '请求控制'
+        with patch.object(app, 'start_viewer') as start_viewer:
+            app.start_remote.clicked()
+            start_viewer.assert_called_once_with(dict(ip=ip, mode='request', code=''))
         app.manual.clicked()
         assert not app.target_ip.get_visible() and not app.target_ip.get_text()
         app.choose_peer(None, devices[0])
@@ -756,6 +790,20 @@ with TemporaryDirectory() as config:
         app.host_tab.clicked()
         assert not app.editing and app.access_page is None
         assert not app.settings.path.exists()
+        incoming = dict(t='control_request', sid='only-ip', ip=ip, local='192.168.1.2',
+                        peer='mr1-'+'a'*64, verified=False)
+        with patch.object(app.chat, 'send') as send, patch.object(app, 'launch') as launch:
+            app.chat.event(incoming.copy())
+            app.chat.control_dialog.response(module['Gtk'].ResponseType.CANCEL)
+            assert send.call_args.args[0] == 'close' and not app.chat.incoming
+            app.chat.event(incoming.copy())
+            app.chat.event(dict(t='closed', sid='only-ip', out=False))
+            assert not app.chat.control_dialog
+            launch.assert_not_called()
+            app.chat.event(incoming.copy())
+            app.chat.control_dialog.response(module['Gtk'].ResponseType.OK)
+            assert launch.call_args.args == ('192.168.1.2', False)
+            assert launch.call_args.kwargs['request']['peer'] == incoming['peer']
         app.choose_peer(None, devices[0])
         assert not app.password_mode and app.secret.get_visibility()
         worker = start('PAIR 12345678 1')

@@ -19,6 +19,7 @@ use std::{
 };
 const PORT: u16 = 47322;
 pub(crate) mod photos;
+pub mod request;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -193,6 +194,7 @@ fn send_frame(s: &mut TcpStream, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 struct Channel {
+    control_request: bool,
     socket: TcpStream,
     state: snow::TransportState,
     peer: Option<crate::identity::Peer>,
@@ -216,12 +218,23 @@ impl Channel {
         Ok(serde_json::from_slice(&buf[..n])?)
     }
 }
-fn handshake(mut socket: TcpStream, caller: bool, target: Option<&str>) -> Result<Channel> {
+fn handshake(socket: TcpStream, caller: bool, target: Option<&str>) -> Result<Channel> {
+    open_channel(socket, caller, target, false)
+}
+fn open_channel(
+    mut socket: TcpStream,
+    caller: bool,
+    target: Option<&str>,
+    mut control_request: bool,
+) -> Result<Channel> {
     crate::pairing::code_timeout(&socket)?;
     // A zero frame is invalid on v2. Never reinterpret failed v3 as legacy.
     let mut initial = None;
     let modern = if caller {
-        if target.is_some() {
+        if control_request {
+            ensure!(target.is_some());
+            socket.write_all(b"\0\0MRQ")?;
+        } else if target.is_some() {
             socket.write_all(b"\0\0MR3")?;
         }
         target.is_some()
@@ -232,7 +245,8 @@ fn handshake(mut socket: TcpStream, caller: bool, target: Option<&str>) -> Resul
         if n == 0 {
             let mut magic = [0; 3];
             socket.read_exact(&mut magic)?;
-            ensure!(&magic == b"MR3");
+            control_request = &magic == b"MRQ";
+            ensure!(control_request || &magic == b"MR3");
             true
         } else {
             ensure!(n == 32);
@@ -246,7 +260,9 @@ fn handshake(mut socket: TcpStream, caller: bool, target: Option<&str>) -> Resul
     let pair = builder.generate_keypair()?;
     let builder = builder
         .local_private_key(&pair.private)?
-        .prologue(if modern {
+        .prologue(if control_request {
+            b"mini-remote/request/1"
+        } else if modern {
             b"mini-remote/share/3"
         } else {
             b"mini-remote/share/2"
@@ -271,6 +287,7 @@ fn handshake(mut socket: TcpStream, caller: bool, target: Option<&str>) -> Resul
     }
     let digest: [u8; 32] = state.get_handshake_hash().try_into()?;
     let mut channel = Channel {
+        control_request,
         peer: None,
         socket,
         state: state.into_transport_mode()?,
@@ -280,7 +297,11 @@ fn handshake(mut socket: TcpStream, caller: bool, target: Option<&str>) -> Resul
         let peer = crate::identity::authenticate(
             caller,
             &digest,
-            b"chat/3",
+            if control_request {
+                b"request/1"
+            } else {
+                b"chat/3"
+            },
             target.unwrap_or(""),
             |msg| {
                 channel.send(json!({"proof":hex::encode(msg)}))?;
@@ -324,6 +345,10 @@ fn run(
         }
         let _ = tx.send(Event::Closed);
     });
+    if channel.control_request {
+        ensure!(!caller);
+        return request::incoming(channel, local, rx, emit);
+    }
     let mut peer = channel.peer.take();
     let mut verify = verify::Check::default();
     let mut ready = json!({"t":"ready","local":local,"out":caller});

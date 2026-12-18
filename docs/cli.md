@@ -50,7 +50,7 @@ unset code
 mrctl client status --json
 ```
 
-**回到被控电脑**，核对请求并在窗口中确认。临时邀请和新增信任总要在本机确认。长期密码、可信登录及重连遵循本机逐次确认设置。需要确认时，45 秒内未同意会拒绝。确认后，远控电脑的 `client status` 应显示 `connected`。这表示已建连，画面和输入仍需等待首帧与选屏确认。
+**验证通过后直接连接。** 普通配对、长期密码、可信登录及重连无需本机再次确认。仅填 IP 发起的控制请求和新增信任由图形界面发起，被控端须在 45 秒内明确同意。连接成功后，远控电脑的 `client status` 应显示 `connected`。这表示已建连，画面和输入仍需等待首帧与选屏确认。
 
 结束时，远控电脑执行 `mrctl client disconnect`。被控电脑也可以执行 `mrctl host sessions --json`，再用返回的完整编号断开指定会话，例如 `mrctl host disconnect s8a13c401-1`。不要缓存上次运行的编号。
 
@@ -89,10 +89,10 @@ mrctl -s c2 client disconnect
 | --- | --- |
 | `version` | 本机 CLI 的版本 |
 | `status` | 主程序版本、平台、本机名、管理开关与两种角色的状态 |
-| `devices` | 刷新局域网设备。Windows 也可返回已保存的离线设备，注意 `offline` 字段 |
+| `devices` | 刷新局域网设备。`saved` 指本机保存的绑定，`trust_paused` 为上次确认的暂停状态，`trusted` 按本机绑定显示，不代表已通过本次验证。Windows 还可返回 `offline` 离线记录 |
 | `client connect IP --code-stdin` | 从管道读取一行 8 位数字 |
 | `client connect IP --password-stdin` | 对方已启用长期密码时可用。读取一行 UTF-8 密码，保留首尾空格 |
-| `client connect IP --trusted` | 要求该地址能唯一匹配在线、已绑定且开启可信访问的设备，连接时仍验证密钥 |
+| `client connect IP --trusted` | 按地址唯一匹配已绑定的在线设备。核实被控端已移除授权后清理本机对应绑定，暂停时保留绑定 |
 | `client sessions` | 列出远控会话，默认以表格显示，支持 `--json` |
 | `client status` | 指定会话的状态和对端地址，空闲时可查询最后一次错误 |
 | `client disconnect` | 取消指定会话的连接或重连，或结束该远控 |
@@ -192,7 +192,7 @@ mrctl -s c1 run steps.json --record activity.jsonl --json
 
 | 命令 | 行为 |
 | --- | --- |
-| `host access status`、`host password status` | 查询访问类型、确认策略及密码是否启用，不返回凭据 |
+| `host access status`、`host password status` | 查询访问类型和密码是否启用，不返回凭据。兼容字段 `confirm` 固定为 `false` |
 | `host pause`、`host resume` | 暂停被控、结束当前被控连接，或恢复已有策略。两端都保存暂停状态，重启后仍有效 |
 | `host stop` | 结束当前被控。还会暂时阻止常驻监听自动重启，可执行 `host resume` 或在界面重新发起邀请 |
 | `host access settings` | 打开本机访问设置页面。需要人工操作 |
