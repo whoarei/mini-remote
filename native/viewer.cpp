@@ -314,9 +314,11 @@ using namespace chrome;
 LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_NCCALCSIZE && wp) {
         if (IsZoomed(hwnd) && !full) {
+            // During a cross-monitor move the HWND still belongs to the previous display.
+            auto &proposed = reinterpret_cast<NCCALCSIZE_PARAMS *>(lp)->rgrc[0];
             MONITORINFO info{sizeof(info)};
-            if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info))
-                reinterpret_cast<NCCALCSIZE_PARAMS *>(lp)->rgrc[0] = info.rcWork;
+            if (GetMonitorInfoW(MonitorFromRect(&proposed, MONITOR_DEFAULTTONEAREST), &info))
+                proposed = info.rcWork;
         }
         return 0;
     }

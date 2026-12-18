@@ -38,6 +38,38 @@ static std::wstring property(HWND hwnd, REFPROPERTYKEY key) {
     return text;
 }
 
+static void checkLayout(const RECT &outer, const RECT &expected) {
+    assert(SetWindowPos(window, nullptr, outer.left, outer.top, outer.right - outer.left,
+                        outer.bottom - outer.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE));
+    RECT client, video, visible;
+    assert(GetClientRect(window, &client));
+    MapWindowPoints(window, nullptr, reinterpret_cast<POINT *>(&client), 2);
+    assert(EqualRect(&client, &expected));
+    assert(GetWindowRect(canvas, &video));
+    assert(IntersectRect(&visible, &client, &video) && EqualRect(&visible, &video));
+}
+
+static BOOL CALLBACK checkMaximized(HMONITOR monitor, HDC, LPRECT, LPARAM) {
+    MONITORINFO info{sizeof(info)};
+    assert(GetMonitorInfoW(monitor, &info));
+    RECT outer = info.rcWork;
+    InflateRect(&outer, 8, 8); // The maximized frame extends beyond the work area.
+    checkLayout(outer, info.rcWork);
+    return TRUE;
+}
+
+static void checkMonitorMoves() {
+    RECT restored;
+    assert(GetWindowRect(window, &restored));
+    const auto style = GetWindowLongPtrW(window, GWL_STYLE);
+    // Exercise WM_NCCALCSIZE on the first move to each display without showing the viewer.
+    SetWindowLongPtrW(window, GWL_STYLE, style | WS_MAXIMIZE);
+    assert(EnumDisplayMonitors(nullptr, nullptr, checkMaximized, 0));
+    checkMaximized(MonitorFromRect(&restored, MONITOR_DEFAULTTONEAREST), nullptr, nullptr, 0);
+    SetWindowLongPtrW(window, GWL_STYLE, style);
+    checkLayout(restored, restored);
+}
+
 int main() {
     assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
     hidden = true;
@@ -57,6 +89,7 @@ int main() {
     assert(SetWindowPos(window, nullptr, room.left + 9, room.top + 7, 0, 0,
                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
     assert(preferences.x == room.left + 9 && preferences.y == room.top + 7);
+    checkMonitorMoves();
     wchar_t path[MAX_PATH]{};
     assert(GetFullPathNameW(L"client\\icons\\icon.ico", MAX_PATH, path, nullptr));
     assert(GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES);
@@ -161,10 +194,11 @@ int main() {
     assert(currentCrop.width == 15360 && currentCrop.height == 4320);
     GetClientRect(canvas, &client);
     assert(client.right < 3840 && client.bottom < 2160);
+    checkMonitorMoves();
     DestroyWindow(window);
     assert(!themeIcon);
     Gdiplus::GdiplusShutdown(token);
     CoUninitialize();
-    puts("Viewer: zoom menu, sharpening, shortcuts, anchored Ctrl+wheel, input mapping, dual-screen crop "
-         "passed");
+    puts("Viewer: cross-monitor maximize/restore, zoom menu, sharpening, shortcuts, anchored Ctrl+wheel, "
+         "input mapping, dual-screen crop passed");
 }
