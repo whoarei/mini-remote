@@ -167,6 +167,23 @@ def trust_cycle():
     host.wait(timeout=6)
     connected(listen(peers), login())
     assert not json.loads(saved_file.read_bytes()).get('paused')
+    # Bypass both launchers. A second worker must not create another session
+    # or a trust prompt, even if it switches to a different login method.
+    host=listen(peers)
+    original_view=login()
+    assert line(host).startswith('PAIRED ') and line(host)=='CONNECTED 1'
+    assert packet(original_view)[0]==b'I'
+    previous_binding=saved_file.read_bytes()
+    rejected(login())
+    repeat=launch(True,'--view')
+    send(repeat,ip='192.168.88.1',mode='enroll_password',code=password,identity=True,expected=ida)
+    rejected(repeat)
+    assert saved_file.read_bytes()==previous_binding
+    assert original_view.poll() is None and host.poll() is None
+    send(original_view,t='stop')
+    assert original_view.wait(timeout=6)==0 and host.wait(timeout=6)==0
+    connected(listen(peers), login())
+    print('Duplicate login and enrollment refused without interrupting the original, reconnect passed')
     del peers[original_key]
     host=listen(peers)
     assert '已移除' in rejected(login())

@@ -270,6 +270,7 @@ window.devicesPage=(()=>{
   if(standbyIdle)await stopIdle();
   if(sharing)return error('请先停止本机屏幕会话');
   activate($('#out'));
+  if(showControl(findControl({ip:r.ip,id:r.id,expected:r.peer||r.expected})))return;
   selected=nearby.find(d=>d.ip===r.ip&&!d.offline);
   controlTarget=r.peer||r.expected||'';
   controlAddress=r.ip;

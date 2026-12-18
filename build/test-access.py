@@ -314,6 +314,9 @@ try:
     trust = cli('host', 'trust', 'list')
     assert len(trust)==1 and key not in str(trust) and not trust[0]['suspended']
     assert cli('host', 'trust', 'revoke', trust[0]['id'], expected=1)['error']=='busy'
+    send('other-key')
+    other_key = client.stdout.readline().strip()
+    app.settings.save(dict(app.settings.data, devices={key:'WORK-PC', other_key:'SECOND-PC'}))
     app.stop()
     ready()
     # A confirmed lock without a matching Unlock signal. The same worker
@@ -343,11 +346,14 @@ try:
     assert client.stdout.readline().strip() == 'true'
     wait(lambda: app.peer_ip)
     assert app.method == key
-    # A second independently authenticated client can use standby access
-    # during the lock, even when both have the same IP.
+    # The legacy Noise exchange can succeed, but its grant is already in use.
+    # A different grant on the very same IP can still join during the lock.
     send('login')
     assert client.stdout.readline().strip() == 'true'
+    send('other-login')
+    assert client.stdout.readline().strip() == 'true'
     wait(lambda: len(app.members) == 2)
+    assert [member[1] for member in app.members.values()] == [key, other_key]
     assert app.bar.end_all.get_label() == '断开全部'
     worker = app.child
     first, second = app.members
@@ -361,6 +367,7 @@ try:
     assert client.stdout.readline().strip() == 'false'
     app.disconnect()
     ready()
+    app.settings.save(dict(app.settings.data, devices={key:'WORK-PC'}, blocked=[key]))
     send('login')
     assert client.stdout.readline().strip() == 'false'
     change(Locked=False)

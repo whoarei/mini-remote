@@ -112,8 +112,8 @@ Windows x64 控制端从 0.13.1 升级，Deepin ARM64 被控端从 0.13.0 升级
 
 ## 0.13.0 桌面操作与访问管理
 
-- 多设备验证使用两个相同 IP 的独立会话。省略目标或仅传 IP 必须返回 `ambiguous_session`。指定 ID 可单独操作，另一会话的截图编号必须返回 `stale_frame`。结束一条连接后旧编号返回 `not_found`，剩余会话可正常使用。
-- Windows 可用 `python build/test-cli-multi.py` 验证路由。启动空闲的测试实例，在环境变量 `LAB_CLI` 指定 Windows 的 mrctl 路径，`LAB_DISTRO` 指定 WSL 发行版，`LAB_BIN` 指定 WSL 中原生 mini-host 的绝对路径。需要 Xvfb、xev、GStreamer、OpenH264 编码器及 WSL eth0 的可达 IPv4。脚本创建两个使用红色和蓝色合成帧的虚拟桌面，校验 PNG 像素、两端独立的按键事件记录和按编号断开。
+- 多设备验证使用两个不同目标。省略目标时必须返回 `ambiguous_session`，向同一目标重复发起远控返回 `busy`。指定 ID 可单独操作，另一会话的截图编号必须返回 `stale_frame`。结束一条连接后旧编号返回 `not_found`，剩余会话可正常使用。
+- Windows 可用 `python build/test-cli-multi.py` 验证路由。启动空闲的测试实例，在环境变量 `LAB_CLI` 指定 Windows 的 mrctl 路径，`LAB_DISTRO` 指定 WSL 发行版，`LAB_BIN` 指定 WSL 中原生 mini-host 的绝对路径。需要 Xvfb、xev、GStreamer、OpenH264 编码器及 WSL eth0 的可达 IPv4。脚本默认验证阻止重复连接及断开后重连。将 `LAB_SECOND_IP` 设为该发行版的另一个可达局域网 IPv4，可同时运行红色和蓝色两个虚拟桌面，校验 PNG 像素、独立按键记录和按编号断开。
 
 - Windows 运行 `build/verify.ps1` 和 `node build/test-tabs.cjs`。在 x64 开发者 PowerShell 中运行 `build/test-display.ps1`，用隐藏查看器的合成颜色检查 640×480、1920×1080、3840×1080 三种解码表面读回结果。
 - Linux 运行 `sh build/test-access.sh`，使用临时配置验证暂停、恢复、可信设备脱敏、撤销和会话互斥。双控制端测试必须在独立网络和 Xvfb 下执行。设置 `LAB_CLI` 后使用实际 mrctl 检查裁剪缩放、PNG 尺寸、旧编号拒绝和输入，在 X 事件中核对坐标、组合键与滚轮。

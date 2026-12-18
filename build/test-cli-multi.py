@@ -1,6 +1,8 @@
 """Run from the repo root on Windows with an idle test instance.
 LAB_CLI is the Windows mrctl executable. LAB_BIN is an absolute mini-host
-path inside LAB_DISTRO. Both remote sessions use generated pixels on Xvfb.
+path inside LAB_DISTRO. LAB_SECOND_IP selects another reachable WSL address
+for concurrent routing checks. With one address, reconnect sequentially.
+Both remote sessions use generated pixels on Xvfb.
 """
 import ipaddress
 import json
@@ -15,6 +17,8 @@ import zlib
 wsl = ['wsl', '-d', os.environ['LAB_DISTRO'], '--exec']
 ip = json.loads(sp.check_output(wsl+['ip', '-j', '-4', 'addr', 'show', 'eth0']))[0]['addr_info'][0]['local']
 assert ipaddress.IPv4Address(ip).is_private
+other = os.environ.get('LAB_SECOND_IP', ip)
+assert ipaddress.IPv4Address(other).is_private
 fixture = r'''
 set -eu
 export LAB_BIN=$1 LAB_IP=$2 LAB_SINGLE_VIEW=1
@@ -44,13 +48,13 @@ def wait(check):
         time.sleep(.1)
 
 
-def open_view(color):
+def open_view(color, address):
     p = sp.Popen(wsl+['timeout', '55', 'xvfb-run', '-a', '-s', '-screen 0 640x480x24 -nolisten tcp',
-                     'bash', '-c', fixture, 'fixture', os.environ['LAB_BIN'], ip, color],
+                     'bash', '-c', fixture, 'fixture', os.environ['LAB_BIN'], address, color],
                  stdout=sp.PIPE, text=True, encoding='utf8')
     hosts.append(p)
     code = next(line for line in p.stdout if len(line.strip()) == 8 and line.strip().isdigit())
-    sid = ctl('client', 'connect', ip, '--code-stdin', secret=code)['session']
+    sid = ctl('client', 'connect', address, '--code-stdin', secret=code)['session']
     ids.append(sid)
     wait(lambda: ctl('-s', sid, 'client', 'status')['state'] == 'connected')
     wait(lambda: ctl('-s', sid, 'client', 'stats')['input_ready'])
@@ -77,9 +81,10 @@ hosts, ids = [], []
 assert ctl('status')['management']
 assert ctl('client', 'sessions') == []
 try:
-    red = open_view('red')
-    blue = open_view('blue')
-    assert red != blue and len(ctl('client', 'sessions')) == 2
+    red = open_view('red', ip)
+    assert ctl('client', 'connect', ip, '--code-stdin', secret='01234567\n', expected=1)['error']=='busy'
+    assert [s['id'] for s in ctl('client', 'sessions')]==[red]
+    blue = open_view('blue', other) if other != ip else None
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         stream = path/'watch.jsonl'
@@ -87,34 +92,40 @@ try:
             watcher = sp.Popen([os.environ['LAB_CLI'], '--json', '-s', red, 'client', 'watch'], stdout=log)
         wait(lambda: stream.stat().st_size)
         assert json.loads(stream.read_text().splitlines()[0])['data']['id']==red
-        assert ctl('screenshot', '-o', str(path/'none.png'), expected=1)['error']=='ambiguous_session'
-        assert not (path/'none.png').exists()
-        assert ctl('-s', ip, 'client', 'disconnect', expected=1)['error']=='ambiguous_session'
         a, rgb1 = shot(red, path/'red.png')
-        b, rgb2 = shot(blue, path/'blue.png')
-        assert rgb1[0] > 200 and rgb1[2] < 40 and rgb2[0] < 40 and rgb2[2] > 200, (rgb1, rgb2)
+        assert rgb1[0] > 200 and rgb1[2] < 40, rgb1
+        if blue:
+            assert ctl('screenshot', '-o', str(path/'none.png'), expected=1)['error']=='ambiguous_session'
+            assert not (path/'none.png').exists()
+            assert ctl('-s', ip, 'client', 'stats')['session']==red
         supported = ctl('-s', red, 'client', 'stats')['text_supported']
         assert ctl('-s', red, 'type', '测试文本',expected=1)['error']==('disabled' if supported else 'unsupported')
-        steps=path/'steps.json'
-        steps.write_text(json.dumps([['wait','stable','--stable-ms','240'],['screenshot','--width','160','-o',str(path/'small.png')]]))
-        assert ctl('-s',blue,'run',str(steps),'--record',str(path/'log.jsonl'))['completed']==2
-        assert ctl('-s', red, 'key', 'a', '--frame', b, expected=1)['error']=='stale_frame'
         assert ctl('-s', red, 'key', 'a', '--frame', a)['accepted']
-        assert ctl('-s', blue, 'key', 'b', '--frame', b)['accepted']
         time.sleep(.35)
         assert ctl('-s', red, 'client', 'disconnect')['accepted']
-        wait(lambda: len(ctl('client', 'sessions')) == 1)
+        wait(lambda: len(ctl('client', 'sessions')) == int(blue is not None))
         assert watcher.wait(5) == 0
         assert json.loads(stream.read_text().splitlines()[-1]) == dict(event='client.disconnected',id=red)
         assert ctl('-s', red, 'client', 'status', expected=1)['error']=='not_found'
-        assert ctl('-s', ip, 'client', 'stats')['session']==blue
+        if not blue:
+            blue = open_view('blue', other)
+        assert red != blue
+        b, rgb2 = shot(blue, path/'blue.png')
+        assert rgb2[0] < 40 and rgb2[2] > 200, rgb2
+        steps=path/'steps.json'
+        steps.write_text(json.dumps([['wait','stable','--stable-ms','240'],['screenshot','--width','160','-o',str(path/'small.png')]]))
+        assert ctl('-s',blue,'run',str(steps),'--record',str(path/'log.jsonl'))['completed']==2
+        assert ctl('-s', blue, 'key', 'b', '--frame', a, expected=1)['error']=='stale_frame'
+        assert ctl('-s', blue, 'key', 'b', '--frame', b)['accepted']
+        time.sleep(.35)
+        assert ctl('-s', other, 'client', 'stats')['session']==blue
         assert ctl('client', 'stats')['session']==blue
         assert ctl('client', 'disconnect')['accepted']
         wait(lambda: not ctl('client', 'sessions'))
     for p, counts in zip(hosts, [[2,0], [0,2]]):
         output = p.communicate(timeout=8)[0]
         assert p.returncode==0 and [int(n) for n in output.splitlines() if n.isdigit()] == counts
-    print('Both synthetic desktops received only their own keys. PNG, routing, ambiguity and disconnect passed.')
+    print('Both synthetic desktops received only their own keys. PNG, duplicate refusal and disconnect passed.')
 finally:
     if 'watcher' in globals() and watcher.poll() is None:
         watcher.terminate()

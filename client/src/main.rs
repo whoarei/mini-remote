@@ -99,9 +99,12 @@ enum Activity {
     Viewing(usize),
 }
 
+#[derive(Default)]
 struct ViewSession {
     // The slot remains reserved while a trusted connection is rediscovered.
     pipe: Option<std::process::ChildStdin>,
+    pid: Option<u32>,
+    control_ip: Option<std::net::Ipv4Addr>,
     cancelled: Arc<AtomicBool>,
 }
 impl ViewSession {
@@ -119,6 +122,18 @@ struct Sessions {
     viewers: BTreeMap<String, ViewSession>,
 }
 impl Sessions {
+    fn claim_address(&mut self, id: &str, ip: std::net::Ipv4Addr) -> Result<Option<String>> {
+        if let Some((existing, _)) = self
+            .viewers
+            .iter()
+            .find(|(key, viewer)| key.as_str() != id && viewer.control_ip == Some(ip))
+        {
+            return Ok(Some(existing.clone()));
+        }
+        self.viewers.get_mut(id).context("会话已结束")?.control_ip = Some(ip);
+        Ok(None)
+    }
+
     fn idle(&self) -> bool {
         self.host.is_none() && self.viewers.is_empty()
     }
@@ -190,6 +205,49 @@ fn disconnect(
 }
 
 #[tauri::command]
+fn focus_viewer(client_id: String) -> Result<(), String> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindowAsync,
+        SW_RESTORE,
+    };
+    let pid = SESSION
+        .lock()
+        .unwrap()
+        .viewers
+        .get(&client_id)
+        .and_then(|viewer| viewer.pid)
+        .ok_or("远控窗口尚未就绪")?;
+    // The launcher owns the foreground click. Match the worker, never a title.
+    unsafe {
+        let mut hwnd = null_mut();
+        loop {
+            hwnd = FindWindowExW(
+                null_mut(),
+                hwnd,
+                windows_sys::w!("MiniRemoteNative"),
+                null(),
+            );
+            if hwnd.is_null() {
+                return Err("远控窗口尚未就绪".into());
+            }
+            let mut owner = 0;
+            GetWindowThreadProcessId(hwnd, &mut owner);
+            if owner == pid {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindowAsync(hwnd, SW_RESTORE);
+                }
+                return if SetForegroundWindow(hwnd) != 0 {
+                    Ok(())
+                } else {
+                    Err("请从任务栏切回远控窗口".into())
+                };
+            }
+        }
+    }
+}
+
+#[tauri::command]
 async fn connect(
     app: tauri::AppHandle,
     client_id: String,
@@ -208,8 +266,8 @@ async fn connect(
         sessions.viewers.insert(
             client_id.clone(),
             ViewSession {
-                pipe: None,
                 cancelled: cancelled.clone(),
+                ..Default::default()
             },
         );
         sessions.activity()
@@ -234,6 +292,21 @@ fn view_loop(
     let mut deadline = Instant::now();
     let mut retried_handshake = false;
     loop {
+        if request.mode != "watch" {
+            let (ip, identity) = request.resolve()?;
+            if cancelled.load(Ordering::SeqCst) {
+                return Ok("closed".into());
+            }
+            // A code-only request and a retry can learn their destination late.
+            if let Some(existing) = SESSION.lock().unwrap().claim_address(id, ip)? {
+                return Ok(format!("existing {existing}"));
+            }
+            if request.ip.is_empty() || request.retry_ms > 0 {
+                request.ip = ip.to_string();
+                request.identity = identity;
+                let _ = status.send(format!("TARGET {ip}"));
+            }
+        }
         let result = run_worker(id, cancelled, &request, status.clone())?;
         if result == "closed" || cancelled.load(Ordering::SeqCst) {
             return Ok("closed".into());
@@ -300,6 +373,7 @@ fn run_worker(
         let color = WINDOW_THEME.load(Ordering::Relaxed);
         writeln!(pipe, "{}\nTHEME {color}", serde_json::to_string(request)?)?;
         slot.pipe = Some(pipe);
+        slot.pid = Some(worker.id());
     }
     let stdout = worker.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -337,7 +411,8 @@ fn run_worker(
     }
     let status = worker.wait()?;
     if let Some(viewer) = SESSION.lock().unwrap().viewers.get_mut(id) {
-        viewer.pipe = None
+        viewer.pipe = None;
+        viewer.pid = None;
     }
     let message = reader.join().unwrap_or_default();
     if cancelled.load(Ordering::SeqCst) {
@@ -450,6 +525,7 @@ fn main() {
             host_session::disconnect_peer,
             host_session::show_control_request,
             disconnect,
+            focus_viewer,
             connect,
             list_devices,
             forget,
@@ -465,4 +541,31 @@ fn main() {
                 window_state::flush(app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovered_targets_and_retries_reserve_one_address_per_controller() -> Result<()> {
+        let mut sessions = Sessions {
+            host: None,
+            viewers: BTreeMap::new(),
+        };
+        for id in ["c1", "c2"] {
+            sessions.viewers.insert(id.into(), ViewSession::default());
+        }
+        let b = "192.168.1.2".parse()?;
+        let c = "192.168.1.3".parse()?;
+        assert_eq!(sessions.claim_address("c1", b)?, None);
+        assert_eq!(sessions.claim_address("c1", b)?, None);
+        assert_eq!(sessions.claim_address("c2", b)?.as_deref(), Some("c1"));
+        assert_eq!(sessions.claim_address("c2", c)?, None);
+        sessions.viewers.get_mut("c1").unwrap().stop()?;
+        assert_eq!(sessions.claim_address("c2", b)?.as_deref(), Some("c1"));
+        sessions.viewers.remove("c1");
+        assert_eq!(sessions.claim_address("c2", b)?, None);
+        Ok(())
+    }
 }

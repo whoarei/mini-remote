@@ -676,7 +676,9 @@ class Conversations:
         if r:
             self.app.remote_tab.set_active(True)
             target=next((d for d in self.nearby if d['ip']==r['ip']),r)
-            self.app.choose_peer(None,dict(target,expected=r.get('peer') or r.get('expected') or target.get('expected','')))
+            device = dict(target, expected=r.get('peer') or r.get('expected') or target.get('expected',''))
+            if not self.app.show_control(device):
+                self.app.choose_peer(None, device)
 
     def stage(self, paths):
         if self.current and not self.current.get('closed') and not self.current.get('busy'):

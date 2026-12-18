@@ -88,6 +88,18 @@ pub struct Request {
     pub source: Option<mini_core::watch::Source>,
 }
 impl Request {
+    pub fn resolve(&self) -> Result<(Ipv4Addr, bool)> {
+        if self.ip.is_empty() && matches!(self.mode.as_str(), "code" | "enroll" | "enroll_code") {
+            let found = discover_device(&self.code, 47321)?;
+            Ok((found.ip, self.identity || found.identity))
+        } else {
+            Ok((
+                self.ip.parse().context("请选择设备或输入 IPv4 地址")?,
+                self.identity,
+            ))
+        }
+    }
+
     pub fn open(&self) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
         if self.mode == "request" {
             ensure!(self.code.is_empty() && self.retry_ms == 0);
@@ -105,18 +117,7 @@ impl Request {
             "trusted" => ensure!(valid_key(&self.id), "请选择已绑定的设备"),
             _ => anyhow::bail!("未知连接方式"),
         }
-        let mut identity = self.identity;
-        let remote = if self.ip.is_empty()
-            && matches!(self.mode.as_str(), "code" | "enroll" | "enroll_code")
-        {
-            let found = discover_device(&self.code, 47321)?;
-            identity |= found.identity;
-            found.ip
-        } else {
-            self.ip
-                .parse::<Ipv4Addr>()
-                .context("请选择设备或输入 IPv4 地址")?
-        };
+        let (remote, identity) = self.resolve()?;
         ensure!(local_peer(remote), "设备必须在同一局域网");
         ensure!(
             !mini_core::desktop::local().addresses.contains(&remote),

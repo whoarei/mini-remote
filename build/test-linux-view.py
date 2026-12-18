@@ -9,9 +9,12 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 assert os.environ['DISPLAY'] != ':0'
+os.environ['XDG_CONFIG_HOME'] = str(Path.home()/'first-controller')
+os.environ['XDG_DATA_HOME'] = str(Path.home()/'first-data')
 sys.path.insert(0, str(Path('host').resolve()))
 m = runpy.run_path('host/mini-remote.py',run_name='viewer_test')
 m['access_settings'].HOST = Path(os.environ['LAB_BIN'])
+m['user_store'].HOST = m['access_settings'].HOST
 app = m['Pairing']()
 app.set_application_id('com.mini.Remote.ViewTest')
 assert app.register()
@@ -33,8 +36,13 @@ def invite():
     return next(line.strip() for line in sys.stdin if len(line.strip()) == 8 and line.strip().isdigit())
 
 
-def join():
-    return m['remote_view'].Viewer(app, dict(ip=os.environ['LAB_IP'], mode='code', code=invite()))
+def join(code, profile):
+    # Separate device keys behind the same source IP.
+    with patch.dict(os.environ, XDG_CONFIG_HOME=str(Path.home()/profile),
+                    XDG_DATA_HOME=str(Path.home()/(profile+'-data'))):
+        assert m['user_store'].request('initialize')
+        return m['remote_view'].Viewer(app, dict(ip=os.environ['LAB_IP'], mode='code',
+                                                  identity=True, code=code))
 
 
 with patch.object(m['access_settings'],'helper',return_value=[]):
@@ -43,16 +51,16 @@ if os.environ.get('LAB_CLI'):
     from cli_test import attach
     cli = attach(m, app, wait)
     assert cli('status')['management']
-    first_id = cli('client', 'connect', os.environ['LAB_IP'], '--code-stdin', secret=invite())['session']
-else:
-    app.target_ip.set_text(os.environ['LAB_IP'])
-    app.secret.set_text(invite())
-    app.start_remote.clicked()
+assert not app.target_ip.get_text()
+app.secret.set_text(invite())
+app.start_remote.clicked()
+first_id = app.selected_client
 v = app.viewer
 assert v, app.remote_hint.get_text()
 second = replacement = None
 try:
     wait(lambda: v.enabled)
+    assert v.ip == os.environ['LAB_IP'] and v.window.get_visible()
     if os.environ.get('LAB_CLI'):
         assert cli('client', 'status')['state'] == 'connected'
         assert cli('host', 'invite', expected=1)['error'] == 'busy'
@@ -88,11 +96,23 @@ try:
     print('GTK displayed 640x480 and received input permission',flush=True)
     if os.environ.get('LAB_AUDIO'):
         runpy.run_path('build/test-linux-audio.py')['verify_session'](v, wait)
+    code = invite()
     if os.environ.get('LAB_CLI'):
-        second_id = cli('client', 'connect', os.environ['LAB_IP'], '--code-stdin', secret=invite())['session']
-        second = app.viewers[second_id]
-    else:
-        second = join()
+        assert cli('client', 'connect', os.environ['LAB_IP'], '--code-stdin', secret=code,
+                   expected=1)['error']=='busy'
+        assert [s['id'] for s in cli('client','sessions')]==[first_id]
+    # Code-only discovery must also stop before consuming the invitation.
+    with patch.object(v.window, 'present') as present:
+        app.start_viewer(dict(mode='code',ip='',code=code))
+        wait(lambda: len(app.viewers)==1)
+        present.assert_called_once()
+    second = join(code, 'second-controller')
+    if os.environ.get('LAB_CLI'):
+        # Mount the independent viewer in the routing fixture to exercise
+        # ambiguous IP selection and cross-session frame protection.
+        second_id = app.new_client_id()
+        app.viewers[second_id] = second
+        app.refresh_viewers()
     wait(lambda: second.enabled)
     assert second.received and second.frame.get_width() == 640 and v.enabled
     if os.environ.get('LAB_CLI'):
@@ -183,7 +203,7 @@ try:
         time.sleep(.005)
     assert second.enabled and second.epoch > epoch
     print('Remaining viewer switched quality after first disconnected',flush=True)
-    replacement = join()
+    replacement = join(invite(), 'first-controller')
     wait(lambda: replacement.enabled)
     assert second.enabled and second.epoch > epoch
     assert replacement.quality.get_active_id() == 'standard'

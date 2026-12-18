@@ -125,6 +125,8 @@ async function cliCommand(q) {
       if (typeof ip !== 'string' || !ip || !modes.includes(mode) ||
           (mode==='code' && !/^[0-9]{8}$/.test(code)) ||
           (mode==='password' && (typeof code!=='string' || !code))) return fail('invalid_args','连接参数无效');
+      const duplicate = fail('busy','已有该设备的远控会话，请用 client sessions 查看');
+      if (findControl({ip})) return duplicate;
       let id = '',identity;
       if (mode === 'trusted') {
         const matches = (await invoke('list_devices')).filter(d => canTryTrusted(d) && !d.offline && d.ip===ip);
@@ -132,8 +134,10 @@ async function cliCommand(q) {
         id = matches[0].id;identity=matches[0].identity;
       }
       if (!cliEnabled.checked || sharing || checking || updateDialog.open) return busy;
+      const session=startClient({mode,ip,identity,code:mode==='trusted' ? '' : code,id,name:''},true);
+      if (!session) return duplicate;
       activate($('#out'));
-      return {accepted:true,session:startClient({mode,ip,identity,code:mode==='trusted' ? '' : code,id,name:''})};
+      return {accepted:true,session};
     }
     case 'client.disconnect':
       if (!client.id) return missing;

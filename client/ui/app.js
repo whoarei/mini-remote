@@ -631,6 +631,7 @@ function render(devices) {
     };
     quick.onclick = () => {
       if ((sharing && !standbyIdle)) return;
+      if (!device.offline && showControl(findControl(device))) return;
       select.click();
       if (device.offline) {
         ip.focus();
@@ -642,7 +643,8 @@ function render(devices) {
       } else if (trusted) $('form').requestSubmit();
     };
     select.ondblclick = () => {
-      if (trusted && !device.offline && !(sharing && !standbyIdle)) $('form').requestSubmit();
+      if (device.offline || (sharing && !standbyIdle) || showControl(findControl(device))) return;
+      if (trusted) $('form').requestSubmit();
     };
     fragment.append(row);
   }
@@ -779,6 +781,20 @@ $('#remove').onclick = async () => {
 // Only the GUI follows the footer selection. CLI callers select by ID or IP.
 const clients = new Map(), picker = $('#client-picker');
 let nextClient = 1;
+function findControl({ip, id, expected}) {
+  return Array.from(clients.values()).find(c => !c.watch &&
+    ((ip && c.ip === ip) || (id && c.binding === id) || (expected && c.expected === expected)));
+}
+function showControl(c) {
+  if (!c) return false;
+  renderClients(c.id);
+  if (c.state === 'connected') {
+    invoke('focus_viewer', {clientId:c.id}).catch(() => {
+      if (picker.value === c.id) info.textContent = '请从任务栏切回远控窗口 · ' + c.ip;
+    });
+  }
+  return true;
+}
 function renderClients(selectedId = picker.value) {
   const all = Array.from(clients.values());
   connecting = all.length > 0;
@@ -815,7 +831,7 @@ async function stopClient(c) {
 cancel.onclick = disconnect.onclick = () => stopClient(clients.get(picker.value))
   .catch(err => { info.textContent=String(err); });
 
-async function run(c, request) {
+async function run(c, request, fromCli) {
   const status = new window.__TAURI__.core.Channel();
   status.onmessage = line => {
     if (!clients.has(c.id) || c.state === 'stopping') return;
@@ -836,7 +852,9 @@ async function run(c, request) {
       toastTimer = setTimeout(() => {toast.hidden = true;}, 4000);
       return;
     }
-    if (line === 'RETRYING') {
+    if (line.startsWith('TARGET ')) {
+      c.ip=line.slice(7);
+    } else if (line === 'RETRYING') {
       c.state='reconnecting';
       c.stats='';
     } else if (line.startsWith('CONNECTED ')) {
@@ -847,7 +865,10 @@ async function run(c, request) {
     renderClients();
   };
   try {
-    await invoke('connect', {request, status, clientId:c.id});
+    const result = await invoke('connect', {request, status, clientId:c.id});
+    if (!fromCli && c.state === 'connecting' && result?.startsWith('existing ')) {
+      showControl(clients.get(result.slice(9)));
+    }
     c.message = '会话已结束';
   } catch (err) {
     if (c.state !== 'stopping') {
@@ -913,18 +934,22 @@ $('form').onsubmit = async e => {
   if (auth.startsWith('enroll') && selected?.utf8_name) request.utf8Name = true;
   startClient(request);
 };
-function startClient(request) {
-  lastClientError = null;
-  const id='c'+nextClient++;
-  const c={id,ip:request.ip,state:'connecting',name:request.name,watch:request.mode==='watch'};
-  clients.set(id,c);
-  renderClients(id);
-  if (request.mode.startsWith('enroll')) info.textContent='等待对方确认可信设备申请…';
-  if (request.mode === 'request') info.textContent='等待对方允许本次控制…';
+function startClient(request, fromCli = false) {
+  const existing = request.mode !== 'watch' && findControl(request);
+  if (existing && fromCli) return null;
   $('#confirm-forget').hidden = true;
   code.value = password.value = '';
   remember.checked = false;
   updateEntry();
-  c.task=run(c,request);
+  if (showControl(existing)) return existing.id;
+  lastClientError = null;
+  const id='c'+nextClient++;
+  const c={id,ip:request.ip,binding:request.id,expected:request.expected,
+    state:'connecting',name:request.name,watch:request.mode==='watch'};
+  clients.set(id,c);
+  renderClients(id);
+  if (request.mode.startsWith('enroll')) info.textContent='等待对方确认可信设备申请…';
+  if (request.mode === 'request') info.textContent='等待对方允许本次控制…';
+  c.task=run(c,request,fromCli);
   return id;
 }

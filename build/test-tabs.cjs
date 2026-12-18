@@ -30,6 +30,7 @@ async function run() {
       };
       window.requests = [];
       window.workers = new Map();
+      window.focused = [];
       window.inTray = true;
       window.scans = 0;
       window.checks = 0;
@@ -158,6 +159,11 @@ async function run() {
               window.eventFromWorker('CONNECTED 1');
               return;
             }
+            if (cmd === 'focus_viewer') {
+              if (!window.workers.has(args.clientId)) throw Error('no such viewer');
+              window.focused.push(args.clientId);
+              return;
+            }
             if (cmd === 'connect') {
               window.requests.push({...args.request});
               return new Promise(resolve => {
@@ -172,7 +178,8 @@ async function run() {
                   args.status.onmessage('RETRYING');
                   window.resumeScan=connected;
                 };
-                connected();
+                if (window.delayConnect) window.completeConnect = connected;
+                else connected();
               });
             }
             if (cmd === 'disconnect_peer') {
@@ -724,11 +731,19 @@ async function run() {
     await click('.idle .quick');
     assert.equal((await latest()).mode,'request');
     assert.equal((await latest()).code,'');
+    await click('#connect');
+    assert.equal(await page.evaluate(()=>window.focused.length),1);
+    await click('.idle .quick');
+    assert.equal(await page.evaluate(()=>window.requests.length),5);
+    assert.equal(await page.evaluate(()=>window.focused.at(-1)),await get('#client-picker').inputValue());
     await click('#disconnect');
     // A download-only choice during reconnect is never consent to install.
     await click('.device:first-child .quick');
     await page.evaluate(() => window.retry());
     await get('#cancel').waitFor();
+    await click('.device:first-child .quick');
+    assert.equal(await page.evaluate(()=>window.requests.length),6);
+    assert.equal(await page.evaluate(()=>window.focused.length),2);
     await click('#settings');
     await click('#check-update');
     assert.equal(await get('#install-update').textContent(),'下载更新');
@@ -780,7 +795,11 @@ async function run() {
     assert.equal((await cli('host.disconnect',{id:'s0'})).error,'not_found');
     assert.equal((await cli('host.disconnect',{id:session.id})).accepted,true);
     await page.evaluate(()=>window.finish());
+    await page.evaluate(()=>{window.delayConnect=true});
     assert.equal((await cli('client.connect',{ip:'192.168.1.52',mode:'code',code:'36000000'})).accepted,true);
+    assert.equal((await cli('client.status')).state,'connecting');
+    assert.equal((await cli('client.connect',{ip:'192.168.1.52',mode:'trusted'})).error,'busy');
+    await page.evaluate(()=>{window.delayConnect=false;window.completeConnect()});
     assert.equal((await cli('client.status')).state,'connected');
     assert.equal((await cli('client.snapshot')).worker,true);
     assert.equal((await cli('client.select',{display:1})).worker,true);
@@ -799,17 +818,24 @@ async function run() {
     assert.equal((await cli('client.input')).error,'ambiguous_session');
     assert.equal((await route(two,'client.input')).session,two);
     assert.equal((await route(two,'client.text')).session,two);
+    await get('#client-picker').selectOption(two);
+    await click('.device:nth-child(2) .quick');
+    assert.equal(await get('#client-picker').inputValue(),one);
+    assert.equal(await page.evaluate(()=>window.focused.at(-1)),one);
+    assert.equal(await page.evaluate(()=>window.workers.size),2);
     const feed = await page.evaluate(()=>window.feed);
     assert(feed.some(s=>s.clients.length===2 && s.client.state==='multiple'));
     assert(!JSON.stringify(feed).includes('36000000'));
     assert.equal((await route(two,'client.disconnect')).accepted,true);
     assert.equal((await route(two,'client.status')).error,'not_found');
     assert.equal((await cli('client.status')).id,one);
-    const again=(await cli('client.connect',{ip:'192.168.1.52',mode:'code',code:'36000001'})).session;
-    assert.equal((await route('192.168.1.52','client.stats')).error,'ambiguous_session');
-    await get('#client-picker').selectOption(again);
+    assert.equal((await cli('client.connect',{ip:'192.168.1.52',mode:'code',code:'36000001'})).error,'busy');
+    assert.equal((await route('192.168.1.52','client.stats')).session,one);
+    assert.equal(await page.evaluate(()=>window.focused.length),3);
     await click('#disconnect');
-    assert.equal((await cli('client.status')).id,one);
+    const again=(await cli('client.connect',{ip:'192.168.1.52',mode:'code',code:'36000001'})).session;
+    assert.notEqual(again,one);
+    assert.equal((await cli('client.status')).id,again);
     assert.equal((await cli('client.disconnect')).accepted,true);
     await get('#disconnect').waitFor({state:'hidden'});
     assert.equal((await cli('client.status')).state,'idle');

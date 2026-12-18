@@ -38,9 +38,14 @@ use std::{net::TcpStream,io::{self,BufRead}};
 fn main(){
     let mut lines=io::stdin().lock().lines();
     let keys=Keys::new().unwrap();
+    let other=Keys::new().unwrap();
     let mut id=String::new();
     while let Some(Ok(cmd))=lines.next(){
         let (mode,code)=cmd.split_once(' ').unwrap();
+        if mode=="other-key" {
+            println!("{}",other.public);
+            continue;
+        }
         if mode=="scan" {
             let peers=mini_core::pairing::scan(47321,std::time::Duration::from_millis(1200)).unwrap();
             if let [peer]=&peers[..] {
@@ -66,6 +71,7 @@ fn main(){
             "bind"=>keys.enroll(s,code,"WORK-PC").map(|(_,key)|id=key).is_ok(),
             "retry"=>keys.login(s,&id,true).is_ok(),
             "login"=>keys.login(s,&id,false).is_ok(),
+            "other-login"=>other.login(s,&id,false).is_ok(),
             _=>panic!()
         };
         println!("{ok}");

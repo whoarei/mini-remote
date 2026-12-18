@@ -56,7 +56,9 @@ mrctl client status --json
 
 ## 同时远控多台电脑
 
-Windows 和 Deepin 均可在保持现有远控连接的同时再次执行 `client connect`。每条连接独立认证，拥有自己的窗口、选屏、输入状态和会话编号。主窗口底栏可选择需要管理的连接。界面选择和窗口焦点不会改变 CLI 的操作目标。
+Windows 和 Deepin 均可在保持现有远控连接的同时对另一台电脑执行 `client connect`。每条连接独立认证，拥有自己的窗口、选屏、输入状态和会话编号。主窗口底栏可选择需要管理的连接。界面选择和窗口焦点不会改变 CLI 的操作目标。
+
+同一目标已有远控会话时，重复执行 `client connect` 返回 `busy`，包括正在连接、重连和断开的阶段。用 `mrctl client sessions` 查找原会话并通过 `-s` 选中它。需要重新登录时，请等原会话从列表中消失后再连接。
 
 ```powershell
 mrctl client sessions

@@ -323,6 +323,9 @@ def dispatch(app, q):
         if app.members or (app.child and not app.standby):
             return BUSY
         mode, code = q.get('mode'), q.get('code')
+        ip = str(ipaddress.IPv4Address(q.get('ip')))
+        if app.find_control(dict(ip=ip, id=q.get('_resolved'))):
+            return error('busy', '已有该设备的远控会话，请用 client sessions 查看')
         if mode == 'trusted' and not q.get('_resolved'):
             return error('not_found', '找不到唯一的已绑定在线设备')
         if mode not in ('code', 'password', 'trusted') or not isinstance(code or '', str):
@@ -332,7 +335,7 @@ def dispatch(app, q):
             return INVALID
         if mode == 'password' and (not 6 <= len(code) <= 128 or not code.strip()):
             return INVALID
-        app.pending_view = dict(ip=str(ipaddress.IPv4Address(q.get('ip'))), mode=mode, code=code)
+        app.pending_view = dict(ip=ip, mode=mode, code=code)
         if mode=='trusted':
             app.pending_view['id']=q['_resolved']
             if q.get('_identity'):

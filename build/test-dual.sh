@@ -35,6 +35,7 @@ if [ "${LAB_TEXT:-}" = 1 ]; then
     exit
 fi
 export EVENTS=$dir/events
+echo '{"op":"initialize"}' | "$LAB_BIN" --storage >/dev/null
 timeout 40 xvfb-run -a -s '-screen 0 640x480x24' sh -c '
     stdbuf -oL xev -root -event keyboard -event mouse >"$EVENTS" 2>/dev/null &
     exec /usr/bin/python3 build/test-linux-peer.py

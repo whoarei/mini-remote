@@ -104,9 +104,38 @@ pub(super) extern "C" fn disconnect(id: u64) {
     }
 }
 
+struct Controller {
+    remote: Ipv4Addr,
+    device: Option<String>,
+    method: String,
+}
+
+impl Controller {
+    fn new(remote: Ipv4Addr, link: &Signal, method: String) -> Self {
+        Self {
+            remote,
+            device: link.identity().map(|(id, _)| id),
+            method,
+        }
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        // A grant identifies one controller even across address changes.
+        let grants = valid_key(&self.method) && valid_key(&other.method);
+        if grants && self.method == other.method {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (&self.device, &other.device) {
+            return a == b;
+        }
+        // Legacy code/password logins have no stable controller identifier.
+        !grants && self.remote == other.remote
+    }
+}
+
 struct Session {
     id: u64,
-    method: String,
+    controller: Controller,
     control: Arc<Control>,
     worker: thread::JoinHandle<Result<()>>,
 }
@@ -114,13 +143,13 @@ struct Session {
 impl Session {
     fn start(
         id: u64,
-        method: String,
+        controller: Controller,
         ip: Ipv4Addr,
-        remote: Ipv4Addr,
         link: Signal,
         list: Vec<mini_core::Display>,
         admission: DesktopState,
     ) -> Result<Self> {
+        let remote = controller.remote;
         let trace = mini_core::telemetry::take_session();
         let control = Arc::new(Control {
             admission,
@@ -135,7 +164,7 @@ impl Session {
         }
         #[cfg(windows)]
         super::windows::add_peer(id, remote, link.screen.is_some())?;
-        println!("PAIRED {remote} {id} {method}");
+        println!("PAIRED {remote} {id} {}", controller.method);
         let live = control.clone();
         let worker = thread::spawn(move || {
             if let Some(trace) = trace {
@@ -155,7 +184,7 @@ impl Session {
         });
         Ok(Self {
             id,
-            method,
+            controller,
             control,
             worker,
         })
@@ -270,9 +299,8 @@ fn publish_screen(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()>
                 ensure!(active());
                 let session = Session::start(
                     1,
-                    "watch".into(),
+                    Controller::new(remote, &link, "watch".into()),
                     ip,
-                    remote,
                     link,
                     displays,
                     desktop_state(),
@@ -380,9 +408,8 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             next_id += 1;
             sessions.push(Session::start(
                 next_id,
-                "request".into(),
+                Controller::new(remote, &link, "request".into()),
                 ip,
-                remote,
                 link,
                 displays.clone(),
                 desktop,
@@ -404,23 +431,24 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     .worker
                     .join()
                     .unwrap_or_else(|_| Err(anyhow::anyhow!("session panicked")));
+                let method = s.controller.method;
                 match after_session(
-                    &s.method,
+                    &method,
                     &policy.allowed,
                     s.control.cancelled.load(Ordering::Acquire),
                     s.control.connected.load(Ordering::Acquire),
                     result.is_err(),
                 ) {
                     AfterSession::Suspend => {
-                        println!("SUSPEND {}", s.method);
-                        policy.allowed.retain(|key| *key != s.method);
-                        retries.remove(&s.method);
+                        println!("SUSPEND {method}");
+                        policy.allowed.retain(|key| *key != method);
+                        retries.remove(&method);
                     }
                     AfterSession::AllowRetry => {
                         if sessions.is_empty() && policy.managed_grants() {
-                            println!("RETRY_ALLOWED {}", s.method);
+                            println!("RETRY_ALLOWED {method}");
                         }
-                        retries.insert(s.method, Instant::now() + RETRY_TTL);
+                        retries.insert(method, Instant::now() + RETRY_TTL);
                     }
                     AfterSession::Finish => {}
                 }
@@ -517,7 +545,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             // releasing held keys or waiting for its video subscription to close.
             for s in &sessions {
                 if s.control.cancelled.load(Ordering::Acquire) {
-                    policy.allowed.retain(|key| *key != s.method);
+                    policy.allowed.retain(|key| *key != s.controller.method);
                 }
             }
             let first = method(&s).unwrap_or_default();
@@ -561,11 +589,12 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     (identity, tag),
                 )
             };
-            let Ok((link, mut kind)) = auth else {
+            let Ok((link, kind)) = auth else {
                 log("pair_failed", json!({"standby":!invite}));
                 thread::sleep(Duration::from_millis(350));
                 continue;
             };
+            let incoming_code = invite;
             if invite {
                 // Consume the invitation before requesting consent, including on rejection.
                 let expired = incoming.expired();
@@ -586,6 +615,17 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             {
                 continue;
             }
+            // Admission is serial. Reserve the controller through negotiation
+            // and teardown, and reject repeats before prompting or saving trust.
+            let mut controller = Controller::new(remote, &link, kind);
+            if sessions.iter().any(|s| s.controller.matches(&controller)) {
+                log("duplicate_controller", json!({}));
+                if incoming_code {
+                    println!("REJECTED");
+                }
+                continue;
+            }
+            let kind = &mut controller.method;
             let mut link = if matches!(kind.as_str(), "bind" | "bind_password") {
                 let password = kind == "bind_password";
                 let method = if password { "password" } else { "code" };
@@ -594,6 +634,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     link,
                     password,
                     |key, name, allow_once| {
+                        ensure!(!sessions.iter().any(|s| s.controller.method == key));
                         let prompt = if !allow_once {
                             "bind"
                         } else if password {
@@ -602,7 +643,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                             "bind_code"
                         };
                         let decision = local.approve(remote, prompt, Some((key, name)))?;
-                        kind = match decision {
+                        *kind = match decision {
                             Approval::Once => method.to_owned(),
                             Approval::Trust => {
                                 grant = Some((key.to_owned(), name.to_owned()));
@@ -640,17 +681,10 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             if desktop_state() != desktop {
                 continue;
             }
-            if policy.allowed.contains(&kind)
-                && sessions
-                    .iter()
-                    .any(|s| s.method == kind && s.control.cancelled.load(Ordering::Acquire))
-            {
-                continue;
-            }
-            if identity && valid_key(&kind) {
+            if identity && valid_key(kind) {
                 let host = &policy.keys.as_ref().context("trust disabled")?.public;
                 if link
-                    .bind_identity(host, &kind, !desktop.locked && tag != RETRY)
+                    .bind_identity(host, kind, !desktop.locked && tag != RETRY)
                     .is_err()
                 {
                     println!("REJECTED");
@@ -659,23 +693,17 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     }
                     continue;
                 }
-                if !active()
-                    || desktop_state() != desktop
-                    || sessions.iter().any(|session| {
-                        session.method == kind && session.control.cancelled.load(Ordering::Acquire)
-                    })
-                {
+                if !active() || desktop_state() != desktop {
                     continue;
                 }
             }
             next_id += 1;
             let id = next_id;
-            retries.remove(&kind);
+            retries.remove(kind);
             sessions.push(Session::start(
                 id,
-                kind,
+                controller,
                 ip,
-                remote,
                 link,
                 displays.clone(),
                 desktop,
@@ -686,10 +714,36 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     super::STOP.store(true, Ordering::Release);
     drop(listener);
     for s in sessions {
-        if valid_key(&s.method) && s.control.cancelled.load(Ordering::Acquire) {
-            println!("SUSPEND {}", s.method);
+        if valid_key(&s.controller.method) && s.control.cancelled.load(Ordering::Acquire) {
+            println!("SUSPEND {}", s.controller.method);
         }
         let _ = s.worker.join();
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_control_per_device_across_credentials_and_addresses() {
+        let controller = |ip, device: Option<&str>, method: &str| Controller {
+            remote: Ipv4Addr::new(192, 168, 1, ip),
+            device: device.map(str::to_owned),
+            method: method.into(),
+        };
+        let key = "ab".repeat(32);
+        let other = "cd".repeat(32);
+        let a = controller(1, Some("A"), &key);
+        assert!(a.matches(&controller(2, Some("A"), "code")));
+        assert!(a.matches(&controller(2, Some("A"), &other)));
+        assert!(a.matches(&controller(2, None, &key)));
+        assert!(!a.matches(&controller(1, Some("C"), "password")));
+        assert!(!a.matches(&controller(1, None, &other)));
+        assert!(a.matches(&controller(1, None, "password")));
+        let legacy = controller(1, None, "code");
+        assert!(legacy.matches(&controller(1, None, "password")));
+        assert!(!legacy.matches(&controller(2, None, "code")));
+    }
 }

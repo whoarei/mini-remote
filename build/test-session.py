@@ -648,6 +648,36 @@ with TemporaryDirectory() as config:
         with patch.object(app, 'start_viewer') as launch_viewer:
             row[-2].get_children()[0].clicked()
             launch_viewer.assert_called_once_with(dict(mode='trusted',ip=first['ip'],id='first',code=''))
+        # CLI and GTK share the same reservation, including startup and teardown.
+        def fake_viewer(owner, q):
+            return Mock(ip=q['ip'], watch=q['mode']=='watch', binding=q.get('id'),
+                        expected=q.get('expected'), closed=False, connected=False, checks_binding=False)
+        def cli_connect(address):
+            return module['cli_server'].dispatch(app, dict(cmd='client.connect', mode='code',
+                                                           ip=address, code='36001234'))
+        with patch.object(module['remote_view'], 'Viewer', side_effect=fake_viewer) as launch, \
+                patch.object(app, 'discover'):
+            row[-2].get_children()[0].clicked()
+            original = app.viewer
+            first_sid = app.selected_client
+            assert cli_connect(first['ip'])['error']=='busy'
+            assert cli_connect(second['ip'])['accepted']
+            other = app.viewer
+            assert original is not other and len(app.viewers)==2
+            original.connected = True
+            row[-2].get_children()[0].clicked()
+            assert app.viewer is original and app.viewer_picker.get_active_id()==first_sid
+            original.window.present.assert_called_once()
+            assert app.start_viewer(dict(ip='192.168.1.201', mode='trusted', id='first'))==first_sid
+            assert cli_connect(first['ip'])['error']=='busy'
+            original.closed = True
+            assert cli_connect(first['ip'])['error']=='busy'
+            assert launch.call_count==2 and not app.pending_view
+            app.viewer_done(original, '远程会话已结束')
+            assert cli_connect(first['ip'])['accepted']
+            assert app.selected_client != first_sid
+            app.viewer_done(app.viewer, '远程会话已结束')
+            app.viewer_done(other, '远程会话已结束')
         app.finish_discovery([dict(first,trust_paused=True), second], '', {'first','second'})
         row = app.peers.get_children()[0].get_children()
         assert '已暂停' in row[-3].get_text() and row[-2].get_children()[0].get_label()=='重试'

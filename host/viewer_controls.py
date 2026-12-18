@@ -230,8 +230,28 @@ class ViewerControls:
             self.session_info.set_text('')
 
     def show_viewer(self, *_):
-        if self.viewer and not self.viewer.closed:
+        if self.viewer and self.viewer.ip and not self.viewer.closed:
             self.viewer.window.present()
+
+    def find_control(self, target, exclude=None):
+        for sid, viewer in self.viewers.items():
+            if viewer is exclude or viewer.watch:
+                continue
+            if ((target.get('ip') and viewer.ip == target['ip'])
+                    or (target.get('id') and viewer.binding == target['id'])
+                    or (target.get('expected') and viewer.expected == target['expected'])):
+                return sid
+        return None
+
+    def show_control(self, target, exclude=None):
+        sid = self.find_control(target, exclude)
+        if sid:
+            self.viewer_picker.set_active_id(sid)
+            if self.viewers[sid].closed:
+                self.remote_hint.set_text('正在断开连接，请稍后重试')
+            else:
+                self.show_viewer()
+        return sid
 
     def refresh_viewers(self):
         if self.cli:
@@ -337,6 +357,11 @@ class ViewerControls:
             self.remote_hint.set_text('无法清除绑定')
 
     def start_viewer(self, request, sid=None):
+        if request['mode'] != 'watch':
+            if sid is not None and self.find_control(request):
+                return None
+            if sid is None and (existing := self.show_control(request)):
+                return existing
         self.retry = None
         self.viewer_error = None
         sid = sid or self.new_client_id()
@@ -371,11 +396,12 @@ class ViewerControls:
         self.refresh_viewers()
         if getattr(viewer, 'checks_binding', False) and not self.exiting:
             self.refresh_binding_state()
-        if message != '远程会话已结束':
+        if message and message != '远程会话已结束':
             self.viewer_error = 'connection_failed'
         if self.viewers:
-            self.remote_hint.set_text(f'{sid} · {message}')
-            self.troubleshoot.set_visible(message != '远程会话已结束')
+            if message:
+                self.remote_hint.set_text(f'{sid} · {message}')
+                self.troubleshoot.set_visible(message != '远程会话已结束')
             self.tray_state('正在远控')
             return False
         if self.exiting:
@@ -383,6 +409,7 @@ class ViewerControls:
             return False
         self.action.set_sensitive(True)
         self.entry_changed()
+        message = message or '远程会话已结束'
         self.remote_hint.set_text(message)
         self.troubleshoot.set_visible(message != '远程会话已结束')
         self.sync_access()
@@ -500,7 +527,9 @@ class ViewerControls:
                 if trusted:
                     choose.set_label('重试' if paused else '连接')
                     select.connect('button-press-event', self.trusted_double_click, device)
-                choose.connect('clicked', self.trusted_view if trusted else self.choose_peer, device)
+                    choose.connect('clicked', self.trusted_view, device)
+                else:
+                    choose.connect('clicked', lambda button, d: self.show_control(d) or self.choose_peer(button, d), device)
                 actions.add(choose)
                 if saved:
                     forget = Gtk.Button(label='忘记', valign=Gtk.Align.CENTER)

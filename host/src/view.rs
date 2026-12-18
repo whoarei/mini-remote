@@ -30,6 +30,8 @@ struct Request {
     identity: bool,
     #[serde(default)]
     expected: String,
+    #[serde(default)]
+    confirm_address: bool,
     source: Option<mini_core::watch::Source>,
 }
 impl Request {
@@ -132,6 +134,14 @@ fn connect() -> Result<()> {
     }
     let remote = if r.ip.is_empty() && !password {
         let found = discover_device(&r.code, 47321)?;
+        if r.confirm_address {
+            packet(b'D', found.ip.to_string().as_bytes())?;
+            line.clear();
+            io::stdin().read_line(&mut line)?;
+            if serde_json::from_str::<serde_json::Value>(&line)?["t"] != "connect" {
+                return Ok(());
+            }
+        }
         r.identity |= found.identity;
         found.ip
     } else {
