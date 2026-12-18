@@ -46,7 +46,7 @@ def edit(app):
     entry.get_accessible().set_name('设备名称')
     row.pack_start(entry, True, True, 0)
     suggest = Gtk.Button(label='随机生成', name='suggest-name', width_request=96,
-                         tooltip_text='从 16,384 个名字中随机选择')
+                         tooltip_text='随机选一个名字，尽量避开已用过的动物')
     row.add(suggest)
     box.add(row)
     hint = Gtk.Label(label='最多 32 个字符，可用中英文、数字、单个空格和 . _ -', xalign=0, wrap=True)
@@ -67,11 +67,15 @@ def edit(app):
         entry.grab_focus()
         entry.select_region(0, -1)
 
+    suggestions = []
+
     def generate(*_):
         rows = (app.peer_snapshot[0] if app.peer_snapshot else []) + app.chat.nearby
-        taken = [app.device_name, entry.get_text().strip()] + [r['name'] for r in rows if r.get('name')]
+        taken = [app.device_name, entry.get_text().strip(), *suggestions] + [r['name'] for r in rows if r.get('name')]
         try:
-            preview(access_settings.helper('--suggest-device-name', taken))
+            name = access_settings.helper('--suggest-device-name', taken)
+            suggestions.append(name)
+            preview(name)
             suggest.set_label('换一个')
         except (OSError, ValueError, subprocess.SubprocessError):
             error.set_text('无法生成名称，请重试或手动输入。')

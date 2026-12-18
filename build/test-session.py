@@ -380,11 +380,16 @@ with TemporaryDirectory() as config:
         app.name_dialog.response(module['Gtk'].ResponseType.CANCEL)
         assert app.name_dialog is None
         app.edit_name.clicked()
-        with patch.object(module['access_settings'], 'helper', return_value='好奇的水獭') as generate:
+        with patch.object(module['access_settings'], 'helper', side_effect=['机灵的海鹦', '慢悠悠的树懒', '好奇的水獭']) as generate:
             row = app.name_dialog.get_content_area().get_children()[1]
             entry, suggest = row.get_children()
             assert entry.get_text() == '机灵的耳廓狐'
             suggest.clicked()
+            assert entry.get_text() == '机灵的海鹦'
+            suggest.clicked()
+            assert entry.get_text() == '慢悠悠的树懒'
+            suggest.clicked()
+            assert {'机灵的海鹦', '慢悠悠的树懒'}.issubset(generate.call_args.args[1])
             assert entry.get_text() == '好奇的水獭' and '机灵的耳廓狐' in generate.call_args.args[1]
             assert app.machine.get_text() == '机灵的耳廓狐'
             screenshot('device-name',app.name_dialog)

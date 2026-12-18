@@ -119,7 +119,7 @@ async function run() {
             if (cmd === 'local_desktop') return {name:window.customName || 'Studio-PC', hostname:'Studio-PC', addresses:['192.168.1.102']};
             if (cmd === 'suggest_device_name') {
               window.excluded = args.taken;
-              return ['好奇的水獭','慢悠悠的树懒'].find(n => !args.taken.includes(n));
+              return ['好奇的水獭','慢悠悠的树懒','机灵的海鹦'].find(n => !args.taken.includes(n));
             }
             if (cmd === 'save_device_name') {
               if (window.nameSaveFailed) throw '无法保存设备名称';
@@ -331,9 +331,13 @@ async function run() {
     await shot('windows-device-name');
     await click('#suggest-name');
     assert.equal(await get('#name-input').inputValue(),'慢悠悠的树懒');
+    await click('#suggest-name');
+    assert.equal(await get('#name-input').inputValue(),'机灵的海鹦');
     await click('#cancel-name');
     assert.equal(await get('#settings-device-name').innerText(),'机灵的耳廓狐');
     await click('#settings-name');
+    await click('#suggest-name');
+    assert.equal(await get('#name-input').inputValue(),'好奇的水獭');
     await get('#name-input').fill('  书房 PC-2  ');
     await page.evaluate(()=>{window.nameSaveFailed=true});
     await click('#save-name');

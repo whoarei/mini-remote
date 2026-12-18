@@ -62,6 +62,7 @@ let localRevision=0;
 const deviceName = (() => {
   const dialog = $('#device-name'), input = $('#name-input'), error = $('#name-error');
   const suggest = $('#suggest-name'), reset = $('#reset-name');
+  const suggestions = [];
   let current, hostname, saving = false;
   function display(local) {
     current = local.name;
@@ -92,6 +93,7 @@ const deviceName = (() => {
     if (!approval.hidden || dialog.open || saving) return;
     input.placeholder = hostname || '使用系统主机名';
     reset.title = '恢复为 ' + hostname;
+    suggestions.length = 0;
     suggest.querySelector('span').textContent = '随机生成';
     dialog.showModal();
     preview(current === hostname ? '' : current);
@@ -99,12 +101,13 @@ const deviceName = (() => {
   reset.onclick = () => preview('');
   suggest.onclick = async () => {
     const before = input.value;
-    const taken = [current, before.trim(), ...JSON.parse(lastSnapshot || '[]').map(d => d.name),
+    const taken = [current, before.trim(), ...suggestions, ...JSON.parse(lastSnapshot || '[]').map(d => d.name),
       ...window.devicesPage.names].filter(Boolean);
     suggest.disabled = true;
     try {
       const name = await invoke('suggest_device_name', {taken});
       if (dialog.open && input.value === before && !saving) {
+        suggestions.push(name);
         preview(name);
         suggest.querySelector('span').textContent = '换一个';
       }

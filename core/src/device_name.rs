@@ -1,5 +1,6 @@
 //! The public LAN label is a per-user preference, independent of bindings.
 use anyhow::{ensure, Context, Result};
+use rand::seq::SliceRandom;
 use std::{collections::HashSet, fs, io::Write, path::Path};
 
 #[rustfmt::skip]
@@ -22,7 +23,7 @@ const ADJECTIVES: [&str; 128] = [
     "神秘", "奇妙", "有趣", "幽默", "风趣", "浪漫", "自由", "独立",
 ];
 #[rustfmt::skip]
-const ANIMALS: [&str; 128] = [
+const ANIMALS: [&str; 256] = [
     "水獭", "海獭", "海豹", "海狮", "海豚", "海象", "虎鲸", "蓝鲸",
     "海龟", "章鱼", "乌贼", "海马", "海星", "水母", "螃蟹", "龙虾",
     "金鱼", "鲤鱼", "河豚", "鲸鲨", "小丑鱼", "飞鱼", "鳗鱼", "鲨鱼",
@@ -39,23 +40,51 @@ const ANIMALS: [&str; 128] = [
     "白鹭", "丹顶鹤", "海鸥", "老鹰", "蜂鸟", "鸳鸯", "小鸡", "小鸭",
     "乌龟", "青蛙", "壁虎", "蜥蜴", "变色龙", "鳄鱼", "蝾螈", "蜗牛",
     "蝴蝶", "蜜蜂", "蜻蜓", "瓢虫", "萤火虫", "蚂蚁", "蟋蟀", "螳螂",
+    "白鲸", "独角鲸", "座头鲸", "江豚", "儒艮", "海牛", "海狗", "象海豹",
+    "翻车鱼", "旗鱼", "剑鱼", "蝠鲼", "锤头鲨", "蝴蝶鱼", "神仙鱼", "灯笼鱼",
+    "比目鱼", "弹涂鱼", "狮子鱼", "鳐鱼", "鳟鱼", "鲈鱼", "鲟鱼", "金枪鱼",
+    "海兔", "海胆", "海葵", "海参", "扇贝", "鹦鹉螺", "寄居蟹", "招潮蟹",
+    "猞猁", "云豹", "美洲狮", "薮猫", "狞猫", "兔狲", "豹猫", "沙猫",
+    "赤狐", "沙狐", "貉", "豺", "狐獴", "蜜獾", "紫貂", "香鼬",
+    "狨猴", "金丝猴", "长臂猿", "眼镜猴", "卷尾猴", "松鼠猴", "猕猴", "山魈",
+    "袋熊", "袋獾", "蜜袋鼯", "鸭嘴兽", "针鼹", "食蚁兽", "犰狳", "貘",
+    "旱獭", "花栗鼠", "鼯鼠", "跳鼠", "睡鼠", "豚鼠", "豪猪", "鼠兔",
+    "雪兔", "野驴", "野马", "羚牛", "盘羊", "岩羊", "角马", "瞪羚",
+    "黇鹿", "马鹿", "狍子", "驼鹿", "麂子", "长颈羚", "霍加狓", "水牛",
+    "翠鸟", "戴胜", "雨燕", "文鸟", "布谷鸟", "画眉", "白头鹎", "知更鸟",
+    "朱鹮", "琵鹭", "灰鹤", "白鹳", "苍鹭", "鸬鹚", "海鹦", "信天翁",
+    "巨嘴鸟", "犀鸟", "极乐鸟", "琴鸟", "园丁鸟", "鹌鹑", "锦鸡", "松鸡",
+    "游隼", "红隼", "鱼鹰", "金雕", "雪鸮", "仓鸮", "鹞子", "鸢",
+    "树蛙", "雨蛙", "大鲵", "鬣蜥", "陆龟", "玳瑁", "独角仙", "竹节虫",
 ];
-const COUNT: usize = ADJECTIVES.len() * ANIMALS.len();
-
-fn combination(i: usize) -> String {
-    format!(
-        "{}的{}",
-        ADJECTIVES[i / ANIMALS.len()],
-        ANIMALS[i % ANIMALS.len()]
-    )
-}
 
 pub fn suggest(taken: &HashSet<String>) -> Result<String> {
-    let start = rand::random_range(0..COUNT);
-    (0..COUNT)
-        .map(|i| combination((start + i) % COUNT))
-        .find(|name| !taken.contains(name))
-        .context("可选名称已用完，请手动输入")
+    let used: HashSet<_> = taken
+        .iter()
+        .filter_map(|name| name.rsplit('的').next())
+        .collect();
+    let mut animals: Vec<_> = ANIMALS
+        .iter()
+        .copied()
+        .filter(|animal| !used.contains(animal))
+        .collect();
+    // Reuse animals only once every animal is represented.
+    if animals.is_empty() {
+        animals.extend(ANIMALS);
+    }
+    let mut rng = rand::rng();
+    animals.shuffle(&mut rng);
+    let mut adjectives = ADJECTIVES;
+    adjectives.shuffle(&mut rng);
+    for animal in animals {
+        for adjective in &adjectives {
+            let name = format!("{adjective}的{animal}");
+            if !taken.contains(&name) {
+                return Ok(name);
+            }
+        }
+    }
+    anyhow::bail!("可选名称已用完，请手动输入")
 }
 
 pub(crate) fn hostname() -> String {
@@ -168,12 +197,14 @@ mod tests {
     #[test]
     fn all_suggestions_are_distinct_and_safe() {
         let mut names = HashSet::new();
-        for i in 0..COUNT {
-            let name = combination(i);
-            assert!(valid(&name) && valid_peer(&name));
-            assert!(names.insert(name));
+        for animal in ANIMALS {
+            for adjective in ADJECTIVES {
+                let name = format!("{adjective}的{animal}");
+                assert!(valid(&name) && valid_peer(&name));
+                assert!(names.insert(name));
+            }
         }
-        assert_eq!(names.len(), 16_384);
+        assert_eq!(names.len(), 32_768);
         assert!(suggest(&names).is_err());
         names.remove("好奇的水獭");
         assert_eq!(suggest(&names).unwrap(), "好奇的水獭");
@@ -204,6 +235,20 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_use_every_animal_before_repeating_one() {
+        let mut taken = HashSet::from(["机灵的狐猴".to_owned(), "温柔的狐猴".to_owned()]);
+        let mut seen = HashSet::from(["狐猴".to_owned()]);
+        while seen.len() < ANIMALS.len() {
+            let name = suggest(&taken).unwrap();
+            let (adjective, animal) = name.split_once('的').unwrap();
+            assert!(ADJECTIVES.contains(&adjective) && ANIMALS.contains(&animal));
+            assert!(seen.insert(animal.to_owned()), "重复的动物：{animal}");
+            assert!(taken.insert(name));
+        }
+        assert!(taken.insert(suggest(&taken).unwrap()));
+    }
+
+    #[test]
     fn new_and_upgraded_profiles_get_one_persistent_name() -> Result<()> {
         for upgraded in [false, true] {
             let dir = tempfile::tempdir()?;
@@ -214,7 +259,8 @@ mod tests {
                 fs::write(profile.join("access.json"), "{}")?;
             }
             let name = load_or_generate(&path)?.unwrap();
-            assert!((0..COUNT).any(|i| combination(i) == name));
+            let (adjective, animal) = name.split_once('的').unwrap();
+            assert!(ADJECTIVES.contains(&adjective) && ANIMALS.contains(&animal));
             assert_eq!(fs::read_to_string(&path)?, name);
             assert_eq!(load_or_generate(&path)?, Some(name));
             if upgraded {
