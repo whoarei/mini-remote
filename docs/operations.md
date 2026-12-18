@@ -1,6 +1,11 @@
 # mini-remote 运行与验收
 
-0.21.0 增加[统一设备身份](device-identity.md)、[加密历史与备份](storage.md)和主界面缩放。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+0.22.0 支持仅凭 IP 请求控制，更新了可信授权同步和重复连接处理。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
+
+## 0.22.0 重复远控与多人协助
+
+- Windows 运行 `build/verify-interactions.ps1 -WindowsOnly`，Deepin 运行 `sh build/verify-gtk.sh --ui-only`。检查重复操作选中原会话、命令行返回 `busy`、同时控制另一台电脑和断开后重新连接。
+- 在下文的隔离双桌面环境运行 `unshare -Urn sh build/test-dual.sh`，检查只输入配对码时保留原连接、另一台共用来源 IP 的设备仍可使用该邀请。加上 `LAB_DEVICES=1` 验证绕过界面发起重复可信登录和密码绑定时，服务端不会新增会话或改写原授权。
 
 ## 2026-12-18 Deepin 启动器闪烁回归
 
