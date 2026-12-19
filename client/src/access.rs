@@ -46,6 +46,9 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
         if !result.iter().any(|r| r.device.id.as_ref() == Some(&b.id)) {
             result.push(Row {
                 device: Device {
+                    probe: false,
+                    chat_reachable: None,
+                    control_reachable: None,
                     identity: false,
                     expected: None,
                     idle: false,
@@ -118,7 +121,10 @@ impl Request {
             _ => anyhow::bail!("未知连接方式"),
         }
         let (remote, identity) = self.resolve()?;
-        ensure!(local_peer(remote), "设备必须在同一局域网");
+        ensure!(
+            direct::allowed(remote),
+            "请在「连接」页点「跨网段添加」，等对方确认后再连接"
+        );
         ensure!(
             !mini_core::desktop::local().addresses.contains(&remote),
             "不能连接本机"

@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import string
 import subprocess
+import time
 from tempfile import NamedTemporaryFile
 from gi.repository import GLib, Gtk
 import appearance
@@ -13,16 +14,42 @@ import login_screen
 
 HOST = Path(__file__).resolve().with_name('mini-host')
 
+class DeviceHistory:
+    """Keep one missed scan per page, never stale addresses or changed modes."""
+    def __init__(self):
+        self.previous = []
+        self.stamp = 0
+
+    def update(self, rows):
+        now = time.monotonic()
+        result = list(rows)
+        if now - self.stamp < 15:
+            for index, old in enumerate(self.previous):
+                if not any(row['ip'] == old['ip'] or old.get('id') and row.get('id') == old['id']
+                           for row in rows):
+                    result.insert(index, dict(old, checking=True))
+        self.previous = [dict(row) for row in rows]
+        self.stamp = now
+        return result
+
 def fingerprint(key):
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 def helper(action, value=None):
     output = subprocess.check_output([HOST, action], input=json.dumps(value).encode()+b'\n',
-                                     timeout=3 if action in ('--permissions','--diagnostics','--local-desktop',
+                                     timeout=3 if action in ('--permissions','--diagnostics','--local-desktop','--needs-direct','--direct-peers',
                                                              '--suggest-device-name','--save-device-name') else 10,
                                      stderr=subprocess.DEVNULL)
     return json.loads(output)
+
+
+def needs_direct(address):
+    try:
+        return helper('--needs-direct', address) is True
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # The connection worker still enforces the inbound and outbound rules.
+        return False
 
 
 class Settings:

@@ -411,6 +411,48 @@ with TemporaryDirectory() as config:
                 and r.get_children()[-1] is not app.theme] == contract['actions']
         assert app.host_access_button.get_label() == app.access_button.get_label()
         screenshot('settings')
+        saved = ['10.22.33.44']
+        def direct_helper(action, value=None):
+            if action == '--direct-remove':
+                saved.remove(value)
+                return {'addresses':saved.copy()}
+            if action == '--direct-peers':
+                assert value is None
+                return {'addresses':saved.copy()}
+            assert action == '--direct-status'
+            return [dict(ip=a, source='192.168.1.102', device=dict(name='Studio-PC',ip=a,idle=True)
+                         if a=='10.22.33.44' else None) for a in saved]
+        with patch.object(module['access_settings'], 'helper', side_effect=direct_helper), patch.object(app.chat,'send') as send, \
+                patch.object(app, 'interfaces', return_value={'10.1.1.1':'test0','192.168.1.102':'test1'}):
+            app.edit_direct()
+            dialog = app.direct_dialog
+            def direct_button(name):
+                return next(w for w in walk(dialog) if isinstance(w,module['Gtk'].Button) and w.get_label()==name)
+            entry = next(w for w in walk(dialog) if isinstance(w,module['Gtk'].Entry))
+            wait(lambda: any(w.get_name()=='online' for w in walk(dialog)))
+            direct_button('复制邀请').clicked()
+            invitation = module['Gtk'].Clipboard.get(module['Gdk'].SELECTION_CLIPBOARD).wait_for_text()
+            assert '192.168.1.102' in invitation
+            entry.set_text(invitation.replace('192.168.1.102','10.2.3.4'))
+            assert entry.get_text() == '10.2.3.4'
+            entry.activate()
+            assert send.call_args.args[0]=='direct_add' and send.call_args.kwargs['value']=='10.2.3.4'
+            sid = send.call_args.args[1]['sid']
+            app.chat.event(dict(t='direct_progress',sid=sid,ip='10.2.3.4',waiting=True))
+            assert '等待对方确认' in app.direct_editor.progress.get_text()
+            assert saved == ['10.22.33.44']
+            saved.append('10.2.3.4')
+            app.chat.event(dict(t='direct_result',sid=sid,error=''))
+            wait(lambda: any(w.get_name()=='pending' for w in walk(dialog)))
+            assert saved == ['10.22.33.44','10.2.3.4']
+            screenshot('direct', dialog)
+            remove=next(w for w in walk(dialog) if w.get_tooltip_text()=='移除 10.2.3.4')
+            assert remove.get_always_show_image()
+            remove.clicked()
+            direct_button('确认移除').clicked()
+            assert saved == ['10.22.33.44']
+            dialog.destroy()
+            assert app.direct_dialog is None
         import data_panel
         checks = []
         def simulated(op, **fields):
@@ -544,6 +586,9 @@ with TemporaryDirectory() as config:
         with patch.object(app.chat,'refresh'), patch.object(app.chat,'send') as send:
             app.chat_tab.clicked()
             chat=app.chat
+            chat.refresh.reset_mock()
+            assert app.refresh_visible()
+            chat.refresh.assert_called_once()
             with patch.object(chat,'event') as on_event:
                 mock_pipe=Mock()
                 mock_pipe.read.side_effect=[b'{"t":"preview","data":"'+b'x'*65000,b'xxx"}\n{"t":"text"}\n']
@@ -569,6 +614,16 @@ with TemporaryDirectory() as config:
             assert '好奇的水獭' in chat.title.get_text()
             chat.found(devices)
             assert devices[0]['name'] in chat.title.get_text()
+            chat.editor.get_buffer().set_text('保留草稿')
+            chat.found(devices[1:])
+            assert '正在确认' in chat.title.get_text()
+            chat.found(devices[1:])
+            assert '离线' in chat.title.get_text() and not chat.editor.get_sensitive()
+            chat.found([dict(devices[0], chat_reachable=False), *devices[1:]])
+            assert '会话未响应' in chat.title.get_text() and chat.text() == '保留草稿'
+            chat.found(devices)
+            assert chat.editor.get_sensitive() and chat.text() == '保留草稿'
+            chat.editor.get_buffer().set_text('')
             rows = chat.list.get_children()
             assert rows[0].get_style_context().has_class('active')
             assert devices[1]['ip'] in rows[1].get_accessible().get_name()
@@ -700,11 +755,18 @@ with TemporaryDirectory() as config:
         with patch.object(module['access_settings'], 'helper', side_effect=OSError('offline')):
             assert app.refresh_visible()
             wait(lambda: app.refresh.get_sensitive())
+            assert '查找失败' in app.remote_hint.get_text()
+            assert '正在确认' in app.peers.get_children()[0].get_children()[-3].get_text()
+            assert app.refresh_visible()
+            wait(lambda: app.refresh.get_sensitive())
             assert '查找失败' in app.peers.get_children()[0].get_text()
         with patch.object(module['access_settings'], 'helper', return_value=devices):
             app.help_key(None, Mock(keyval=module['Gdk'].KEY_F5, state=0))
             wait(lambda: app.refresh.get_sensitive())
         assert app.count.get_text() == '4'
+        app.finish_discovery([dict(devices[0], control_reachable=False), *devices[1:]], '')
+        assert '远控未响应' in app.peers.get_children()[0].get_children()[-3].get_text()
+        app.finish_discovery(devices, '')
         idle = app.peers.get_children()[-1].get_children()
         status, actions, copy_ip = idle[-3:]
         assert '在线 · 未开启被控' in status.get_text()
@@ -820,6 +882,22 @@ with TemporaryDirectory() as config:
         incoming = dict(t='control_request', sid='only-ip', ip=ip, local='192.168.1.2',
                         peer='mr1-'+'a'*64, verified=False)
         with patch.object(app.chat, 'send') as send, patch.object(app, 'launch') as launch:
+            add = dict(incoming,t='direct_request',sid='add',ip='10.2.3.4',name='Office-PC')
+            app.chat.event(add)
+            screenshot('direct-request', app.chat.direct_prompt[1])
+            app.chat.direct_prompt[1].response(module['Gtk'].ResponseType.CANCEL)
+            send.assert_called_with('direct_reply',add,allow=False)
+            app.chat.event(add)
+            app.chat.event(dict(t='direct_end',sid='add',accepted=False))
+            assert not app.chat.direct_prompt
+            app.chat.event(add)
+            with patch.object(app,'unlocked',return_value=False):
+                app.chat.direct_prompt[1].response(module['Gtk'].ResponseType.OK)
+            send.assert_called_with('direct_reply',add,allow=False)
+            app.chat.event(add)
+            app.chat.direct_prompt[1].response(module['Gtk'].ResponseType.OK)
+            send.assert_called_with('direct_reply',add,allow=True)
+            launch.assert_not_called()
             app.chat.event(incoming.copy())
             app.chat.control_dialog.response(module['Gtk'].ResponseType.CANCEL)
             assert send.call_args.args[0] == 'close' and not app.chat.incoming

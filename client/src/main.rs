@@ -59,6 +59,30 @@ async fn save_device_name(name: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn direct_peers(remove: Option<std::net::Ipv4Addr>) -> Result<Vec<std::net::Ipv4Addr>, String> {
+    use mini_core::pairing::direct;
+    if let Some(ip) = remove {
+        direct::remove(ip).map_err(|e| e.to_string())?;
+    }
+    direct::configured()
+        .map(|set| set.into_iter().collect())
+        .map_err(|_| "无法读取直连地址".to_owned())
+}
+
+#[tauri::command]
+fn needs_direct(ip: std::net::Ipv4Addr) -> bool {
+    mini_core::pairing::direct::needs_setup(ip)
+}
+
+#[tauri::command]
+async fn direct_status() -> Result<Vec<mini_core::pairing::direct::Status>, String> {
+    tauri::async_runtime::spawn_blocking(mini_core::pairing::direct::status)
+        .await
+        .map_err(|_| "检测服务暂不可用")?
+        .map_err(|_| "无法读取直连地址".to_owned())
+}
+
+#[tauri::command]
 async fn list_devices() -> Result<Vec<access::Row>, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let start = Instant::now();
@@ -539,6 +563,9 @@ fn main() {
             focus_viewer,
             connect,
             list_devices,
+            direct_peers,
+            direct_status,
+            needs_direct,
             forget,
             update::check_update,
             update::prepare_update,

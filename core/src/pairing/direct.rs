@@ -1,0 +1,410 @@
+//! Short, unauthenticated availability queries. Only the public discovery
+//! fields cross this connection. Never use a reply as proof of identity.
+use super::{local_peer, parse_device, Announcement, Device, ServiceInfo, SERVICE};
+use anyhow::{ensure, Context, Result};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fs,
+    io::{Read, Write},
+    net::{Ipv4Addr, TcpStream, UdpSocket},
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const QUERY: u8 = b'?';
+pub(super) const CONTROL: u16 = 47321;
+const CHAT: u16 = crate::chat::PORT;
+const LIMIT: usize = 1024;
+const TIMEOUT: Duration = Duration::from_millis(600);
+const FILE: &str = "direct-peers";
+
+fn parse(value: &str) -> Result<BTreeSet<Ipv4Addr>> {
+    let mut peers = BTreeSet::new();
+    for token in value.split(|c: char| c.is_whitespace() || matches!(c, ',' | '，')) {
+        if token.is_empty() {
+            continue;
+        }
+        let ip: Ipv4Addr = token
+            .parse()
+            .context("请填写单个私网 IPv4 地址，多个地址用逗号分隔")?;
+        ensure!(
+            ip.is_private(),
+            "只允许 10、172.16 至 172.31 或 192.168 开头的私网 IPv4 地址"
+        );
+        peers.insert(ip);
+        ensure!(peers.len() <= 16, "最多添加 16 个直连地址");
+    }
+    Ok(peers)
+}
+
+pub fn configured() -> Result<BTreeSet<Ipv4Addr>> {
+    let path = crate::desktop::config_dir()?.join(FILE);
+    if !path.try_exists()? {
+        return Ok(BTreeSet::new());
+    }
+    ensure!(path.symlink_metadata()?.is_file() && path.metadata()?.len() <= LIMIT as u64);
+    parse(&fs::read_to_string(path)?)
+}
+
+pub(crate) fn additions(value: &str) -> Result<BTreeSet<Ipv4Addr>> {
+    let peers = parse(value)?;
+    ensure!(!peers.is_empty(), "请输入对方的私网 IPv4 地址");
+    let local = crate::desktop::local();
+    ensure!(
+        !local.addresses.iter().any(|ip| peers.contains(ip)),
+        "请填写对方的地址，不能添加本机"
+    );
+    ensure!(
+        configured()?.union(&peers).count() <= 16,
+        "最多添加 16 个直连地址"
+    );
+    Ok(peers)
+}
+
+// Replies and the editor can run in different processes. Re-read while
+// holding the file lock so a delayed approval cannot undo another edit.
+fn change(edit: impl FnOnce(&mut BTreeSet<Ipv4Addr>)) -> Result<()> {
+    let dir = crate::desktop::config_dir()?;
+    crate::storage::private_dir(&dir)?;
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let lock = options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("direct-peers.lock"))?;
+    lock.lock()?;
+    let mut peers = configured()?;
+    edit(&mut peers);
+    ensure!(peers.len() <= 16, "最多添加 16 个直连地址");
+    let lines = peers
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    crate::storage::atomic(&dir.join(FILE), lines.as_bytes(), true)
+        .context("无法保存直连地址，请检查配置目录权限")
+}
+
+pub(crate) fn remember(ip: Ipv4Addr) -> Result<()> {
+    ensure!(
+        ip.is_private() && !crate::desktop::local().addresses.contains(&ip),
+        "不能添加本机或非私网地址"
+    );
+    change(|peers| {
+        peers.insert(ip);
+    })
+}
+
+pub fn remove(ip: Ipv4Addr) -> Result<()> {
+    change(|peers| {
+        peers.remove(&ip);
+    })
+}
+
+pub fn save(value: &str) -> Result<()> {
+    let peers = parse(value)?;
+    ensure!(
+        !crate::desktop::local()
+            .addresses
+            .iter()
+            .any(|ip| peers.contains(ip)),
+        "不能添加本机"
+    );
+    change(|current| *current = peers)
+}
+
+// Only normal desktop connections can opt in. Keep multicast discovery
+// and pre-login services restricted to directly attached subnets.
+pub fn allowed(ip: Ipv4Addr) -> bool {
+    local_peer(ip) || (ip.is_private() && configured().is_ok_and(|set| set.contains(&ip)))
+}
+
+pub fn needs_setup(ip: Ipv4Addr) -> bool {
+    ip.is_private() && !allowed(ip)
+}
+
+#[derive(serde::Serialize)]
+pub struct Status {
+    ip: Ipv4Addr,
+    local: bool,
+    source: Option<Ipv4Addr>,
+    device: Option<Device>,
+}
+
+// Ask the OS which local address the other desktop will see. This doesn't
+// transmit a datagram. Never use an address supplied in the peer response.
+fn source_address(ip: Ipv4Addr) -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((ip, CHAT)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(source) if source.is_private() => Some(source),
+        _ => None,
+    }
+}
+
+/// Check only saved addresses, including entries that didn't answer. The
+/// dialog can provide feedback without waiting on multicast discovery.
+pub fn status() -> Result<Vec<Status>> {
+    let addresses = crate::desktop::local().addresses;
+    let saved = configured()?;
+    let direct = saved
+        .iter()
+        .copied()
+        .filter(|ip| !addresses.contains(ip))
+        .collect();
+    let mut found = verify(Vec::new(), &direct);
+    let _ = crate::identity::hints(&mut found);
+    Ok(saved
+        .into_iter()
+        .map(|ip| Status {
+            ip,
+            local: addresses.contains(&ip),
+            source: if addresses.contains(&ip) {
+                None
+            } else {
+                source_address(ip)
+            },
+            device: found.iter().find(|d| d.ip == ip).cloned(),
+        })
+        .collect())
+}
+
+impl Announcement {
+    pub fn answer(&self, mut socket: &TcpStream) -> Result<()> {
+        socket.set_write_timeout(Some(TIMEOUT))?;
+        let bytes = serde_json::to_vec(&self.0)?;
+        ensure!(bytes.len() <= LIMIT);
+        let mut frame = b"MRP1".to_vec();
+        frame.extend((bytes.len() as u16).to_be_bytes());
+        frame.extend(bytes);
+        socket.write_all(&frame)?;
+        Ok(())
+    }
+}
+
+// First byte of a real chat handshake or ticket confirmation is always
+// zero. Leave it in the socket for the original handshake.
+pub fn take_query(mut socket: &TcpStream) -> Result<bool> {
+    socket.set_read_timeout(Some(Duration::from_secs(8)))?;
+    let mut b = [0];
+    ensure!(socket.peek(&mut b)? == 1);
+    if b[0] != QUERY {
+        return Ok(false);
+    }
+    socket.read_exact(&mut b)?;
+    Ok(true)
+}
+
+pub(crate) fn answer_chat(socket: &TcpStream) -> Result<()> {
+    Announcement::idle(&crate::desktop::local().name).answer(socket)
+}
+
+fn read_until(mut socket: &TcpStream, mut buf: &mut [u8], end: Instant) -> Result<()> {
+    while !buf.is_empty() {
+        socket.set_read_timeout(Some(end.saturating_duration_since(Instant::now())))?;
+        let n = socket.read(buf)?;
+        ensure!(n > 0);
+        buf = &mut buf[n..];
+    }
+    Ok(())
+}
+
+fn query(ip: Ipv4Addr, port: u16, end: Instant) -> Result<Device> {
+    let end = end.min(Instant::now() + TIMEOUT);
+    let mut socket = TcpStream::connect_timeout(
+        &(ip, port).into(),
+        end.saturating_duration_since(Instant::now()),
+    )?;
+    socket.set_write_timeout(Some(end.saturating_duration_since(Instant::now())))?;
+    socket.write_all(&[QUERY])?;
+    // Close our write half first so repeated queries don't leave the
+    // listener port in TIME_WAIT when a user switches host modes.
+    socket.shutdown(std::net::Shutdown::Write)?;
+    let mut header = [0; 6];
+    read_until(&socket, &mut header, end)?;
+    ensure!(&header[..4] == b"MRP1");
+    let n = u16::from_be_bytes([header[4], header[5]]) as usize;
+    ensure!((1..=LIMIT).contains(&n));
+    let mut bytes = vec![0; n];
+    read_until(&socket, &mut bytes, end)?;
+    decode(ip, port, &bytes)
+}
+
+fn decode(ip: Ipv4Addr, port: u16, bytes: &[u8]) -> Result<Device> {
+    let props: HashMap<String, String> = serde_json::from_slice(bytes)?;
+    ensure!(props.iter().all(|(k, v)| k.len() + v.len() < 255));
+    // The peer cannot supply addresses, ports, local flags or a pinned ID.
+    let info = ServiceInfo::new(
+        SERVICE,
+        "peer",
+        "peer.local.",
+        std::net::IpAddr::V4(ip),
+        if port == CHAT { 0 } else { CONTROL },
+        props,
+    )?;
+    let device = parse_device(&info, CONTROL)
+        .pop()
+        .context("invalid discovery reply")?;
+    ensure!(device.probe && device.idle == (port == CHAT));
+    Ok(device)
+}
+
+fn check(ip: Ipv4Addr, mut rows: Vec<Device>, explicit: bool, end: Instant) -> Vec<Device> {
+    // An old invitation counts even a bare TCP connect as a failed attempt.
+    // For an unadvertised address require a new chat responder first.
+    if !rows.is_empty() && !rows.iter().all(|d| d.probe) {
+        return rows;
+    }
+    let chat = query(ip, CHAT, end).ok();
+    let active = rows.iter().any(|d| !d.idle);
+    if (active || (explicit && chat.is_some())) && Instant::now() < end {
+        if let Ok(mut d) = query(ip, CONTROL, end) {
+            d.control_reachable = Some(true);
+            d.chat_reachable = Some(chat.is_some());
+            return vec![d];
+        }
+        for row in &mut rows {
+            if !row.idle {
+                row.control_reachable = Some(false);
+            }
+        }
+    }
+    if rows.is_empty() {
+        rows.extend(chat.clone());
+    }
+    for row in &mut rows {
+        row.chat_reachable = Some(chat.is_some());
+    }
+    rows
+}
+
+pub(crate) fn peers(timeout: Duration) -> Result<Vec<Device>> {
+    let multicast = super::scan(CONTROL, timeout)
+        .inspect_err(|e| crate::telemetry::failure("discovery_failed", e));
+    let addresses = crate::desktop::local().addresses;
+    let mut direct = configured().unwrap_or_default();
+    direct.retain(|ip| !addresses.contains(ip));
+    let mut devices = match multicast {
+        Ok(devices) => devices,
+        Err(e) if direct.is_empty() => return Err(e),
+        Err(_) => Vec::new(),
+    };
+    devices.retain(|d| !addresses.contains(&d.ip));
+    Ok(verify(devices, &direct))
+}
+
+fn verify(devices: Vec<Device>, direct: &BTreeSet<Ipv4Addr>) -> Vec<Device> {
+    let mut groups = BTreeMap::<_, Vec<Device>>::new();
+    for d in devices {
+        groups.entry(d.ip).or_default().push(d);
+    }
+    for ip in direct {
+        groups.entry(*ip).or_default();
+    }
+    // Budget the entire pass, not N timeouts. Unchecked records remain
+    // unknown, not failed. Prioritize explicitly configured addresses.
+    let mut jobs: Vec<_> = groups.into_iter().collect();
+    jobs.sort_by_key(|(ip, _)| direct.contains(ip));
+    let workers = jobs.len().min(16);
+    let jobs = Mutex::new(jobs);
+    let result = Mutex::new(Vec::new());
+    let end = Instant::now() + TIMEOUT * 3;
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let Some((ip, rows)) = jobs.lock().unwrap().pop() else {
+                    break;
+                };
+                let rows = if Instant::now() < end {
+                    check(ip, rows, direct.contains(&ip), end)
+                } else {
+                    rows
+                };
+                result.lock().unwrap().extend(rows);
+            });
+        }
+    });
+    let mut result = result.into_inner().unwrap();
+    result.sort_by_key(|d| d.ip);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn only_individual_private_addresses_can_be_configured() {
+        let valid = parse("10.1.2.3, 172.31.1.2，192.168.1.5\n10.1.2.3").unwrap();
+        assert_eq!(valid.len(), 3);
+        assert!(parse("").unwrap().is_empty());
+        for bad in [
+            "1.1.1.1",
+            "172.32.1.2",
+            "10.1.2.0/24",
+            "localhost",
+            "169.254.1.1",
+            "127.0.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "::1",
+            "192.168.1.2:80",
+        ] {
+            assert!(parse(bad).is_err());
+        }
+        assert!(parse(
+            &(1..=17)
+                .map(|i| format!("10.2.3.{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn untrusted_reply_cannot_set_local_fields_or_change_service() -> Result<()> {
+        let ip = Ipv4Addr::new(10, 1, 2, 3);
+        let idle = br#"{"probe":"1","v":"3","ip":"1.1.1.1","expected":"spoof","trust_paused":"1","control_reachable":"1"}"#;
+        let d = decode(ip, CHAT, idle)?;
+        assert_eq!(d.ip, ip);
+        assert!(d.idle && d.expected.is_none() && !d.trust_paused && d.control_reachable.is_none());
+        assert!(decode(ip, CONTROL, idle).is_err());
+        let invitation = br#"{"probe":"1","v":"1","index":"12"}"#;
+        assert!(decode(ip, CHAT, invitation).is_err());
+        assert_eq!(decode(ip, CONTROL, invitation)?.index, "12");
+        assert!(decode(ip, CONTROL, br#"{"probe":"1","v":"1","index":"12345678"}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn queries_have_distinct_framing_and_leave_handshakes_intact() -> Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        let worker = thread::spawn(move || -> Result<()> {
+            let (s, _) = listener.accept()?;
+            assert!(take_query(&s)?);
+            let response = Announcement(serde_json::from_str(
+                r#"{"v":"1","index":"07","probe":"1"}"#,
+            )?);
+            response.answer(&s)?;
+            let (mut s, _) = listener.accept()?;
+            assert!(!take_query(&s)?);
+            let mut prefix = [0; 5];
+            s.read_exact(&mut prefix)?;
+            assert_eq!(&prefix, b"\0\0MRQ");
+            Ok(())
+        });
+        let reply = query(Ipv4Addr::LOCALHOST, port, Instant::now() + TIMEOUT)?;
+        assert_eq!(reply.index, "07");
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port))?.write_all(b"\0\0MRQ")?;
+        worker.join().unwrap()
+    }
+}

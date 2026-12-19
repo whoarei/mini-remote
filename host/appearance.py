@@ -93,6 +93,25 @@ CSS = """
 #diagnostics button#diag-copy, #device-name button#save-name { color:@paper; background:@accent; font-weight:bold; }
 #diagnostics button:disabled, #device-name button:disabled { opacity:0.5; }
 #device-name #name-error { color:@danger; }
+#direct, #direct viewport { background:@paper; color:@ink; font-size:13px; }
+#direct label { color:inherit; }
+#direct #heading { font-size:14px; font-weight:600; }
+#direct #detail { font-size:12px; color:@subtle; }
+#direct #invite { background:@surface; border:1px solid @line; border-radius:8px; padding:10px 12px; }
+#direct #direct-row { min-height:54px; border-top:1px solid @line; padding:4px 0; }
+#direct button { background:transparent; color:@accent; border:0; padding:7px 10px;
+    min-height:18px; border-radius:7px; box-shadow:none; text-shadow:none; }
+#direct #use { background:@tint; }
+#direct button:hover { background:@hover; }
+#direct #primary { background:@accent; color:@paper; padding:10px 14px; font-weight:bold; }
+#direct #error { color:@danger; }
+#direct #online { color:@online; }
+#direct #pending { color:@pending; }
+#direct entry, #direct combobox button { background:@paper; color:@ink; border:1px solid @edge;
+    border-radius:7px; min-height:30px; padding:4px 10px; box-shadow:none; caret-color:@ink; }
+#direct entry:focus { border-color:@accent; box-shadow:0 0 0 2px @tint; }
+#direct combobox button { font:bold 14px monospace; min-height:22px; }
+#direct combobox button:disabled { background:transparent; border-color:transparent; }
 #main #chatpage #heading { font-size:15px; }
 #main #chatpage entry { font-size:13px; min-height:36px; background:@canvas; border:0; }
 #main #chat-tools button:not(#transfer-tool) { color:@subtle; }

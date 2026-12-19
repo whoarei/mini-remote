@@ -56,7 +56,9 @@ pub fn connect(
     ticket: &str,
     source: Option<&Source>,
 ) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
-    ensure!(crate::pairing::local_peer(ip) && !crate::desktop::local().addresses.contains(&ip));
+    ensure!(
+        crate::pairing::direct::allowed(ip) && !crate::desktop::local().addresses.contains(&ip)
+    );
     let stream = TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(5))?;
     let std::net::IpAddr::V4(local) = stream.local_addr()?.ip() else {
         anyhow::bail!("IPv4 required")

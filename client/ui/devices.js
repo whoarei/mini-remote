@@ -25,9 +25,14 @@ window.devicesPage=(()=>{
  const input=$('#draft'),list=$('#chat-list'),feed=$('#messages');
  let profiles=new Map();
  let active,nearby=[],loading=false,folder='',onlyFiles=false,sharePending=null,copying=null;
+ const history = deviceHistory();
+ let nextScan, lastScan;
+ function availability(r){
+  return r.offline?'离线':r.checking?'正在确认':r.chat_reachable===false?'会话未响应':'';
+ }
  function send(op,room,data={}){
   let events=null;
-  if(op==='connect'||op==='listen'||op==='save_copy'){
+  if(op==='connect'||op==='listen'||op==='save_copy'||op==='direct_add'){
    events=new window.__TAURI__.core.Channel();
    events.onmessage=e=>{void event(e).catch(error)};
   }
@@ -59,11 +64,12 @@ window.devicesPage=(()=>{
    if(!(label+' '+(d?.group||'')+' '+r.name+' '+r.ip).toLowerCase().includes(q))continue;
    const b=document.createElement('button'),last=r.items?.at(-1);
    b.className='chat-peer'+(active===r?' current':'');
-   const hint=r.closed?'会话已结束':r.busy?'发送中…':r.ready?(last?.text||(last?.image?'[图片]':last?.name)||'已连接'):r.ip;
-   b.innerHTML=`<i class="${r.offline||r.closed?'offline':''}">${svg('pc')}</i><span><b>${safe(label)}</b><small>${safe(hint)}</small></span>${r.unread?'<em>●</em>':''}`;
+   const warning=!r.sid&&availability(r);
+   const hint=r.closed?'会话已结束':r.busy?'发送中…':r.ready?(last?.text||(last?.image?'[图片]':last?.name)||'已连接'):warning||r.ip;
+   b.innerHTML=`<i class="${warning||r.closed?'offline':''}">${svg('pc')}</i><span><b>${safe(label)}</b><small>${safe(hint)}</small></span>${r.unread?'<em>●</em>':''}`;
    b.onclick=()=>select(r);list.append(b);
   }
-  if(!list.children.length)list.textContent=loading?'正在查找…':q?'没有匹配的设备':'未发现设备，可点 ＋ 输入 IP';
+  if(!list.children.length)list.textContent=loading?'正在查找…':q?'没有匹配的设备':'未发现设备。点 ＋ 输入 IP 或粘贴邀请。';
   $('#chats').classList.toggle('active',[...rooms.values()].some(r=>r.unread));
  }
  function prepare(r){
@@ -76,31 +82,57 @@ window.devicesPage=(()=>{
   r.unread=false;input.value=r.draft||'';renderList();render();
  }
  async function show(){
-  if(panel.hidden || loading)return;
+  if(panel.hidden || document.hidden || loading)return;
   try { if(!await appWindow.isVisible()||panel.hidden)return; }
   catch {error('无法读取窗口状态，请重新刷新');return}
-  if(active)active.unread=false;
   if(loading)return;
-  loading=true;$('#chat-refresh').disabled=true;renderList();
+  let redraw=lastScan===undefined||!!active?.unread;
+  if(active)active.unread=false;
+  clearTimeout(nextScan);
+  loading=true;$('#chat-refresh').disabled=true;
+  if(redraw&&!nearby.length&&!rooms.size)renderList();
   try{
    try{profiles=new Map((await userStore.call('devices')).map(d=>[d.id,d]))}catch{}
-   const found=await invoke('list_devices');
+   let rows;
+   try{
+    rows=await invoke('list_devices');
+    if(info.textContent==='查找失败，请检查网络后刷新')info.textContent='';
+   }catch{if(!panel.hidden)error('查找失败，请检查网络后刷新')}
+   const found=history(rows||[],!rows);
+   const snapshot=JSON.stringify([found,...profiles]);
+   if(snapshot===lastScan)return;
+   lastScan=snapshot;
+   redraw=true;
    found.sort((a,b)=>Number(!!profiles.get(b.id)?.favorite)-Number(!!profiles.get(a.id)?.favorite));
+   const before=nearby;
    nearby=found.map(d=>{
     d.identity=!!d.identity;
-    const old=nearby.find(r=>r.ip===d.ip&&r.name===d.name&&r.id===d.id&&r.offline===d.offline&&!r.sid);
+    const old=before.find(r=>r.ip===d.ip&&r.name===d.name&&r.id===d.id&&!r.sid&&!r.manual);
     if(!old)return prepare({...d});
-    for(const k of ['identity','index','password','trusted','trust_status','trust_paused','saved','idle','enroll_v2','utf8_name','temporary_only'])old[k]=d[k];
+    for(const k of ['identity','index','password','trusted','trust_status','trust_paused','saved','idle','enroll_v2','utf8_name','temporary_only','checking','chat_reachable','control_reachable','offline'])old[k]=d[k];
     return Object.assign(old,d);
    });
-   if(info.textContent==='查找失败，请检查网络后刷新')info.textContent='';
    if(!active&&nearby.length)active=nearby[0];
-   // A refreshed label can replace an empty selection, never a draft or session.
-   if(active&&!active.sid&&!active.busy&&!active.draft&&!active.files.length&&!nearby.includes(active)){
-    active=nearby.find(d=>d.ip===active.ip&&d.id===active.id&&d.offline===active.offline)||active;
+   // Keep drafts with their original device. Never move one to a new IP,
+   // changed name or different binding during a background refresh.
+   for(const r of before){
+    if(r.sid||nearby.includes(r))continue;
+    if((r.manual&&!nearby.some(d=>d.ip===r.ip))||r.busy||r.draft||r.files?.length){
+     if(!r.manual&&!r.busy)r.offline=true;
+     nearby.push(r);
+    }
+   }
+   if(active&&!active.sid&&!nearby.includes(active)){
+    const replacement=nearby.find(d=>d.ip===active.ip&&(active.manual||d.id===active.id));
+    if(replacement)active=replacement;
+    else {active.offline=true;active.checking=false;nearby.push(active)}
    }
   }catch{if(!panel.hidden)error('查找失败，请检查网络后刷新')}
-  finally{loading=false;$('#chat-refresh').disabled=false;renderList();render()}
+  finally{
+   loading=false;$('#chat-refresh').disabled=false;
+   if(redraw){renderList();if(!active?.sid)render()}
+   if(!panel.hidden&&!document.hidden)nextScan=setTimeout(show,5000);
+  }
  }
  function whenConnected(r,run){
   if(!r||r.closed||r.offline||r.busy)return;
@@ -152,14 +184,15 @@ window.devicesPage=(()=>{
  function render(){
   const r=active;
   update();
-  $('#chat-title').innerHTML=r?`<b>${safe(r.name||r.ip)}</b><small>${safe(r.ip)} · ${r.closed?'已结束':r.busy?'连接中':r.ready?'已连接':r.offline?'离线':'在线'}</small>`:'选择一台设备';
+  $('#chat-title').innerHTML=r?`<b>${safe(r.name||r.ip)}</b><small>${safe(r.ip)} · ${r.closed?'已结束':r.busy?'连接中':r.ready?'已连接':availability(r)||(r.manual?'手动添加':'在线')}</small>`:'选择一台设备';
   transfer.clearHint();feed.replaceChildren();
   if(!r||!r.items.length){
    const card=document.createElement('div');card.className='chat-empty';
    feed.append(card);
    const title=!r?'选择一台设备':r.offline?'设备离线':r.closed?'会话已结束':r.busy?'正在连接…':'发送消息、图片或文件';
    card.innerHTML=svg('pc')+'<b>'+title+'</b>';
-   if(!r)action(card,'输入设备 IP',addDevice,'main-action');
+   if(!r)action(card,'添加设备',addDevice,'main-action');
+   else if(r.offline||r.chat_reachable===false)action(card,'检查直连设置',()=>openDirect('chat',r.ip));
    return;
   }
   for(const m of r.items){
@@ -259,13 +292,14 @@ window.devicesPage=(()=>{
   finally{clearTimeout(task?.timeout);if(copying===task)copying=null}
  }
  function addDevice(){
-  showDialog('添加设备','<input id="chat-ip" placeholder="输入局域网 IPv4 地址"><div class="chat-actions"><button id="manual-control">使用配对码或密码</button><button id="dial" class="main-action">选择设备</button></div>');
-  $('#dial').onclick=()=>{const a=$('#chat-ip').value.trim();if(!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(a)||a.split('.').some(x=>+x>255))return $('#chat-ip').focus();
-   modal.close();
-   let r=[...rooms.values(),...nearby].find(d=>d.ip===a&&!d.closed&&!d.offline);
-   if(!r){r={ip:a,name:a,manual:true};nearby.push(r)}
-   select(r);input.focus()};
-  $('#manual-control').onclick=()=>{modal.close();activate($('#out'));code.focus()};
+  openDirect('chat');
+ }
+ function openPeer(d){
+  let r=[...rooms.values(),...nearby].find(item=>item.ip===d.ip&&!item.closed&&!item.offline&&
+    (!d.expected||item.peer===d.expected||item.expected===d.expected));
+  if(!r){r=prepare({...d});nearby.push(r)}
+  $('#chat-search').value='';
+  select(r);input.focus();
  }
  async function control(r){
   if(standbyIdle)await stopIdle();
@@ -425,8 +459,10 @@ window.devicesPage=(()=>{
  }
  document.addEventListener('visibilitychange',()=>{
   if(document.hidden && incoming)decline(incoming);
+  if(!document.hidden)void show();
  });
  async function event(e){
+  if(e.t.startsWith('direct_'))return openDirect.event(e,()=>!incoming&&available());
   if(e.t==='control_request')return controlRequest(e);
   if(e.t==='closed' && incoming && incoming.sid===e.sid){
    clearTimeout(incoming.timer);
@@ -668,7 +704,8 @@ window.devicesPage=(()=>{
   render();
  });
  void startReceiver();
- return {show,get receiver(){return receiver},get names(){return nearby.map(d=>d.name)},
+ return {show,openPeer,sendDirect:(sid,value)=>send('direct_add',{sid},{value}),
+  get receiver(){return receiver},get names(){return nearby.map(d=>d.name)},
   get pendingControl(){return prompt.open && incoming ? {id:'r-'+incoming.sid,ip:incoming.ip} : null},
   dismissControl(){if(incoming)decline(incoming)}};
 })();

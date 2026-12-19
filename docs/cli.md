@@ -32,7 +32,7 @@ mrctl host invite status --json
 
 等待 `active` 为 true，在被控端窗口查看并向信任的人提供完整 8 位配对码。一次性码有效期 120 秒。若已有连接，再执行一次 `host invite` 可邀请更多人加入，沿用当前地址。
 
-**远控电脑**执行 `mrctl devices --json` 查看附近设备。设备在线仅表示程序正在运行。用完整 IPv4 和配对码连接，配对码从标准输入读取，保留前导零，去掉显示用的连字符。
+**远控电脑**执行 `mrctl devices --json` 查看本轮发现的设备。可选字段 `chat_reachable` 和 `control_reachable` 分别表示设备会话和被控服务是否响应，缺少字段表示未检测。响应不代表已经授权。用完整 IPv4 和配对码连接，配对码从标准输入读取，保留前导零，去掉显示用的连字符。
 
 在 PowerShell 7 中运行以下命令。
 

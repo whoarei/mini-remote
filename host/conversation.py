@@ -1,6 +1,5 @@
 """Device conversations. Only local UI events can accept offers or choose file paths."""
 import json
-import ipaddress
 import os
 from pathlib import Path
 import subprocess
@@ -42,8 +41,11 @@ class Conversations:
         self.pending = {}
         self.incoming = None
         self.control_dialog = None
+        self.direct_prompt = None
         self.offers = {}
         self.nearby = []
+        self.history = access_settings.DeviceHistory()
+        self.last_scan = None
         self.temp = tempfile.TemporaryDirectory(prefix='mini-chat-')
         self.page = Gtk.Box(name='chatpage', spacing=16, margin=14)
         app.pages.add_named(self.page, 'conversations')
@@ -53,7 +55,9 @@ class Conversations:
         top.pack_start(label('设备会话', name='heading'), True, True, 0)
         self.reload = button('刷新', self.refresh)
         top.add(self.reload)
-        top.add(button('＋', self.dial))
+        add = button('＋', self.dial, tooltip_text='添加设备或粘贴直连邀请')
+        add.get_accessible().set_name('添加设备')
+        top.add(add)
         self.side.add(top)
         self.search = Gtk.SearchEntry(placeholder_text='搜索设备或 IP', width_chars=12)
         self.search.connect('changed', lambda _: self.list_devices())
@@ -152,35 +156,62 @@ class Conversations:
             return
         if rows is None:
             self.hint.set_text(SCAN_FAILED)
-            return
-        if self.hint.get_text() == SCAN_FAILED:
+            rows = []
+        elif self.hint.get_text() == SCAN_FAILED:
             self.hint.set_text('')
+        rows = self.history.update(rows)
+        if self.last_scan == rows:
+            return
+        self.last_scan = rows
         nearby = []
         for entry in rows:
             d=dict(entry)
             d.setdefault("identity",False)
-            old = next((item for item in self.nearby if not item.get('sid') and
+            old = next((item for item in self.nearby if not item.get('sid') and not item.get('manual') and
                         all(item.get(k) == d.get(k) for k in ('ip','name','id'))), None)
             if old and old is not d:
-                for k in ('identity','index','password','trusted','trust_status','trust_paused','idle','enroll_v2','utf8_name','temporary_only'):
+                for k in ('identity','index','password','trusted','trust_status','trust_paused','idle','enroll_v2',
+                          'utf8_name','temporary_only','checking','offline','chat_reachable','control_reachable'):
                     old.pop(k, None)
                 old.update(d)
             nearby.append(old or d)
         nearby.sort(key=lambda d: not self.profiles.get(d.get('id'), {}).get('favorite'))
+        for item in self.nearby:
+            if item.get('sid') or any(d is item for d in nearby):
+                continue
+            draft = self.text() if item is self.current else item.get('draft')
+            manual = item.get('manual') and not any(d['ip'] == item['ip'] for d in nearby)
+            if manual or item.get('busy') or draft or item.get('files'):
+                if not item.get('manual') and not item.get('busy'):
+                    item['offline'] = True
+                nearby.append(item)
         self.nearby = nearby
         if not self.current and nearby:
             self.select(nearby[0])
             return
         # Only follow a changed name when the selection has no private state.
         current = self.current
-        if (current and not current.get('sid') and not current.get('busy')
-                and not current.get('files') and not self.text()):
-            renamed = next((d for d in nearby if d['ip'] == current['ip'] and d.get('id') == current.get('id')
-                            and d.get('name') != current.get('name')), None)
+        if current and not current.get('sid') and not any(d is current for d in nearby):
+            renamed = next((d for d in nearby if d['ip'] == current['ip']
+                            and (current.get('manual') or d.get('id') == current.get('id'))), None)
             if renamed:
                 self.select(renamed)
                 return
+            current.update(offline=True, checking=False)
+            nearby.append(current)
         self.list_devices()
+        if current and not current.get('sid'):
+            self.draw()
+
+    @staticmethod
+    def availability(room):
+        if room.get('sid'):
+            return ''
+        if room.get('offline'):
+            return '离线'
+        if room.get('checking'):
+            return '正在确认'
+        return '会话未响应' if room.get('chat_reachable') is False else ''
 
     def list_devices(self):
         for child in self.list.get_children():
@@ -192,11 +223,11 @@ class Conversations:
             d = self.profiles.get(r.get('peer') or r.get('expected') or r.get('id'), {})
             if q not in (name+' '+r['ip']+' '+d.get('alias','')+' '+d.get('group','')).lower():
                 continue
-            state = '已结束' if r.get('closed') else '已连接' if r.get('ready') else '连接中' if r.get('busy') else r['ip']
+            state = '已结束' if r.get('closed') else '已连接' if r.get('ready') else '连接中' if r.get('busy') else self.availability(r) or r['ip']
             name = ('★ ' if d.get('favorite') else '') + (d.get('alias') or name)
             self.list.add(self.device_row(r, name, state))
         if not self.list.get_children():
-            self.list.add(label('没有匹配的设备' if q else '未发现设备，可点 ＋ 输入 IP', name='detail'))
+            self.list.add(label('没有匹配的设备' if q else '未发现设备。点 ＋ 输入 IP 或粘贴邀请。', name='detail'))
         self.list.show_all()
         self.app.chat_label.set_text('设备 •' if any(r.get('unread') for r in self.rooms.values()) else '设备')
 
@@ -218,22 +249,19 @@ class Conversations:
         return row
 
     def dial(self):
-        box = Gtk.Dialog(title='添加设备', transient_for=self.app.window, modal=True)
-        entry = Gtk.Entry(placeholder_text='输入设备 IPv4 地址', margin=15)
-        box.get_content_area().add(entry)
-        box.add_buttons('取消', Gtk.ResponseType.CANCEL, '选择设备', Gtk.ResponseType.OK)
-        box.show_all()
-        if box.run() == Gtk.ResponseType.OK:
-            try:
-                ip=str(ipaddress.IPv4Address(entry.get_text().strip()))
-                r=next((d for d in [*self.rooms.values(),*self.nearby] if d['ip']==ip and not d.get('closed')),None)
-                if not r:
-                    r={'ip':ip}
-                    self.nearby.append(r)
-                self.select(r)
-            except ValueError:
-                self.hint.set_text('请输入设备 IPv4 地址')
-        box.destroy()
+        self.app.edit_direct(origin='chat')
+
+    def open_peer(self, device):
+        expected = device.get('expected')
+        room = next((r for r in [*self.rooms.values(), *self.nearby]
+                     if r['ip'] == device['ip'] and not r.get('closed') and not r.get('offline')
+                     and (not expected or expected in (r.get('peer'), r.get('expected')))), None)
+        if room is None:
+            room = dict(device)
+            self.nearby.append(room)
+        self.search.set_text('')
+        self.select(room)
+        self.editor.grab_focus()
 
     def select(self, r):
         if self.current:
@@ -252,7 +280,7 @@ class Conversations:
         return buf.get_text(*buf.get_bounds(), True)
 
     def when_connected(self,r,run):
-        if not r or r.get('closed') or r.get('busy') or r.get('ip') in self.pending:
+        if not r or r.get('offline') or r.get('closed') or r.get('busy') or r.get('ip') in self.pending:
             return
         if r.get('ready'):
             run(r)
@@ -304,6 +332,10 @@ class Conversations:
 
     def stop(self):
         self.dismiss_control(notify=False)
+        self.dismiss_direct()
+        editor = self.app.direct_editor
+        if editor and editor.outgoing:
+            editor.event(dict(t='direct_result',sid=editor.outgoing,error='会话服务已停止，请重试。'))
         self.receiver = 'stopped'
         # Closing a pipe before removing its watch leaves GLib polling an
         # invalid fd continuously for the duration of the screen lock.
@@ -392,7 +424,7 @@ class Conversations:
             self.app.cli.publish()
 
     def incoming_control(self, request):
-        if self.incoming or not self.can_receive_control():
+        if self.incoming or self.direct_prompt or not self.can_receive_control():
             self.send('close', request)
             return
         self.incoming = request
@@ -452,8 +484,61 @@ class Conversations:
         self.incoming = None
         return self.send('permit_control', request, key=key)
 
+    def dismiss_direct(self):
+        if self.direct_prompt:
+            _, dialog = self.direct_prompt
+            self.direct_prompt = None
+            dialog.destroy()
+
+    def incoming_direct(self, request):
+        app = self.app
+        if (self.incoming or self.direct_prompt or not self.can_receive_control()
+                or (app.direct_editor and app.direct_editor.outgoing)):
+            self.send('direct_reply', request, allow=False, busy=True)
+            return
+        until = time.monotonic() + 45
+        identity = '身份已核验' if request['verified'] else '身份未核验'
+        source = f"{request['name']} · {request['ip']}\n{identity} · {request['peer'][:16]}"
+        dialog = access_settings.ask(app.direct_dialog or app.window, '允许添加为直连设备？',
+            source + '\n\n同意后双方会保存对方的 IP，可以互相发现、聊天和传文件。远程控制仍需单独授权。'
+            '\n请先核对请求人。45 秒内未确认将自动拒绝。', '同意添加')
+        dialog.get_widget_for_response(Gtk.ResponseType.CANCEL).set_label('拒绝')
+        self.direct_prompt = (request['sid'], dialog)
+
+        def reply(_, response):
+            if not self.direct_prompt or self.direct_prompt[1] is not dialog:
+                return False
+            self.dismiss_direct()
+            allow = (response == Gtk.ResponseType.OK and time.monotonic() < until
+                     and not self.incoming and self.can_receive_control())
+            self.send('direct_reply', request, allow=allow)
+            return False
+
+        dialog.connect('response', reply)
+        GLib.timeout_add_seconds(45, reply, dialog, Gtk.ResponseType.CANCEL)
+        dialog.show_all()
+        dialog.present()
+
     def event(self, e):
         kind = e['t']
+        if kind == 'direct_request':
+            self.incoming_direct(e)
+            return
+        if kind == 'direct_end':
+            if self.direct_prompt and self.direct_prompt[0] == e['sid']:
+                self.dismiss_direct()
+            if e['accepted']:
+                editor = self.app.direct_editor
+                if editor and not editor.outgoing:
+                    editor.priority = e['ip']
+                    editor.update()
+                else:
+                    self.app.refresh_visible()
+            return
+        if kind in ('direct_progress','direct_result'):
+            if self.app.direct_editor:
+                self.app.direct_editor.event(e)
+            return
         if kind == 'control_request':
             self.incoming_control(e)
             return
@@ -492,7 +577,7 @@ class Conversations:
             if e['out'] and not pending:
                 self.send('close',e)
                 return
-            d=next((d for d in self.nearby if d['ip']==e['ip']),{})
+            d=next((d for d in self.nearby if d['ip']==e['ip'] and not d.get('offline')),{})
             editing=self.current is d and self.text()
             r=pending[0] if pending else (d if d and (not d.get('expected') or d['expected']==e.get('peer')) and not (editing or d.get('busy') or d.get('draft') or d.get('files')) else {'name':d.get('name')})
             if e.get('peer'):
@@ -803,22 +888,28 @@ class Conversations:
 
     def draw(self):
         r=self.current or {}
-        ready=bool(r) and not r.get('closed') and not r.get('busy')
+        ready=bool(r) and not r.get('closed') and not r.get('busy') and not r.get('offline')
         for b in self.tools+[self.editor]:
             b.set_sensitive(ready)
         self.verify_button.set_sensitive(ready)
         self.verify_button.set_label('输入验证码' if r.get('verify_token') else '已验证' if r.get('verified') else '未核验' if r.get('peer') else '旧版' if r.get('ready') else '身份')
-        self.control.set_sensitive(bool(r) and not r.get('closed'))
+        self.control.set_sensitive(bool(r) and not r.get('closed') and not r.get('offline'))
         self.staged.set_visible(bool(r.get('files')))
         if r.get('files'):
             self.staged_label.set_text('、'.join(Path(p).name for p in r['files']))
-        self.title.set_text(((r.get('name')+' · ') if r.get('name') else '')+r.get('ip','选择一台设备')+(' · 已结束' if r.get('closed') else ''))
+        status = '已结束' if r.get('closed') else self.availability(r)
+        self.title.set_text(((r.get('name')+' · ') if r.get('name') else '')+r.get('ip','选择一台设备')+(' · '+status if status else ''))
         for child in self.messages.get_children():
             child.destroy()
         box=self.messages
         if not r.get('items'):
-            title='正在连接…' if r.get('busy') else '发送消息、粘贴截图或拖入文件' if ready else '请选择设备'
+            title='正在连接…' if r.get('busy') else '发送消息、粘贴截图或拖入文件' if ready else '设备离线' if r.get('offline') else '请选择设备'
             box.add(label(title,name='detail'))
+            if not r:
+                box.add(button('添加设备', self.dial, halign=Gtk.Align.CENTER))
+            elif r.get('offline') or r.get('chat_reachable') is False:
+                box.add(button('检查直连设置', lambda: self.app.edit_direct(origin='chat', address=r['ip']),
+                               halign=Gtk.Align.CENTER))
         for m in r.get('items',[]):
             if self.filter.get_active() and m['t']!='file':
                 continue

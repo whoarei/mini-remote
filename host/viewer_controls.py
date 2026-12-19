@@ -26,6 +26,7 @@ class ViewerControls:
         self.selected_identity = None
         self.selected_binding = None
         self.peer_snapshot = None
+        self.peer_history = access_settings.DeviceHistory()
         self.rescan_bindings = False
         pair = Gtk.Overlay()
         self.secret = Gtk.Entry(max_length=128, width_chars=14)
@@ -79,6 +80,10 @@ class ViewerControls:
         self.refresh = appearance.refresh_button('刷新设备')
         self.refresh.connect('clicked', self.discover)
         heading.pack_end(self.refresh, False, False, 0)
+        direct = Gtk.Button(label='跨网段添加')
+        direct.connect('clicked', lambda _: self.edit_direct(origin='control',
+                       address=(self.secret if self.address_entry() else self.target_ip).get_text().strip()))
+        heading.pack_end(direct, False, False, 0)
         page.add(heading)
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=90)
         self.peers = appearance.card('peers', 0)
@@ -186,6 +191,8 @@ class ViewerControls:
         self.show_address(True)
         self.remote_hint.set_text('')
         self.secret.grab_focus()
+        if access_settings.needs_direct(str(ip)):
+            self.edit_direct(origin='control', address=str(ip))
 
     def choose_peer(self, _, device):
         self.secret.set_text('')
@@ -307,6 +314,9 @@ class ViewerControls:
         elif not ip or not value:
             self.remote_hint.set_text('请输入设备 IP 和长期密码')
             return
+        if ip and not self.selected_ip and access_settings.needs_direct(ip):
+            self.edit_direct(origin='control', address=ip)
+            return
         if self.child:
             self.after_stop = self.connect_remote
             self.stop()
@@ -422,6 +432,8 @@ class ViewerControls:
     def refresh_visible(self):
         if self.exiting:
             return False
+        if self.window.get_visible() and self.chat_tab.get_active() and not self.locked:
+            self.chat.refresh()
         if (self.window.get_visible() and self.remote_tab.get_active() and not self.editing
                 and not self.viewer and not self.prompt and not self.locked and not self.stopping
                 and (not self.child or (self.standby and not self.members))):
@@ -444,7 +456,7 @@ class ViewerControls:
                 devices = access_settings.helper('--nearby')
                 if not isinstance(devices, list) or not all(isinstance(d, dict) and d.get('ip') for d in devices):
                     raise ValueError()
-                message = '未发现其他设备'
+                message = '未发现设备。两台电脑不在同一网段时，点「跨网段添加」。'
             except (OSError, ValueError, subprocess.SubprocessError):
                 devices, message = None, '查找失败，请检查网络后刷新'
             if devices:
@@ -463,15 +475,19 @@ class ViewerControls:
             self.rescan_bindings = False
             self.discover()
             return False
-        if devices is None:
-            self.peer_snapshot = None
-            self.show_peers([], message)
-            return False
+        failed = devices is None
+        if not devices:
+            known = None  # --known was not queried. Preserve bindings during the grace period.
+        devices = self.peer_history.update(devices or [])
+        if self.remote_hint.get_text() == '查找失败，请检查网络后刷新':
+            self.remote_hint.set_text('')
         if self.selected_ip and not any(self.peer_identity(d)==self.selected_identity for d in devices):
             idle = any(d['ip']==self.selected_ip and d.get('idle') for d in devices)
             self.target_ip.set_text('')
             self.set_auth(False)
             self.remote_hint.set_text('设备在线，可重新选择并请求本次控制' if idle else '设备状态已变化，请重新选择')
+        if failed:
+            self.remote_hint.set_text(message)
         if known is not None:
             self.known = known
         snapshot = (devices, self.known, message)
@@ -531,6 +547,11 @@ class ViewerControls:
                     forget.connect('clicked',self.forget_view,device)
                     actions.add(forget)
             status = 'pending' if (prefix or device.get('trust_paused')) and not device.get('idle') else 'online'
+            reachable = device.get('chat_reachable' if device.get('idle') else 'control_reachable')
+            if device.get('checking'):
+                kind, status = '正在确认', 'pending'
+            elif reachable is False:
+                kind, status = ('请求服务未响应' if device.get('idle') else '远控未响应'), 'pending'
             row.add(Gtk.Label(label='●  ' + kind, name=status, width_chars=17, xalign=0))
             row.add(actions)
             row.add(self.copy_button('复制 IP', lambda ip=device['ip']: ip))

@@ -56,7 +56,7 @@ pub fn run(
             }
         }
         let socket = listener.as_ref().unwrap();
-        let incoming = match socket.accept() {
+        let incoming = match socket.accept(false) {
             Ok(Some(pair)) => pair,
             Ok(None) => {
                 thread::sleep(Duration::from_millis(75));
@@ -67,9 +67,8 @@ pub fn run(
                 continue;
             }
         };
-        let (s, remote) = incoming;
+        let (s, remote, first) = incoming;
         let auth = (|| -> Result<_> {
-            let first = method(&s)?;
             let identity = first == b'I';
             let tag = if identity { method(&s)? } else { first };
             ensure!(matches!(tag, TRUSTED | RETRY));

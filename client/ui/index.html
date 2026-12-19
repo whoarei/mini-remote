@@ -9,6 +9,7 @@
 <script defer src="store.js"></script>
 <script defer src="appearance.js"></script>
 <script defer src="app.js"></script>
+<script defer src="direct.js"></script>
 <script defer src="host.js"></script>
 <script defer src="cli.js"></script>
 <script defer src="access.js"></script>
@@ -83,6 +84,7 @@
     <div class="row group">
       <h2>局域网设备 <span id="count"></span></h2>
       <button id="offline-toggle" aria-expanded="true" aria-controls="devices" hidden></button>
+      <button id="connect-direct" aria-haspopup="dialog">跨网段添加</button>
       <button id="refresh" title="刷新设备" aria-label="刷新设备"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg></button>
     </div>
     <div class="list">
@@ -133,6 +135,7 @@
   </section>
   <section id="preferences" role="tabpanel" aria-labelledby="settings" hidden>
     <div class="row settings-heading"><h1>设置</h1>
+      <button id="edit-direct" aria-haspopup="dialog">直连设备</button>
       <button id="open-storage" aria-haspopup="dialog">数据与存储</button>
       <button id="diagnose" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>运行诊断</button>
     </div>
@@ -180,6 +183,44 @@
     </div>
   </section>
 </main>
+<dialog class="box" id="direct" aria-labelledby="direct-title">
+  <div class="direct-head">
+    <h2 id="direct-title">添加设备</h2>
+    <button id="direct-cancel" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </div>
+  <p id="direct-intro">输入对方 IP。跨网段时，对方确认后双方会自动保存地址。</p>
+  <form>
+    <div class="direct-line">
+      <input id="direct-input" aria-label="对方的 IP 或邀请" aria-describedby="direct-error direct-note" maxlength="512" autocomplete="off" spellcheck="false" placeholder="输入对方 IP 或粘贴邀请" autofocus>
+      <button class="main-action" id="direct-save">添加设备</button>
+    </div>
+    <div class="direct-line" id="direct-wait" hidden><span role="status"></span><button type="button" id="direct-stop">取消请求</button></div>
+    <p role="alert" id="direct-error"></p>
+    <p id="direct-note">只添加可信设备。对方可发起会话，远控仍需授权。</p>
+  </form>
+  <div class="direct-invite">
+    <div class="direct-line">
+      <label for="direct-local">本机 IP</label>
+      <select id="direct-local"></select>
+      <button id="direct-copy"><svg viewBox="0 0 24 24"><use href="#copy-icon"/></svg>复制邀请</button>
+    </div>
+    <p id="direct-share" role="status"></p>
+  </div>
+  <div class="direct-head"><h3>已添加 <span id="direct-count"></span></h3><span id="direct-feedback" role="status"></span></div>
+  <div id="direct-list" aria-label="已添加的直连设备"></div>
+  <div id="direct-help" hidden>请确认对方已打开新版软件，并检查网络连接。<button data-help="missing">排查连接</button></div>
+  <div id="direct-once" hidden>
+    <button id="manual-control">使用配对码或密码</button>
+    <button id="dial">仅本次选择</button>
+  </div>
+</dialog>
+<dialog class="box" id="direct-request" aria-labelledby="direct-question">
+  <h2 id="direct-question">允许添加为直连设备？</h2>
+  <div class="direct-invite"><strong id="direct-from"></strong><p id="direct-identity"></p></div>
+  <p>同意后双方会保存对方的 IP，可以互相发现、聊天和传文件。远程控制仍需单独授权。</p>
+  <p>请先核对请求人。45 秒内未确认将自动拒绝。</p>
+  <div class="options"><button id="direct-deny" autofocus>拒绝</button><button id="direct-allow" class="main-action">同意添加</button></div>
+</dialog>
 <dialog class="box" id="diagnostics" aria-labelledby="diag-title">
   <div class="row"><h2 id="diag-title">运行诊断</h2><button id="diag-refresh">重新检查</button></div>
   <div id="diag-checks"></div>

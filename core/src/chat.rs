@@ -16,7 +16,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-const PORT: u16 = 47322;
+pub(crate) const PORT: u16 = 47322;
+mod introduction;
 pub(crate) mod photos;
 pub mod request;
 mod storage;
@@ -41,6 +42,7 @@ enum Event {
 pub struct Hub {
     links: Mutex<HashMap<String, SyncSender<Event>>>,
     listener: Mutex<Option<mpsc::Sender<()>>>,
+    introductions: Mutex<std::collections::HashSet<Ipv4Addr>>,
 }
 fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str().context("missing field")
@@ -55,7 +57,7 @@ fn addr(a: std::net::SocketAddr) -> Result<Ipv4Addr> {
     }
 }
 fn remote(ip: Ipv4Addr) -> bool {
-    crate::pairing::local_peer(ip) && !crate::desktop::local().addresses.contains(&ip)
+    crate::pairing::direct::allowed(ip) && !crate::desktop::local().addresses.contains(&ip)
 }
 impl Hub {
     /// In-memory clipboard content only. Files with a path never cross UI IPC.
@@ -102,9 +104,14 @@ impl Hub {
                         rx.recv_timeout(Duration::from_millis(120)),
                         Err(mpsc::RecvTimeoutError::Timeout)
                     ) {
-                        if let Ok((stream, a)) = listener.accept() {
+                        // Several desktops can refresh at the same time.
+                        // Drain a bounded burst before the next stop check.
+                        for _ in 0..16 {
+                            let Ok((stream, a)) = listener.accept() else {
+                                break;
+                            };
                             if let (Some(h), Ok(ip)) = (hub.upgrade(), addr(a)) {
-                                if remote(ip) {
+                                if ip.is_private() || ip.is_link_local() {
                                     let _ = h.open(ip, Some(stream), emit.clone(), None);
                                 }
                             }
@@ -112,9 +119,13 @@ impl Hub {
                     }
                 });
             }
+            "direct_add" => self.start_introduction(&v, emit)?,
             "connect" => {
                 let ip = string(&v, "ip")?.parse()?;
-                ensure!(remote(ip), "请选择同网段的其他电脑");
+                ensure!(
+                    remote(ip),
+                    "请选择其他电脑，跨网段时请在「设备」页点「＋」发送添加请求"
+                );
                 let expected = v["expected"].as_str().unwrap_or("");
                 ensure!(expected.is_empty() || crate::identity::valid(expected));
                 let target = if v["identity"] == false && expected.is_empty() {
@@ -151,6 +162,15 @@ impl Hub {
         let (tx, rx) = mpsc::sync_channel(32);
         let mut links = self.links.lock().unwrap();
         ensure!(links.len() < 16, "会话已满");
+        let restricted = stream.is_some() && !remote(ip);
+        if restricted {
+            // The only pre-consent entry point is an explicit introduction
+            // from another private IPv4 on a private interface.
+            ensure!(ip.is_private() && !crate::desktop::local().addresses.contains(&ip));
+            ensure!(addr(stream.as_ref().unwrap().local_addr()?)?.is_private());
+            let mut pending = self.introductions.lock().unwrap();
+            ensure!(pending.len() < 4 && pending.insert(ip));
+        }
         let sid = id();
         links.insert(sid.clone(), tx.clone());
         let hub = Arc::downgrade(self);
@@ -161,12 +181,21 @@ impl Hub {
                 emit(event);
             };
             let caller = stream.is_none();
+            let mut silent = restricted;
             let result = (|| -> Result<()> {
                 let s = match stream {
                     Some(s) => s,
                     None => TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(5))?,
                 };
                 s.set_nonblocking(false)?;
+                if !caller && (restricted || introduction::is_request(&s)?) {
+                    silent = true;
+                    return introduction::incoming(s, ip, rx, &notify);
+                }
+                if !caller && crate::pairing::direct::take_query(&s)? {
+                    silent = true;
+                    return crate::pairing::direct::answer_chat(&s);
+                }
                 run(
                     s,
                     caller,
@@ -179,6 +208,12 @@ impl Hub {
             })();
             if let Some(h) = hub.upgrade() {
                 h.links.lock().unwrap().remove(&sid);
+                if restricted {
+                    h.introductions.lock().unwrap().remove(&ip);
+                }
+            }
+            if silent {
+                return;
             }
             let upgrade = result.as_ref().is_err_and(|e| e.is::<UpgradeRequired>());
             let mut closed = json!({"t":"closed","failed":result.is_err(),"out":caller,
@@ -299,16 +334,41 @@ fn open_channel(
             false
         }
     };
+    let purpose = if control_request {
+        Purpose::Control
+    } else if modern {
+        Purpose::Chat
+    } else {
+        Purpose::Legacy
+    };
+    establish(socket, caller, target, initial, purpose)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    Legacy,
+    Chat,
+    Control,
+    Introduction,
+}
+
+fn establish(
+    mut socket: TcpStream,
+    caller: bool,
+    target: Option<&str>,
+    mut initial: Option<Vec<u8>>,
+    purpose: Purpose,
+) -> Result<Channel> {
+    let control_request = purpose == Purpose::Control;
     let builder = snow::Builder::new(NOISE.parse()?);
     let pair = builder.generate_keypair()?;
     let builder = builder
         .local_private_key(&pair.private)?
-        .prologue(if control_request {
-            b"mini-remote/request/1"
-        } else if modern {
-            b"mini-remote/share/3"
-        } else {
-            b"mini-remote/share/2"
+        .prologue(match purpose {
+            Purpose::Introduction => b"mini-remote/direct/1",
+            Purpose::Control => b"mini-remote/request/1",
+            Purpose::Chat => b"mini-remote/share/3",
+            Purpose::Legacy => b"mini-remote/share/2",
         })?;
     let mut state = if caller {
         builder.build_initiator()?
@@ -336,14 +396,14 @@ fn open_channel(
         state: state.into_transport_mode()?,
     };
     // Wait for both sides to complete the handshake before releasing a queued send.
-    if modern {
+    if purpose != Purpose::Legacy {
         let peer = crate::identity::authenticate(
             caller,
             &digest,
-            if control_request {
-                b"request/1"
-            } else {
-                b"chat/3"
+            match purpose {
+                Purpose::Introduction => b"direct/1",
+                Purpose::Control => b"request/1",
+                _ => b"chat/3",
             },
             target.unwrap_or(""),
             |msg| {
@@ -358,7 +418,11 @@ fn open_channel(
     }
     // Keep the authenticated preface so both directions can recognize old
     // peers before offering any content. MRQ is a separate control protocol.
-    let version = if control_request { 3 } else { CHAT_VERSION };
+    let version = match purpose {
+        Purpose::Introduction => 1,
+        Purpose::Control => 3,
+        _ => CHAT_VERSION,
+    };
     channel.send(json!({"t":"ready","version":version}))?;
     let frame = read_frame(&mut channel.socket)?;
     check_ready(&channel.decode(&frame)?, version)?;

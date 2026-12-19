@@ -4,7 +4,7 @@ use anyhow::{bail, Result};
 use mini_core::{
     access::{Keys, PasswordFile},
     host_policy::{DeviceAction, DeviceEdit, Permissions},
-    pairing::Presence,
+    pairing::{direct, Presence},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -60,6 +60,7 @@ pub fn configure(action: &str) -> Result<()> {
             loop {
                 let listening = request["op"] == "listen";
                 let dial = request["op"] == "connect";
+                let adding = request["op"] == "direct_add";
                 let ip = request["ip"].clone();
                 let message = (request["sid"].clone(), request["id"].clone());
                 if hub.command(request, output.clone()).is_err() {
@@ -68,6 +69,10 @@ pub fn configure(action: &str) -> Result<()> {
                         output(json!({"t":"listen_failed"}));
                     } else if dial {
                         output(json!({"t":"closed","sid":"","ip":ip,"out":true,"failed":true}));
+                    } else if adding {
+                        output(
+                            json!({"t":"direct_result","sid":message.0,"error":"请等待上一条添加请求结束"}),
+                        );
                     } else {
                         output(
                             json!({"t":"error","sid":message.0,"id":message.1,"message":"会话不可用，请检查局域网地址或会话状态"}),
@@ -99,6 +104,22 @@ pub fn configure(action: &str) -> Result<()> {
             };
             println!("{reply}");
         }
+        "--direct-peers" => {
+            let value: Option<String> = serde_json::from_str(&input()?)?;
+            if let Some(value) = value {
+                if let Err(error) = direct::save(&value) {
+                    println!("{}", json!({"error": error.to_string()}));
+                    return Ok(());
+                }
+            }
+            println!("{}", json!({"addresses": direct::configured()?}));
+        }
+        "--direct-status" => println!("{}", serde_json::to_string(&direct::status()?)?),
+        "--direct-remove" => {
+            direct::remove(serde_json::from_str(&input()?)?)?;
+            println!("{}", json!({"addresses": direct::configured()?}));
+        }
+        "--needs-direct" => println!("{}", direct::needs_setup(serde_json::from_str(&input()?)?)),
         "--nearby" => println!("{}", serde_json::to_string(&mini_core::desktop::nearby()?)?),
         "--known" => println!("{}", serde_json::to_string(&crate::view::known()?)?),
         "--forget" => {

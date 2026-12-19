@@ -27,6 +27,7 @@ from host_access import HostAccess
 import conversation
 import diagnostics
 import device_name
+import direct_devices
 from window_state import MAIN_ZOOM, WindowState
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango
 from gi.repository import AyatanaAppIndicator3 as Indicator
@@ -72,6 +73,8 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.confirmation = None
         self.diagnostics_dialog = None
         self.name_dialog = None
+        self.direct_dialog = None
+        self.direct_editor = None
         self.listen_failures = 0
         self.listen_next = 0
         self.installing = False
@@ -351,6 +354,9 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         heading.pack_start(Gtk.Label(label='设置', name='title', xalign=0), True, True, 0)
         self.diagnose = Gtk.Button(label='运行诊断', name='diagnose', width_request=108)
         self.diagnose.connect('clicked', lambda _: diagnostics.open_dialog(self))
+        direct = Gtk.Button(label='直连设备', name='diagnose')
+        direct.connect('clicked', self.edit_direct)
+        heading.add(direct)
         import data_panel
         data = Gtk.Button(label='数据与存储', name='diagnose')
         data.connect('clicked', lambda _: data_panel.open_panel(self))
@@ -413,6 +419,14 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.version_detail = option('view-refresh', '软件更新', update, '当前版本 ' + updates.CURRENT)
         self.preferences_notice = Gtk.Label(name='danger', xalign=0, wrap=True)
         page.add(self.preferences_notice)
+
+    def edit_direct(self, *_, origin='settings', address=''):
+        if self.locked or self.prompt or self.exiting:
+            return
+        if self.direct_dialog:
+            self.direct_dialog.present()
+        else:
+            direct_devices.Editor(self, origin, address)
 
     def refresh_appearance(self):
         self.theme_picker.refresh()
@@ -866,6 +880,8 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         return result[0]
 
     def close_auxiliary_dialogs(self):
+        if self.direct_dialog:
+            self.direct_dialog.destroy()
         if self.login_dialog:
             self.login_dialog.destroy()
         if self.diagnostics_dialog:

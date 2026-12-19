@@ -123,8 +123,28 @@ async function run() {
             if (cmd === 'list_devices') {
               window.scans++;
               if(window.scanFailed)throw '模拟查找失败';
+              if(window.missing)return [{...rows[0],offline:true},...rows.slice(1)];
+              if(window.blocked)return [{...rows[0],control_reachable:false},...rows.slice(1)];
               return rows;
             }
+            if (cmd === 'direct_peers') {
+              if(args.remove)window.directValue=window.directValue.filter(ip=>ip!==args.remove);
+              return (window.directValue||=['10.22.33.44']).slice();
+            }
+            if (cmd === 'chat' && args.request.op==='direct_add') {
+              const {value,sid}=args.request;
+              if(value==='bad')return args.events.onmessage({t:'direct_result',sid,error:'请输入私网 IPv4 地址'});
+              args.events.onmessage({t:'direct_progress',sid,ip:value,waiting:true});
+              window.finishDirect=error=>{
+                if(!error&&!window.directValue.includes(value))window.directValue.push(value);
+                args.events.onmessage({t:'direct_result',sid,error});
+              };
+              if(window.restored)window.finishDirect('');
+              return;
+            }
+            if (cmd === 'needs_direct') return args.ip.startsWith('10.')&&!window.directValue?.includes(args.ip);
+            if (cmd === 'direct_status') return window.directValue.map(ip=>({ip,source:'192.168.1.102',
+              device:ip==='10.22.33.44'||window.restored?{name:'Studio-PC',ip,idle:true}:null}));
             if (cmd === 'local_desktop') return {name:window.customName || 'Studio-PC', hostname:'Studio-PC', addresses:['192.168.1.102']};
             if (cmd === 'suggest_device_name') {
               window.excluded = args.taken;
@@ -344,6 +364,46 @@ async function run() {
     assert.deepEqual(await page.evaluate(n=>window.helpTopics.slice(-n),contract.settings.length+1),
       ['settings',...contract.settings.map(([,topic])=>topic)]);
     assert.deepEqual(await get('#preferences .preference > button:not(#theme)').allTextContents(),contract.actions);
+    await click('#edit-direct');
+    assert.equal(await get('#direct-input').inputValue(),'');
+    assert.match(await get('#direct-list').innerText(),/10.22.33.44/);
+    await get('#direct-input').fill('bad');
+    await click('#direct-save');
+    assert.match(await get('#direct-error').innerText(),/IPv4/);
+    await click('#direct-copy');
+    const invitation=await page.evaluate(()=>window.copied);
+    assert.match(invitation,/192\.168\.1\.102/);
+    await get('#direct-input').fill(invitation.replace('192.168.1.102','10.2.3.4'));
+    assert.equal(await get('#direct-input').inputValue(),'10.2.3.4');
+    await click('#direct-save');
+    await get('#direct-wait').waitFor();
+    assert.match(await get('#direct-wait').innerText(),/等待对方确认/);
+    assert.deepEqual(await page.evaluate(()=>window.directValue),['10.22.33.44']);
+    await shot('windows-direct-wait');
+    await click('#direct-stop');
+    await page.evaluate(()=>window.finishDirect('迟到的回复'));
+    assert.match(await get('#direct-error').innerText(),/已取消/);
+    await click('#direct-save');
+    await page.evaluate(()=>window.finishDirect('对方已拒绝添加'));
+    assert.match(await get('#direct-error').innerText(),/已拒绝/);
+    await click('#direct-save');
+    await page.evaluate(()=>window.finishDirect(''));
+    assert.deepEqual(await page.evaluate(()=>window.directValue),['10.22.33.44','10.2.3.4']);
+    await get('#direct-help').waitFor();
+    await shot('windows-direct');
+    await click('#direct-help button');
+    assert.equal(await page.evaluate(()=>window.helpTopics.at(-1)),'missing');
+    await page.setViewportSize({width:370,height:480});
+    assert(await get('#direct').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await shot('windows-direct-narrow');
+    await page.setViewportSize({width:main.width,height:main.height});
+    await page.evaluate(()=>window.restored=true);
+    await click('.direct-peer:first-child .direct-primary');
+    assert.equal(await get('.direct-peer:first-child .state').innerText(),'已发现');
+    await click('[aria-label="移除 10.2.3.4"]');
+    await click('.direct-confirm');
+    assert.deepEqual(await page.evaluate(()=>window.directValue),['10.22.33.44']);
+    await click('#direct-cancel');
     await click('#settings-name');
     assert.equal(await get('#name-input').getAttribute('placeholder'),'Studio-PC');
     assert.equal(await get('#name-input').inputValue(),'机灵的耳廓狐');
@@ -868,6 +928,23 @@ async function run() {
     await page.keyboard.press('F5');
     await get('.quick').first().waitFor();
     assert.doesNotMatch(await get('#info').textContent(),/查找失败/);
+    await page.evaluate(()=>{window.missing=true});
+    await click('#refresh');
+    assert.equal(await get('.device:first-child .state').textContent(),'正在确认');
+    await click('#refresh');
+    assert.equal(await get('.device:first-child .state').textContent(),'离线');
+    await page.evaluate(()=>{window.missing=false;window.blocked=true});
+    await click('#refresh');
+    assert.equal(await get('.device:first-child .state').textContent(),'远控未响应');
+    await get('#code').fill('10.5.4.3');
+    await click('#connect');
+    await get('#direct').waitFor();
+    assert.equal(await get('#direct-input').inputValue(),'10.5.4.3');
+    await click('#direct-cancel');
+    await click('#connect-direct');
+    assert.equal(await get('#direct-input').inputValue(),'10.5.4.3');
+    await click('#direct-cancel');
+    await get('#code').press('Escape');
     await get('#code').fill('12345678');
     await page.evaluate(() => activate(document.getElementById('in')));
     await page.goto(url + '?native');

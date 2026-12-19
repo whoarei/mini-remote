@@ -156,6 +156,19 @@ try:
             wait(lambda: app.until)
             wait(lambda: 'host.invitation_created' in events.read_text())
             original = app.current_code()
+            # Discovery must never consume the five attempts or open a session.
+            for _ in range(6):
+                with socket.create_connection(('192.168.88.1', 47321), timeout=2) as probe:
+                    probe.sendall(b'?')
+                    probe.shutdown(socket.SHUT_WR)
+                    answer = probe.makefile('rb')
+                    assert answer.read(4) == b'MRP1'
+                    size = int.from_bytes(answer.read(2), 'big')
+                    fields = json.loads(answer.read(size))
+                    assert fields['index'] == original[:2] and fields['probe'] == '1'
+                    assert original not in str(fields)
+                    answer.close()
+            assert app.current_code() == original and not app.members
             rename_device('书房 PC-2')
             wait(lambda: broadcast() == f'false|{original[:2]}|书房 PC-2', timeout=12)
             assert app.current_code() == original
@@ -228,7 +241,7 @@ try:
     listener = app.child
     app.remote_tab.clicked()
     wait(lambda: app.refresh.get_sensitive())
-    assert app.peers.get_children()[0].get_text() == '未发现其他设备'
+    assert '跨网段添加' in app.peers.get_children()[0].get_text()
     assert app.child is listener and listener.poll() is None
     app.host_tab.clicked()
     assert 'long-password-for-test' not in app.settings.path.read_text()

@@ -56,22 +56,39 @@ pub fn chat(
     request: Value,
     events: tauri::ipc::Channel<Value>,
 ) -> Result<(), String> {
+    let adding = request["op"] == "direct_add";
     hub.command(
-        request,
+        check_consent(request),
         Arc::new(move |event| {
             let _ = events.send(event);
         }),
     )
-    .map_err(|_| "请检查局域网地址或会话状态".into())
+    .map_err(|_| {
+        if adding {
+            "请等待上一条添加请求结束"
+        } else {
+            "请检查局域网地址或会话状态"
+        }
+        .into()
+    })
+}
+fn check_consent(mut request: Value) -> Value {
+    if request["op"] == "direct_reply"
+        && request["allow"] == true
+        && (!mini_host::desktop_available() || crate::host_access::check_enabled().is_err())
+    {
+        request["allow"] = Value::Bool(false);
+    }
+    request
 }
 #[tauri::command]
 pub fn chat_action(hub: tauri::State<'_, Arc<Hub>>, request: Value) -> Result<(), String> {
     if matches!(
         request["op"].as_str(),
-        Some("listen" | "connect" | "save_copy")
+        Some("listen" | "connect" | "save_copy" | "direct_add")
     ) {
         return Err("需要事件通道".into());
     }
-    hub.command(request, Arc::new(|_| {}))
+    hub.command(check_consent(request), Arc::new(|_| {}))
         .map_err(|_| "会话不可用".into())
 }

@@ -44,7 +44,10 @@ pub(super) fn incoming(
 }
 
 pub fn connect(ip: Ipv4Addr, expected: &str) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
-    ensure!(remote(ip), "请选择同网段的其他电脑");
+    ensure!(
+        remote(ip),
+        "请选择其他电脑，跨网段时请在「设备」页点「＋」发送添加请求"
+    );
     let socket = TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(5))
         .context("无法发送控制请求，请确认对方已打开软件并解锁")?;
     let mut channel = open_channel(socket, true, Some(expected), true)

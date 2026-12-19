@@ -16,6 +16,8 @@ async function run(){
    const ip='192.168.2.9',local='192.168.2.10';
    const rows=[{ip,name:'Office-PC',os:'windows',idle:true},{ip:'192.168.2.11',name:'RK3588-01',os:'linux',password:true,enroll_v2:true}];
    window.renamePeer=name=>{rows[0].name=name};
+   const scheduleScan=window.setTimeout;
+   window.setTimeout=(f,ms,...args)=>ms===5000&&f.name==='show'?(window.tickDevices=f):scheduleScan(f,ms,...args);
    window.events=[];window.commands=[];
     const retryTest=location.search==='?retry';
     if(retryTest){
@@ -31,7 +33,10 @@ async function run(){
      if(cmd==='chat_file_bytes'){
       window.raw={headers:options.headers,data:Array.from(args)};return;
      }
-     if(cmd==='list_devices')return rows;
+     if(cmd==='list_devices')return window.missing?rows.slice(1):rows.map(r=>({...r,chat_reachable:!window.blocked}));
+     if(cmd==='direct_peers')return window.savedDirect||[];
+     if(cmd==='needs_direct')return args.ip.startsWith('10.');
+     if(cmd==='direct_status')return [{ip,source:local,device:{...rows[0],chat_reachable:true}}];
      if(cmd==='access_status')return config;
      if(cmd==='windows_service_status')return window.broker||'absent';
      if(cmd==='windows_service_manage'){
@@ -74,6 +79,11 @@ async function run(){
      }
      if(cmd==='chat'||cmd==='chat_action'){
       const q=args.request;window.commands.push(q);
+      if(q.op==='direct_add'){
+       window.savedDirect=[q.value];
+       args.events.onmessage({t:'direct_result',sid:q.sid,error:''});
+       return;
+      }
       if(q.op==='listen'){
        if(retryTest&&window.commands.length===1)throw '端口使用中';
        window.incoming=args.events.onmessage;
@@ -104,8 +114,34 @@ async function run(){
   assert.deepEqual(await page.evaluate(()=>window.commands),[{op:'listen',on:true}]);
   assert.equal(await get('#chat-listen').count(),0);
   assert.doesNotMatch(await get('.chat-empty').innerText(),/允许接收会话|发起会话|连接码/);
+  await click('#chat-add');
+  await get('#direct-input').fill('10.0.0.4');
+  await click('#dial');
+  assert.match(await get('#direct-error').innerText(),/添加设备/);
+  await get('#direct-input').fill('192.168.2.9');
+  await get('#direct-input').press('Enter');
+  await get('.direct-primary').waitFor();
+  await shot('windows-add-direct');
+  await click('.direct-primary');
+  assert.equal(await get('#direct').isVisible(),false);
+  assert.match(await get('#chat-title').innerText(),/Office-PC/);
   await click('#chat-refresh');
-  assert.equal(await page.evaluate(()=>window.commands.length),1);
+  assert.deepEqual(await page.evaluate(()=>window.commands.map(c=>c.op)),['listen','direct_add']);
+  await get('#draft').fill('保留草稿');
+  await page.evaluate(()=>{window.missing=true;return window.tickDevices()});
+  assert.match(await get('#chat-title').innerText(),/正在确认/);
+  await page.evaluate(()=>window.tickDevices());
+  assert.match(await get('#chat-title').innerText(),/离线/);
+  assert(await get('#draft').isDisabled());
+  await page.evaluate(()=>{window.missing=false;window.blocked=true;return window.tickDevices()});
+  assert.match(await get('#chat-title').innerText(),/会话未响应/);
+  await page.evaluate(()=>{window.blocked=false;return window.tickDevices()});
+  assert(await get('#draft').isEnabled());
+  assert.equal(await get('#draft').inputValue(),'保留草稿');
+  const selectedPeer=await get('.chat-peer.current').elementHandle();
+  await page.evaluate(()=>window.tickDevices());
+  assert(await selectedPeer.evaluate(el=>el.isConnected));
+  await get('#draft').fill('');
   await shot('device-home');
   await page.evaluate(()=>window.renamePeer('好奇的水獭'));
   await click('#chat-refresh');
@@ -291,6 +327,25 @@ async function run(){
   await fileBtn('另存为').click();
   assert.equal((await last()).source,'D:\\归档\\验收 (1).pdf');
   await click('#chat-back');await click('#chat-local');
+  const addRequest=sid=>page.evaluate(({sid,peer})=>window.incoming({
+    t:'direct_request',sid,name:'Office-PC',ip:'10.2.3.4',peer,verified:false
+  }),{sid,peer});
+  await addRequest('direct-no');
+  await get('#direct-request').waitFor();
+  assert(await get('#direct-deny').evaluate(b=>b===document.activeElement));
+  assert.match(await get('#direct-from').innerText(),/Office-PC · 10.2.3.4/);
+  assert.match(await get('#direct-request').innerText(),/远程控制仍需单独授权/);
+  await click('#direct-deny');
+  assert.deepEqual(await last(),{op:'direct_reply',sid:'direct-no',allow:false,busy:false});
+  await addRequest('direct-cancelled');
+  await page.evaluate(()=>window.incoming({t:'direct_end',sid:'direct-cancelled',accepted:false}));
+  assert(!await get('#direct-request').isVisible());
+  await addRequest('direct-yes');
+  await get('#direct-request').waitFor();
+  await shot('windows-direct-request');
+  await click('#direct-allow');
+  assert.deepEqual(await last(),{op:'direct_reply',sid:'direct-yes',allow:true,busy:false});
+  assert.equal(await page.evaluate(()=>window.grant),undefined);
   const request=sid=>page.evaluate(({sid,peer})=>window.incoming({
     t:'control_request',sid,ip:'192.168.2.9',local:'192.168.2.10',peer,verified:false
   }),{sid,peer});

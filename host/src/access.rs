@@ -196,6 +196,7 @@ impl Session {
 // Only the invitation/access advertisement follows the control socket.
 struct Listener {
     socket: TcpListener,
+    announcement: Announcement,
     discovery: Option<Discovery>,
     code: Option<String>,
     started: Instant,
@@ -213,16 +214,14 @@ impl Listener {
         let socket = TcpListener::bind((ip, 47321))?;
         socket.set_nonblocking(true)?;
         let code = invite.then(new_code);
-        let discovery = if let Some(code) = &code {
-            let service = advertise(ip, 47321, code, first && policy.keys.is_some());
+        let announcement = if let Some(code) = &code {
+            let service = Announcement::invitation(code, first && policy.keys.is_some())?;
             println!("PAIR {code} {displays}");
             service
         } else {
             let keys = policy.keys.as_ref().context("no host identity")?;
             ensure!(policy.password.is_some() || !policy.allowed.is_empty());
-            let service = advertise_access(
-                ip,
-                47321,
+            let service = Announcement::access(
                 &keys.public,
                 policy.password.is_some(),
                 !policy.allowed.is_empty(),
@@ -233,11 +232,14 @@ impl Listener {
                 println!("READY");
             }
             service
-        }
-        .map_err(|_| log("discovery_unavailable", json!({})))
-        .ok();
+        };
+        let discovery = announcement
+            .publish(&[IpAddr::V4(ip)], 47321)
+            .map_err(|_| log("discovery_unavailable", json!({})))
+            .ok();
         Ok(Self {
             socket,
+            announcement,
             discovery,
             code,
             started: Instant::now(),
@@ -249,7 +251,7 @@ impl Listener {
         self.code.is_some() && self.started.elapsed() >= INVITATION_TTL
     }
 
-    fn accept(&self) -> Result<Option<(TcpStream, Ipv4Addr)>> {
+    fn accept(&self, desktop: bool) -> Result<Option<(TcpStream, Ipv4Addr, u8)>> {
         let (s, addr) = match self.socket.accept() {
             Ok(a) => a,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
@@ -258,7 +260,12 @@ impl Listener {
         let IpAddr::V4(remote) = addr.ip() else {
             return Ok(None);
         };
-        if !local_peer(remote) {
+        let allowed = if desktop {
+            direct::allowed(remote)
+        } else {
+            local_peer(remote)
+        };
+        if !allowed {
             return Ok(None);
         }
         #[cfg(windows)]
@@ -267,7 +274,12 @@ impl Listener {
         }
         // Winsock inherits nonblocking mode. Authentication uses timed blocking I/O.
         s.set_nonblocking(false)?;
-        Ok(Some((s, remote)))
+        let first = method(&s).unwrap_or_default();
+        if first == direct::QUERY {
+            let _ = self.announcement.answer(&s);
+            return Ok(None);
+        }
+        Ok(Some((s, remote, first)))
     }
 }
 
@@ -285,7 +297,7 @@ fn publish_screen(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()>
         source,
     } = serde_json::from_str(&input()?)?;
     mini_core::watch::project(&displays, &screen)?;
-    ensure!(local_peer(remote) && !mini_core::desktop::local().addresses.contains(&remote));
+    ensure!(direct::allowed(remote) && !mini_core::desktop::local().addresses.contains(&remote));
     let listener = TcpListener::bind((ip, mini_core::watch::PORT))?;
     listener.set_nonblocking(true)?;
     let _local = Local::watch(true, false, false);
@@ -329,7 +341,7 @@ struct ApprovedRequest {
 
 fn receive_request(ip: Ipv4Addr, request: ApprovedRequest) -> Result<(Signal, Ipv4Addr)> {
     let ApprovedRequest { remote, expected } = request;
-    ensure!(local_peer(remote) && !mini_core::desktop::local().addresses.contains(&remote));
+    ensure!(direct::allowed(remote) && !mini_core::desktop::local().addresses.contains(&remote));
     ensure!(mini_core::identity::valid(&expected));
     let listener = TcpListener::bind((ip, 47321))?;
     listener.set_nonblocking(true)?;
@@ -339,8 +351,12 @@ fn receive_request(ip: Ipv4Addr, request: ApprovedRequest) -> Result<(Signal, Ip
     while active() && start.elapsed() < Duration::from_secs(15) {
         match listener.accept() {
             Ok((s, addr)) if addr.ip() == IpAddr::V4(remote) => {
-                drop(listener);
                 s.set_nonblocking(false)?;
+                // A simultaneous refresh must not consume this one-use ticket.
+                if direct::take_query(&s).unwrap_or(true) {
+                    continue;
+                }
+                drop(listener);
                 let link = mini_core::chat::request::accept(s, &ticket, &expected)?;
                 return Ok((link, remote));
             }
@@ -421,8 +437,11 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             if last_network_check.elapsed() >= Duration::from_secs(2) {
                 let desktop = mini_core::desktop::local();
                 ensure!(desktop.addresses.contains(&ip), "interface changed");
-                if let Some(service) = listener.as_mut().and_then(|l| l.discovery.as_mut()) {
-                    let _ = service.update_name(&desktop.name);
+                if let Some(listener) = listener.as_mut() {
+                    listener.announcement.rename(&desktop.name);
+                    if let Some(service) = &mut listener.discovery {
+                        let _ = service.update_name(&desktop.name);
+                    }
                 }
                 last_network_check = Instant::now();
             }
@@ -539,7 +558,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 invite = false;
                 continue;
             }
-            let Some((s, remote)) = incoming.accept()? else {
+            let Some((s, remote, first)) = incoming.accept(!greeter && !desktop.locked)? else {
                 thread::sleep(Duration::from_millis(40));
                 continue;
             };
@@ -550,7 +569,6 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     policy.allowed.retain(|key| *key != s.controller.method);
                 }
             }
-            let first = method(&s).unwrap_or_default();
             let identity = first == b'I';
             if identity && greeter {
                 continue;

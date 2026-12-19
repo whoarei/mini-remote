@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 const SERVICE: &str = "_miniremote._tcp.local.";
+pub mod direct;
 pub fn new_code() -> String {
     format!("{:08}", rand::random_range(0..100_000_000u32))
 }
@@ -78,7 +79,7 @@ impl Presence {
                     if let Some(service) = &mut published {
                         let _ = service.update_name(&local.name);
                     } else if !addresses.is_empty() {
-                        published = publish(&addresses, &local.name, 0, &[("v", "3")]).ok();
+                        published = Announcement::idle(&local.name).publish(&addresses, 0).ok();
                     }
                     if !matches!(
                         rx.recv_timeout(Duration::from_secs(5)),
@@ -103,71 +104,80 @@ impl Drop for Presence {
     }
 }
 
-pub fn advertise(ip: Ipv4Addr, port: u16, code: &str, enroll: bool) -> Result<Discovery> {
-    ensure!(valid(code));
-    let bind = if enroll { "1" } else { "0" };
-    publish(
-        &[IpAddr::V4(ip)],
-        &crate::desktop::local().name,
-        port,
-        &[
-            ("index", &code[..2]),
-            ("v", "1"),
-            ("bind", bind),
-            ("names", "utf8"),
-            ("enroll", if enroll { "2" } else { "0" }),
-        ],
-    )
-}
-pub fn advertise_access(
-    ip: Ipv4Addr,
-    port: u16,
-    id: &str,
-    password: bool,
-    trusted: bool,
-    enroll: bool,
-) -> Result<Discovery> {
-    publish(
-        &[IpAddr::V4(ip)],
-        &crate::desktop::local().name,
-        port,
-        &[
-            ("v", "2"),
-            ("id", id),
-            ("password", if password { "1" } else { "0" }),
-            ("names", "utf8"),
-            ("enroll", if password && enroll { "2" } else { "0" }),
-            ("trusted", if trusted { "1" } else { "0" }),
-            // A saved controller can check its own status even if the last
-            // usable grant was removed. Never publish the individual grants.
-            ("trust_status", "1"),
-        ],
-    )
-}
-fn publish(
-    addresses: &[IpAddr],
-    name: &str,
-    port: u16,
-    fields: &[(&str, &str)],
-) -> Result<Discovery> {
-    let mut service = Discovery {
-        daemon: ServiceDaemon::new()?,
-        label: format!("mini-{:016x}", rand::random::<u64>()),
-        addresses: addresses.to_vec(),
-        port,
-        props: fields
-            .iter()
-            .copied()
-            .chain([("os", std::env::consts::OS)])
-            .chain(crate::identity::current().ok().map(|_| ("identity", "1")))
-            .map(|(k, v)| (k.into(), v.into()))
-            .collect(),
-    };
-    service.update_name(name)?;
-    Ok(service)
+// Only these public TXT properties are shared by multicast and TCP queries.
+// Keep them available even when the local mDNS daemon cannot start.
+pub struct Announcement(HashMap<String, String>);
+impl Announcement {
+    pub fn invitation(code: &str, enroll: bool) -> Result<Self> {
+        ensure!(valid(code));
+        let bind = if enroll { "1" } else { "0" };
+        Ok(Self::new(
+            &crate::desktop::local().name,
+            &[
+                ("index", &code[..2]),
+                ("v", "1"),
+                ("bind", bind),
+                ("names", "utf8"),
+                ("enroll", if enroll { "2" } else { "0" }),
+            ],
+        ))
+    }
+    pub fn access(id: &str, password: bool, trusted: bool, enroll: bool) -> Self {
+        Self::new(
+            &crate::desktop::local().name,
+            &[
+                ("v", "2"),
+                ("id", id),
+                ("password", if password { "1" } else { "0" }),
+                ("names", "utf8"),
+                ("enroll", if password && enroll { "2" } else { "0" }),
+                ("trusted", if trusted { "1" } else { "0" }),
+                // A saved controller can check its own status even if the last
+                // usable grant was removed. Never publish the individual grants.
+                ("trust_status", "1"),
+            ],
+        )
+    }
+    fn idle(name: &str) -> Self {
+        Self::new(name, &[("v", "3")])
+    }
+    fn new(name: &str, fields: &[(&str, &str)]) -> Self {
+        Self(
+            fields
+                .iter()
+                .copied()
+                .chain([("os", std::env::consts::OS), ("name", name), ("probe", "1")])
+                .chain(crate::identity::current().ok().map(|_| ("identity", "1")))
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        )
+    }
+    pub fn rename(&mut self, name: &str) {
+        self.0.insert("name".into(), name.into());
+    }
+    pub fn publish(&self, addresses: &[IpAddr], port: u16) -> Result<Discovery> {
+        let mut props = self.0.clone();
+        let name = props.remove("name").context("missing public name")?;
+        let mut service = Discovery {
+            daemon: ServiceDaemon::new()?,
+            label: format!("mini-{:016x}", rand::random::<u64>()),
+            addresses: addresses.to_vec(),
+            port,
+            props,
+        };
+        service.update_name(&name)?;
+        Ok(service)
+    }
 }
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct Device {
+    #[serde(skip)]
+    pub probe: bool,
+    // Determined locally. None means a legacy peer or no probe result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_reachable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control_reachable: Option<bool>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub identity: bool,
     // Set only by the local desktop after discovery. Never parse an expected ID from TXT.
@@ -248,6 +258,9 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
         .iter()
         .filter_map(|addr| match addr {
             IpAddr::V4(ip) => Some(Device {
+                probe: info.get_property_val_str("probe") == Some("1"),
+                chat_reachable: None,
+                control_reachable: None,
                 expected: None,
                 identity: info.get_property_val_str("identity") == Some("1"),
                 ip: *ip,
@@ -339,7 +352,13 @@ pub fn discover(code: &str, port: u16) -> Result<Ipv4Addr> {
 }
 pub fn discover_device(code: &str, port: u16) -> Result<Device> {
     ensure!(valid(code));
-    let ips: Vec<_> = scan(port, Duration::from_secs(4))?
+    let timeout = Duration::from_secs(4);
+    let devices = if port == direct::CONTROL {
+        direct::peers(timeout)?
+    } else {
+        scan(port, timeout)?
+    };
+    let ips: Vec<_> = devices
         .into_iter()
         .filter(|d| d.index == code[..2])
         .collect();

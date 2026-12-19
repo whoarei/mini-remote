@@ -147,7 +147,10 @@ fn connect() -> Result<()> {
     } else {
         r.ip.parse::<Ipv4Addr>().context("请填写设备 IPv4 地址")?
     };
-    ensure!(local_peer(remote), "请选择同网段设备");
+    ensure!(
+        direct::allowed(remote),
+        "请在「连接」页点「跨网段添加」，等对方确认后再连接"
+    );
     ensure!(
         !mini_core::desktop::local().addresses.contains(&remote),
         "不能连接本机"

@@ -1,5 +1,5 @@
 //! Local UI capabilities. Never advertise these as remote access permissions.
-use crate::pairing::{scan, Device};
+use crate::pairing::{direct, Device};
 use anyhow::{Context, Result};
 use std::{net::Ipv4Addr, path::PathBuf, time::Duration};
 
@@ -49,10 +49,7 @@ pub fn local() -> DesktopInfo {
 
 /// Both shells list peers only, even when advertising an invitation locally.
 pub fn nearby() -> Result<Vec<Device>> {
-    let mut devices = scan(47321, Duration::from_millis(1800))
-        .inspect_err(|e| crate::telemetry::failure("discovery_failed", e))?;
-    let addresses = local().addresses;
-    devices.retain(|d| !addresses.contains(&d.ip));
+    let mut devices = direct::peers(Duration::from_millis(1800))?;
     #[cfg(unix)]
     for device in &mut devices {
         if let Some(id) = &device.id {

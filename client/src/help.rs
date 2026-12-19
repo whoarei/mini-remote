@@ -22,6 +22,7 @@ const TOPICS: &[&str] = &[
     "allow-sound",
     "update",
     "faq",
+    "missing",
     "waiting",
     "many",
 ];

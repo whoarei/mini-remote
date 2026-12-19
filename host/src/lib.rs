@@ -487,6 +487,10 @@ pub extern "C" fn mini_host() -> i32 {
         Some(
             "--storage"
             | "--diagnostics"
+            | "--direct-peers"
+            | "--direct-status"
+            | "--direct-remove"
+            | "--needs-direct"
             | "--local-desktop"
             | "--suggest-device-name"
             | "--save-device-name",

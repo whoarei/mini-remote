@@ -32,7 +32,7 @@ fn xdg(var: &str, fallback: &str) -> Result<PathBuf> {
         .context("无用户目录")?
         .join("mini-remote"))
 }
-fn private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -43,7 +43,7 @@ fn private_dir(dir: &Path) -> Result<()> {
     ensure!(dir.symlink_metadata()?.is_dir());
     Ok(())
 }
-fn atomic(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+pub(crate) fn atomic(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context("目录不存在")?)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;

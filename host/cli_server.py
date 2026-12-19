@@ -478,7 +478,8 @@ class Server:
         elif q.get('cmd') == 'devices':
             # mDNS takes about two seconds. Keep it off the GTK thread.
             try:
-                fields = ('ip', 'name', 'os', 'idle', 'temporary_only', 'password', 'trust_paused')
+                fields = ('ip', 'name', 'os', 'idle', 'temporary_only', 'password', 'trust_paused',
+                          'chat_reachable', 'control_reachable')
                 known = set(access_settings.helper('--known'))
                 result = []
                 for row in access_settings.helper('--nearby'):

@@ -93,6 +93,56 @@ h2{font-size:14px}
 #service-pause{margin-top:6px;color:var(--accent)}
 #preferences{padding-block:22px 12px}
 .settings-heading{margin-bottom:12px}
+.settings-heading h1,.group h2{margin-right:auto}
+#direct{width:min(480px,96vw);max-height:94vh;overflow:auto;padding:20px 22px;font-size:13px}
+#direct p{margin:0;font-size:13px;color:var(--sub);line-height:1.6}
+#direct h2{font-size:18px}
+#direct h3{margin:0;font-size:14px;font-weight:600}
+.direct-head,.direct-line,.direct-peer,#direct-once{display:flex;align-items:center;gap:8px}
+.direct-head,#direct-once{justify-content:space-between}
+#direct-cancel,.direct-remove{color:var(--sub)}
+#direct #direct-intro{margin:2px 0 14px}
+#direct-input,#direct-local{min-width:0;flex:1;font:inherit;height:38px;padding:0 10px;border:1px solid var(--edge);border-radius:7px;color:inherit}
+#direct-input:focus{border-color:var(--accent);outline:0;box-shadow:0 0 0 2px var(--tint)}
+#direct-save{height:38px;white-space:nowrap}
+#direct #direct-note,#direct #direct-share{margin-top:6px;font-size:12px}
+#direct #direct-error:not(:empty){margin-top:7px;color:var(--red)}
+#direct-wait{justify-content:space-between;gap:4px;margin-top:6px;color:var(--accent)}
+#direct-stop{flex:none;color:var(--red)}
+#direct-request{width:min(420px,96vw);overflow-wrap:anywhere}
+#direct-request h2{font-size:18px}
+#direct-request p{font-size:13px;line-height:1.65}
+#direct-request #direct-identity{margin:4px 0 0;color:var(--sub)}
+.direct-invite{background:var(--rail);border:1px solid var(--border);padding:10px 12px;border-radius:9px;margin:16px 0 18px}
+#direct-local{font:600 14px Consolas,monospace;height:32px;padding:0 4px}
+#direct-local:disabled{border:0;opacity:1;appearance:none;background:none}
+#direct-copy{gap:4px;font-weight:600}
+#direct-copy svg,.direct-remove svg{width:16px;height:16px}
+#direct-list{margin-top:7px;overflow:auto;max-height:min(200px,36vh);scrollbar-width:thin}
+#direct-count,#direct-feedback,#direct-list:empty:after,#direct-help{font-size:12px;font-weight:400;color:var(--sub)}
+#direct-list:empty:after{content:'还没有直连设备。添加多个 IP 时请用逗号分隔。'}
+.direct-peer{min-height:58px;border-top:1px solid var(--border);padding:6px 0}
+.direct-details{min-width:0;flex:1}
+.direct-details b,.direct-details small{display:block;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.direct-details b{font-size:13px;font-weight:500}
+.direct-details small{font-weight:400;margin-top:3px}
+.direct-peer .state{font-size:12px;gap:5px}
+.direct-peer .pending{color:var(--orange)}
+.direct-peer .checking{color:var(--sub)}
+.direct-primary{background:var(--tint);padding-inline:10px}
+.direct-remove:hover,.direct-confirm{color:var(--red)}
+#direct-help{margin-top:5px}
+#direct-help button{display:inline;padding:4px}
+#direct-once{padding-top:10px;margin-top:12px;border-top:1px solid var(--border)}
+@media(max-width:450px){
+ #direct{padding:14px}
+ #direct-save,#direct-once button,.direct-primary{padding-inline:6px}
+ .direct-invite{padding:8px}
+ .direct-line,.direct-peer{gap:4px}
+ #direct-copy svg,.direct-peer .state:before{display:none}
+ .direct-peer{flex-wrap:wrap}
+ .direct-details{flex-basis:100px}
+}
 #diagnose svg{width:16px;height:16px}
 #diagnostics{width:min(440px,96vw);max-height:90vh;overflow:auto}
 #diagnostics h2{font-size:18px}

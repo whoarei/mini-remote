@@ -80,3 +80,4 @@ fn main(){
 RS
 xvfb-run -a /usr/bin/python3 build/test-login.py --worker
 dbus-run-session -- xvfb-run -a /usr/bin/python3 build/test-access.py
+xvfb-run -a /usr/bin/python3 build/test-direct.py

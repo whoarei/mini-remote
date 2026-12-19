@@ -13,6 +13,25 @@ const key = d => d.id || (d.ip + '/' + d.index);
 // New listeners can answer a binding check even with no enabled grants.
 // Only legacy listeners need the aggregate capability flag.
 const canTryTrusted = d => !!(d?.saved && (d.trust_status || d.trusted));
+// Keep only the preceding scan, per page. Never extend a grace period
+// from a cached row or hide a changed invitation, address or binding.
+function deviceHistory() {
+  let previous = [], stamp = 0;
+  return (rows, failed=false) => {
+    const now = performance.now(), result = rows.slice();
+    if (now - stamp < 15000) previous.forEach((d, i) => {
+      if (rows.some(n => !n.offline && (n.ip === d.ip || (d.id && n.id === d.id)))) return;
+      const saved = d.saved ? result.find(n => n.offline && n.id === d.id) : null;
+      if (d.saved && !saved && !failed) return;
+      if (saved) result.splice(result.indexOf(saved),1);
+      result.splice(i,0,{...d,checking:true});
+    });
+    previous = rows.filter(d => !d.offline).map(d => ({...d}));
+    stamp = now;
+    return result;
+  };
+}
+const controlHistory = deviceHistory();
 let controlTarget='',controlAddress='';
 let mode = 'code', selected, scanning = false, connecting = false;
 let scheduled, lastSnapshot;
@@ -142,7 +161,7 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();
   if (e.repeat) return;
   const dialog=$('dialog[open]');
-  const context={audio:'allow-sound',update:'update',diagnostics:'faq',rename:'controller','device-name':'host',out:'controller',in:'host',settings:'settings',chats:'conversations','conversation-box':'conversations','access-policy':'trust'};
+  const context={audio:'allow-sound',update:'update',diagnostics:'faq',direct:'missing',rename:'controller','device-name':'host',out:'controller',in:'host',settings:'settings',chats:'conversations','conversation-box':'conversations','access-policy':'trust'};
   openHelp(context[dialog?.id || $('nav [aria-selected=true]').id] || 'top');
 });
 // Keep a failure link only as long as its corresponding status is visible.
@@ -597,7 +616,6 @@ function render(devices) {
       row.querySelector('use').setAttribute('href', '#' + device.os + '-icon');
       row.querySelector('svg').classList.add(device.os);
     }
-    row.classList.toggle('waiting', !!device.index);
     row.oncontextmenu = e => {
       e.preventDefault();
       openMenu(device, row, e.clientX, e.clientY);
@@ -608,10 +626,14 @@ function render(devices) {
     };
     row.querySelector('.detail').textContent = device.ip + (device.index ? ' · 配对码 ' + device.index + '…' : device.offline ? ' · 上次地址' : '');
     row.classList.toggle('idle', !!device.idle);
-    row.querySelector('.state').textContent = device.idle ? '在线 · 未开启被控' : device.offline ? '离线' :
+    const service = device.idle ? device.chat_reachable : device.control_reachable;
+    const warning = device.checking ? '正在确认' : service === false ? (device.idle ? '请求服务未响应' : '远控未响应') : '';
+    row.classList.toggle('waiting', !!device.index || !!warning);
+    row.querySelector('.state').textContent = warning || (device.idle ? '在线 · 未开启被控' : device.offline ? '离线' :
       paused ? '免码已暂停' : trusted ? '已绑定' :
-      device.index ? '待配对' : device.password ? '长期密码' : '未绑定';
+      device.index ? '待配对' : device.password ? '长期密码' : '未绑定');
     if (trusted) row.querySelector('.state').title = '本机已保存凭据，免码权限以对方授权为准';
+    if (warning) row.querySelector('.state').title = '请刷新或手动重试，检查对方服务和防火墙';
     quick.textContent = device.idle ? '请求控制' : device.offline ? '更新 IP' : paused ? '重试' :
       trusted ? '连接' : device.index ? '配对' : '选择';
     quick.setAttribute('aria-label', quick.textContent + ' ' + (device.name || device.ip));
@@ -652,7 +674,7 @@ function render(devices) {
   showOffline();
   $('#count').textContent = String(devices.length);
   empty.hidden = devices.length > 0;
-  empty.textContent = '未发现设备，请确认对方已打开软件并在同一局域网，或手动指定 IP';
+  empty.textContent = '未发现设备。两台电脑不在同一网段时，点「跨网段添加」。';
 }
 
 let rescanBindings = false;
@@ -677,18 +699,14 @@ async function scan() {
     const devices = await invoke('list_devices');
     if (!rescanBindings && !(sharing && !standbyIdle) && !$('#controller').hidden) {
       if (['查找失败，请检查网络后刷新','无法读取窗口状态，请重新刷新'].includes(info.textContent)) info.textContent='';
-      render(devices);
+      render(controlHistory(devices));
     }
   } catch {
     if (!(sharing && !standbyIdle) && !connecting && !$('#controller').hidden) {
       info.textContent = '查找失败，请检查网络后刷新';
       troubleshoot.dataset.error=info.textContent;
+      render(controlHistory([],true));
       lastSnapshot = undefined;
-      menu.hidePopover();
-      list.replaceChildren();
-      showOffline();
-      $('#count').textContent = '';
-      empty.hidden = false;
       empty.textContent = '未能获取局域网设备';
     }
   } finally {
@@ -874,6 +892,7 @@ $('form').onsubmit = async e => {
     showAddress(true);
     code.focus();
     info.textContent = '';
+    await offerDirect(address);
     return;
   }
   updateEnrollment();
@@ -893,6 +912,8 @@ $('form').onsubmit = async e => {
     info.textContent = '请选择设备或填写 IP';
     return;
   }
+  const address = ip.value.trim();
+  if (address && (selected?.ip !== address || selected.offline) && await offerDirect(address)) return;
   const auth = ask ? 'request' : !remember.checked ? mode : selected?.enroll_v2 ? 'enroll_' + mode : 'enroll';
   const request = {ip:ip.value.trim(), mode:auth,
     code:mode === 'password' ? password.value : digits, id:selected?.saved ? selected.id : '', name:selected?.name || ''};

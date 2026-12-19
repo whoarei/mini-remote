@@ -39,6 +39,7 @@ async function cliCommand(q) {
     case 'devices': return (await invoke('list_devices')).map(d => {
       const {ip,name,os,idle,temporary_only,password,trust_paused,saved,offline}=d;
       return {ip,name,os,idle,temporary_only,password,saved,offline,trust_paused,
+        chat_reachable:d.chat_reachable,control_reachable:d.control_reachable,
         trusted:canTryTrusted(d) && !trust_paused};
     });
     case 'host.interfaces': return (await invoke('local_desktop')).addresses;
