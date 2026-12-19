@@ -22,7 +22,9 @@ mrctl status --json
 
 ## 两台电脑完成一次协助
 
-**被控电脑**先列出可用地址，选择与对方同网段的 IPv4。只有一个地址时可省略 `--ip`。
+**首次跨网段连接**请先在一端的图形界面点「连接 → 跨网段添加」，填写对方的私网 IPv4，点「添加设备」。另一端核对来源后点「同意添加」。`mrctl` 不发起或批准直连添加，也不会因执行 `devices` 而弹出添加请求。
+
+**被控电脑**先列出可用地址，选择对方能访问的 IPv4。只有一个地址时可省略 `--ip`。
 
 ```sh
 mrctl host interfaces --json
@@ -32,7 +34,19 @@ mrctl host invite status --json
 
 等待 `active` 为 true，在被控端窗口查看并向信任的人提供完整 8 位配对码。一次性码有效期 120 秒。若已有连接，再执行一次 `host invite` 可邀请更多人加入，沿用当前地址。
 
-**远控电脑**执行 `mrctl devices --json` 查看本轮发现的设备。可选字段 `chat_reachable` 和 `control_reachable` 分别表示设备会话和被控服务是否响应，缺少字段表示未检测。响应不代表已经授权。用完整 IPv4 和配对码连接，配对码从标准输入读取，保留前导零，去掉显示用的连字符。
+**远控电脑**执行 `mrctl devices --json` 查看本轮扫描结果。命令合并同网段公告和已保存地址的直接查询结果，不沿用图形界面的上一轮缓存。只在直连列表保存过的地址若无响应，可能不出现在结果中。
+
+| 字段 | 如何判断 |
+| --- | --- |
+| `chat_reachable` | TCP 47322 的公开状态查询是否收到有效响应，关联设备会话与仅凭 IP 发起的请求 |
+| `control_reachable` | TCP 47321 的公开状态查询是否收到有效响应，关联被控入口 |
+| `saved` | 本机保存了出站免码绑定。只添加直连 IP 不会建立绑定 |
+| `trusted`、`trust_paused` | 前者结合本机绑定、可信能力或状态查询标志及暂停记录计算。后者表示上次免码登录确认的暂停状态。被控端恢复权限后可再次尝试验证 |
+| `offline` | Windows 可返回本轮没有匹配到主机公钥的旧绑定及上次地址。Deepin 只列出本轮发现的设备 |
+
+两个可达性字段中，`true` 表示服务回答过公开查询，`false` 表示已查询但未获得有效回答。字段缺失表示没有检测结果，例如旧版公告、未开启的被控服务或本轮预算已用完。判断免码连接时还要排除离线记录，最终授权以本次认证为准。
+
+用完整 IPv4 和配对码连接，配对码从标准输入读取，保留前导零，去掉显示用的连字符。
 
 在 PowerShell 7 中运行以下命令。
 
@@ -69,7 +83,7 @@ mrctl -s 172.16.0.79 client display list
 mrctl -s c2 client disconnect
 ```
 
-脚本可读取 `client connect --json` 返回的 `session`，例如 `{"accepted":true,"session":"c1"}`。查询 `mrctl client sessions --json` 可获取所有活动连接的 `id`、`ip` 和 `state`，包括正在连接、重连和断开的会话。编号在本次主程序运行期间不复用。应用重启后请重新查询。可信设备自动重连时保留编号，先前的截图编号会失效。
+脚本可读取 `client connect --json` 返回的 `session`，例如 `{"accepted":true,"session":"c1"}`。查询 `mrctl client sessions --json` 可获取所有活动连接的 `id`、`ip` 和 `state`，包括正在连接、重连和断开的会话。编号在本次主程序运行期间不复用。应用重启后请重新查询。Windows 控制端的可信设备自动重连时保留编号，先前的截图编号会失效。
 
 | 情况 | 单会话命令的行为 |
 | --- | --- |
@@ -104,7 +118,7 @@ mrctl -s c2 client disconnect
 | `host invite [--ip IP]` | 创建首次或追加邀请。Deepin 已暂停远控时，先在托盘恢复 |
 | `host invite status` | 查看 `active` 和 `expires_in`，单位为秒 |
 | `host invite cancel` | 撤销尚未使用的邀请，保留已有成员。已进入审批时改用 `host reject` |
-| `host requests` | 当前待确认的请求编号与来源 IP |
+| `host requests` | 待处理的远控或绑定审批编号与来源 IP。直连添加弹窗不进入此列表，不能用 `host review` 或 `host reject` 处理 |
 | `host review ID` | 展示本机审批窗口，仍需人工核对 |
 | `host reject ID` | 拒绝对应请求 |
 | `host sessions` | 列出正在连接或已连接的成员，含编号、IP、认证方式、状态和已连接秒数 |

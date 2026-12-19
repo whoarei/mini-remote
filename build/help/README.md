@@ -14,7 +14,8 @@ node build/help/generate.mjs
 - `docs/help/NN-topic.md` 按数字排序。文件名中的 topic 是章节锚点，一级标题用于目录。二级标题后写 `{#anchor}` 指定稳定锚点。三级标题以 `Windows · ` 或 `Deepin · ` 开头时，所在段落组支持平台筛选，直到下一个二级或三级标题。标题前后留空行。
 - 第十章复用 `docs/cli.md`。本地仓库链接和开发环境中的示例地址会转换为离线手册中的文字和演示地址。若增加小节，请在 `generate.mjs` 的 `cliIds` 中注册锚点。版本读取自 `client/tauri.conf.json`，并与 DEB 和 CLI 指南交叉检查。正文中用 `{{VERSION}}` 引用版本。
 - 图片放在 `docs/help/images`。独立一行写 `![操作说明](images/windows-example.png "22,40 70,62")`，引号内是按操作顺序排列的百分比坐标，可省略。相邻图片行并排，空行分组。Deepin 图片以 `deepin-` 开头。图片和代码示例都应使用演示数据。
-- 主窗口与设置截图来自 0.15.0 的 Windows 前端和 GTK 界面。沿用 0.14.0 的原生工具栏和声音对话框示例，这些界面没有改动。主窗口可通过设置 `MINI_UI_PREVIEW` 后运行 `build/test-tabs.cjs` 和 `build/test-session.py` 取图。前者使用 Edge 与测试接口，后者使用独立 D-Bus 和 Xvfb。手册中的设备名、配对号码和版本提示使用相互对应的演示值。音频及托盘取自隔离的 GTK 窗口，工具栏取自模拟双显示器状态的离屏绘制。更新截图时需复核坐标和图注。
+- 「连接」、设置及跨网段添加示例已按 `v0.24.0` 标签之后的界面更新。其余截图保留不同版本的示例，图中版本号不代表最低支持版本。Windows 可设置 `MINI_UI_PREVIEW` 后运行 `build/test-tabs.cjs` 和 `build/test-conversations.cjs`，使用 Edge 和模拟 Tauri 接口。GTK 运行 `build/test-session.py --package-layout`，使用独立 D-Bus 和 Xvfb。详见[运行与验收](../../docs/operations.md#设备发现与直连验收)。
+- 跨网段示例使用两端各自的真实界面和模拟数据。发起端 Office-PC 的本机地址为 `10.2.3.4`，添加窗口填写 `192.168.1.102`。接收弹窗显示来源 `10.2.3.4`。截图文件名以平台区分，`*-direct-add.png` 展示输入目标地址，`*-direct-request.png` 展示收到请求。更新时同时核对地址方向、平台筛选和图注。
 
 ## 审核
 

@@ -93,9 +93,9 @@ for(const [i,s] of sections.entries()){
 const spec = {
   title:'mini-remote 使用手册', project:'mini-remote', documentId:'mini-remote-help',
   subtitle:'操作帮助　/　v'+version, version, eyebrow:'Windows x64　 /　 Deepin 25 ARM64　 ·　 v'+version,
-  introHtml:`<p class="lead">在同一个局域网里，两台电脑都能发起或接受远控。选择你现在要做的事。</p>
+  introHtml:`<p class="lead">在能互相访问的可信私网中，两台电脑都能发起或接受远控。选择你现在要做的事。</p>
     <div class="shortcuts"><a href="#discover"><b>我要控制另一台电脑</b><span>连接 · 查找设备并连接 →</span></a><a href="#invite"><b>我要请别人帮忙</b><span>本机 · 生成一次性配对码 →</span></a></div>
-    <div class="popular"><a href="#conversations">设备会话与文件</a><a href="#stop">结束控制</a><a href="#share">共享剪贴板</a><a href="#allow-sound">开启声音</a><a href="#missing">连接排查</a><a href="#cli-setup">使用 mrctl</a></div>`,
+    <div class="popular"><a href="#conversations">设备会话与文件</a><a href="#direct">跨网段添加设备</a><a href="#stop">结束控制</a><a href="#share">共享剪贴板</a><a href="#allow-sound">开启声音</a><a href="#missing">连接排查</a><a href="#cli-setup">使用 mrctl</a></div>`,
   footer:'mini-remote · v'+version+'　界面截图使用演示数据。平台筛选保留跨平台操作与命令参考。', sections
 };
 mkdirSync(path('.cache/help'), {recursive:true});

@@ -25,7 +25,9 @@ async function test() {
     page.setDefaultTimeout(3200);
     const $ = selector => page.locator(selector);
     assert.equal(await $('main section').count(),10);
-    assert.equal(await $('main img').count(),25);
+    assert.equal(await $('main img').count(),29);
+    assert.equal(await $('.popular a[href="#direct"]').count(),1);
+    assert.equal(await $('#direct').count(),1);
     assert.match(await $('main').textContent(),/仅填 IP/);
     assert.doesNotMatch(await $('main').textContent(),/每次连接均需在本机确认/);
     assert.equal(await $('.chapter-links a').count(),18);
@@ -43,9 +45,17 @@ async function test() {
       assert.equal(await $('main [data-os='+other+']:visible').count()>0,target==='all');
       assert(await $('main .shot:visible').count()>0);
       assert(await $('#cli-sessions').isVisible());
+      assert(await $('#direct').isVisible());
+      const controller=await $('#controller').innerText();
+      assert(controller.includes('输入对方的私网 IPv4') && controller.includes('同意添加'));
+      for (const os of ['windows','deepin']) {
+        const figures = $('#direct ~ .gallery:not(#manual ~ .gallery) figure[data-os='+os+']');
+        assert.equal(await figures.count(),2);
+        for (const figure of await figures.all()) assert.equal(await figure.isVisible(),os===target || target==='all');
+      }
     }
     assert(!await $('main').textContent().then(s=>/允许接收会话|发起会话|核对连接码/.test(s)));
-    for(const word of ['登录前远控','修改设备名称','运行诊断','保存原图','仅观看','配对码','剪贴板','ambiguous_session','CLIPBOARD PUSH','原始比例']){
+    for(const word of ['跨网段添加设备','同意添加','正在确认','control_reachable','登录前远控','修改设备名称','运行诊断','保存原图','仅观看','配对码','剪贴板','ambiguous_session','CLIPBOARD PUSH','原始比例']){
       await $('#search').fill(word);
       assert(await $('#matches a').count()>0);
       assert(await $('main mark').count()>0);
