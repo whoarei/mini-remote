@@ -381,11 +381,11 @@ fn install(version: &str, app: tauri::AppHandle) -> Result<()> {
         prepared.version == version && prepared.package == Package::current()?,
         "版本或安装位置已变化，请重新检查更新"
     );
-    // Reserve the same slot as incoming invitations and outgoing connections.
+    // Reserve the same slot as incoming sessions and outgoing connections.
     let session = super::SESSION
         .try_lock()
         .map_err(|_| anyhow::anyhow!("正在更新或启动会话"))?;
-    ensure!(session.idle(), "请先结束配对或会话");
+    ensure!(session.idle(), "请先结束会话");
     // Pass paths as data, never interpolate them into the script.
     let script = include_str!("update.ps1")
         .encode_utf16()

@@ -53,8 +53,8 @@ def open_view(color, address):
                      'bash', '-c', fixture, 'fixture', os.environ['LAB_BIN'], address, color],
                  stdout=sp.PIPE, text=True, encoding='utf8')
     hosts.append(p)
-    code = next(line for line in p.stdout if len(line.strip()) == 8 and line.strip().isdigit())
-    sid = ctl('client', 'connect', address, '--code-stdin', secret=code)['session']
+    password = next(p.stdout).strip()
+    sid = ctl('client', 'connect', address, '--password-stdin', secret=password)['session']
     ids.append(sid)
     wait(lambda: ctl('-s', sid, 'client', 'status')['state'] == 'connected')
     wait(lambda: ctl('-s', sid, 'client', 'stats')['input_ready'])
@@ -82,7 +82,7 @@ assert ctl('status')['management']
 assert ctl('client', 'sessions') == []
 try:
     red = open_view('red', ip)
-    assert ctl('client', 'connect', ip, '--code-stdin', secret='01234567\n', expected=1)['error']=='busy'
+    assert ctl('client', 'connect', ip, '--password-stdin', secret='test-password\n', expected=1)['error']=='busy'
     assert [s['id'] for s in ctl('client', 'sessions')]==[red]
     blue = open_view('blue', other) if other != ip else None
     with tempfile.TemporaryDirectory() as tmp:

@@ -1,4 +1,4 @@
-//! Machine access is a separate listener. No stdin, invitations, password,
+//! Machine access is a separate listener. No stdin, password,
 // clipboard or approval UI. Only one operator can see a sign-in at a time.
 use super::*;
 use crate::{windows, Desktop};
@@ -47,7 +47,7 @@ pub fn run(
             continue;
         }
         if listener.is_none() {
-            match Listener::open(ip, &policy, false, true, 0, true) {
+            match Listener::open(ip, &policy, true, true) {
                 Ok(socket) => listener = Some(socket),
                 Err(_) => {
                     thread::sleep(Duration::from_millis(450));

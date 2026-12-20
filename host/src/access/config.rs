@@ -4,7 +4,7 @@ use anyhow::{bail, Result};
 use mini_core::{
     access::{Keys, PasswordFile},
     host_policy::{DeviceAction, DeviceEdit, Permissions},
-    pairing::{direct, Presence},
+    signaling::{direct, Presence},
 };
 use serde::Deserialize;
 use serde_json::json;

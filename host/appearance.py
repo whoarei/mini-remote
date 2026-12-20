@@ -158,16 +158,13 @@ CSS = """
     color:@ink; padding:0 12px; box-shadow:none; }
 #main #form entry { border-color:@edge; min-height:44px; border-radius:7px; }
 #main #form entry, #main #chatpage entry { caret-color:@ink; }
-#main #form entry.prefixed { padding-left:44px; }
-#main #code-prefix { color:@subtle; font:bold 16px monospace; }
 #main #form entry:focus, #main entry:focus, #device-name entry:focus { background:@paper; border-color:@accent; box-shadow:0 0 0 3px alpha(@accent,0.14); }
 #main entry image, #main entry placeholder, #device-name entry placeholder { color:@subtle; }
 #main #form entry placeholder, #main #chatpage entry placeholder { opacity:1; }
 #main combobox button { min-height:32px; padding:0 8px; }
 #main separator { background:@line; min-height:1px; }
-#main #code { color:@accent; font-size:23px; font-weight:bold; }
-#main #info.invite #code { font:bold 34px monospace; }
-#main #info.peer #code { font-size:22px; }
+#main #host-detail { color:@accent; font-size:23px; font-weight:bold; }
+#main #info.peer #host-detail { font-size:22px; }
 #main progressbar trough, #main progressbar progress {
     border:none; min-height:5px; background:@line; border-radius:4px; }
 #main progressbar progress { background:@accent; }

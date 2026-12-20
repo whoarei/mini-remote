@@ -36,16 +36,16 @@ const openDirect = (() => {
   function use(device) {
     dialog.close();
     if (origin === 'control') {
-      if (ip.value.trim() === device.ip && (password.value || code.value)) {
-        (mode === 'password' ? password : code).focus();
+      if (ip.value.trim() === device.ip && password.value) {
+        password.focus();
         return;
       }
       controlTarget = controlAddress = '';
       ip.value = device.ip;
       selected = device;
-      code.value = password.value = '';
+      password.value = '';
       remember.checked = false;
-      choose(device.password ? 'password' : 'code');
+      choose('password');
       if (device.idle) info.textContent = '设备已选中，可请求对方允许本次控制';
     } else {
       if ($('#conversations').hidden) activate($('#chats'));
@@ -79,7 +79,7 @@ const openDirect = (() => {
       row.append(state);
       if (device) {
         detail.textContent = device.name ? address : '';
-        state.textContent = device.index ? '待配对' : '已发现';
+        state.textContent = '已发现';
         row.append(button(origin === 'control' ? '选择设备' : '打开会话', 'direct-primary', () => use(device)));
       } else if (entry?.local) {
         state.classList.add('pending');
@@ -309,7 +309,7 @@ const openDirect = (() => {
   $('#manual-control').onclick = () => {
     dialog.close();
     activate($('#out'));
-    code.focus();
+    password.focus();
   };
   dialog.onclose = () => {
     cancelRequest();
@@ -321,7 +321,7 @@ const openDirect = (() => {
     }
   };
   $('#edit-direct').onclick = () => open('settings');
-  $('#connect-direct').onclick = () => open('control',addressEntry()?code.value.trim():ip.value.trim());
+  $('#connect-direct').onclick = () => open('control',ip.value.trim());
   return open;
 })();
 

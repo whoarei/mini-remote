@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path('host').resolve()))
 m = runpy.run_path('host/mini-remote.py',run_name='viewer_test')
 m['access_settings'].HOST = Path(os.environ['LAB_BIN'])
 m['user_store'].HOST = m['access_settings'].HOST
-app = m['Pairing']()
+app = m['RemoteApp']()
 app.set_application_id('com.mini.Remote.ViewTest')
 assert app.register()
 app.activate()
@@ -32,17 +32,14 @@ def wait(predicate, seconds=15):
         time.sleep(.002)
 
 
-def invite():
-    return next(line.strip() for line in sys.stdin if len(line.strip()) == 8 and line.strip().isdigit())
 
-
-def join(code, profile):
+def join(password, profile):
     # Separate device keys behind the same source IP.
     with patch.dict(os.environ, XDG_CONFIG_HOME=str(Path.home()/profile),
                     XDG_DATA_HOME=str(Path.home()/(profile+'-data'))):
         assert m['user_store'].request('initialize')
-        return m['remote_view'].Viewer(app, dict(ip=os.environ['LAB_IP'], mode='code',
-                                                  identity=True, code=code))
+        return m['remote_view'].Viewer(app, dict(ip=os.environ['LAB_IP'], mode='password',
+                                                  identity=True, secret=password))
 
 
 with patch.object(m['access_settings'],'helper',return_value=[]):
@@ -52,7 +49,9 @@ if os.environ.get('LAB_CLI'):
     cli = attach(m, app, wait)
     assert cli('status')['management']
 assert not app.target_ip.get_text()
-app.secret.set_text(invite())
+app.target_ip.set_text(os.environ['LAB_IP'])
+password = next(sys.stdin).strip()
+app.secret.set_text(password)
 app.start_remote.clicked()
 first_id = app.selected_client
 v = app.viewer
@@ -63,7 +62,6 @@ try:
     assert v.ip == os.environ['LAB_IP'] and v.window.get_visible()
     if os.environ.get('LAB_CLI'):
         assert cli('client', 'status')['state'] == 'connected'
-        assert cli('host', 'invite', expected=1)['error'] == 'busy'
         assert cli('client', 'stats')['input_ready']
         assert cli('client', 'display', 'list')['view'] == v.view
         assert cli('client', 'display', 'select', '99', expected=2)['error'] == 'invalid_args'
@@ -96,17 +94,15 @@ try:
     print('GTK displayed 640x480 and received input permission',flush=True)
     if os.environ.get('LAB_AUDIO'):
         runpy.run_path('build/test-linux-audio.py')['verify_session'](v, wait)
-    code = invite()
     if os.environ.get('LAB_CLI'):
-        assert cli('client', 'connect', os.environ['LAB_IP'], '--code-stdin', secret=code,
+        assert cli('client', 'connect', os.environ['LAB_IP'], '--password-stdin', secret=password,
                    expected=1)['error']=='busy'
         assert [s['id'] for s in cli('client','sessions')]==[first_id]
-    # Code-only discovery must also stop before consuming the invitation.
     with patch.object(v.window, 'present') as present:
-        app.start_viewer(dict(mode='code',ip='',code=code))
+        app.start_viewer(dict(mode='password',ip=os.environ['LAB_IP'],secret=password))
         wait(lambda: len(app.viewers)==1)
         present.assert_called_once()
-    second = join(code, 'second-controller')
+    second = join(password, 'second-controller')
     if os.environ.get('LAB_CLI'):
         # Mount the independent viewer in the routing fixture to exercise
         # ambiguous IP selection and cross-session frame protection.
@@ -131,10 +127,7 @@ try:
         print('CLI isolated two sessions with identical IP, including frame and disconnect checks', flush=True)
     wait(lambda: ' FPS · ' in app.session_info.get_text(), 4)
     assert app.session_info.get_text().endswith(' ms')
-    print('Two separately paired viewers are receiving video', flush=True)
-    with socket.socket() as probe:
-        probe.settimeout(1)
-        assert probe.connect_ex((os.environ['LAB_IP'], 47321)) != 0, 'invitation listener remained open after pairing'
+    print('Two authenticated viewers are receiving video', flush=True)
     # Only the isolated lab harness supplies an Xvfb peer for input.
     test_input = os.environ.get('LAB_INPUT') == 'xvfb' and os.environ['LAB_IP'] == '192.168.88.1'
     if test_input:
@@ -203,7 +196,7 @@ try:
         time.sleep(.005)
     assert second.enabled and second.epoch > epoch
     print('Remaining viewer switched quality after first disconnected',flush=True)
-    replacement = join(invite(), 'first-controller')
+    replacement = join(password, 'first-controller')
     wait(lambda: replacement.enabled)
     assert second.enabled and second.epoch > epoch
     assert replacement.quality.get_active_id() == 'standard'

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Small GTK shell. One-time invitations and opt-in access on one LAN interface."""
+"""GTK desktop shell for LAN remote access."""
 import os
 import json
 import ipaddress
@@ -49,7 +49,7 @@ def interfaces():
                 result[a['local']] = interface['ifname']
     return result
 
-class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
+class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
     def __init__(self):
         super().__init__(application_id='com.mini.Remote',
                          flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
@@ -59,7 +59,6 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.viewers = {}
         self.next_client = 1
         self.selected_client = None
-        self.until = None
         self.window = None
         self.login_dialog = None
         self.syncing = False
@@ -93,7 +92,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.cli = None
         self.viewer_error = self.host_error = None
         self.pending_sid = None
-        self.pending_view = self.pending_invite = None
+        self.pending_view = None
         self.pending_grant = None
         self.request_info = None
         self.session_prefix = ''
@@ -409,7 +408,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         option('edit-paste', '共享文本剪贴板', self.clipboard_enabled, '允许已授权控制端读写剪贴板。中文输入使用粘贴并替换剪贴板。')
         self.access_button = Gtk.Button(label='管理权限', name='quick', width_request=108)
         self.access_button.connect('clicked', self.configure)
-        option('changes-prevent', '远程访问设置', self.access_button, '管理可信设备和长期密码。配对或被控期间需先确认断开。')
+        option('changes-prevent', '远程访问设置', self.access_button, '管理可信设备和长期密码。被控期间需先确认断开。')
         audio = Gtk.Button(label='管理音源', name='quick', width_request=108)
         audio.connect('clicked', lambda _: audio_settings.edit(self))
         option('audio-volume-high', '远程声音', audio, '选择允许共享的输出设备，并为显示器绑定音源。')
@@ -516,30 +515,18 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         box.add(address)
 
         self.info_label = Gtk.Label(name='heading', xalign=0)
-        self.code = Gtk.Label(name='code', xalign=0, selectable=True)
+        self.host_detail = Gtk.Label(name='host-detail', xalign=0, selectable=True, no_show_all=True)
         self.detail = Gtk.Label(name='detail', xalign=0, wrap=True)
-        self.copy_code = self.copy_button('复制配对码', self.current_code, optional=True)
-        digits = Gtk.Box(spacing=10, height_request=46)
-        self.digits = digits
-        digits.set_no_show_all(True)
-        self.code.show()
-        digits.add(self.code)
-        digits.add(self.copy_code)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         content.add(self.info_label)
-        content.add(digits)
+        content.add(self.host_detail)
         content.add(self.detail)
-        self.action = Gtk.Button(label='生成配对码', name='action', no_show_all=True, valign=Gtk.Align.CENTER)
-        self.action.connect('clicked', self.toggle)
-        self.add_peer = Gtk.Button(label='邀请更多人', name='action', no_show_all=True, valign=Gtk.Align.CENTER)
-        self.add_peer.connect('clicked', self.invite_again)
+        self.action = Gtk.Button(label='恢复远控', name='action', no_show_all=True, valign=Gtk.Align.CENTER)
+        self.action.connect('clicked', self.pause_access)
         actions = Gtk.Box(spacing=8)
         actions.pack_start(content, True, True, 0)
-        actions.add(self.add_peer)
         actions.add(self.action)
         self.info.add(actions)
-        self.progress = Gtk.ProgressBar(no_show_all=True)
-        self.info.add(self.progress)
         box.add(self.info)
 
         access = Gtk.Box(spacing=10)
@@ -566,7 +553,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         shield = appearance.symbol('changes-prevent')
         shield.set_valign(Gtk.Align.START)
         help_box.add(shield)
-        help_box.add(Gtk.Label(label='持有配对码的人可直接控制本机，请仅发给信任的人。\n最多 16 人可查看所有屏幕并操作键鼠。',
+        help_box.add(Gtk.Label(label='将本机 IP 告知对方，核对请求后允许本次控制。\n最多 16 人可查看所有屏幕并操作键鼠。',
                                name='explanation', wrap=True, xalign=0))
         help_box.set_name('help')
         self.details.add_named(help_box, 'help')
@@ -580,11 +567,6 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.details.add_named(clients, 'clients')
         self.hint = Gtk.Label(name='hint', xalign=0, wrap=True)
         box.add(self.hint)
-
-    def current_code(self):
-        if self.until and self.until > time.monotonic() and not self.stopping:
-            return self.code.get_text().replace('-', '')
-        return None
 
     def update_address(self):
         ip = self.listen_ip if self.child else self.addr.get_active_id()
@@ -678,7 +660,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
                                 if Gtk.IconTheme.get_default().has_icon(icon) else Gtk.Button(label='−'))
         self.minimize_button.set_relief(Gtk.ReliefStyle.NONE)
         self.minimize_button.get_accessible().set_name('最小化到托盘')
-        self.minimize_button.set_tooltip_text('最小化到托盘，保留配对码或当前连接')
+        self.minimize_button.set_tooltip_text('最小化到托盘，保留当前连接')
         self.minimize_button.connect('clicked', self.hide_to_tray)
         bar.pack_end(self.minimize_button)
         self.palette = Gtk.Button(name='palette', tooltip_text='主题与配色 · 按住 Ctrl，按 + 放大、- 缩小、0 还原')
@@ -691,7 +673,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.window.set_titlebar(bar)
 
     def update_needs_disconnect(self):
-        return bool(self.viewer or self.peer_ip or self.prompt or self.until or
+        return bool(self.viewer or self.peer_ip or self.prompt or
                     (self.child and not self.standby))
 
     def show_version(self):
@@ -777,7 +759,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
                                     lambda cancel: updates.download(release, directory, cancel))
             active = self.update_needs_disconnect()
             if active or confirm_install:
-                detail = ('安装将停止配对并断开全部远程连接。\n' if active else '') + install_info
+                detail = ('安装将断开全部远程连接。\n' if active else '') + install_info
                 if not confirm(f'现在安装 {release.version}？', detail, '断开并安装' if active else '立即安装'):
                     return
                 if not active and self.update_needs_disconnect():
@@ -892,9 +874,8 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
     def hide_to_tray(self, *_):
         self.close_auxiliary_dialogs()
         self.finish_access()
-        if self.password_mode:
-            self.secret.set_text('')
-        # Keep the process, pairing deadline and mDNS publication untouched.
+        self.secret.set_text('')
+        # Keep active sessions and mDNS publication untouched.
         self.window.hide()
 
     def make_tray(self):
@@ -905,8 +886,8 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.show_item.connect('activate', self.show_window)
         self.help_item = Gtk.MenuItem(label='使用帮助')
         self.help_item.connect('activate', lambda _: self.open_help())
-        self.cancel_pairing = Gtk.MenuItem(label='停止配对')
-        self.cancel_pairing.connect('activate', self.stop)
+        self.cancel_connection = Gtk.MenuItem(label='取消连接')
+        self.cancel_connection.connect('activate', self.stop)
         self.clients_item = Gtk.MenuItem(label='客户端')
         clients = Gtk.Menu()
         self.clients_item.set_submenu(clients)
@@ -926,7 +907,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.pause_menu.connect('activate', self.pause_access)
         exit_item=Gtk.MenuItem(label='退出 mini-remote')
         exit_item.connect('activate', self.request_exit)
-        for item in (self.item, self.show_item, self.clients_item, self.cancel_pairing, Gtk.SeparatorMenuItem(),
+        for item in (self.item, self.show_item, self.clients_item, self.cancel_connection, Gtk.SeparatorMenuItem(),
                      self.help_item, settings_item, self.pause_menu, self.auto_menu, exit_item):
             self.menu.append(item)
         self.menu.show_all()
@@ -989,8 +970,8 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         for item in (self.client_status, self.client_separator, self.end_item):
             item.set_visible(live)
         self.end_item.set_sensitive(live and not self.stopping)
-        self.cancel_pairing.set_visible(bool(self.child) and not live and not self.standby)
-        self.cancel_pairing.set_sensitive(not self.stopping)
+        self.cancel_connection.set_visible(bool(self.child) and not live and not self.standby)
+        self.cancel_connection.set_sensitive(not self.stopping)
 
     def tray_state(self, text):
         if self.cli:
@@ -1011,15 +992,12 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         live = self.peer_ip is not None
         self.status.set_text('●  ' + ('常驻访问 · 等待连接' if text == '等待连接' else text))
         self.session_info.set_text('关闭主窗口后仍会保持连接' if live else '')
-        active = bool(self.child) and (live or not self.standby)
-        self.action.set_visible(not active)
+        self.action.set_visible(not self.child and bool(self.settings.data.get('paused')))
         self.session_action.set_visible(bool(self.child))
         self.session_action.set_sensitive(not self.stopping)
         end = '断开全部' if len(self.members) > 1 else '断开连接'
         self.end_item.set_label(end)
-        self.session_action.set_label('停止分享' if self.watch else end if live else '暂停访问' if self.standby else '停止配对')
-        self.add_peer.set_visible(not self.watch and 0 < len(self.members) < 16 and self.connected_at is not None
-                                  and not self.stopping and not self.until and not self.prompt)
+        self.session_action.set_label('停止分享' if self.watch else end if live else '暂停访问' if self.standby else '取消连接')
         status_style = self.status.get_style_context()
         status_style.remove_class('waiting')
         status_style.remove_class('live')
@@ -1060,10 +1038,7 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.close_auxiliary_dialogs()
         self.finish_access()
         self.secret.set_text('')
-        # An invitation may still be queued behind an idle listener's shutdown.
-        if self.pending_invite or self.after_stop == self.toggle:
-            self.pending_invite = self.after_stop = None
-        # A close cancels the pending invitation. Existing sessions may be
+        # A close cancels the pending connection. Existing sessions may be
         # managed via the tray while the window is hidden.
         if self.child and not self.peer_ip and not self.standby and not self.stopping:
             try:
@@ -1098,9 +1073,9 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
     def request_exit(self, *_):
         if self.exiting:
             return
-        if not self.installing and (self.viewer or self.child or self.pending_view or self.pending_invite):
+        if not self.installing and (self.viewer or self.child or self.pending_view):
             if not self.confirm_action('确定退出 mini-remote 吗？',
-                                       '退出将停止配对、远程访问和屏幕分享，并断开当前连接。', '退出'):
+                                       '退出将停止远程访问和屏幕分享，并断开当前连接。', '退出'):
                 return
         self.exit_app()
 
@@ -1125,4 +1100,4 @@ class Pairing(HostAccess, HostSession, ViewerControls, Gtk.Application):
 
 if __name__=='__main__':
     os.umask(0o077)
-    raise SystemExit(Pairing().run(sys.argv))
+    raise SystemExit(RemoteApp().run(sys.argv))

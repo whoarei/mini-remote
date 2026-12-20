@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 pub const MAX_PEERS: usize = 16;
-pub const INVITATION_TTL: Duration = Duration::from_secs(120);
 pub const APPROVAL_TTL: Duration = Duration::from_secs(45);
 pub const COMMIT_TTL: Duration = Duration::from_secs(5);
 pub const RETRY_TTL: Duration = Duration::from_secs(30);
@@ -17,22 +16,20 @@ pub const RETRY_TTL: Duration = Duration::from_secs(30);
 pub enum RequestKind {
     Control,
     Enrollment,
-    LegacyEnrollment,
 }
 
 impl RequestKind {
     pub fn from_method(method: &str) -> Result<Self> {
         match method {
             "once" => Ok(Self::Control),
-            "bind" => Ok(Self::LegacyEnrollment),
-            "bind_code" | "bind_password" => Ok(Self::Enrollment),
+            "bind_password" => Ok(Self::Enrollment),
             _ => anyhow::bail!("unknown approval type"),
         }
     }
 
     pub fn approve(self, decision: Approval) -> Result<Approval> {
         match (self, decision) {
-            (Self::Control, Approval::Trust) | (Self::LegacyEnrollment, Approval::Once) => {
+            (Self::Control, Approval::Trust) => {
                 anyhow::bail!("unsupported decision")
             }
             _ => Ok(decision),
@@ -175,15 +172,10 @@ mod tests {
     #[test]
     fn enrollment_needs_explicit_persistent_consent() {
         assert!(RequestKind::Control.approve(Approval::Trust).is_err());
-        assert!(RequestKind::LegacyEnrollment
-            .approve(Approval::Once)
-            .is_err());
         assert!(RequestKind::from_method("unknown").is_err());
-        for method in ["bind_code", "bind_password"] {
-            let kind = RequestKind::from_method(method).unwrap();
-            for grant in [Approval::Once, Approval::Trust] {
-                assert_eq!(kind.approve(grant).unwrap(), grant);
-            }
+        let kind = RequestKind::from_method("bind_password").unwrap();
+        for grant in [Approval::Once, Approval::Trust] {
+            assert_eq!(kind.approve(grant).unwrap(), grant);
         }
     }
 
@@ -197,7 +189,7 @@ mod tests {
         assert_eq!(after_session(&key, allowed, true, true, true), Suspend);
         assert_eq!(after_session(&key, allowed, false, true, false), Finish);
         assert_eq!(after_session(&key, &[], false, true, true), Finish);
-        for method in ["code", "password", "watch"] {
+        for method in ["password", "watch"] {
             assert_eq!(after_session(method, allowed, true, true, true), Finish);
         }
     }

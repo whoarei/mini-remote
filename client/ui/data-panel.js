@@ -74,7 +74,7 @@
  });
  bind('rotate-owner',async()=>{
   const rotate=!state.identity.rotate;
-  if(rotate&&(!confirm('下次启动将更换本机身份，原有已验证关系将失效。历史保留，关联的远控需重新核验或配对。')||!confirm('旧身份私钥将被替换。确认重建设备身份？')))return;
+  if(rotate&&(!confirm('下次启动将更换本机身份，原有已验证关系将失效。历史保留，关联的远控需重新核验或绑定。')||!confirm('旧身份私钥将被替换。确认重建设备身份？')))return;
   await call('identity_rotate',{owner:state.identity.id,rotate});await load();
   return rotate?'将在下次启动时重建，可在退出前取消':'已取消重建';
  });

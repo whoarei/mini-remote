@@ -14,8 +14,8 @@ pub use config::configure;
 use local::Local;
 use mini_core::{
     access::*,
-    host_policy::{after_session, AfterSession, INVITATION_TTL, MAX_PEERS, RETRY_TTL},
-    pairing::*,
+    host_policy::{after_session, AfterSession, MAX_PEERS, RETRY_TTL},
+    signaling::*,
     telemetry::log,
 };
 use serde::Deserialize;
@@ -130,7 +130,7 @@ impl Controller {
         if let (Some(a), Some(b)) = (&self.device, &other.device) {
             return a == b;
         }
-        // Legacy code/password logins have no stable controller identifier.
+        // Legacy password logins have no stable controller identifier.
         !grants && self.remote == other.remote
     }
 }
@@ -161,12 +161,12 @@ impl Session {
         });
         {
             let mut controls = CONTROLS.lock().unwrap();
-            ensure!(!super::STOP.load(Ordering::Acquire), "邀请已撤销");
+            ensure!(!super::STOP.load(Ordering::Acquire), "连接已取消");
             controls.insert(id, control.clone());
         }
         #[cfg(windows)]
         super::windows::add_peer(id, remote, link.screen.is_some())?;
-        println!("PAIRED {remote} {id} {}", controller.method);
+        println!("ADMITTED {remote} {id} {}", controller.method);
         let live = control.clone();
         let worker = thread::spawn(move || {
             if let Some(trace) = trace {
@@ -193,46 +193,29 @@ impl Session {
     }
 }
 
-// Only the invitation/access advertisement follows the control socket.
+// Only the access advertisement follows the control socket.
 struct Listener {
     socket: TcpListener,
     announcement: Announcement,
     discovery: Option<Discovery>,
-    code: Option<String>,
-    started: Instant,
-    attempts: u8,
 }
 impl Listener {
-    fn open(
-        ip: Ipv4Addr,
-        policy: &Policy,
-        invite: bool,
-        first: bool,
-        displays: usize,
-        locked: bool,
-    ) -> Result<Self> {
+    fn open(ip: Ipv4Addr, policy: &Policy, first: bool, locked: bool) -> Result<Self> {
         let socket = TcpListener::bind((ip, 47321))?;
         socket.set_nonblocking(true)?;
-        let code = invite.then(new_code);
-        let announcement = if let Some(code) = &code {
-            let service = Announcement::invitation(code, first && policy.keys.is_some())?;
-            println!("PAIR {code} {displays}");
-            service
-        } else {
-            let keys = policy.keys.as_ref().context("no host identity")?;
-            ensure!(policy.password.is_some() || !policy.allowed.is_empty());
-            let service = Announcement::access(
-                &keys.public,
-                policy.password.is_some(),
-                !policy.allowed.is_empty(),
-                !locked,
-            );
-            if first {
-                log("host_ready", json!({}));
-                println!("READY");
-            }
-            service
-        };
+        let keys = policy.keys.as_ref().context("no host identity")?;
+        ensure!(policy.password.is_some() || !policy.allowed.is_empty());
+        let announcement = Announcement::access(
+            &keys.public,
+            policy.password.is_some(),
+            !policy.allowed.is_empty(),
+            !locked,
+        );
+        if first {
+            log("host_ready", json!({}));
+            println!("READY");
+        }
+
         let discovery = announcement
             .publish(&[IpAddr::V4(ip)], 47321)
             .map_err(|_| log("discovery_unavailable", json!({})))
@@ -241,14 +224,7 @@ impl Listener {
             socket,
             announcement,
             discovery,
-            code,
-            started: Instant::now(),
-            attempts: 0,
         })
-    }
-
-    fn expired(&self) -> bool {
-        self.code.is_some() && self.started.elapsed() >= INVITATION_TTL
     }
 
     fn accept(&self, desktop: bool) -> Result<Option<(TcpStream, Ipv4Addr, u8)>> {
@@ -331,7 +307,7 @@ fn publish_screen(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()>
     Ok(())
 }
 // Launched only after the local user accepts an IP-only request. Do not
-// advertise an invitation or accept passwords, bindings or other peers here.
+// accept passwords, bindings or other peers here.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovedRequest {
@@ -380,7 +356,9 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     let mut policy = match mode.as_deref() {
         #[cfg(unix)]
         Some("--greeter") => Policy::greeter()?,
-        mode => Policy::load(standby, matches!(mode, Some("--access" | "--invite")))?,
+        Some("--access") => Policy::load()?,
+        Some("--request") => Policy::default(),
+        _ => anyhow::bail!("unknown host mode"),
     };
     #[cfg(unix)]
     if standby && policy.unattended() {
@@ -394,16 +372,12 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
         ensure!(!policy.locked, "locked access disabled");
     }
     // Only the local supervisor can renew a greeter worker. In particular it
-    // cannot send DESKTOP OPEN, INVITE or clipboard commands to this worker.
+    // cannot send DESKTOP OPEN or clipboard commands to this worker.
     #[cfg(unix)]
     if greeter {
         local::watch_greeter();
     }
-    let mut local = Local::watch(
-        !greeter && (cfg!(windows) || mode.is_some()),
-        standby,
-        policy.managed_grants(),
-    );
+    let mut local = Local::watch(!greeter, standby, policy.managed_grants());
     let mut sessions = Vec::<Session>::new();
     let mut retries = HashMap::new();
     if let Some(key) = &policy.retry {
@@ -414,7 +388,6 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     }
     let mut limits = Limits::default();
     let mut next_id = 0;
-    let mut invite = !standby && request.is_none();
     let mut listener: Option<Listener> = None;
     let mut last_network_check = Instant::now();
     let result = (|| -> Result<()> {
@@ -487,10 +460,6 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 if !policy.unattended() {
                     retries.clear();
                 }
-                if invite {
-                    invite = false;
-                    println!("INVITE_CANCELLED");
-                }
             }
             if desktop.transitioning || (desktop.locked && !(standby && policy.unattended())) {
                 // No new sessions while a lock is pending or a local approval
@@ -499,46 +468,17 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 continue;
             }
             let room = sessions.len() < if greeter { 1 } else { MAX_PEERS };
-            match local.next_command().as_deref() {
-                Some("INVITE") if room && !sessions.is_empty() && !invite => {
-                    invite = true;
-                    listener = None;
-                }
-                Some("CANCEL_INVITE") if invite => {
-                    listener = None;
-                    invite = false;
-                    println!("INVITE_CANCELLED");
-                    if sessions.is_empty() {
-                        return Ok(());
-                    }
-                }
-                _ => {}
-            }
-            if !room
-                || (!invite
-                    && (!standby || (policy.allowed.is_empty() && policy.password.is_none())))
-            {
+            if !room || !standby || (policy.allowed.is_empty() && policy.password.is_none()) {
                 listener = None;
                 thread::sleep(Duration::from_millis(40));
                 continue;
             }
             if listener.is_none() {
-                match Listener::open(
-                    ip,
-                    &policy,
-                    invite,
-                    sessions.is_empty(),
-                    displays.len(),
-                    desktop.locked,
-                ) {
+                match Listener::open(ip, &policy, sessions.is_empty(), desktop.locked) {
                     Ok(socket) => listener = Some(socket),
                     Err(e) if !sessions.is_empty() => {
                         // Port contention must not disconnect an existing controller.
                         mini_core::telemetry::failure("listen_failed", &e);
-                        if invite {
-                            println!("INVITE_FAILED");
-                            invite = false;
-                        }
                         thread::sleep(Duration::from_millis(500));
                         continue;
                     }
@@ -549,15 +489,6 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 }
             }
             let incoming = listener.as_mut().unwrap();
-            if incoming.expired() || incoming.attempts >= 5 {
-                println!("EXPIRED");
-                if sessions.is_empty() {
-                    return Ok(());
-                }
-                listener = None;
-                invite = false;
-                continue;
-            }
             let Some((s, remote, first)) = incoming.accept(!greeter && !desktop.locked)? else {
                 thread::sleep(Duration::from_millis(40));
                 continue;
@@ -578,56 +509,20 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             } else {
                 first
             };
-            let auth = if let Some(code) = &incoming.code {
-                incoming.attempts += 1;
-                match tag {
-                    b'A' => Signal::spake_for(
-                        s,
-                        code,
-                        true,
-                        false,
-                        identity.then(|| Proof::control(tag, "")),
-                    )
-                    .map(|link| (link, "code".to_string())),
-                    ENROLL if policy.keys.is_some() && sessions.is_empty() => Signal::spake_for(
-                        s,
-                        code,
-                        true,
-                        true,
-                        identity.then(|| Proof::control(tag, "")),
-                    )
-                    .map(|link| (link, "bind".to_string())),
-                    _ => Err(anyhow::anyhow!("unsupported method")),
-                }
-            } else {
-                policy.authenticate(
-                    s,
-                    remote,
-                    &mut limits,
-                    &retries,
-                    desktop.locked,
-                    (identity, tag),
-                )
-            };
+            let auth = policy.authenticate(
+                s,
+                remote,
+                &mut limits,
+                &retries,
+                desktop.locked,
+                (identity, tag),
+            );
+
             let Ok((link, kind)) = auth else {
-                log("pair_failed", json!({"standby":!invite}));
+                log("auth_failed", json!({}));
                 thread::sleep(Duration::from_millis(350));
                 continue;
             };
-            let incoming_code = invite;
-            if invite {
-                // Consume the invitation before requesting consent, including on rejection.
-                let expired = incoming.expired();
-                listener = None;
-                invite = false;
-                if expired {
-                    println!("EXPIRED");
-                    if sessions.is_empty() {
-                        return Ok(());
-                    }
-                    continue;
-                }
-            }
             if !active() {
                 break;
             }
@@ -640,61 +535,50 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             let mut controller = Controller::new(remote, &link, kind);
             if sessions.iter().any(|s| s.controller.matches(&controller)) {
                 log("duplicate_controller", json!({}));
-                if incoming_code {
-                    println!("REJECTED");
-                }
                 continue;
             }
             let kind = &mut controller.method;
-            let mut link = if matches!(kind.as_str(), "bind" | "bind_password") {
-                let password = kind == "bind_password";
-                let method = if password { "password" } else { "code" };
-                let mut grant = None;
-                let reviewed = policy.keys.as_ref().context("trust disabled")?.review(
-                    link,
-                    password,
-                    |key, name, allow_once| {
-                        ensure!(!sessions.iter().any(|s| s.controller.method == key));
-                        let prompt = if !allow_once {
-                            "bind"
-                        } else if password {
-                            "bind_password"
-                        } else {
-                            "bind_code"
-                        };
-                        let decision = local.approve(remote, prompt, Some((key, name)))?;
-                        *kind = match decision {
-                            Approval::Once => method.to_owned(),
-                            Approval::Trust => {
-                                grant = Some((key.to_owned(), name.to_owned()));
-                                key.to_owned()
-                            }
-                        };
-                        Ok(decision)
-                    },
-                );
-                // The launcher may already have persisted the grant even if
-                // returning the host key to the client failed.
-                if let Some((key, name)) = grant {
-                    policy.granted(&key, &name)?;
-                }
-                match reviewed {
-                    Ok(link) => link,
-                    Err(_) if standby || !sessions.is_empty() => {
-                        // A transport failure after local consent must also
-                        // release the pending UI without dropping other peers.
-                        if !matches!(kind.as_str(), "bind" | "bind_password") {
-                            println!("REJECTED");
-                        }
-                        continue;
+            let mut link =
+                if kind == "bind_password" {
+                    let mut grant = None;
+                    let reviewed = policy.keys.as_ref().context("trust disabled")?.review(
+                        link,
+                        |key, name| {
+                            ensure!(!sessions.iter().any(|s| s.controller.method == key));
+                            let decision =
+                                local.approve(remote, "bind_password", Some((key, name)))?;
+                            *kind = match decision {
+                                Approval::Once => "password".to_owned(),
+                                Approval::Trust => {
+                                    grant = Some((key.to_owned(), name.to_owned()));
+                                    key.to_owned()
+                                }
+                            };
+                            Ok(decision)
+                        },
+                    );
+                    // The launcher may already have persisted the grant even if
+                    // returning the host key to the client failed.
+                    if let Some((key, name)) = grant {
+                        policy.granted(&key, &name)?;
                     }
-                    Err(e) => return Err(e),
-                }
-            } else {
-                // Ordinary code, password and trusted logins have already
-                // authenticated. Only enrollment adds a persistent grant.
-                link
-            };
+                    match reviewed {
+                        Ok(link) => link,
+                        Err(_) if standby || !sessions.is_empty() => {
+                            // A transport failure after local consent must also
+                            // release the pending UI without dropping other peers.
+                            if kind != "bind_password" {
+                                println!("REJECTED");
+                            }
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                } else {
+                    // Ordinary password and trusted logins have already
+                    // authenticated. Only enrollment adds a persistent grant.
+                    link
+                };
             if !active() {
                 break;
             }
@@ -708,9 +592,6 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     .is_err()
                 {
                     println!("REJECTED");
-                    if invite || (!standby && sessions.is_empty()) {
-                        return Ok(());
-                    }
                     continue;
                 }
                 if !active() || desktop_state() != desktop {
@@ -756,14 +637,14 @@ mod tests {
         let key = "ab".repeat(32);
         let other = "cd".repeat(32);
         let a = controller(1, Some("A"), &key);
-        assert!(a.matches(&controller(2, Some("A"), "code")));
+        assert!(a.matches(&controller(2, Some("A"), "password")));
         assert!(a.matches(&controller(2, Some("A"), &other)));
         assert!(a.matches(&controller(2, None, &key)));
         assert!(!a.matches(&controller(1, Some("C"), "password")));
         assert!(!a.matches(&controller(1, None, &other)));
         assert!(a.matches(&controller(1, None, "password")));
-        let legacy = controller(1, None, "code");
+        let legacy = controller(1, None, "password");
         assert!(legacy.matches(&controller(1, None, "password")));
-        assert!(!legacy.matches(&controller(2, None, "code")));
+        assert!(!legacy.matches(&controller(2, None, "password")));
     }
 }

@@ -15,9 +15,9 @@ async function run() {
       window.rows = [
         {name:'好奇的水獭',os:'windows',ip:'192.168.1.10',id:'new',password:true,enroll_v2:true,utf8_name:true},
         {name:'Office-PC',os:'windows',ip:'192.168.1.11',id:'old',password:true},
-        {name:'RK3588-01',os:'linux',ip:'192.168.1.12',index:'04',enroll_v2:true},
-        {name:'Studio-PC',os:'windows',ip:'192.168.1.13',index:'13',temporary_only:true},
-        {name:'RK3588-02',os:'linux',ip:'192.168.1.14',index:'14'}
+        {name:'RK3588-01',os:'linux',ip:'192.168.1.12',password:true,enroll_v2:true},
+        {name:'Studio-PC',os:'windows',ip:'192.168.1.13',idle:true},
+        {name:'RK3588-02',os:'linux',ip:'192.168.1.14',password:true}
       ];
       window.feed=[];
       window.__TAURI__={
@@ -57,19 +57,14 @@ async function run() {
       await page.click('#disconnect');
       await page.waitForSelector('#disconnect',{state:'hidden'});
     }
-    await page.fill('#code','192.168.1.19');
-    await page.click('#connect');
+    await page.fill('#ip','192.168.1.19');
     assert.equal(await page.textContent('#connect span'),'请求控制');
     await submit('request');
     assert.equal(await page.evaluate(()=>window.last.ip),'192.168.1.19');
     await select(1);
     await submit('request');
-    assert.equal(await page.evaluate(()=>window.last.code),'');
+    assert.equal(await page.evaluate(()=>window.last.secret),'');
     assert(await remember.isVisible() && !await remember.isChecked());
-    await remember.check();
-    await page.click('#use-code');
-    assert(!await remember.isChecked());
-    await page.click('#use-password');
     await page.fill('#password','test-secret');
     await submit('password');
     await remember.check();
@@ -158,18 +153,17 @@ async function run() {
     await select(2);
     assert(!await remember.isVisible());
     await select(3);
-    await page.fill('#code','001122');
+    await page.fill('#password','test-secret');
     await remember.check();
-    await submit('enroll_code');
+    await submit('enroll_password');
     assert.equal(await page.evaluate(()=>window.last.utf8Name),undefined);
-    assert.equal(await page.evaluate(()=>window.last.code),'04001122');
+    assert.equal(await page.evaluate(()=>window.last.secret),'test-secret');
     await select(4);
     assert(!await remember.isVisible());
     await select(5);
-    await page.fill('#code','001122');
-    await remember.check();
-    await submit('enroll');
-    assert(!/test-secret|001122/.test(await page.evaluate(()=>JSON.stringify(window.feed))));
+    await page.fill('#password','test-secret');
+    await submit('password');
+    assert(!/test-secret/.test(await page.evaluate(()=>JSON.stringify(window.feed))));
     assert.deepEqual(errors,[]);
     console.log('Enrollment UI, one-time approval, compatibility and redaction passed');
   } finally {await browser.close()}

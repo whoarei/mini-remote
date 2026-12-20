@@ -227,7 +227,7 @@ def open_panel(app, show_history=False, peer=""):
     peer_id = Gtk.Label(xalign=0, selectable=True, wrap=True, wrap_mode=2, max_width_chars=46)
     def rotate_owner():
         change=not state['identity']['rotate']
-        if change and not (app.confirm_action('下次启动更换身份？','旧身份私钥将被替换，保留历史，关联的远控需要重新核验或配对。','继续')
+        if change and not (app.confirm_action('下次启动更换身份？','旧身份私钥将被替换，保留历史，关联的远控需要重新核验或绑定。','继续')
                            and app.confirm_action('确认重建？','其他电脑会将本机视为新设备。','确认重建')):
             return
         run('identity_rotate',lambda _:refresh('已安排下次启动时重建' if change else '已取消重建'),owner=state['identity']['id'],rotate=change)

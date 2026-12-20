@@ -60,7 +60,7 @@ async fn save_device_name(name: String) -> Result<String, String> {
 
 #[tauri::command]
 fn direct_peers(remove: Option<std::net::Ipv4Addr>) -> Result<Vec<std::net::Ipv4Addr>, String> {
-    use mini_core::pairing::direct;
+    use mini_core::signaling::direct;
     if let Some(ip) = remove {
         direct::remove(ip).map_err(|e| e.to_string())?;
     }
@@ -71,12 +71,12 @@ fn direct_peers(remove: Option<std::net::Ipv4Addr>) -> Result<Vec<std::net::Ipv4
 
 #[tauri::command]
 fn needs_direct(ip: std::net::Ipv4Addr) -> bool {
-    mini_core::pairing::direct::needs_setup(ip)
+    mini_core::signaling::direct::needs_setup(ip)
 }
 
 #[tauri::command]
-async fn direct_status() -> Result<Vec<mini_core::pairing::direct::Status>, String> {
-    tauri::async_runtime::spawn_blocking(mini_core::pairing::direct::status)
+async fn direct_status() -> Result<Vec<mini_core::signaling::direct::Status>, String> {
+    tauri::async_runtime::spawn_blocking(mini_core::signaling::direct::status)
         .await
         .map_err(|_| "检测服务暂不可用")?
         .map_err(|_| "无法读取直连地址".to_owned())
@@ -118,7 +118,7 @@ static EXITING: AtomicBool = AtomicBool::new(false);
 enum Activity {
     Listening,
     Sharing,
-    Inviting,
+    Starting,
     Hosting,
     Viewing(usize),
 }
@@ -321,11 +321,10 @@ fn view_loop(
             if cancelled.load(Ordering::SeqCst) {
                 return Ok("closed".into());
             }
-            // A code-only request and a retry can learn their destination late.
             if let Some(existing) = SESSION.lock().unwrap().claim_address(id, ip)? {
                 return Ok(format!("existing {existing}"));
             }
-            if request.ip.is_empty() || request.retry_ms > 0 {
+            if request.retry_ms > 0 {
                 request.ip = ip.to_string();
                 request.identity = identity;
                 let _ = status.send(format!("TARGET {ip}"));
@@ -536,7 +535,6 @@ fn main() {
             cli::cli_publish,
             cli::cli_reply,
             cli::cli_show,
-            cli::cancel_invite,
             local_desktop,
             suggest_device_name,
             save_device_name,
@@ -555,7 +553,6 @@ fn main() {
             conversation::files::choose_chat_files,
             conversation::files::chat_save_as,
             conversation::files::reveal_chat_file,
-            host_session::invite_again,
             host_session::disable_clipboard,
             host_session::disconnect_peer,
             host_session::show_control_request,

@@ -93,7 +93,7 @@ class Editor:
         if origin == 'chat':
             footer = Gtk.Box(spacing=8)
             self.footer = footer
-            footer.add(action('使用配对码或密码', self.to_control))
+            footer.add(action('使用长期密码', self.to_control))
             footer.pack_end(action('仅本次选择', self.temporary), False, False, 0)
             body.add(footer)
         try:
@@ -271,7 +271,7 @@ class Editor:
             if device:
                 if name:
                     details.add(text(ip))
-                row.add(text('●  待配对' if device.get('index') else '●  已发现', 'online'))
+                row.add(text('●  已发现', 'online'))
                 label = '选择设备' if self.origin == 'control' else '打开会话'
                 row.add(action(label, lambda d=device: self.use(d), 'use'))
             elif result.get('local'):

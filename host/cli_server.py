@@ -81,27 +81,17 @@ def route_client(app, q):
 
 def start_pending(app):
     # Standby must have exited before we can start the other role.
-    view, invitation, sid = app.pending_view, app.pending_invite, app.pending_sid
-    app.pending_view = app.pending_invite = app.pending_sid = None
+    view, sid = app.pending_view, app.pending_sid
+    app.pending_view = app.pending_sid = None
     if (not app.cli_enabled.get_active() or app.locked or app.editing or app.exiting
-            or app.installing or app.child or (app.viewer or app.settings.data.get('paused')) and invitation):
+            or app.installing or app.child):
         if view:
             app.viewer_error = 'cancelled'
-        elif invitation:
-            app.host_error = 'cancelled'
         app.maintain()
         return BUSY
     if view:
         app.remote_tab.set_active(True)
         return dict(accepted=True, session=sid) if app.start_viewer(view, sid) else FAILED
-    if invitation:
-        app.show_window(tab=app.host_tab)
-        if not app.addr.set_active_id(invitation):
-            app.host_error = 'host_failed'
-            app.maintain()
-            return INVALID
-        app.launch(invitation, False)
-        return ACCEPTED if app.child else FAILED
     app.maintain()
     return MISSING
 
@@ -213,7 +203,7 @@ def dispatch(app, q):
     if cmd == 'host.stats':
         return [dict(id=f's{app.session_prefix}-{sid}', stats=app.stream_stats.get(sid)) for sid in app.members]
     if cmd == 'host.access.status':
-        return dict(temporary_only=False, paused=host['paused'], confirm=False, clipboard=app.clipboard_enabled.get_active(),
+        return dict(paused=host['paused'], confirm=False, clipboard=app.clipboard_enabled.get_active(),
                     password=bool(cfg.get('password')), trusted_devices=len(devices),
                     trust_enabled=bool(cfg.get('trust')), policy_readable=not app.settings.error)
     if cmd == 'host.password.status':
@@ -229,8 +219,6 @@ def dispatch(app, q):
         return host['peers']
     if cmd == 'host.requests':
         return host['requests']
-    if cmd == 'host.invite.status':
-        return host['invitation']
     if not app.cli_enabled.get_active():
         return error('disabled', '请在设置中开启命令行管理')
     if app.installing or app.exiting or app.editing:
@@ -244,9 +232,6 @@ def dispatch(app, q):
             return MISSING
         app.pending_view = app.pending_sid = None
         app.close_viewers()
-        return ACCEPTED
-    if cmd == 'host.invite.cancel' and app.pending_invite:
-        app.pending_invite = None
         return ACCEPTED
     if app.stopping:
         return BUSY
@@ -272,7 +257,7 @@ def dispatch(app, q):
                 return FAILED
         return ACCEPTED
     if cmd in ('host.trust.suspend', 'host.trust.revoke', 'host.access.settings'):
-        if app.viewer or app.members or app.prompt or app.until or app.locked or app.after_stop:
+        if app.viewer or app.members or app.prompt or app.locked or app.after_stop:
             return BUSY
         if cmd == 'host.access.settings':
             app.configure()
@@ -312,51 +297,28 @@ def dispatch(app, q):
             return MISSING
         app.disconnect()
         return ACCEPTED
-    if cmd == 'host.invite.cancel':
-        if not app.until or not app.child:
-            return MISSING
-        app.child.stdin.write(b'CANCEL_INVITE\n')
-        return ACCEPTED
-    if app.locked or app.prompt or app.until or app.after_stop or app.pending_view:
+    if app.locked or app.prompt or app.after_stop or app.pending_view:
         return BUSY
     if cmd == 'client.connect':
         if app.members or (app.child and not app.standby):
             return BUSY
-        mode, code = q.get('mode'), q.get('code')
+        mode, secret = q.get('mode'), q.get('secret')
         ip = str(ipaddress.IPv4Address(q.get('ip')))
         if app.find_control(dict(ip=ip, id=q.get('_resolved'))):
             return error('busy', '已有该设备的远控会话，请用 client sessions 查看')
         if mode == 'trusted' and not q.get('_resolved'):
             return error('not_found', '找不到唯一的已绑定在线设备')
-        if mode not in ('code', 'password', 'trusted') or not isinstance(code or '', str):
+        if mode not in ('password', 'trusted') or not isinstance(secret or '', str):
             return INVALID
-        code = code or ''
-        if mode == 'code' and not (len(code) == 8 and code.isascii() and code.isdigit()):
+        secret = secret or ''
+        if mode == 'password' and (not 6 <= len(secret) <= 128 or not secret.strip()):
             return INVALID
-        if mode == 'password' and (not 6 <= len(code) <= 128 or not code.strip()):
-            return INVALID
-        app.pending_view = dict(ip=ip, mode=mode, code=code)
+        app.pending_view = dict(ip=ip, mode=mode, secret=secret)
         if mode=='trusted':
             app.pending_view['id']=q['_resolved']
             if q.get('_identity'):
                 app.pending_view['identity']=True
         app.pending_sid = app.new_client_id()
-    elif cmd == 'host.invite':
-        if app.viewers or host['paused']:
-            return BUSY
-        if app.members:
-            if len(app.members) >= 16 or q.get('ip', app.listen_ip) != app.listen_ip:
-                return BUSY
-            app.show_window(tab=app.host_tab)
-            app.invite_again()
-            return ACCEPTED
-        if app.child and not app.standby:
-            return BUSY
-        addresses = app.interfaces()
-        ip = q.get('ip') or (next(iter(addresses)) if len(addresses) == 1 else None)
-        if ip not in addresses:
-            return error('invalid_args', '请用 --ip 指定本机地址')
-        app.pending_invite = ip
     else:
         return INVALID
     if app.child:
@@ -471,14 +433,14 @@ class Server:
                     result = [dict(id=d['id'], name=d['name']) for d in info['devices']]
                 else:
                     result = dict(displays=len(info['displays']), codecs=['h264', 'h265'],
-                                  max_sessions=16, temporary_only=False,
+                                  max_sessions=16,
                                   audio_enabled=info['config']['enabled'], audio_devices=len(info['devices']))
             except Exception:
                 result = FAILED
         elif q.get('cmd') == 'devices':
             # mDNS takes about two seconds. Keep it off the GTK thread.
             try:
-                fields = ('ip', 'name', 'os', 'idle', 'temporary_only', 'password', 'trust_paused',
+                fields = ('ip', 'name', 'os', 'idle', 'password', 'trust_paused',
                           'chat_reachable', 'control_reachable')
                 known = set(access_settings.helper('--known'))
                 result = []

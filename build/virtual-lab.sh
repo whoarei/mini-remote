@@ -44,7 +44,7 @@ if [ "$2" = tray ]; then
 import sys, time, runpy
 sys.path.insert(0,'/usr/lib/mini-remote')
 m=runpy.run_path('/usr/lib/mini-remote/mini-remote.py',run_name='mini_tray_test')
-app=m['Pairing']()
+app=m['RemoteApp']()
 app.unlocked=lambda: not app.locked  # isolated Xvfb has no logind seat
 assert app.register()
 app.activate()
@@ -58,10 +58,11 @@ def wait(predicate, seconds=4):
         time.sleep(.01)
 try:
     assert app.addr.set_active_id(sys.argv[1])
-    app.action.clicked()
-    wait(lambda: app.until is not None)
-    token=app.code.get_text()
-    until=app.until
+    import secrets
+    password=secrets.token_urlsafe(24)
+    app.settings.save(dict(app.settings.data, interface=app.interfaces()[sys.argv[1]], password=m['access_settings'].helper('--password',password)))
+    app.maintain()
+    wait(lambda: app.standby and app.host_detail.get_text()=='等待连接')
     worker=app.child
     app.minimize_button.clicked()
     assert not app.window.is_visible()
@@ -71,12 +72,9 @@ try:
     assert not app.window.is_visible()
     app.tray.emit('button-press-event',event)
     assert app.window.is_visible() and app.child is worker
-    assert app.code.get_text()==token and app.until==until
     app.minimize_button.clicked()
     assert not app.window.is_visible()
-    print('PAIR',token.replace('-',''),1,flush=True)
-    wait(lambda: app.prompt is not None,15)
-    app.prompt.response(m['Gtk'].ResponseType.OK)
+    print('READY',password,flush=True)
     wait(lambda: app.connected_at is not None,15)
     assert not app.window.is_visible() and app.bar.is_visible()
     assert app.peer_ip and len(app.bar.rows)==1
@@ -84,16 +82,18 @@ try:
     assert app.peer_ip in next(iter(app.member_rows.values()))[0].get_children()[0].get_text()
     assert app.end_item in app.clients_item.get_submenu().get_children()
     assert app.end_item.get_visible() and app.end_item.get_sensitive()
-    assert app.bar.get_sensitive()
+    app.settings.save(dict(app.settings.data, paused=True))
     wait(lambda: app.child is None,15)
-    assert worker.returncode==0 and not app.bar.is_visible() and app.peer_ip is None
-    print('Tray hide, double-click, unchanged code/deadline and hidden pairing passed',file=sys.stderr)
+    wait(lambda: app.child is None,15)
+    print('Tray hide, double-click and background access passed',file=sys.stderr)
 finally:
     app.exit_app()
 PY
     exit 0
 fi
-/usr/lib/mini-remote/mini-host "$1"
+python3 - "$1" <<'PY'
+# LAB_HOST
+PY
 [ "$2" = drag ] && exit 0
 [ "$2" = dock ] && exit 0
 sleep 0.2

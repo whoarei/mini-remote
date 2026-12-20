@@ -96,7 +96,7 @@ def worker():
     record = json.loads(subprocess.check_output([service.HOST, '--password'],
                                                 input=json.dumps(secret).encode()+b'\n'))
     target = ('lab-seat', os.environ['DISPLAY'], '192.168.88.1')
-    for command in (b'DESKTOP OPEN\n', b'INVITE\n', b''):
+    for command in (b'DESKTOP OPEN\n', b'UNSUPPORTED\n', b''):
         child = service.launch(target, record, os.environ['XAUTHORITY'])
         try:
             child.stdin.write(b'ACTIVE\n' + command)

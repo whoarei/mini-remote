@@ -126,20 +126,3 @@ pub fn cli_reply(id: u64, response: Value) {
 pub fn cli_show(app: tauri::AppHandle) {
     crate::tray::show(&app);
 }
-
-#[tauri::command]
-pub fn cancel_invite() -> Result<(), String> {
-    use std::io::Write;
-    let mut session = crate::SESSION.try_lock().map_err(|_| "会话繁忙")?;
-    let active = session
-        .host
-        .as_mut()
-        .filter(|s| {
-            matches!(
-                s.activity,
-                crate::Activity::Inviting | crate::Activity::Hosting
-            )
-        })
-        .ok_or("邀请已结束")?;
-    writeln!(active.pipe()?, "CANCEL_INVITE").map_err(|_| "无法取消邀请".into())
-}

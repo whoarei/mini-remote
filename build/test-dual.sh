@@ -18,7 +18,7 @@ ip link set mr1 up
 nsenter -t "$ns" -n ip link set lo up
 nsenter -t "$ns" -n ip addr add 192.168.88.2/24 dev mr2
 nsenter -t "$ns" -n ip link set mr2 up
-mkfifo "$dir/pair"
+mkfifo "$dir/access"
 if [ "${LAB_DEVICES:-}" = 1 ]; then
     export OTHER_NS="$ns"
     timeout 45 xvfb-run -a -s '-screen 0 640x480x24' /usr/bin/python3 build/test-linux-peer.py
@@ -27,10 +27,10 @@ if [ "${LAB_DEVICES:-}" = 1 ]; then
 fi
 if [ "${LAB_TEXT:-}" = 1 ]; then
     test -x "$LAB_CLI"
-    export PAIR_FIFO=$dir/pair
-    timeout 40 dbus-run-session -- xvfb-run -a -s '-screen 0 640x480x24' /usr/bin/python3 build/test-linux-peer.py >"$PAIR_FIFO" &
+    export ACCESS_FIFO=$dir/access
+    timeout 40 dbus-run-session -- xvfb-run -a -s '-screen 0 640x480x24' /usr/bin/python3 build/test-linux-peer.py >"$ACCESS_FIFO" &
     lab=$!
-    nsenter -t "$ns" -n dbus-run-session -- xvfb-run -a sh -c 'exec /usr/bin/python3 build/test-text.py <"$PAIR_FIFO"'
+    nsenter -t "$ns" -n dbus-run-session -- xvfb-run -a sh -c 'exec /usr/bin/python3 build/test-text.py <"$ACCESS_FIFO"'
     wait "$lab"
     exit
 fi
@@ -39,10 +39,10 @@ echo '{"op":"initialize"}' | "$LAB_BIN" --storage >/dev/null
 timeout 40 xvfb-run -a -s '-screen 0 640x480x24' sh -c '
     stdbuf -oL xev -root -event keyboard -event mouse >"$EVENTS" 2>/dev/null &
     exec /usr/bin/python3 build/test-linux-peer.py
-' >"$dir/pair" &
+' >"$dir/access" &
 lab=$!
-export PAIR_FIFO=$dir/pair
-nsenter -t "$ns" -n dbus-run-session -- xvfb-run -a sh -c 'exec /usr/bin/python3 build/test-linux-view.py <"$PAIR_FIFO"'
+export ACCESS_FIFO=$dir/access
+nsenter -t "$ns" -n dbus-run-session -- xvfb-run -a sh -c 'exec /usr/bin/python3 build/test-linux-view.py <"$ACCESS_FIFO"'
 wait "$lab"
 test "$(grep -c ' 16$' "$dir/encoders")" -le 2
 test "$(grep -c ' 8$' "$dir/encoders")" -eq 1

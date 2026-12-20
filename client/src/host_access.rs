@@ -221,7 +221,7 @@ pub async fn access_change(change: Change) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let guard = super::SESSION.try_lock().map_err(|_| "会话繁忙")?;
         if !guard.idle() {
-            return Err("请先结束配对或远控会话".to_owned());
+            return Err("请先结束远控会话".to_owned());
         }
         let s = if matches!(change, Change::Reset) {
             Store::new().map_err(|_| "无法重置访问配置")?
@@ -246,23 +246,21 @@ pub fn check_enabled() -> Result<()> {
     Ok(())
 }
 
-pub fn policy(ip: Ipv4Addr, standby: bool) -> Result<Value> {
+pub fn policy(ip: Ipv4Addr) -> Result<Value> {
     let s = Store::load().context("无法读取被控配置")?;
-    if standby {
-        ensure!(s.ip == Some(ip), "网卡不匹配")
-    }
+    ensure!(s.ip == Some(ip), "网卡不匹配");
     if !path()?.exists() {
         s.save()?;
     }
     ensure!(!s.paused, "远程访问已暂停");
     let permissions = s.permissions();
     ensure!(
-        !standby || !permissions.allowed().is_empty() || s.password.is_some(),
+        !permissions.allowed().is_empty() || s.password.is_some(),
         "未开启长期访问"
     );
     Ok(json!({
         "keys":s.keys,"permissions":permissions,
-        "password":if standby {s.password} else {None}
+        "password":s.password
     }))
 }
 

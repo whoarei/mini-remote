@@ -59,7 +59,7 @@ impl Check {
             attempts.push(Instant::now());
             drop(attempts);
             let token = id();
-            let code = crate::pairing::new_code();
+            let code = format!("{:08}", rand::random_range(0..100_000_000u32));
             let (a, b) = ids(&peer.binding);
             let (pending, msg) =
                 Spake2::<Ed25519Group>::start_b(&Password::new(code.as_bytes()), &a, &b);
@@ -96,7 +96,7 @@ impl Check {
         match (local, op, state) {
             (true, "verify_input", Stage::Ask(data)) => {
                 let code = string(v, "code")?;
-                ensure!(crate::pairing::valid(code));
+                ensure!(code.len() == 8 && code.bytes().all(|b| b.is_ascii_digit()));
                 let (a, b) = ids(&peer.binding);
                 let (pending, msg) =
                     Spake2::<Ed25519Group>::start_a(&Password::new(code.as_bytes()), &a, &b);

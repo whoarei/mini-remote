@@ -326,12 +326,11 @@ dialog .option .cut{min-width:0} dialog .option small{white-space:normal}
 .authTabs button{flex:1;padding:7px 4px;border-radius:7px}
 .authTabs button.on{background:var(--paper);box-shadow:0 1px 4px #1536641c;font-weight:600}
 .authInput{border:1px solid var(--line);background:var(--paper);border-radius:9px;width:100%;padding:10px 12px;min-width:0}
-.authInput:focus,.codeBox:focus-within{outline:2px solid var(--dash)}
-.codeBox{display:flex;align-items:center;border:1px solid var(--line);border-radius:10px;background:var(--rail);padding:0 4px}
-.codeBox input,.prefix{font:600 19px/1.4 Consolas,monospace;letter-spacing:4px}
-.codeBox input{outline:none;background:none;border:0;min-width:0;flex:1;padding:11px 9px}
-.codeBox input::placeholder{font:14px "Microsoft YaHei UI",sans-serif;letter-spacing:0}
-.prefix{color:var(--blue);padding:0 12px;border-right:1px solid var(--dash)}
+.authInput:focus,.passwordBox:focus-within{outline:2px solid var(--dash)}
+.passwordBox{display:flex;align-items:center;border:1px solid var(--line);border-radius:10px;background:var(--rail);padding:0 4px}
+.passwordBox input{font:600 19px/1.4 Consolas,monospace;letter-spacing:4px}
+.passwordBox input{outline:none;background:none;border:0;min-width:0;flex:1;padding:11px 9px}
+.passwordBox input::placeholder{font:14px "Microsoft YaHei UI",sans-serif;letter-spacing:0}
 .demoFill{font-size:12px;color:var(--blue);padding:6px 3px}
 #modal .hint{font-size:12px;line-height:1.6;color:var(--sub);margin:7px 0 9px}
 #modal .error{color:var(--red);font-size:13px;margin-top:7px}
@@ -339,10 +338,8 @@ dialog .option .cut{min-width:0} dialog .option small{white-space:normal}
 #modal .panel{padding:16px;background:var(--sky);border-radius:12px;margin:12px 0}
 #modal .panel b{font-size:14px}
 #modal .panel p{margin:6px 0 0}
-#modal .pin{font:600 30px/1.4 Consolas,monospace;letter-spacing:2px;color:var(--blue)}
 #modal .settingRow{padding:14px 0;border-top:1px solid var(--line);gap:8px}
 .settingRow small{display:block;margin-top:4px}
-#timeLeft{width:100%;height:5px;border:none;overflow:hidden;border-radius:5px;background:var(--line)}
 #modal .permission{padding:4px 0;font-weight:400;font-size:13px}
 #modal .permission input{flex:none}
 #modal .right{margin-left:auto}
@@ -404,7 +401,7 @@ dialog .option .cut{min-width:0} dialog .option small{white-space:normal}
   <label class="row" id="searchBox"><i data-icon="search"></i><input id="search" type="search" placeholder="搜索设备名或 IP" aria-label="搜索设备"></label>
   <div id="peers"></div>
   <div id="localTools"><div class="row"><i class="dot"></i><b>Studio-PC</b><small>192.168.1.20</small></div>
-   <button id="localButton" data-do="localButton">生成配对码</button></div>
+   <button id="localButton" data-do="localButton">管理访问</button></div>
  </aside>
  <section id="chat">
   <div class="row" id="bar">
@@ -559,7 +556,7 @@ const threads=[
 devices.push({name:'Studio-Laptop',ip:'192.168.1.62',os:'Deepin',state:'在线'});
 devices.forEach((d,i)=>Object.assign(d,{
  saved:i===0||i===3,grants:new Map(i===0||i===3?[[-1,true]]:[]),confirm:true,
- password:i!==2,examplePassword:'Demo-Access',sample:['28546173','36528104','42302518','82053249','67525016'][i]
+ password:i!==2,examplePassword:'Demo-Access'
 }));
 const drafts=devices.map(()=>({text:'',files:[]}));
 const draft=()=>drafts[target], messages=()=>threads[target];
@@ -660,48 +657,19 @@ const localHost={name:'Studio-PC',ip:localIP,os:'Windows',confirm:true,password:
 const bound=i=>devices[i].saved&&devices[i].grants.get(-1);
 const controlsLocal=()=>sessions.some(s=>isLive(s)&&s.local);
 const controlsRemote=()=>sessions.some(s=>isLive(s)&&!s.local);
-let invite=null;
-const seconds=()=>invite?Math.max(0,Math.ceil((invite.until-Date.now())/1000)):0;
-function tick(){
- const left=seconds();
- if(!left&&invite){invite=null;if(modal.open&&$('#timeLeft'))localAccess(true)}
- const clock=Math.floor(left/60)+':'+String(left%60).padStart(2,'0');
- const label=left?'查看配对码 · '+clock:controlsLocal()?'邀请更多人':'生成配对码';
- if($('#localButton').textContent!==label||!$('#localButton svg'))$('#localButton').innerHTML=icon('key')+label;
- $('#localHeader span').textContent=left?'配对中 '+clock:'本机访问';
- if($('#timeLeft')&&invite){
-  $('#timeLeft').value=left;
-  $('#remaining').textContent=clock+' 后失效';
- }
-}
-function generateCode(){
- if(controlsRemote())return directionNotice();
- invite={pin:String(Math.floor(Math.random()*1e8)).padStart(8,'0'),until:Date.now()+120000};
- localAccess();
-}
-function localAccess(expired=false){
+function localAccess(){
  const n=[...localHost.grants.values()].filter(Boolean).length;
  openBox('本机访问',`<div class="row targetLine"><span class="avatar d0">${icon('desktop')}</span>
  <span class="grow"><strong>Studio-PC</strong><small>Windows · ${localIP}</small></span>${btn('copyIP','复制本机 IP','copy')}</div>
- ${invite?`<div class="panel"><div class="row"><b>一次性配对码</b><small class="right" id="remaining"></small></div>
- <div class="row"><span class="pin">${invite.pin.slice(0,2)} ${invite.pin.slice(2,5)} ${invite.pin.slice(5)}</span>${btn('copyPin','复制配对码','copy')}</div>
- <progress id="timeLeft" max="120"></progress></div>
- <p>只向信任的人提供配对码。配对结束后恢复长期访问设置。</p>
- <div class="row end"><button class="danger" data-do="stopInvite">停止配对</button><button class="neutral" data-do="useInvite">模拟对方使用</button></div>`:
- `<div class="panel"><b>${expired?'配对码已过期':'临时协助'}</b><p>生成一次性 8 位配对码，有效期 120 秒。</p>
- <button class="primary" data-do="generate">${icon('key')}${controlsLocal()?'邀请更多人':'生成配对码'}</button></div>`}
  <div class="row settingRow"><span class="grow"><strong>长期访问</strong>
  <small>长期密码${localHost.password?'已开启':'已关闭'} · ${n} 台可信设备可用</small>
  <small>${localHost.confirm?'每次连接均需本机确认':'长期访问无需逐次确认'}</small></span>
  <button class="link" data-do="policy">管理权限 ${icon('next')}</button></div>
- ${!invite&&(localHost.password||n)?'<button class="neutral" data-do="simulateAccess">模拟长期访问</button>':''}`);
- tick();
+ ${(localHost.password||n)?'<button class="neutral" data-do="simulateAccess">模拟长期访问</button>':''}`);
 }
-function simulateAccess(pair=false){
+function simulateAccess(){
  if(controlsRemote())return directionNotice();
- if(pair&&!seconds())return localAccess(true);
- if(!pair&&seconds())return localAccess();
- const eligible=devices.map((d,i)=>i).filter(i=>!offline(i)&&!isLive(sessions[i])&&(pair||localHost.password||localHost.grants.get(i)));
+ const eligible=devices.map((d,i)=>i).filter(i=>!offline(i)&&!isLive(sessions[i])&&(localHost.password||localHost.grants.get(i)));
  if(!eligible.length)return openBox('模拟对方连接','<p>没有其他符合条件的在线设备。</p><button class="neutral" data-do="local">返回本机访问</button>');
  openBox('模拟对方连接',`<p>选择一台电脑，模拟它向 Studio-PC 请求控制。</p>
  <label class="row settingRow">来源设备<select class="right" id="source">${eligible.map(i=>`<option value="${i}">${devices[i].name}</option>`).join('')}</select></label>
@@ -711,33 +679,31 @@ function simulateAccess(pair=false){
  const source=()=>Number($('#source').value);
  function showEnrollment(){
   $('#incomingTrust').checked=false;
-  $('#enrollment').hidden=localHost.grants.has(source())||controlsLocal();
+  $('#enrollment').hidden=$('#method').value!=='password'||localHost.grants.has(source())||controlsLocal();
  }
  function showMethods(){
-  const choices=pair?['code']:[...(localHost.grants.get(source())?['trusted']:[]),...(localHost.password?['password']:[])];
+  const choices=['request',...(localHost.grants.get(source())?['trusted']:[]),...(localHost.password?['password']:[])];
   $('#method').innerHTML=choices.map(k=>`<option value="${k}">${methods[k]}</option>`).join('');
   showEnrollment();
  }
  $('#source').onchange=showMethods;
  $('#method').onchange=showEnrollment;
  $('#simulateRequest').onclick=()=>{
-  if(pair&&!seconds())return localAccess(true);
   const i=source(),mode=$('#method').value,enroll=!$('#enrollment').hidden&&$('#incomingTrust').checked;
-  invite=null;tick();select(i);
+  select(i);
   requestSession('control',false,{mode,enroll});
-  if(enroll||localHost.confirm||pair)inspectSession();else approveSession();
+  if(enroll||localHost.confirm||mode==='request')inspectSession();else approveSession();
  };
  showMethods();
 }
 function directionNotice(){
- openBox('当前方向暂不可用','<p>同一窗口一次只能发起远控或接受被控。请先结束相反方向的屏幕会话或停止配对。文字和文件传输不受影响。</p><div class="row end">'+
- (invite?'<button class="neutral" data-do="local">查看本机配对</button>':'')+
+ openBox('当前方向暂不可用','<p>同一窗口一次只能发起远控或接受被控。请先结束相反方向的屏幕会话。文字和文件传输不受影响。</p><div class="row end">'+
  (sessions.some(isLive)?'<button class="primary" data-do="sessions">管理屏幕会话</button>':'')+'</div>');
 }
 function manualEntry(){
- openBox('通过 IP 或配对码连接',`<p>手动指定 IPv4，或输入完整的 8 位配对码查找目标设备。</p>
- <input class="authInput" id="manual" placeholder="设备 IP 或完整配对码" autocomplete="off" aria-label="设备 IP 或完整配对码">
- <p class="hint">示例设备 Office-PC · 192.168.1.52 · 演示码 36528104</p>
+ openBox('通过 IP 连接',`<p>输入设备的 IPv4 地址。</p>
+ <input class="authInput" id="manual" placeholder="设备 IP" autocomplete="off" aria-label="设备 IP">
+ <p class="hint">示例设备 Office-PC · 192.168.1.52</p>
  <div class="error" id="manualError" role="alert"></div>
  <div class="row end"><button class="neutral" data-do="new">返回</button><button class="primary" data-do="lookup">下一步</button></div>`);
  $('#manual').focus();
@@ -745,29 +711,29 @@ function manualEntry(){
 }
 function lookup(){
  const val=$('#manual').value.trim().replaceAll(' ','');
- const i=devices.findIndex(d=>d.ip===val||d.sample===val);
- if(i<0||offline(i))return $('#manualError').textContent='未找到在线演示设备，请核对 IP 或配对码。';
+ const i=devices.findIndex(d=>d.ip===val);
+ if(i<0||offline(i))return $('#manualError').textContent='未找到在线演示设备，请核对 IP。';
  select(i);
  if(isLive(current()))return inspectSession();
- authorize(devices[i].sample===val?'code':undefined,true);
- if($('#secret')&&devices[i].sample===val)$('#secret').value=val;
+ authorize(undefined,true);
 }
-const methods={trusted:'可信设备',code:'配对码',password:'长期密码'};
+const methods={trusted:'可信设备',request:'请求本次控制',password:'长期密码'};
 function authorize(mode,manual=false){
- if(controlsLocal()||seconds())return directionNotice();
+ if(controlsLocal())return directionNotice();
  const d=devices[target],trusted=bound(target);
- const options=[...(trusted?['trusted']:[]),'code',...(d.password?['password']:[])];
+ const options=[...(trusted?['trusted']:[]),...(d.password?['password']:[]),'request'];
  if(!options.includes(mode))mode=options[0];
- const code=mode==='code',pwd=mode==='password';
+ const pwd=mode==='password';
  const tabs=options.length>1?`<div class="authTabs">${options.map(k=>`<button class="${k===mode?'on':''}" data-do="method" data-mode="${k}" aria-pressed="${k===mode}">${methods[k]}</button>`).join('')}</div>`:'';
- const prompt=code?(manual?'输入完整 8 位配对码':'输入后 6 位或粘贴完整配对码'):'输入演示长期密码';
- const canEnroll=!trusted&&d.grants.get(-1)!==false&&(code||pwd);
- const hint=canEnroll?'默认仅连接本次。对方同意信任后，下次可免输配对码或密码。':pwd?'密码仅用于本次验证。':d.grants.get(-1)===false?'对方已暂停免码访问。可用配对码申请本次控制。':'请向对方获取当前的一次性配对码。';
+ const prompt='输入演示长期密码';
+ const canEnroll=!manual&&!trusted&&d.grants.get(-1)!==false&&pwd;
+ const hint=canEnroll?'勾选后需对方同意，才能保存绑定。':'密码仅用于本次验证。';
  const fields=mode==='trusted'?
- `<div class="panel"><div class="row success">${icon('shield')}<b>已绑定这台设备</b></div><p>本次免输配对码。${d.confirm?'仍需对方确认。':'对方允许免确认连接。'}</p></div>`:
- `<div class="codeBox">${code&&!manual?'<b class="prefix">'+d.sample.slice(0,2)+'</b>':''}
- <input aria-label="${methods[mode]}" id="secret" type="${pwd?'password':'text'}" inputmode="${pwd?'text':'numeric'}" maxlength="${pwd?128:16}" autocomplete="off" placeholder="${prompt}"></div>
- <div class="row"><small>请勿输入真实${pwd?'密码':'配对码'}</small><button class="demoFill right" data-do="fillDemo">填入演示${pwd?'密码':'码'}</button></div>
+ `<div class="panel"><div class="row success">${icon('shield')}<b>已绑定这台设备</b></div><p>本次免输密码。${d.confirm?'仍需对方确认。':'对方允许免确认连接。'}</p></div>`:
+ mode==='request'?'<p>请求仅本次有效，需对方批准。</p>':
+ `<div class="passwordBox">
+ <input aria-label="长期密码" id="secret" type="password" maxlength="128" autocomplete="off" placeholder="${prompt}"></div>
+ <div class="row"><small>请勿输入真实密码</small><button class="demoFill right" data-do="fillDemo">填入演示密码</button></div>
  <div class="error" role="alert" id="authError"></div>
  ${canEnroll?'<label class="permission"><input id="remember" type="checkbox" aria-describedby="authHint">申请成为可信设备</label>':''}
  <p class="hint" id="authHint">${hint}</p>`;
@@ -780,23 +746,17 @@ function authorize(mode,manual=false){
   };
   $('#secret').oninput=()=>{
    $('#authError').textContent='';
-   const full=$('#secret').value.replace(/\s/g,'');
-   if(code&&!manual&&full.length===8&&full.startsWith(d.sample.slice(0,2)))$('#secret').value=full.slice(2);
   };
  }
  if(canEnroll)$('#remember').onchange=e=>{
-  $('#authHint').textContent=e.target.checked?'对方需选择「允许并信任」。下次免输配对码或密码，仍遵循对方的确认设置。':hint;
+  $('#authHint').textContent=e.target.checked?'对方需选择「允许并信任」。下次免输密码，仍遵循对方的确认设置。':hint;
   $('#authForm [data-do=verify]').innerHTML=icon('control')+(e.target.checked?'申请控制并绑定':'发送控制请求');
  };
 }
 function verify(){
  const d=devices[target],form=$('#authForm');
- const mode=form.dataset.mode,manual=form.dataset.manual==='true';
+ const mode=form.dataset.mode;
  const val=$('#secret')?.value||'';
- const code=val.replace(/\s/g,'');
- if(mode==='code'&&code!==d.sample&&(manual||code!==d.sample.slice(2))){
-  $('#authError').textContent='配对码不匹配，请使用演示码。';return;
- }
  if(mode==='password'&&val!==d.examplePassword){
   $('#authError').textContent='密码不匹配，请使用演示密码。';return;
  }
@@ -804,7 +764,7 @@ function verify(){
  if($('#secret'))$('#secret').value='';
  requestSession('control',true,{mode,enroll});
  if(current()?.phase==='waiting'){
-  if(!d.confirm&&!enroll&&mode!=='code')approveSession();
+  if(!d.confirm&&!enroll&&mode!=='request')approveSession();
   else inspectSession();
  }
 }
@@ -883,18 +843,17 @@ function refreshBinding(){
 }
 modal.addEventListener('close',()=>{if(!modal.open&&$('#secret'))$('#secret').value=''});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&$('#secret'))$('#secret').value=''});
-setInterval(tick,500);
 
 function composeSession(kind){
  if(isLive(current()))return inspectSession();
  if(kind==='control')return authorize();
  if(controlsRemote())return directionNotice();
- openBox('分享我的屏幕',targetLine()+selectScreen()+`<p class="note">对方只能观看所选屏幕，包括屏幕上的通知。需要对方操作键鼠时，请使用一次性配对码并在本机确认。</p>
- <div class="row end"><button class="link" data-do="localButton">${icon('key')}${seconds()?'查看配对码':'生成配对码'}</button><span class="grow"></span><button class="primary" data-do="issue" data-kind="share">邀请观看</button></div>`);
+ openBox('分享我的屏幕',targetLine()+selectScreen()+`<p class="note">对方只能观看所选屏幕，包括屏幕上的通知。需要对方操作键鼠时，请对方发起控制请求并在本机确认。</p>
+ <div class="row end"><button class="link" data-do="localButton">${icon('key')}本机访问</button><span class="grow"></span><button class="primary" data-do="issue" data-kind="share">邀请观看</button></div>`);
 }
 function requestSession(kind,me,auth={}){
  const local=kind==='share'?me:!me;
- if(local?controlsRemote():controlsLocal()||seconds())return directionNotice();
+ if(local?controlsRemote():controlsLocal())return directionNotice();
  if(offline(target)||isLive(current()))return;
  const s={kind,me,phase:'waiting',at:time(),display:screenChoice(),control:kind==='control',
   local,...auth};
@@ -942,9 +901,9 @@ function inspectSession(){
  openBox(s.me?'模拟对方响应':sharing?'收到屏幕邀请':'收到控制请求',
  (s.me?`<p>当前模拟 <strong>${name}</strong> 看到的确认窗口。</p>`:targetLine())+
  `<div class="box">${info}</div>
- ${s.mode?`<p class="hint">${peer} · ${s.me?localIP:devices[target].ip} · ${methods[s.mode]}验证通过 · 45 秒内确认</p>`:''}
+ ${s.mode?`<p class="hint">${peer} · ${s.me?localIP:devices[target].ip} · ${s.mode==='request'?'仅凭 IP 请求控制':methods[s.mode]+'验证通过'} · 45 秒内确认</p>`:''}
  ${trust?`<div class="panel"><div class="row">${icon('shield')}<b>${peer} 申请成为可信设备</b></div>
- <p>允许并信任后，这台电脑下次无需输入配对码或密码。${host.confirm?'每次连接仍需你确认。':'按当前设置，它可以直接控制本机，无需你再次确认。'}</p></div>`:''}`+(!s.me&&!sharing&&!s.mode?selectScreen():'')+
+ <p>允许并信任后，这台电脑下次无需输入密码。${host.confirm?'每次连接仍需你确认。':'按当前设置，它可以直接控制本机，无需你再次确认。'}</p></div>`:''}`+(!s.me&&!sharing&&!s.mode?selectScreen():'')+
  `<div class="row end"><button class="neutral" data-do="endSession" data-answer="refuse">拒绝</button>
  <button class="${trust?'neutral':'primary'}" data-do="approve">${sharing?'接受邀请':'允许本次控制'}</button>
  ${trust?'<button class="primary" data-do="approveTrust">允许并信任</button>':''}</div>`);
@@ -1173,7 +1132,7 @@ function fileList(){
 }
 function devicePicker(){
  const ids=[0,1,2,4,3];
- openBox('选择设备','<button class="option" data-do="manual">'+tile('key')+'输入配对码或 IP'+icon('next')+'</button><h3>局域网设备</h3>'+
+ openBox('选择设备','<button class="option" data-do="manual">'+tile('key')+'输入 IP'+icon('next')+'</button><h3>局域网设备</h3>'+
  ids.map(i=>`<button class="option" data-do="select" data-id="${i}">${avatar(i)}<span class="grow"><strong>${devices[i].name}</strong>
  <small>${devices[i].os} · ${devices[i].ip}</small></span><small>${devices[i].state}</small></button>`).join(''));
 }
@@ -1188,7 +1147,7 @@ function demo(){
  <button class="option" data-do="reset">${tile('redo')}重置演示</button>`);
 }
 function settings(){
- openBox('会话设置',`<button class="option authOption" data-do="local">${tile('key')}本机访问与配对码${icon('next')}</button><p>会话内的文字直接显示。文件需手动接收，链接不会自动打开。</p>
+ openBox('会话设置',`<button class="option authOption" data-do="local">${tile('key')}本机访问${icon('next')}</button><p>会话内的文字直接显示。文件需手动接收，链接不会自动打开。</p>
  <label class="row">接收目录（模拟）<span class="grow"></span><select id="folder">${['下载 / mini-remote','桌面','文档'].map(f=>'<option '+(f===folder?'selected':'')+'>'+f+'</option>').join('')}</select></label>
  <label class="row" style="margin-top:16px">发送快捷键<span class="grow"></span><select id="key"><option>Enter</option><option ${!enterSends?'selected':''}>Ctrl + Enter</option></select></label>
  <div class="row end"><button class="neutral" data-do="close">取消</button><button class="primary" data-do="save">保存</button></div>`);
@@ -1204,22 +1163,18 @@ document.addEventListener('click',async e=>{
    else $('#search').focus();
    break;
   case 'local':localAccess();break;
-  case 'localButton':if(seconds())localAccess();else generateCode();break;
-  case 'generate':generateCode();break;
-  case 'stopInvite':invite=null;tick();localAccess();break;
-  case 'useInvite':simulateAccess(true);break;
+  case 'localButton':localAccess();break;
   case 'simulateAccess':simulateAccess();break;
-  case 'copyIP':case 'copyPin':
-   if(action==='copyPin'&&!seconds())return localAccess(true);
-   try{await navigator.clipboard.writeText(action==='copyIP'?localIP:invite.pin);notify('已复制到本机剪贴板')}
+  case 'copyIP':
+   try{await navigator.clipboard.writeText(localIP);notify('已复制到本机剪贴板')}
    catch{notify('请手动选择并复制')}
    break;
   case 'manual':manualEntry();break;
   case 'lookup':lookup();break;
   case 'method':authorize(b.dataset.mode,$('#authForm').dataset.manual==='true');break;
   case 'fillDemo':{
-   const form=$('#authForm'),d=devices[target];
-   $('#secret').value=form.dataset.mode==='password'?d.examplePassword:d.sample.slice(form.dataset.manual==='true'?0:2);
+   const d=devices[target];
+   $('#secret').value=d.examplePassword;
    $('#authError').textContent='';$('#secret').focus();break;
   }
   case 'verify':verify();break;
@@ -1231,8 +1186,7 @@ document.addEventListener('click',async e=>{
   case 'new':devicePicker();break;
   case 'share':case 'control':composeSession(action);break;
   case 'issue':requestSession(b.dataset.kind,true);break;
-  case 'askControl':if(controlsRemote())return directionNotice();if(!seconds()&&(localHost.password||[...localHost.grants.values()].some(Boolean)))simulateAccess();
-   else{if(!seconds())generateCode();simulateAccess(true)}
+  case 'askControl':simulateAccess();
    break;
   case 'offerScreen':requestSession('share',false);break;
   case 'inspect':inspectSession();break;
@@ -1280,7 +1234,7 @@ document.addEventListener('click',async e=>{
    folder=$('#folder').value;enterSends=$('#key').selectedIndex===0;
    $('#actions small').textContent=enterSends?'Shift + Enter 换行':'Ctrl + Enter 发送';
    modal.close();break;
-  case 'help':openBox('设备帮助','<p>「本机访问」可生成一次性配对码。选中设备后点「请求控制」，可用方式随目标设备变化。绿色盾牌表示已绑定。</p><p>「分享屏幕」邀请对方查看本机，默认仅观看。「请求控制」申请操作对方的电脑。点击顶部的屏幕会话可随时结束连接。</p><p>拖入文件、粘贴截图或网址，输入文字后一起发送。点击图片可放大，悬停消息可复制。</p><p>在会话文件中选择一项即可定位原消息。切换设备时草稿会保留。</p><button class="primary" data-do="demo">试用示例</button>');break;
+  case 'help':openBox('设备帮助','<p>「本机访问」可管理长期密码和可信设备。选中设备后点「请求控制」，可用方式随目标设备变化。绿色盾牌表示已绑定。</p><p>「分享屏幕」邀请对方查看本机，默认仅观看。「请求控制」申请操作对方的电脑。点击顶部的屏幕会话可随时结束连接。</p><p>拖入文件、粘贴截图或网址，输入文字后一起发送。点击图片可放大，悬停消息可复制。</p><p>在会话文件中选择一项即可定位原消息。切换设备时草稿会保留。</p><button class="primary" data-do="demo">试用示例</button>');break;
   case 'theme':{
    const style=document.documentElement.style;
    const current=style.colorScheme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
@@ -1299,7 +1253,6 @@ document.addEventListener('click',async e=>{
  }
 });
 matchMedia('(max-width:685px)').addEventListener('change',()=>{$('main').classList.remove('list');latest()});
-tick();
 select(0);
 </script>
 </body>

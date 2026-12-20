@@ -79,7 +79,7 @@ impl Session {
     }
 
     fn close_window(&mut self) -> std::io::Result<()> {
-        if self.activity == Activity::Inviting && !self.closing {
+        if self.activity == Activity::Starting && !self.closing {
             if let Input::Running(pipe) = &mut self.input {
                 writeln!(pipe, "CLOSE_WINDOW")?;
                 self.closing = true;
@@ -97,11 +97,11 @@ pub fn generation() -> u64 {
 
 pub fn close_window(expected: u64) -> Result<(), String> {
     let mut sessions = SESSION.lock().map_err(|_| "无法读取会话状态")?;
-    // A delayed system-close request must never cancel the next invitation.
+    // A delayed system-close request must never cancel the next connection.
     if expected == generation() {
         if let Some(host) = sessions.host.as_mut() {
             host.close_window()
-                .map_err(|_| "无法撤销邀请，请检查会话状态")?;
+                .map_err(|_| "无法取消连接，请检查会话状态")?;
         }
     }
     Ok(())
@@ -127,14 +127,13 @@ pub fn share(
     status: tauri::ipc::Channel<String>,
 ) -> Result<(), String> {
     let standby = standby.unwrap_or(false);
-    if (standby && (watch.is_some() || request.is_some())) || (watch.is_some() && request.is_some())
-    {
+    if standby as u8 + watch.is_some() as u8 + request.is_some() as u8 != 1 {
         return Err("被控方式冲突".into());
     }
     let activity = if standby {
         Activity::Listening
     } else {
-        Activity::Inviting
+        Activity::Starting
     };
     {
         let mut sessions = SESSION
@@ -201,12 +200,12 @@ fn share_worker(
             host_access::check_enabled()?;
             v
         }
-        None => host_access::policy(ip, standby)?,
+        None => host_access::policy(ip)?,
     };
     let ticket = RETRY.lock().unwrap().take();
     ensure!(mini_host::desktop_available(), "请先解锁本机");
-    let _lease = if !standby && !viewing {
-        crate::session_service::reserve_invitation(ip)?
+    let _lease = if requested {
+        crate::session_service::reserve_request_port(ip)?
     } else {
         None
     };
@@ -229,10 +228,8 @@ fn share_worker(
             "--watch"
         } else if requested {
             "--request"
-        } else if standby {
-            "--access"
         } else {
-            "--invite"
+            "--access"
         })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -328,7 +325,7 @@ fn share_worker(
             if let Some(active) = SESSION.lock().unwrap().host.as_mut() {
                 active.pending = None;
             }
-        } else if line.starts_with("PAIRED ") {
+        } else if line.starts_with("ADMITTED ") {
             if let Some((prefix, key)) = line.rsplit_once(' ') {
                 if mini_core::access::valid_key(key) {
                     line = format!("{prefix} trusted");
@@ -389,13 +386,6 @@ pub fn disable_clipboard() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn invite_again() -> Result<(), String> {
-    let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
-    let active = session.host.as_mut().ok_or("会话已结束")?;
-    writeln!(active.pipe()?, "INVITE").map_err(|_| "无法发出邀请".into())
-}
-
-#[tauri::command]
 pub fn approve_share(request: u64, allow: bool, trust: Option<bool>) -> Result<(), String> {
     let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
     let active = session.host.as_mut().ok_or("请求已结束")?;
@@ -427,10 +417,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn close_only_cancels_the_first_invitation() {
-        let mut invite = Session::new(Activity::Inviting);
-        invite.close_window().unwrap();
-        assert!(invite.stopped());
+    fn close_only_cancels_the_first_connection() {
+        let mut pending = Session::new(Activity::Starting);
+        pending.close_window().unwrap();
+        assert!(pending.stopped());
         for activity in [Activity::Listening, Activity::Hosting, Activity::Sharing] {
             let mut host = Session::new(activity);
             host.close_window().unwrap();
@@ -444,14 +434,14 @@ mod tests {
     fn close_waits_for_a_busy_session_and_ignores_stale_requests() {
         let mut guard = SESSION.lock().unwrap();
         assert!(guard.idle());
-        guard.host = Some(Session::new(Activity::Inviting));
+        guard.host = Some(Session::new(Activity::Starting));
         let current = generation();
         let pending = std::thread::spawn(move || close_window(current));
         drop(guard);
         pending.join().unwrap().unwrap();
         let mut guard = SESSION.lock().unwrap();
         assert!(guard.host.take().unwrap().stopped());
-        guard.host = Some(Session::new(Activity::Inviting));
+        guard.host = Some(Session::new(Activity::Starting));
         GENERATION.fetch_add(1, Ordering::Release);
         drop(guard);
         close_window(current).unwrap();
@@ -462,7 +452,7 @@ mod tests {
     fn an_approval_is_not_an_idle_listener() {
         let mut host = Session::new(Activity::Listening);
         assert!(host.listening());
-        host.pending = Some(Review::parse("APPROVE once 192.168.1.2 code 1").unwrap());
+        host.pending = Some(Review::parse("APPROVE once 192.168.1.2 password 1").unwrap());
         assert!(!host.listening());
     }
 }

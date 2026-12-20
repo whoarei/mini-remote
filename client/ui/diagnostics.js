@@ -44,7 +44,7 @@ window.runtimeDiagnostics = (() => {
       if (!report.events.length) $('#diag-events').textContent = '暂无可用记录';
       summary = report.summary;
       copy.disabled = false;
-      note.textContent = '摘要不含设备名、IP、配对码、密码或会话内容。';
+      note.textContent = '摘要不含设备名、IP、密码或会话内容。';
     } catch {
       if (dialog.open && ticket === revision) {
         note.className = 'warning';

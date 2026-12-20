@@ -8,7 +8,7 @@
 #include <thread>
 #include <vector>
 
-// Owned by the per-invitation host process. Only the bar thread touches its UI state.
+// Owned by the per-session host process. Only the bar thread touches its UI state.
 namespace session_bar {
 using namespace Gdiplus;
 using Disconnect = void (*)(uint64_t);

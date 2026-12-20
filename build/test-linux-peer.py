@@ -54,10 +54,16 @@ if os.environ.get('LAB_TEXT') == '1':
     import runpy
     runpy.run_path('build/test-text.py', run_name='text_host')
     sys.exit(0)
-with subprocess.Popen([os.environ['LAB_BIN'], os.environ['LAB_IP'], '--invite'],
+import json, secrets
+binary = os.environ['LAB_BIN']
+password = secrets.token_urlsafe(24)
+def helper(flag, value=None):
+    return json.loads(subprocess.check_output([binary,flag],input=json.dumps(value)+'\n',text=True))
+policy = dict(keys=helper('--keys'),password=helper('--password',password))
+with subprocess.Popen([binary, os.environ['LAB_IP'], '--access'],
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1) as p:
     try:
-        p.stdin.write('{}\n')
+        p.stdin.write(json.dumps(policy)+'\n')
         def disconnect_first():
             while p.poll() is None:
                 if (Path.home() / 'disconnect-first').exists():
@@ -65,26 +71,14 @@ with subprocess.Popen([os.environ['LAB_BIN'], os.environ['LAB_IP'], '--invite'],
                     return
                 time.sleep(.02)
         threading.Thread(target=disconnect_first, daemon=True).start()
-        cancel_next = cancelled = False
         for line in p.stdout:
             fields = line.split()
-            if fields[0] == 'PAIR':
-                if cancel_next:
-                    p.stdin.write('CANCEL_INVITE\n')
-                    cancel_next = False
-                    continue
-                print(fields[1], flush=True)
-            elif fields[0] == 'INVITE_CANCELLED':
-                cancelled = True
-                p.stdin.write('INVITE\n')
+            if fields[0] == 'READY':
+                print(password, flush=True)
             elif fields[0] == 'APPROVE':
-                raise AssertionError('ordinary code should connect without a prompt')
-            elif line.strip() in ('CONNECTED 1', 'LEFT 1') and not os.getenv('LAB_SINGLE_VIEW'):
-                cancel_next = line.strip() == 'CONNECTED 1'
-                p.stdin.write('INVITE\n')
+                raise AssertionError('password login should connect without a prompt')
             else:
                 print(line, file=sys.stderr, flush=True)
-        assert cancelled or os.getenv('LAB_SINGLE_VIEW')
         sys.exit(p.wait())
     finally:
         if p.poll() is None:

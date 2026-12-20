@@ -57,7 +57,7 @@ window.hostAccess=(()=>{
     accessBusy=true;
     try{
       if(sharing&&!standbyIdle){
-        if(!confirm('打开远程访问设置将停止配对、屏幕分享和当前被控连接。确定断开并继续吗？'))return;
+        if(!confirm('打开远程访问设置将停止屏幕分享和当前被控连接。确定断开并继续吗？'))return;
         const task=sessionTask;
         await stopHost();
         await task.catch(()=>{});
@@ -68,7 +68,7 @@ window.hostAccess=(()=>{
       box.innerHTML=`<h2>远程访问设置</h2>
         <label>本机 IP <select id="policy-ip"></select></label>
         <label><input type="checkbox" id="policy-trust">允许可信设备免码连接</label>
-        <small id="access-risk">可信设备和持有有效密码或配对码的人可直接控制本机。仅凭 IP 请求控制或申请绑定时，需你同意。</small>
+        <small id="access-risk">可信设备和持有有效密码的人可直接控制本机。仅凭 IP 请求控制或申请绑定时，需你同意。</small>
         <label><input type="checkbox" id="policy-pass">允许长期密码连接</label>
         <div id="pass-tools"><input id="new-password" type="password" autocomplete="new-password" maxlength="256" aria-label="设置长期密码"><button id="random-password">生成密码</button></div>
         <h3>可信设备</h3><div id="grants"></div>

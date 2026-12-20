@@ -90,9 +90,9 @@ class HostAccess:
         self.close_auxiliary_dialogs()
         if self.keep_worker():
             # The worker admits only configured unattended credentials once
-            # the lock is confirmed. Invitations and approvals never carry over.
+            # the lock is confirmed. Approvals never carry over.
             self.worker_desktop('LOCKING' if self.lock_pending else 'LOCKED')
-            self.pending_grant = self.request_info = self.until = None
+            self.pending_grant = self.request_info = None
             if self.prompt:
                 self.prompt.destroy()
                 self.prompt = None
@@ -120,10 +120,8 @@ class HostAccess:
             self.tray_state('已暂停')
             self.show_info('远程访问', '已暂停', '恢复后可接受连接')
             self.hint.set_text('暂停期间不会接受远程连接')
-            self.action.set_label('恢复远控')
         elif not self.child:
-            self.action.set_label('生成配对码')
-            self.show_info('一次性配对码', '', '2 分钟内有效，仅可使用一次')
+            self.show_info('远程访问', '', '临时协助需你确认，长期访问可在「管理权限」中设置。')
             self.tray_state('未开启')
             if self.settings.error:
                 self.hint.set_text('读取访问设置失败，常驻访问已关闭。')
@@ -141,7 +139,7 @@ class HostAccess:
         try:
             self.settings.save(dict(cfg, paused=not cfg.get('paused')))
             if cfg.get('paused'):
-                self.hint.set_text('配对后对方可查看并操作本机的所有显示器')
+                self.hint.set_text('授权后对方可查看并操作本机的所有显示器')
         except OSError:
             self.settings.error = True
             self.hint.set_text('保存失败，已停止常驻访问。')
@@ -156,7 +154,7 @@ class HostAccess:
             child = self.child
             if not self.standby or self.peer_ip or self.prompt:
                 if not self.confirm_action('要打开远程访问设置吗？',
-                                           '继续将停止配对、屏幕分享和当前被控连接。', '断开并继续'):
+                                           '继续将停止屏幕分享和当前被控连接。', '断开并继续'):
                     return
                 if self.child is not child or self.stopping or self.exiting or self.locked:
                     return
@@ -264,31 +262,27 @@ class HostAccess:
         kind, ip, key, *names, request = fields
         name = ' '.join(names)
         self.pending_grant = None
-        binding = kind in ('bind', 'bind_code', 'bind_password')
-        allow_once = kind in ('bind_code', 'bind_password')
+        binding = kind == 'bind_password'
         deadline = time.monotonic() + 45
         self.request_info = dict(id=f'r{self.session_prefix}-{request}', ip=ip)
-        self.until = None
-        self.add_peer.hide()
         if self.peer_ip:
             self.show_info('本机确认', '等待确认', ip)
         elif not binding:
             self.show_info('远程访问', '等待确认', ip)
         if binding:
-            self.until = None
             self.show_info('可信设备申请', '等待确认', ip)
             self.tray_state('等待确认')
-            method = '长期密码' if kind == 'bind_password' else '一次性配对码'
+            method = '长期密码'
             self.hint.set_text(f'{method}已验证，请核对申请绑定的电脑。')
             title = '允许这台电脑控制本机并成为可信设备？'
             detail = (f'{name}  ·  {ip}  ·  {key[:8]}\n{method}验证通过。对方可查看并操作所有显示器。'
                       '\n允许并信任后，对方可免码控制本机，包括锁屏界面，无需再次确认。')
         else:
             title = '允许对方加入并共同控制本机？' if self.peer_ip else '允许本次远程控制？'
-            source = self.settings.data.get('devices', {}).get(key, '长期密码' if key == 'password' else '一次性配对码')
+            source = self.settings.data.get('devices', {}).get(key, '远程设备')
             detail = f'{source}  ·  {ip}\n对方可查看并控制所有显示器。'
         dialog = access_settings.ask(self.window, title, detail, '允许并信任' if binding else '允许本次控制')
-        if allow_once:
+        if binding:
             dialog.add_button('仅允许本次控制', Gtk.ResponseType.APPLY)
         self.prompt = dialog
 
@@ -299,7 +293,7 @@ class HostAccess:
             dialog.destroy()
             if self.child is not child or self.stopping:
                 return
-            once = allow_once and response == Gtk.ResponseType.APPLY
+            once = binding and response == Gtk.ResponseType.APPLY
             ok = (once or response == Gtk.ResponseType.OK) and time.monotonic() < deadline and self.unlocked()
             try:
                 decision = 'NO'

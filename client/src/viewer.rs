@@ -25,12 +25,12 @@ pub fn run(smoke: bool) {
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
     let request = if smoke {
-        let mut code = String::new();
-        let _ = std::io::stdin().read_line(&mut code);
+        let mut password = String::new();
+        let _ = std::io::stdin().read_line(&mut password);
         Request {
             ip: line.trim().into(),
-            code: code.trim().into(),
-            mode: "code".into(),
+            secret: password.trim_end_matches(['\r', '\n']).into(),
+            mode: "password".into(),
             ..Default::default()
         }
     } else {

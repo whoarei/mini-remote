@@ -15,7 +15,7 @@ window.devicesPage=(()=>{
  panel.innerHTML=`<aside><div class="chat-head"><h2>设备会话</h2><button id="open-records" title="历史记录" aria-label="历史记录"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-5v6l4 2"/></svg></button>${button('chat-refresh','refresh','刷新')}${button('chat-add','plus','添加设备')}</div>
  <input type="search" id="chat-search" placeholder="搜索设备名或 IP" aria-label="搜索设备"><div id="chat-list"></div>
  <button id="chat-storage" class="transfer-tool" aria-label="打开接收目录" data-hint="打开接收目录">${transfer.svg('folder')}<span>默认接收位置<small>文档/mini-remote/received</small></span></button>
- <button id="chat-local">${svg('pc')}本机访问与配对码</button></aside>
+ <button id="chat-local">${svg('pc')}本机访问</button></aside>
  <div class="chat-body"><div class="chat-head">${button('chat-back','back','设备列表')}<div id="chat-title"></div><button id="verify-peer" title="设备身份">身份</button>${button('chat-files','files','会话文件',true)}${tool('chat-inbox','folder','打开接收目录')}${button('chat-close','close','结束会话')}</div>
  <div id="messages" role="log" aria-label="会话记录"></div>
  <div id="compose"><div id="staged"></div>
@@ -109,7 +109,7 @@ window.devicesPage=(()=>{
     d.identity=!!d.identity;
     const old=before.find(r=>r.ip===d.ip&&r.name===d.name&&r.id===d.id&&!r.sid&&!r.manual);
     if(!old)return prepare({...d});
-    for(const k of ['identity','index','password','trusted','trust_status','trust_paused','saved','idle','enroll_v2','utf8_name','temporary_only','checking','chat_reachable','control_reachable','offline'])old[k]=d[k];
+    for(const k of ['identity','password','trusted','trust_status','trust_paused','saved','idle','enroll_v2','utf8_name','checking','chat_reachable','control_reachable','offline'])old[k]=d[k];
     return Object.assign(old,d);
    });
    if(!active&&nearby.length)active=nearby[0];
@@ -309,8 +309,8 @@ window.devicesPage=(()=>{
   selected=nearby.find(d=>d.ip===r.ip&&!d.offline);
   controlTarget=r.peer||r.expected||'';
   controlAddress=r.ip;
-  ip.value=r.ip;code.value=password.value='';remember.checked=false;
-  choose(canTryTrusted(selected)?'trusted':selected?.password?'password':'code');
+  ip.value=r.ip;password.value='';remember.checked=false;
+  choose(canTryTrusted(selected)?'trusted':'password');
   info.textContent='请核对目标 IP 和身份，验证后才能控制';
  }
  function stage(r,files){
@@ -396,7 +396,7 @@ window.devicesPage=(()=>{
    if(standbyIdle)await stopIdle();
    if(sharing||!r.ready)return error('本机正在共享或会话已结束');
    m.state='仅观看';
-   const sid=startClient({ip:r.ip,mode:'watch',source:watchSource(r,m),code:e.key,name:'仅观看 · '+r.ip});
+   const sid=startClient({ip:r.ip,mode:'watch',source:watchSource(r,m),secret:e.key,name:'仅观看 · '+r.ip});
    clients.get(sid)?.task.finally(()=>{m.state='观看已结束';if(r===active)render()});
   }
  }
@@ -407,7 +407,7 @@ window.devicesPage=(()=>{
  function available(){
   return !connecting && !hostPaused && !accessBusy && !sharePending && !checking &&
    !hostSession?.stopPending && !hostSession?.peers.size && !hostSession?.pending &&
-   (!sharing || standbyIdle || hostSession?.deadline);
+   (!sharing || standbyIdle);
  }
  function decline(e){
   if(incoming!==e)return;
@@ -483,7 +483,7 @@ window.devicesPage=(()=>{
    if(e.peer)r.expected=e.peer;
    rooms.set(e.sid,r);
    const idx=nearby.indexOf(r);
-   if(idx>=0)nearby[idx]=prepare({ip:r.ip,name:r.name,id:r.id,identity:r.identity,expected:r.expected,password:r.password,trusted:r.trusted,trust_status:r.trust_status,trust_paused:r.trust_paused,saved:r.saved,index:r.index,enroll_v2:r.enroll_v2,utf8_name:r.utf8_name,temporary_only:r.temporary_only,idle:r.idle});
+   if(idx>=0)nearby[idx]=prepare({ip:r.ip,name:r.name,id:r.id,identity:r.identity,expected:r.expected,password:r.password,trusted:r.trusted,trust_status:r.trust_status,trust_paused:r.trust_paused,saved:r.saved,enroll_v2:r.enroll_v2,utf8_name:r.utf8_name,idle:r.idle});
    if(!active)active=r;
    renderList();if(r===active)render();
    if(p)await p.run(r);

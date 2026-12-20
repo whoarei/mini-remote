@@ -3,7 +3,7 @@ use anyhow::{bail, ensure, Context, Result};
 use mini_core::{
     access::*,
     host_policy::Permissions,
-    pairing::{Proof, Signal},
+    signaling::{Proof, Signal},
 };
 use serde::Deserialize;
 use std::{
@@ -65,20 +65,13 @@ impl Policy {
         })
     }
 
-    pub fn load(standby: bool, managed: bool) -> Result<Self> {
-        if !managed {
-            return Ok(Self::default());
-        }
+    pub fn load() -> Result<Self> {
         let mut policy: Self = serde_json::from_str(&super::input()?)
             .map_err(|_| anyhow::anyhow!("invalid access policy"))?;
         if let Some(rules) = policy.permissions.as_ref() {
             rules.validate()?;
             ensure!(!rules.paused, "远程访问已暂停");
             policy.allowed = rules.allowed();
-        }
-        if !standby {
-            policy.allowed.clear();
-            policy.password = None;
         }
         if policy
             .retry
@@ -134,10 +127,7 @@ impl Limits {
 pub(super) fn method(s: &TcpStream) -> Result<u8> {
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut first = [0];
-    ensure!(s.peek(&mut first)? == 1);
-    if first[0] != b'A' {
-        (&*s).read_exact(&mut first)?;
-    }
+    (&*s).read_exact(&mut first)?;
     Ok(first[0])
 }
 

@@ -132,7 +132,7 @@ pub fn activity(app: &AppHandle, active: Option<Activity>) {
     let (label, tooltip) = match active {
         None => ("断开连接", "mini-remote · 空闲"),
         Some(Activity::Listening) => ("暂停访问", "mini-remote · 等待连接"),
-        Some(Activity::Inviting) => ("停止配对", "mini-remote · 等待配对"),
+        Some(Activity::Starting) => ("取消连接", "mini-remote · 正在连接"),
         Some(Activity::Hosting) => ("断开全部", "mini-remote · 正在被控"),
         Some(Activity::Sharing) => ("停止分享", "mini-remote · 仅分享画面"),
         Some(Activity::Viewing(1)) => ("断开连接", "mini-remote · 远控"),
@@ -157,7 +157,7 @@ fn exit(app: &AppHandle) {
     };
     if busy
         && !message(
-            "退出将停止配对、远程访问和屏幕分享，并断开当前连接。确定退出 mini-remote 吗？",
+            "退出将停止远程访问和屏幕分享，并断开当前连接。确定退出 mini-remote 吗？",
             true,
         )
     {
@@ -186,7 +186,7 @@ fn exit(app: &AppHandle) {
 
 pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::Error>> {
     let window = app.get_webview_window("main").ok_or("缺少主窗口")?;
-    if let Ok(presence) = mini_core::pairing::Presence::start() {
+    if let Ok(presence) = mini_core::signaling::Presence::start() {
         app.manage(presence);
     }
     if let Err(e) = autostart::initialize() {
@@ -438,7 +438,7 @@ fn theme_icon_in_webview() {
     }
     assert!(SESSION.lock().unwrap().idle());
     handle_window_events(&window);
-    SESSION.lock().unwrap().host = Some(host_session::Session::new(Activity::Inviting));
+    SESSION.lock().unwrap().host = Some(host_session::Session::new(Activity::Starting));
     window.close().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -449,7 +449,7 @@ fn theme_icon_in_webview() {
         }
         assert!(
             Instant::now() < deadline,
-            "close did not cancel the invitation"
+            "close did not cancel the pending connection"
         );
         std::thread::sleep(Duration::from_millis(10));
     }

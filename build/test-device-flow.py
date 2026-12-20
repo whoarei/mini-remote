@@ -50,10 +50,10 @@ def packet(p):
     return head[:1],data
 
 def ip_only(hub):
-    # Neither a password nor a public invitation exists on the host.
+    # Neither a password nor an existing grant exists on the host.
     def ask():
         viewer=launch(True,'--view')
-        send(viewer,ip='192.168.88.1',mode='request',code='',expected=ida)
+        send(viewer,ip='192.168.88.1',mode='request',secret='',expected=ida)
         request=event(hub,'control_request')
         assert request['peer']==idb and request['ip']=='192.168.88.2'
         assert not select.select([viewer.stdout],[],[],.15)[0]
@@ -70,7 +70,7 @@ def ip_only(hub):
     assert ready[0]=='REQUEST_READY' and len(ready[1])==64
     send(hub,op='permit_control',sid=request['sid'],key=ready[1])
     assert event(hub,'closed')['sid']==request['sid']
-    assert line(host)=='PAIRED 192.168.88.2 1 request'
+    assert line(host)=='ADMITTED 192.168.88.2 1 request'
     assert line(host)=='CONNECTED 1'
     assert packet(viewer)[0]==b'I'
     send(viewer,t='stop')
@@ -88,39 +88,38 @@ def trust_cycle():
     record=helper('--password',password)
     base=Path(profile(True)['XDG_CONFIG_HOME'])/'mini-remote'/'trusted'
     allowed=[]
-    for method,decision,new in [('enroll_code','YES',True),('enroll_password','TRUST',False),('trusted',None,True),('trusted',None,False),('enroll_password','TRUST',True),('trusted',None,True)]:
-        standby=method!='enroll_code'
-        host=launch(False,'192.168.88.1','--access' if standby else '--invite')
+    for method,decision,new in [('enroll_password','YES',True),('enroll_password','TRUST',False),('trusted',None,True),('trusted',None,False),('enroll_password','TRUST',True),('trusted',None,True)]:
+        host=launch(False,'192.168.88.1','--access')
         # An older launcher has no definitive reason for rejecting a key.
-        removed=method=='enroll_password' and new
-        send(host,keys=keys,allowed=[] if removed else allowed,password=record if standby else None)
+        removed=decision=='TRUST' and new
+        send(host,keys=keys,allowed=[] if removed else allowed,password=record)
         status=line(host).split()
-        assert status[0]==('READY' if standby else 'PAIR')
+        assert status[0]=='READY'
         saved = keys['public'] if (base/keys['public']).exists() else ''
         if removed:
             previous=launch(True,'--view')
-            send(previous,ip='192.168.88.1',id=saved,code='',mode='trusted',identity=True,expected=ida)
+            send(previous,ip='192.168.88.1',id=saved,secret='',mode='trusted',identity=True,expected=ida)
             assert previous.wait(timeout=5)!=0 and previous.stdout.read(1)==b'E'
             assert helper('--known')==[saved]
         viewer=launch(True,'--view')
-        send(viewer,ip='192.168.88.1',id=saved,code=password if standby else status[1],mode=method,identity=new,expected=ida if new else '')
+        send(viewer,ip='192.168.88.1',id=saved,secret=password if decision else '',mode=method,identity=new,expected=ida if new else '')
         if decision:
             approval=line(host).split()
-            assert approval[:2]==['APPROVE','bind_password' if standby else 'bind_code']
+            assert approval[:2]==['APPROVE','bind_password']
             host.stdin.write(f'{decision} {approval[-1]}\n'.encode())
             if decision=='TRUST':
                 if saved:
                     assert approval[3]==allowed[0], 'reapplying must not create a duplicate grant'
                 else:
                     allowed.append(approval[3])
-        assert line(host).startswith('PAIRED ')
+        assert line(host).startswith('ADMITTED ')
         assert line(host)=='CONNECTED 1'
         while True:
             tag,data=packet(viewer)
             if tag==b'I':
                 break
             assert tag==b'J' and json.loads(data)['t']=='access_once'
-        if method=='enroll_code':
+        if decision=='YES':
             assert not helper('--known')
         else:
             assert helper('--known')==[keys['public']]
@@ -140,13 +139,13 @@ def trust_cycle():
         return host
     def login(env=None):
         viewer=launch(True,'--view',env=env)
-        send(viewer,ip='192.168.88.1',mode='trusted',id=keys['public'],code='',identity=True,expected=ida)
+        send(viewer,ip='192.168.88.1',mode='trusted',id=keys['public'],secret='',identity=True,expected=ida)
         return viewer
     def rejected(viewer):
         assert viewer.wait(timeout=6)!=0 and viewer.stdout.read(1)==b'E'
         return viewer.stdout.read()[4:].decode()
     def connected(host,viewer):
-        assert line(host).startswith('PAIRED ') and line(host)=='CONNECTED 1'
+        assert line(host).startswith('ADMITTED ') and line(host)=='CONNECTED 1'
         assert packet(viewer)[0]==b'I'
         send(viewer,t='stop')
         assert viewer.wait(timeout=6)==0 and host.wait(timeout=6)==0
@@ -171,12 +170,12 @@ def trust_cycle():
     # or a trust prompt, even if it switches to a different login method.
     host=listen(peers)
     original_view=login()
-    assert line(host).startswith('PAIRED ') and line(host)=='CONNECTED 1'
+    assert line(host).startswith('ADMITTED ') and line(host)=='CONNECTED 1'
     assert packet(original_view)[0]==b'I'
     previous_binding=saved_file.read_bytes()
     rejected(login())
     repeat=launch(True,'--view')
-    send(repeat,ip='192.168.88.1',mode='enroll_password',code=password,identity=True,expected=ida)
+    send(repeat,ip='192.168.88.1',mode='enroll_password',secret=password,identity=True,expected=ida)
     rejected(repeat)
     assert saved_file.read_bytes()==previous_binding
     assert original_view.poll() is None and host.poll() is None
@@ -209,7 +208,7 @@ def trust_cycle():
     # New approval, fresh binding, followed by an ordinary trusted login.
     host=listen(peers)
     viewer=launch(True,'--view')
-    send(viewer,ip='192.168.88.1',mode='enroll_password',code=password,identity=True,expected=ida)
+    send(viewer,ip='192.168.88.1',mode='enroll_password',secret=password,identity=True,expected=ida)
     review=line(host).split()
     assert review[:2]==['APPROVE','bind_password']
     host.stdin.write(f'TRUST {review[-1]}\n'.encode())
@@ -235,7 +234,7 @@ def trust_cycle():
              's.sendall(b"T"+bytes.fromhex(sys.argv[1])); assert not s.recv(1)')
     subprocess.run(['nsenter','-t',os.environ['OTHER_NS'],'-n','/usr/bin/python3','-c',probe,allowed[-1]],check=True)
     viewer=launch(True,'--view')
-    send(viewer,ip='192.168.88.1',mode='trusted',id=keys['public'],code='',identity=True)
+    send(viewer,ip='192.168.88.1',mode='trusted',id=keys['public'],secret='',identity=True)
     assert viewer.wait(timeout=6)!=0 and not select.select([host.stdout],[],[],.25)[0]
     assert store('identity_rotate',True,owner=idb,rotate=True)
     assert store('identity',True)['id']==idb
@@ -384,7 +383,7 @@ try:
     left('ticket',id=sid,key=ready[1])
     key=event(b,'ticket')['key']
     viewer=launch(True,'--view')
-    send(viewer,ip=bb['ip'],code=key,mode='watch',source=source(bb))
+    send(viewer,ip=bb['ip'],secret=key,mode='watch',source=source(bb))
     assert line(host).endswith('1 watch')
     assert line(host)=='CONNECTED 1'
     got_display=got_video=False

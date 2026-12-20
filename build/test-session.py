@@ -41,7 +41,7 @@ def start(events, ignore_stop=False):
     if ignore_stop:
         script += 'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
     script += f'print({events!r}, flush=True)\n'
-    if events.startswith('PAIR ') and 'PAIRED ' not in events:
+    if events == 'STARTING':
         script += "input()\nassert input() == 'CLOSE_WINDOW'\nprint('CLOSING',flush=True)\n"
     elif 'CONNECTED 1' in events and 'CONNECTED 2' not in events:
         script += "input()\nassert input() in ('DISCONNECT 1', 'DISCONNECT_ALL')\n"
@@ -53,7 +53,7 @@ def start(events, ignore_stop=False):
     def worker(args, **kwargs):
         return spawn([sys.executable, '-c', script], **kwargs)
     with patch.object(subprocess, 'Popen', worker):
-        app.action.clicked()
+        app.launch('192.168.1.2', False, request=dict(ip=ip, peer='test'))
     return app.child
 
 
@@ -247,15 +247,14 @@ def check_idle():
     wait(lambda: app.child is None)
     assert app.peer_ip is None and app.connected_at is None
     assert not app.bar.is_visible() and not app.end_item.get_sensitive()
-    assert not app.end_item.get_visible() and not app.cancel_pairing.get_visible()
+    assert not app.end_item.get_visible() and not app.cancel_connection.get_visible()
     assert app.client_address.get_label() == '暂无连接的客户端'
     assert not app.client_status.get_visible() and not app.client_status.get_label()
-    assert app.action.get_visible() and app.action.get_sensitive() and not app.digits.get_visible() and not app.code.get_text()
+    assert not app.action.get_visible() and not app.host_detail.get_visible()
     assert app.address_view.get_visible_child() is app.local_ip
     assert app.local_ip.get_text() == '192.168.1.2'
-    assert not app.copy_code.get_visible() and not app.progress.get_visible()
     assert app.details.get_visible_child_name() == 'help' and not app.member_rows
-    assert '2 分钟' in app.detail.get_text() and not app.bottom.get_visible()
+    assert '长期访问' in app.detail.get_text() and not app.bottom.get_visible()
     assert ip not in app.item.get_label() and ip not in app.bar.status.get_text()
 
 
@@ -278,7 +277,7 @@ with TemporaryDirectory() as config:
     module = runpy.run_path(str(host / 'mini-remote.py'), run_name='session_test')
     for name in ('diagnostics','host_session','host_access','viewer_controls','conversation','chat_transfers','device_name','login_screen','window_state'):
         assert Path(sys.modules[name].__file__).parent == host
-    app = module['Pairing']()
+    app = module['RemoteApp']()
     app.unlocked = lambda: not app.locked
     # Never register against the running desktop application's bus name.
     app.set_application_id('com.mini.Remote.SessionTest')
@@ -362,7 +361,7 @@ with TemporaryDirectory() as config:
     assert app.minimize_button.get_accessible().get_name() == '最小化到托盘'
     assert app.show_item.get_label() == '打开主窗口'
     ip = '192.168.1.30'
-    paired = f'PAIR 12345678 1\nPAIRED {ip} 1 code'
+    admitted = f'ADMITTED {ip} 1 password'
     try:
         check_idle()
         screenshot('update-available')
@@ -571,15 +570,14 @@ with TemporaryDirectory() as config:
         app.interfaces = lambda: {}
         app.update_ips()
         assert not app.copy_ip.get_sensitive() and not app.addr.get_active_id()
-        app.action.clicked()
-        assert not app.child and '未找到' in app.hint.get_text()
+        assert not app.child
         app.interfaces = lambda: {'192.168.1.2': 'test0', '10.0.0.3': 'test1'}
         app.update_ips()
         assert app.address_view.get_visible_child() is app.addr
         app.interfaces = lambda: {'192.168.1.2': 'test0'}
         app.update_ips()
         devices = [
-            {'name': 'Test-PC', 'ip': ip, 'index': '63', 'os': 'windows'},
+            {'name': 'Test-PC', 'ip': ip, 'password': True, 'os': 'windows'},
             {'name': 'RK3588-01', 'ip': '192.168.1.36', 'password': True, 'os': 'linux'},
             {'name': 'RK3588-02', 'ip': '192.168.1.38', 'trusted': True},
             {'name': 'Idle-PC', 'ip': '192.168.1.40', 'idle': True, 'os': 'windows'}]
@@ -695,12 +693,8 @@ with TemporaryDirectory() as config:
                 app.choose_peer(None, dict(devices[1], id='saved', enroll_v2=True, trusted=advertised))
                 assert app.enroll.get_visible() and not app.enroll.get_active()
                 app.enroll.set_active(True)
-                app.set_auth(False)
-                assert not app.enroll.get_visible() and not app.enroll.get_active()
-                app.set_auth(True)
         app.enroll.set_active(True)
         app.target_ip.set_text('')
-        app.set_auth(False)
         assert not app.enroll.get_active() and not app.enroll.get_visible()
         first = dict(devices[1], id='first', trusted=True, trust_status=True, enroll_v2=True)
         second = dict(devices[2], id='second', trust_status=True)
@@ -708,14 +702,14 @@ with TemporaryDirectory() as config:
         row = app.peers.get_children()[0].get_children()
         with patch.object(app, 'start_viewer') as launch_viewer:
             row[-2].get_children()[0].clicked()
-            launch_viewer.assert_called_once_with(dict(mode='trusted',ip=first['ip'],id='first',code=''))
+            launch_viewer.assert_called_once_with(dict(mode='trusted',ip=first['ip'],id='first',secret=''))
         # CLI and GTK share the same reservation, including startup and teardown.
         def fake_viewer(owner, q):
             return Mock(ip=q['ip'], watch=q['mode']=='watch', binding=q.get('id'),
                         expected=q.get('expected'), closed=False, connected=False, checks_binding=False)
         def cli_connect(address):
-            return module['cli_server'].dispatch(app, dict(cmd='client.connect', mode='code',
-                                                           ip=address, code='36001234'))
+            return module['cli_server'].dispatch(app, dict(cmd='client.connect', mode='password',
+                                                           ip=address, secret='session-password'))
         with patch.object(module['remote_view'], 'Viewer', side_effect=fake_viewer) as launch, \
                 patch.object(app, 'discover'):
             row[-2].get_children()[0].clicked()
@@ -748,7 +742,6 @@ with TemporaryDirectory() as config:
         assert '已绑定' in rows[1].get_children()[-3].get_text()
         assert app.enroll.get_visible() and not app.enroll.get_active()
         app.target_ip.set_text('')
-        app.set_auth(False)
         with patch.object(module['access_settings'], 'helper', return_value=devices):
             app.remote_tab.clicked()
             wait(lambda: app.refresh.get_sensitive())
@@ -774,35 +767,29 @@ with TemporaryDirectory() as config:
         assert request.get_label() == '请求控制'
         with patch.object(app, 'start_viewer') as start_viewer:
             request.clicked()
-            start_viewer.assert_called_once_with(dict(ip=devices[-1]['ip'], mode='request', code=''))
+            start_viewer.assert_called_once_with(dict(ip=devices[-1]['ip'], mode='request', secret=''))
         app.target_ip.set_text('')
-        app.set_auth(False)
         copy_ip.clicked()
         assert clipboard.wait_for_text() == devices[-1]['ip']
-        assert not app.manual.get_visible()
         screenshot('remote')
-        now_idle = [dict(devices[0], idle=True, index='')]
+        now_idle = [dict(devices[0], idle=True, password=False)]
         app.choose_peer(None, devices[0])
         app.secret.set_text('001234')
         app.finish_discovery(now_idle, '')
-        assert not app.pair_index and not app.code_prefix.get_visible()
         assert not app.target_ip.get_text() and not app.secret.get_text()
         app.choose_peer(None, devices[1])
         app.target_ip.set_text(ip)
         app.finish_discovery(now_idle, '')
-        assert app.target_ip.get_text() == ip and app.password_mode
+        assert app.target_ip.get_text() == ip
         app.target_ip.set_text('')
-        app.set_auth(False)
         app.finish_discovery(devices, '')
-        app.secret.set_text('12345678')
-        assert app.manual.get_visible()
-        app.manual.clicked()
+        app.secret.set_text('session-password')
         assert app.target_ip.get_visible()
         assert app.clear_entry(None, module['Gdk'].Event.new(module['Gdk'].EventType.KEY_PRESS)) is False
         event = module['Gdk'].Event.new(module['Gdk'].EventType.KEY_PRESS)
         event.keyval = module['Gdk'].KEY_Escape
         assert app.clear_entry(None, event)
-        assert not app.manual.get_visible() and not app.secret.get_text()
+        assert not app.secret.get_text()
         picker.buttons['dark'].clicked()
         assert app.appearance.path.read_text() == 'dark'
         screenshot('dark')
@@ -815,51 +802,28 @@ with TemporaryDirectory() as config:
             app.remote_tab.clicked()
             wait(lambda: app.refresh.get_sensitive())
         assert app.appearance.path.read_text() == 'system'
-        app.secret.set_text('192.168.1.999')
+        app.target_ip.set_text('192.168.1.999')
         app.start_remote.clicked()
         assert 'IPv4' in app.remote_hint.get_text() and not app.viewer
-        app.secret.set_text(ip)
-        assert app.start_remote.get_label() == '下一步'
+        app.target_ip.set_text(ip)
         assert not hasattr(app, 'login_windows')
-        app.start_remote.clicked()
         assert app.target_ip.get_text() == ip and app.target_ip.get_visible()
         assert not app.secret.get_text() and not app.viewer
         assert app.start_remote.get_label() == '请求控制'
         with patch.object(app, 'start_viewer') as start_viewer:
             app.start_remote.clicked()
-            start_viewer.assert_called_once_with(dict(ip=ip, mode='request', code=''))
-        app.manual.clicked()
-        assert not app.target_ip.get_visible() and not app.target_ip.get_text()
+            start_viewer.assert_called_once_with(dict(ip=ip, mode='request', secret=''))
         app.choose_peer(None, devices[0])
-        assert app.code_prefix.get_visible() and app.code_prefix.get_text() == '63-'
-        assert '后 6 位' in app.secret.get_placeholder_text()
-        screenshot('pair')
-        with patch.object(module['remote_view'], 'Viewer', side_effect=RuntimeError) as viewer:
-            app.secret.set_text('99001234')
+        assert not app.secret.get_visibility()
+        with patch.object(app, 'start_viewer') as viewer:
+            app.secret.set_text('session-password')
             app.start_remote.clicked()
-            assert '不符' in app.remote_hint.get_text()
-            assert app.troubleshoot.get_visible()
-            with patch.object(app, 'open_help') as opened:
-                app.troubleshoot.clicked()
-                opened.assert_called_with('faq')
-            viewer.assert_not_called()
-            for code in ('001234', '63001234', '63-001234'):
-                app.secret.set_text(code)
-                assert app.code_prefix.get_visible() == (len(code) == 6)
-                app.start_remote.clicked()
-                viewer.assert_called_once_with(app, dict(ip=ip, mode='code', code='63001234'))
-                viewer.reset_mock()
-            app.target_ip.set_text('192.168.1.31')
-            assert not app.code_prefix.get_visible()
-            app.secret.set_text('001234')
-            app.start_remote.clicked()
-            assert '8 位' in app.remote_hint.get_text()
-            viewer.assert_not_called()
+            viewer.assert_called_once_with(dict(ip=ip, mode='password', secret='session-password'))
         actions, copy_ip = app.peers.get_children()[1].get_children()[-2:]
         copy_ip.clicked()
         assert clipboard.wait_for_text() == devices[1]['ip']
         actions.get_children()[0].clicked()
-        assert app.password_mode and not app.secret.get_visibility()
+        assert not app.secret.get_visibility()
         assert app.target_ip.get_text() == devices[1]['ip']
         app.secret.set_text('not-saved')
         app.minimize_button.clicked()
@@ -910,74 +874,56 @@ with TemporaryDirectory() as config:
             assert launch.call_args.args == ('192.168.1.2', False)
             assert launch.call_args.kwargs['request']['peer'] == incoming['peer']
         app.choose_peer(None, devices[0])
-        assert not app.password_mode and app.secret.get_visibility()
-        worker = start('PAIR 12345678 1')
-        wait(lambda: app.until is not None)
-        deadline = app.until
+        worker = start('STARTING')
+        wait(lambda: app.child is not None)
         app.settings_tab.clicked()
         assert app.pages.get_visible_child_name() == 'settings' and app.settings_tab.get_active()
         assert not app.host_tab.get_active() and not app.remote_tab.get_active()
         app.host_tab.clicked()
-        assert app.child is worker and app.until == deadline and not app.stopping
+        assert app.child is worker and not app.stopping
         with patch.object(module['access_settings'], 'helper', return_value=[
-                {'name': 'Test-PC', 'ip': ip, 'index': '63'}]):
+                {'name': 'Test-PC', 'ip': ip, 'password': True}]):
             app.remote_tab.clicked()
             wait(lambda: app.refresh.get_sensitive())
         assert app.pages.get_visible_child_name() == 'controller'
         assert 'Test-PC' in app.peers.get_children()[0].get_children()[1].get_accessible().get_name()
-        assert app.session_action.get_visible() and app.child is worker and app.until == deadline
+        assert app.session_action.get_visible() and app.child is worker
         app.host_tab.clicked()
         assert app.pages.get_visible_child_name() == 'host'
-        assert app.info_label.get_text() == '一次性配对码'
-        assert app.code.get_text() == '12-345678' and app.detail.get_text().startswith('剩余 ')
-        assert app.detail.get_text().count(':') == 1
-        assert '等待配对' in app.status.get_text()
-        assert not app.action.get_visible() and app.session_action.get_label() == '停止配对'
-        assert app.address_view.get_visible_child() is app.local_ip
-        assert app.local_ip.get_text() == '192.168.1.2'
-        assert app.digits.get_visible() and app.copy_code.get_visible() and app.progress.get_visible()
-        app.until -= 30
-        app.tick()
-        assert .74 < app.progress.get_fraction() < .76
-        screenshot('share')
-        app.copy_code.clicked()
-        assert clipboard.wait_for_text() == '12345678'
         wait(lambda: not app.pages.get_transition_running())
-        pairing_size = app.window.get_size()
+        initial_size = app.window.get_size()
         assert not app.bar.is_visible()
-        assert app.cancel_pairing.get_visible() and not app.end_item.get_visible()
-        deadline = app.until
+        assert app.cancel_connection.get_visible() and not app.end_item.get_visible()
         app.minimize_button.clicked()
         assert not app.window.is_visible() and worker.poll() is None
         press = Mock(button=1, type=module['Gdk'].EventType.BUTTON_PRESS)
         for _ in range(2):
             app.tray_press(app.tray, press)
         assert app.window.is_visible() and app.child is worker
-        assert app.current_code() == '12345678' and app.until == deadline
         with patch.object(app, 'confirm_action', return_value=False) as confirm:
             app.configure()
             app.request_exit()
             assert confirm.call_count == 2 and not app.exiting and not app.stopping
-            assert app.child is worker and app.until == deadline
+            assert app.child is worker
         app.window.close()
         check_idle()
         assert not app.window.is_visible()
         assert app.presence is presence and presence.poll() is None
 
         for control in ('row', 'main-row', app.end_item, app.session_action):
-            worker = start(paired + '\nCONNECTED 1')
+            worker = start(admitted + '\nCONNECTED 1')
             wait(lambda: app.connected_at is not None)
             tray = app.tray.get_pixbuf()
             assert tray.get_pixels() == app.appearance.icon(tray.get_width(), live=True).get_pixels()
-            assert app.until is None and app.bar.is_visible() and not app.window.is_visible()
+            assert app.bar.is_visible() and not app.window.is_visible()
             assert '1' in app.bar.rows and ip in app.client_address.get_label()
             assert app.client_address.get_visible() and app.client_status.get_visible()
             assert app.end_item.get_visible() and app.end_item.get_sensitive()
-            assert not app.cancel_pairing.get_visible()
+            assert not app.cancel_connection.get_visible()
             assert '远程控制中' in app.client_status.get_label()
             assert app.bar.get_sensitive() and not app.bar.footer.get_visible()
             app.show_item.activate()
-            assert app.window.is_visible() and app.code.get_text() == '1 台设备'
+            assert app.window.is_visible() and app.host_detail.get_text() == '1 台设备'
             assert app.info_label.get_text() == '共享桌面'
             assert app.details.get_visible_child_name() == 'clients'
             assert ip in app.member_rows['1'][0].get_children()[0].get_text()
@@ -986,7 +932,7 @@ with TemporaryDirectory() as config:
             assert app.member_rows['1'][1].get_text() == app.bar.rows['1'][1].get_text()
             assert not app.action.get_visible() and app.session_action.get_visible()
             size = app.window.get_size()
-            assert (size.width, size.height) == (pairing_size.width, pairing_size.height)
+            assert (size.width, size.height) == (initial_size.width, initial_size.height)
             assert app.session_action.get_label() == app.end_item.get_label() == '断开连接'
             if control == 'main-row':
                 control = app.member_rows['1'][2]
@@ -1011,9 +957,8 @@ with TemporaryDirectory() as config:
             check_idle()
             assert worker.returncode == 0
 
-        worker = start(paired + '\nCONNECTED 1\nPAIRED 192.168.1.31 2 code\nCONNECTED 2')
+        worker = start(admitted + '\nCONNECTED 1\nADMITTED 192.168.1.31 2 password\nCONNECTED 2')
         wait(lambda: len(app.members) == 2 and app.members['2'][2])
-        assert app.add_peer.get_visible()
         assert app.session_action.get_label() == '断开全部' and ip in app.client_address.get_label()
         assert '192.168.1.31' in app.client_address.get_label()
         assert app.bar.footer.get_visible() and len(app.bar.rows) == 2
@@ -1024,29 +969,21 @@ with TemporaryDirectory() as config:
         screenshot('peers')
         from io import BytesIO
         for sid in range(3, 17):
-            app.read(BytesIO(f'PAIRED {ip} {sid} code\n'.encode()), None, worker)
+            app.read(BytesIO(f'ADMITTED {ip} {sid} password\n'.encode()), None, worker)
             app.read(BytesIO(f'CONNECTED {sid}\n'.encode()), None, worker)
-        assert len(app.member_rows) == 16 and not app.add_peer.get_visible()
+        assert len(app.member_rows) == 16
         app.member_rows['16'][2].clicked()
         assert not app.bar.rows['16'][2].get_sensitive() and app.bar.rows['1'][2].get_sensitive()
         for sid in range(16, 2, -1):
             app.read(BytesIO(f'LEFT {sid}\n'.encode()), None, worker)
-        assert len(app.member_rows) == 2 and app.add_peer.get_visible()
+        assert len(app.member_rows) == 2
         app.member_rows['1'][2].clicked()
         assert not app.bar.rows['1'][2].get_sensitive() and app.bar.rows['2'][2].get_sensitive()
         assert worker.poll() is None and not app.stopping
         app.read(BytesIO(b'LEFT 1\n'), None, worker)
-        assert app.peer_ip == '192.168.1.31' and app.add_peer.get_visible()
+        assert app.peer_ip == '192.168.1.31'
         assert list(app.member_rows) == ['2'] and app.member_rows['2'][2].get_sensitive()
-        app.add_peer.clicked()
-        app.read(BytesIO(b'PAIR 01234567 1\n'), None, worker)
-        assert app.until and app.code.get_text() == '01-234567'
-        app.until = time.monotonic() - 1
-        app.tick()
-        assert app.current_code() is None and not app.copy_code.get_visible()
         assert not app.stopping and worker.poll() is None
-        app.read(BytesIO(b'EXPIRED\n'), None, worker)
-        assert app.peer_ip == '192.168.1.31' and app.add_peer.get_visible()
         # A verified update must wait for explicit consent and actual worker exit.
         updates = module['updates']
         release = updates.Release('99.0.0', 1024, '0' * 64)
@@ -1111,7 +1048,7 @@ with TemporaryDirectory() as config:
             assert not app.installing and not app.exiting and '自动重启失败' in notice.call_args.args[1]
         check_idle()
 
-        worker = start(paired)
+        worker = start(admitted)
         wait(lambda: app.peer_ip == ip)
         answers = iter([responses.CANCEL, responses.OK])
         buttons = []
@@ -1126,7 +1063,7 @@ with TemporaryDirectory() as config:
         app.finish_access()
         check_idle()
 
-        worker = start(paired, ignore_stop=True)
+        worker = start(admitted, ignore_stop=True)
         wait(lambda: app.peer_ip == ip)
         assert app.connected_at is None and app.bar.is_visible()
         assert app.client_status.get_label() == '正在连接'
@@ -1137,11 +1074,11 @@ with TemporaryDirectory() as config:
         assert worker.returncode == -signal.SIGKILL
         assert '失败' not in app.hint.get_text()
         app.pause_access()
-        assert app.code.get_text() == '已暂停' and '已暂停' in app.status.get_text()
+        assert app.host_detail.get_text() == '已暂停' and '已暂停' in app.status.get_text()
         app.action.clicked()
         check_idle()
         assert '暂停' not in app.hint.get_text()
-        print('Session status, disconnect controls, re-pairing and forced stop passed')
+        print('Session status, disconnect controls, reconnection and forced stop passed')
     finally:
         if app.child:
             app.child.kill()

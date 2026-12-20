@@ -162,10 +162,6 @@ h2{font-size:14px}
 .entry{gap:10px;flex-wrap:wrap}
 .entry>*{min-width:0;flex:1 1 150px}
 .entry input{width:100%;min-width:0;height:44px;padding:0 14px;border-radius:7px;border:1px solid var(--edge);color:inherit;font:inherit;background:var(--paper)}
-#pair{position:relative}
-#code-prefix{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--sub);font:600 18px Consolas;letter-spacing:2px;pointer-events:none;user-select:none}
-#code-prefix:not([hidden])+#code{padding-left:50px}
-#code:not(:placeholder-shown){font:600 18px Consolas;color:var(--accent)}
 #connect{flex:0 0 106px;min-height:44px;border-radius:7px;background:var(--accent);font-size:14px;color:var(--paper)}
 #connect:hover:enabled{background:var(--pressed)}
 .options{margin-top:10px;flex-wrap:wrap;gap:4px 10px;justify-content:flex-end}
@@ -200,17 +196,16 @@ h2{font-size:14px}
 .select .state{margin-left:auto;min-width:104px;font-weight:500}
 .quick{width:68px;flex:none;padding:4px 10px}
 .local{user-select:text;overflow-wrap:anywhere}
-.invite{background:var(--rail);border:1px solid var(--border);border-radius:9px;padding:25px 24px}
+.host-status{background:var(--rail);border:1px solid var(--border);border-radius:9px;padding:25px 24px}
 .interfaces{margin:0;gap:18px}
-#invite-title{font-size:15px;font-weight:600}
-#invite-message{margin-top:5px;font-size:13px;color:var(--sub)}
-.digits:has(#invite-code:empty){display:none}
+#host-title{font-size:15px;font-weight:600}
+#host-message{margin-top:5px;font-size:13px;color:var(--sub)}
 #instructions{display:flex;align-items:flex-start;gap:10px;color:var(--sub);font-size:13px;line-height:1.85}
 #instructions svg{margin-top:3px}
 #peers h2{margin-bottom:8px}
 #addresses{font:inherit;padding:7px;border:1px solid var(--border);border-radius:7px;color:inherit}
 .local .row{flex-wrap:wrap}
-#invite-code{display:block;font:600 23px/1.6 "Segoe UI","Microsoft YaHei UI";color:var(--accent);letter-spacing:2px}
+#host-detail{display:block;font:600 23px/1.6 "Segoe UI","Microsoft YaHei UI";color:var(--accent);letter-spacing:2px}
 #share,#allow{background:var(--accent);color:var(--paper);min-height:42px;padding:0 16px}
 #share{min-height:40px;border-radius:7px}
 #end-share,#deny{color:var(--red)}
@@ -254,10 +249,9 @@ footer button{flex:none}
 #audio-mappings span{width:118px}
 #audio-save{color:var(--paper);background:var(--accent);padding:8px 18px}
 #audio .options{margin-top:16px}
-#pair:not(.ipv4) #code:not(:placeholder-shown){letter-spacing:2px}
 input::placeholder{color:var(--sub)}
 input,select{background:var(--paper);color:inherit;accent-color:var(--accent)}
-#code:focus,#password:focus,#ip:focus{background:var(--paper);border-color:var(--accent);outline:none;box-shadow:0 0 0 2px var(--tint)}
+#password:focus,#ip:focus{background:var(--paper);border-color:var(--accent);outline:none;box-shadow:0 0 0 2px var(--tint)}
 #connect,#share,#allow{font-weight:600}
 #share:hover:enabled,#allow:hover:enabled{background:var(--pressed)}
 #offline-toggle{margin-left:auto;color:var(--sub)}
@@ -289,11 +283,6 @@ input,select{background:var(--paper);color:inherit;accent-color:var(--accent)}
 #save-name{padding-block:8px}
 #save-name:hover:enabled{background:var(--pressed)}
 #suggest-name:hover:enabled{background:var(--hover)}
-.digits{display:flex;align-items:center;gap:12px;min-height:50px}
-#invite-code.live{font:600 36px/1.35 Consolas;letter-spacing:3px}
-#remaining{width:100%;height:5px;display:block;margin-top:12px;border:none}
-#remaining::-webkit-progress-bar{background:var(--border);border-radius:4px}
-#remaining::-webkit-progress-value{background:var(--accent);border-radius:4px}
 #peer-list>div{display:flex;align-items:center;gap:16px;padding:8px 0;border-bottom:1px solid var(--border)}
 #peer-list>div:last-child{border-bottom:0;padding-bottom:0}
 #peer-list time{margin-left:auto;color:var(--sub);font-variant-numeric:tabular-nums}
@@ -310,16 +299,13 @@ input,select{background:var(--paper);color:inherit;accent-color:var(--accent)}
  .preference{gap:8px}
  .preference>button,.settings-heading button{min-width:92px}
  .more{padding:4px}
- .invite{padding:16px}
+ .host-status{padding:16px}
  .group{gap:3px;flex-wrap:wrap;margin-top:14px}
  .controller-title{margin-bottom:8px}
  .group button{padding:4px}
  .device{gap:3px}
  .quick{width:58px;padding-inline:6px}
  .entry #connect{flex:1 0 72px}
- .entry #pair{flex:5 1 180px}
- .entry #code{padding-inline:9px;font-size:13px}
- #invite-code.live{font-size:28px;letter-spacing:1px}
  #peer-list>div{gap:5px;flex-wrap:wrap}
  footer{flex-wrap:wrap;gap:4px 10px}
  #info{min-width:0;flex:1 1 100px}
@@ -346,14 +332,13 @@ input,select{background:var(--paper);color:inherit;accent-color:var(--accent)}
  #swatches{padding-inline:4px}
  #swatches>input,#custom{width:17px;height:17px}
  #swatches>input:checked,#custom.selected{outline-offset:2px}
- .controller-title,.digits{flex-wrap:wrap;gap:4px}
+ .controller-title{flex-wrap:wrap;gap:4px}
  .preference>svg{display:none}
  .preference>span{min-width:0;overflow-wrap:anywhere}
  section,#preferences{padding:12px 8px}
 }
 @media(max-width:320px){
  header .brand{display:none}
- #invite-code.live{font-size:24px}
 }
 
 #storage-panel{width:min(540px,94vw);max-height:92vh;overflow:auto}

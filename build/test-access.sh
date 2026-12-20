@@ -33,7 +33,7 @@ for path in "$target"/build/*/*/out; do
     set -- "$@" -L "dependency=$path"
 done
 rustc --edition 2021 "$@" --extern mini_core="$target/libmini_core.rlib" -o "$work/check" - <<'RS'
-use mini_core::{access::*,pairing::Signal};
+use mini_core::access::*;
 use std::{net::TcpStream,io::{self,BufRead}};
 fn main(){
     let mut lines=io::stdin().lock().lines();
@@ -47,9 +47,9 @@ fn main(){
             continue;
         }
         if mode=="scan" {
-            let peers=mini_core::pairing::scan(47321,std::time::Duration::from_millis(1200)).unwrap();
+            let peers=mini_core::signaling::scan(47321,std::time::Duration::from_millis(1200)).unwrap();
             if let [peer]=&peers[..] {
-                println!("{}|{}|{}",peer.idle,peer.index,peer.name.as_deref().unwrap_or(""));
+                println!("{}|{}",peer.idle,peer.name.as_deref().unwrap_or(""));
             } else {
                 println!("{} records",peers.len());
             }
@@ -58,17 +58,14 @@ fn main(){
         let s=TcpStream::connect("192.168.88.1:47321").unwrap();
         let ok=match mode{
             "password"=>password_login(s,code).is_ok(),
-            "password-bind" | "code-bind" => {
-                let credential=if mode=="password-bind"{Credential::Password(code)}else{Credential::Code(code)};
-                match keys.request_trust(s, credential, "书房 水獭"){
+            "password-bind" => {
+                match keys.request_trust(s, code, "书房 水獭"){
                     Ok((_,Some(key)))=>{id=key;println!("trusted");}
                     Ok((_,None))=>println!("once"),
                     Err(_)=>println!("denied"),
                 }
                 continue;
             }
-            "code"=>Signal::pair(s,code,false).is_ok(),
-            "bind"=>keys.enroll(s,code,"WORK-PC").map(|(_,key)|id=key).is_ok(),
             "retry"=>keys.login(s,&id,true).is_ok(),
             "login"=>keys.login(s,&id,false).is_ok(),
             "other-login"=>other.login(s,&id,false).is_ok(),

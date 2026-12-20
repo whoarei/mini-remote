@@ -57,7 +57,7 @@ fn addr(a: std::net::SocketAddr) -> Result<Ipv4Addr> {
     }
 }
 fn remote(ip: Ipv4Addr) -> bool {
-    crate::pairing::direct::allowed(ip) && !crate::desktop::local().addresses.contains(&ip)
+    crate::signaling::direct::allowed(ip) && !crate::desktop::local().addresses.contains(&ip)
 }
 impl Hub {
     /// In-memory clipboard content only. Files with a path never cross UI IPC.
@@ -192,9 +192,9 @@ impl Hub {
                     silent = true;
                     return introduction::incoming(s, ip, rx, &notify);
                 }
-                if !caller && crate::pairing::direct::take_query(&s)? {
+                if !caller && crate::signaling::direct::take_query(&s)? {
                     silent = true;
-                    return crate::pairing::direct::answer_chat(&s);
+                    return crate::signaling::direct::answer_chat(&s);
                 }
                 run(
                     s,
@@ -305,7 +305,7 @@ fn open_channel(
     target: Option<&str>,
     mut control_request: bool,
 ) -> Result<Channel> {
-    crate::pairing::code_timeout(&socket)?;
+    crate::signaling::handshake_timeout(&socket)?;
     // A zero frame is invalid on v2. Never reinterpret failed v3 as legacy.
     let mut initial = None;
     let modern = if caller {

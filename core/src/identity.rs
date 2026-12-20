@@ -332,7 +332,7 @@ pub fn relation(host: &str, client: &str, inbound: bool) -> Result<String> {
         if inbound { "in" } else { "out" }
     ))
 }
-pub(crate) fn hints(devices: &mut [crate::pairing::Device]) -> Result<()> {
+pub(crate) fn hints(devices: &mut [crate::signaling::Device]) -> Result<()> {
     with(&local()?, false, false, |v| {
         for d in devices {
             let Some(host) = d.id.as_ref() else { continue };

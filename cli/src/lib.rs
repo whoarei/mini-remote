@@ -14,7 +14,7 @@ const HELP: &str = "\
 mrctl [--json] [-s <会话ID|IPv4>] [--record LOG.jsonl] <command>
   version | devices | status
   client sessions | client status | client disconnect [--all]
-  client connect <IPv4> --code-stdin | --password-stdin | --trusted
+  client connect <IPv4> --password-stdin | --trusted
   client stats | client display list | client display select ID
   client screenshot -o FILE [--width W] [--region X,Y,W,H]
   client click X Y | double-click X Y | right-click X Y | move X Y
@@ -25,7 +25,6 @@ mrctl [--json] [-s <会话ID|IPv4>] [--record LOG.jsonl] <command>
   run FILE.json | run -    依次执行同一会话的 JSON 操作数组
   skill | skill export DIR    查看或导出内置 AI Skill
   host status | host interfaces | host sessions | host requests
-  host invite [--ip <IPv4>] | host invite status | host invite cancel
   host review <request> | host reject <request>
   host disconnect <session> | host disconnect --all
   host stats | host pause | host resume | host stop
@@ -36,8 +35,8 @@ mrctl [--json] [-s <会话ID|IPv4>] [--record LOG.jsonl] <command>
 
 先启动 mini-remote。命令行管理默认开启，可在设置中临时关闭。
 同时远控多台时，用 -s 或 --session 指定唯一会话。查看编号用 client sessions。
-从标准输入读取一行完整配对码或长期密码。--trusted 仅用于本机已绑定且在线的设备。
-写操作返回 accepted 后请查询状态。配对码和批准操作保留在被控端界面。";
+从标准输入读取一行长期密码。--trusted 仅用于本机已绑定且在线的设备。
+写操作返回 accepted 后请查询状态。批准操作保留在被控端界面。";
 
 fn ip(s: &str) -> Result<String> {
     Ok(s.parse::<std::net::Ipv4Addr>()
@@ -94,8 +93,7 @@ fn parse(args: &[&str]) -> Result<Value> {
             let mode = match *method {
                 "--trusted" => "trusted",
                 "--password-stdin" => "password",
-                "--code-stdin" => "code",
-                _ => bail!("请选择 --code-stdin、--password-stdin 或 --trusted"),
+                _ => bail!("请选择 --password-stdin 或 --trusted"),
             };
             return Ok(json!({"cmd":"client.connect","ip":ip(addr)?,"mode":mode}));
         }
@@ -103,10 +101,6 @@ fn parse(args: &[&str]) -> Result<Value> {
         ["host", "interfaces"] => "host.interfaces",
         ["host", "sessions"] => "host.sessions",
         ["host", "requests"] => "host.requests",
-        ["host", "invite"] => "host.invite",
-        ["host", "invite", "--ip", addr] => return Ok(json!({"cmd":"host.invite","ip":ip(addr)?})),
-        ["host", "invite", "status"] => "host.invite.status",
-        ["host", "invite", "cancel"] => "host.invite.cancel",
         ["host", "disconnect", "--all"] => "host.disconnect_all",
         ["host", action @ ("disconnect" | "review" | "reject"), id] => {
             ensure!(
@@ -123,25 +117,18 @@ fn parse(args: &[&str]) -> Result<Value> {
     Ok(json!({"cmd":cmd}))
 }
 
-fn secret(mode: &str, stdin: impl Read) -> Result<String> {
+fn secret(stdin: impl Read) -> Result<String> {
     let mut line = String::new();
     std::io::BufReader::new(stdin.take(1025))
         .read_line(&mut line)
         .context("无法读取 UTF-8 凭据")?;
     let value = line.trim_end_matches(['\r', '\n']);
-    if mode == "code" {
-        ensure!(
-            value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit()),
-            "需要完整的 8 位配对码"
-        );
-    } else {
-        ensure!(
-            (6..=128).contains(&value.chars().count())
-                && !value.trim().is_empty()
-                && !value.chars().any(char::is_control),
-            "长期密码需要 6 至 128 个字符"
-        );
-    }
+    ensure!(
+        (6..=128).contains(&value.chars().count())
+            && !value.trim().is_empty()
+            && !value.chars().any(char::is_control),
+        "长期密码需要 6 至 128 个字符"
+    );
     Ok(value.into())
 }
 
@@ -265,13 +252,12 @@ pub fn run() -> i32 {
                 .unwrap_or(&value);
             actions::set_text(&mut request, value)?;
         }
-        if matches!(request["mode"].as_str(), Some("code" | "password")) {
+        if matches!(request["mode"].as_str(), Some("password")) {
             ensure!(
                 !std::io::stdin().is_terminal(),
                 "请通过管道提供凭据，避免终端回显"
             );
-            request["code"] =
-                secret(request["mode"].as_str().unwrap(), std::io::stdin().lock())?.into();
+            request["secret"] = secret(std::io::stdin().lock())?.into();
         }
         Ok(request)
     });
@@ -362,21 +348,16 @@ mod tests {
     #[test]
     fn commands() {
         assert_eq!(
-            parse(&["host", "invite", "--ip", "192.168.0.12"]).unwrap()["ip"],
-            "192.168.0.12"
-        );
-        assert_eq!(
             parse(&["host", "disconnect", "--all"]).unwrap()["cmd"],
             "host.disconnect_all"
         );
         assert_eq!(
-            parse(&["client", "connect", "192.168.0.2", "--code-stdin"]).unwrap()["mode"],
-            "code"
+            parse(&["client", "connect", "192.168.0.2", "--password-stdin"]).unwrap()["mode"],
+            "password"
         );
-        assert!(parse(&["client", "connect", "192.168.0.2", "12345678"]).is_err());
+        assert!(parse(&["client", "connect", "192.168.0.2", "plaintext-password"]).is_err());
         assert!(parse(&["host", "approve", "r1"]).is_err());
         assert!(parse(&["host", "disconnect", "1\nSTOP"]).is_err());
-        assert!(parse(&["host", "invite", "--ip", "localhost"]).is_err());
     }
     #[test]
     fn session_selection() {
@@ -402,11 +383,9 @@ mod tests {
     #[test]
     fn credentials() {
         assert_eq!(
-            secret("password", "  密码测试  \r\n".as_bytes()).unwrap(),
+            secret("  密码测试  \r\n".as_bytes()).unwrap(),
             "  密码测试  "
         );
-        assert_eq!(secret("code", &b"01234567\n"[..]).unwrap(), "01234567");
-        assert!(secret("code", &b"123456"[..]).is_err());
-        assert!(secret("password", &b"      "[..]).is_err());
+        assert!(secret(&b"      "[..]).is_err());
     }
 }

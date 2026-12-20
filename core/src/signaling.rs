@@ -3,7 +3,6 @@ use chacha20poly1305::{aead::Aead, ChaCha20Poly1305 as AeadBox, KeyInit};
 use hkdf::Hkdf;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use sha2::Sha256;
-use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::{Read, Write},
@@ -14,13 +13,6 @@ use std::{
 };
 const SERVICE: &str = "_miniremote._tcp.local.";
 pub mod direct;
-pub fn new_code() -> String {
-    format!("{:08}", rand::random_range(0..100_000_000u32))
-}
-pub fn valid(code: &str) -> bool {
-    code.len() == 8 && code.bytes().all(|b| b.is_ascii_digit())
-}
-
 pub struct Discovery {
     daemon: ServiceDaemon,
     label: String,
@@ -29,8 +21,8 @@ pub struct Discovery {
     props: HashMap<String, String>,
 }
 impl Discovery {
-    // Re-register the same mDNS instance without changing the invitation,
-    // listener or TTL. The UI and the listener run in separate processes.
+    // Update the advertised name without restarting the listener.
+    // The UI and listener run in separate processes.
     pub fn update_name(&mut self, name: &str) -> Result<()> {
         if self.props.get("name").is_some_and(|old| old == name) {
             return Ok(());
@@ -108,20 +100,6 @@ impl Drop for Presence {
 // Keep them available even when the local mDNS daemon cannot start.
 pub struct Announcement(HashMap<String, String>);
 impl Announcement {
-    pub fn invitation(code: &str, enroll: bool) -> Result<Self> {
-        ensure!(valid(code));
-        let bind = if enroll { "1" } else { "0" };
-        Ok(Self::new(
-            &crate::desktop::local().name,
-            &[
-                ("index", &code[..2]),
-                ("v", "1"),
-                ("bind", bind),
-                ("names", "utf8"),
-                ("enroll", if enroll { "2" } else { "0" }),
-            ],
-        ))
-    }
     pub fn access(id: &str, password: bool, trusted: bool, enroll: bool) -> Self {
         Self::new(
             &crate::desktop::local().name,
@@ -187,12 +165,9 @@ pub struct Device {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub idle: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub temporary_only: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub enroll_v2: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub utf8_name: bool,
-    pub index: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -211,7 +186,6 @@ pub struct Device {
 }
 
 fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
-    let index = info.get_property_val_str("index").unwrap_or_default();
     let idle = info.get_property_val_str("v") == Some("3");
     if info.get_port() != if idle { 0 } else { port } {
         return vec![];
@@ -223,31 +197,13 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
         .filter(|s| crate::access::valid_key(s));
     let id = match info.get_property_val_str("v") {
         Some("3")
-            if [
-                "index",
-                "bind",
-                "id",
-                "password",
-                "trusted",
-                "trust_status",
-                "enroll",
-            ]
-            .iter()
-            .all(|k| info.get_property(k).is_none()) =>
+            if ["id", "password", "trusted", "trust_status", "enroll"]
+                .iter()
+                .all(|k| info.get_property(k).is_none()) =>
         {
             None
         }
-        Some("1")
-            if index.len() == 2
-                && index.bytes().all(|b| b.is_ascii_digit())
-                && !password
-                && !trusted =>
-        {
-            None
-        }
-        Some("2") if index.is_empty() && id.is_some() && (password || trusted) => {
-            id.map(str::to_owned)
-        }
+        Some("2") if id.is_some() && (password || trusted) => id.map(str::to_owned),
         _ => return vec![],
     };
     let name = info
@@ -265,12 +221,8 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
                 identity: info.get_property_val_str("identity") == Some("1"),
                 ip: *ip,
                 idle,
-                temporary_only: !index.is_empty() && info.get_property_val_str("bind") == Some("0"),
                 utf8_name: !idle && info.get_property_val_str("names") == Some("utf8"),
-                enroll_v2: info.get_property_val_str("enroll") == Some("2")
-                    && (password
-                        || (!index.is_empty() && info.get_property_val_str("bind") == Some("1"))),
-                index: index.to_owned(),
+                enroll_v2: info.get_property_val_str("enroll") == Some("2") && password,
                 id: id.clone(),
                 password,
                 trusted,
@@ -321,7 +273,7 @@ pub fn scan(port: u16, timeout: Duration) -> Result<Vec<Device>> {
 }
 
 // A presence record may span multiple network adapters. Prefer an actual
-// invitation/access record on any of its addresses, regardless of arrival order.
+// access record on any of its addresses, regardless of arrival order.
 fn merge_devices(
     records: impl Iterator<Item = Vec<Device>>,
     eligible: impl Fn(Ipv4Addr) -> bool,
@@ -347,25 +299,6 @@ fn merge_devices(
     active.into_iter().collect()
 }
 
-pub fn discover(code: &str, port: u16) -> Result<Ipv4Addr> {
-    Ok(discover_device(code, port)?.ip)
-}
-pub fn discover_device(code: &str, port: u16) -> Result<Device> {
-    ensure!(valid(code));
-    let timeout = Duration::from_secs(4);
-    let devices = if port == direct::CONTROL {
-        direct::peers(timeout)?
-    } else {
-        scan(port, timeout)?
-    };
-    let ips: Vec<_> = devices
-        .into_iter()
-        .filter(|d| d.index == code[..2])
-        .collect();
-    ensure!(!ips.is_empty(), "没有发现设备，请检查网络或输入 IP");
-    ensure!(ips.len() == 1, "多个设备编号相同，请输入 IP");
-    Ok(ips.into_iter().next().unwrap())
-}
 pub fn local_peer(remote: Ipv4Addr) -> bool {
     if !remote.is_private() && !remote.is_link_local() {
         return false;
@@ -382,7 +315,7 @@ pub fn local_peer(remote: Ipv4Addr) -> bool {
             }
         })
 }
-pub fn code_timeout(socket: &TcpStream) -> Result<()> {
+pub fn handshake_timeout(socket: &TcpStream) -> Result<()> {
     socket.set_read_timeout(Some(Duration::from_secs(8)))?;
     socket.set_write_timeout(Some(Duration::from_secs(8)))?;
     socket.set_nodelay(true)?;
@@ -431,46 +364,6 @@ impl Signal {
     /// Interrupt a blocked SDP exchange from the local session controls.
     pub fn interrupt_handle(&self) -> std::io::Result<TcpStream> {
         self.socket.try_clone()
-    }
-    pub fn pair(socket: TcpStream, code: &str, server: bool) -> Result<Self> {
-        Self::spake(socket, code, server, false)
-    }
-    pub(crate) fn spake(
-        socket: TcpStream,
-        code: &str,
-        server: bool,
-        enrollment: bool,
-    ) -> Result<Self> {
-        Self::spake_for(socket, code, server, enrollment, None)
-    }
-    pub fn spake_for(
-        mut socket: TcpStream,
-        code: &str,
-        server: bool,
-        enrollment: bool,
-        proof: Option<Proof>,
-    ) -> Result<Self> {
-        ensure!(valid(code), "需要 8 位配对码");
-        code_timeout(&socket)?;
-        let pass = Password::new(code.as_bytes());
-        let a = Identity::new(if enrollment {
-            b"mini-remote/enroll/client"
-        } else {
-            b"mini-remote/v1/client"
-        });
-        let b = Identity::new(b"mini-remote/v1/host");
-        let (s, msg) = if server {
-            Spake2::<Ed25519Group>::start_b(&pass, &a, &b)
-        } else {
-            Spake2::<Ed25519Group>::start_a(&pass, &a, &b)
-        };
-        socket.write_all(&msg)?;
-        let mut incoming = vec![0; msg.len()];
-        socket.read_exact(&mut incoming)?;
-        let shared = s
-            .finish(&incoming)
-            .map_err(|_| anyhow!("invalid pairing response"))?;
-        Self::confirm_for(socket, &shared, server, enrollment, proof)
     }
     pub(crate) fn confirm_for(
         socket: TcpStream,
@@ -634,7 +527,9 @@ impl Signal {
     fn receive(&mut self, limit: usize) -> Result<String> {
         let nonce = self.nonce(false)?;
         let mut len = [0; 4];
-        self.socket.read_exact(&mut len).context("pairing closed")?;
+        self.socket
+            .read_exact(&mut len)
+            .context("signaling closed")?;
         let n = u32::from_be_bytes(len) as usize;
         if !(16..=limit).contains(&n) {
             bail!("signal size")
@@ -646,42 +541,12 @@ impl Signal {
             .as_ref()
             .map_or(&self.key, |d| &d.other)
             .decrypt((&nonce).into(), data.as_slice())
-            .map_err(|_| anyhow!("pairing failed"))?;
+            .map_err(|_| anyhow!("signaling failed"))?;
         Ok(String::from_utf8(text)?)
     }
 }
 #[cfg(test)]
 mod tests {
-    use super::*;
-    #[test]
-    fn pairing() {
-        for ok in [true, false] {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = l.local_addr().unwrap();
-            let server = std::thread::spawn(move || -> Result<()> {
-                let mut s = Signal::pair(l.accept()?.0, "00420123", true)?;
-                s.send("offer")?;
-                ensure!(s.recv()? == "answer");
-                ensure!(s.send("replay").is_err());
-                Ok(())
-            });
-            let c = Signal::pair(
-                TcpStream::connect(addr).unwrap(),
-                if ok { "00420123" } else { "00420124" },
-                false,
-            );
-            assert_eq!(c.is_ok(), ok);
-            if let Ok(mut c) = c {
-                assert_eq!(c.recv().unwrap(), "offer");
-                c.send("answer").unwrap();
-            }
-            assert_eq!(server.join().unwrap().is_ok(), ok);
-        }
-    }
-}
-
-#[cfg(test)]
-mod code_tests {
     use super::*;
 
     fn devices(ips: &str, port: u16, fields: &[(&str, &str)]) -> Vec<Device> {
@@ -695,7 +560,6 @@ mod code_tests {
         let id = "ab".repeat(32);
         for (port, mut fields) in [
             (0, vec![("v", "3")]),
-            (47321, vec![("v", "1"), ("index", "23")]),
             (47321, vec![("v", "2"), ("id", &id[..]), ("trusted", "1")]),
         ] {
             fields.push(("name", "好奇的水獭 3"));
@@ -722,20 +586,11 @@ mod code_tests {
         assert_eq!(
             serde_json::to_value(idle).unwrap(),
             serde_json::json!([
-                {"idle":true, "ip":ip, "index":"", "name":"office", "os":"windows"}
+                {"idle":true, "ip":ip, "name":"office", "os":"windows"}
             ])
         );
         assert!(devices(ip, 47321, &[("v", "3")]).is_empty());
-        assert!(devices(ip, 0, &[("v", "1"), ("index", "01")]).is_empty());
-        for field in [
-            "index",
-            "bind",
-            "id",
-            "password",
-            "trusted",
-            "trust_status",
-            "enroll",
-        ] {
+        for field in ["id", "password", "trusted", "trust_status", "enroll"] {
             assert!(devices(ip, 0, &[("v", "3"), (field, "01")]).is_empty());
         }
     }
@@ -774,32 +629,20 @@ mod code_tests {
         assert!(!devices(ip, 47321, &extended)[0].utf8_name);
         extended.push(("names", "utf8"));
         assert!(devices(ip, 47321, &extended)[0].utf8_name);
-        let invitation = |bind| {
-            devices(
-                ip,
-                47321,
-                &[("v", "1"), ("index", "08"), ("enroll", "2"), ("bind", bind)],
-            )
-        };
-        assert!(invitation("1")[0].enroll_v2);
-        assert!(!invitation("0")[0].enroll_v2);
     }
 
     #[test]
     fn control_records_take_priority_across_interfaces() {
         let idle = devices("192.168.1.42,192.168.1.43", 0, &[("v", "3")]);
         let other = devices("192.168.1.44", 0, &[("v", "3")]);
-        let invite = devices("192.168.1.43", 47321, &[("v", "1"), ("index", "01")]);
-        let access = devices(
+        let control = devices(
             "192.168.1.43",
             47321,
             &[("v", "2"), ("id", &"ab".repeat(32)), ("password", "1")],
         );
         let merge = |groups: Vec<Vec<Device>>| merge_devices(groups.into_iter(), |_| true);
-        for control in [invite, access] {
-            assert_eq!(merge(vec![idle.clone(), control.clone()]), control);
-            assert_eq!(merge(vec![control.clone(), idle.clone()]), control);
-        }
+        assert_eq!(merge(vec![idle.clone(), control.clone()]), control);
+        assert_eq!(merge(vec![control.clone(), idle.clone()]), control);
         let result = merge(vec![idle.clone(), idle, other]);
         assert_eq!(result.len(), 2);
         assert!(result.iter().all(|d| d.idle));
@@ -826,44 +669,13 @@ mod code_tests {
     }
 
     #[test]
-    fn discovery_exposes_only_valid_protocol_addresses_and_public_index() {
-        for (idx, ver, port, accept) in [
-            ("02", "1", 47321, true),
-            ("02", "2", 47321, false),
-            ("02", "1", 443, false),
-            ("ab", "1", 47321, false),
-            ("02123456", "1", 47321, false),
-        ] {
-            let props = [("index", idx), ("v", ver), ("os", "<script>")];
-            let info = ServiceInfo::new(
-                SERVICE,
-                "demo",
-                "demo.local.",
-                "192.168.1.42",
-                port,
-                &props[..],
-            )
-            .unwrap();
-            let devices = parse_device(&info, 47321);
-            if accept {
-                assert_eq!(
-                    serde_json::to_value(devices).unwrap(),
-                    serde_json::json!([{"ip":"192.168.1.42","index":"02"}])
-                );
-            } else {
-                assert!(devices.is_empty());
-            }
-        }
-    }
-    #[test]
-    fn access_discovery_requires_an_identity_and_never_matches_a_code() {
+    fn access_discovery_requires_an_identity_and_a_login_method() {
         let id = "ab".repeat(32);
-        for (identity, pass, trust, index, ok) in [
-            (id.as_str(), "1", "0", "", true),
-            (id.as_str(), "0", "1", "", true),
-            (id.as_str(), "0", "0", "", false),
-            (id.as_str(), "1", "0", "02", false),
-            ("../file", "1", "0", "", false),
+        for (identity, pass, trust, ok) in [
+            (id.as_str(), "1", "0", true),
+            (id.as_str(), "0", "1", true),
+            (id.as_str(), "0", "0", false),
+            ("../file", "1", "0", false),
         ] {
             let props = [
                 ("v", "2"),
@@ -871,7 +683,6 @@ mod code_tests {
                 ("id", identity),
                 ("password", pass),
                 ("trusted", trust),
-                ("index", index),
             ];
             let info = ServiceInfo::new(
                 SERVICE,
@@ -886,27 +697,8 @@ mod code_tests {
             assert_eq!(devices.len(), usize::from(ok));
             if ok {
                 assert_eq!(devices[0].id.as_deref(), Some(identity));
-                assert!(devices[0].index.is_empty());
                 assert_eq!(devices[0].os.as_deref(), Some("linux"));
             }
-        }
-    }
-
-    #[test]
-    fn codes_preserve_leading_zeroes_and_reject_separators() {
-        assert!(valid("00102345"));
-        for bad in [
-            "12345",
-            "abcdef42",
-            "20-110022",
-            "123456789",
-            "1234567\n",
-            "１２３４５６７８",
-        ] {
-            assert!(!valid(bad));
-        }
-        for _ in 0..100 {
-            assert!(valid(&new_code()));
         }
     }
 }

@@ -120,8 +120,6 @@ class Viewer:
         self.watch = request['mode']=='watch'
         self.binding = request.get('id')
         self.expected = request.get('expected')
-        if not self.ip:
-            request['confirm_address'] = True
         self.checks_binding = request['mode']=='trusted' or request['mode'].startswith('enroll')
         self.gst, self.decoder = decoder()
         self.hevc = False
@@ -476,18 +474,7 @@ class Viewer:
                 if tag == b'E':
                     self.close(message=data.decode()[:120])
                     return False
-                if tag == b'D':
-                    # Claim the discovered address on the GTK thread before
-                    # the worker authenticates or consumes an invitation.
-                    ip = data.decode()
-                    if self.app.show_control(dict(ip=ip), exclude=self):
-                        self.close(message=None)
-                        return False
-                    self.ip = ip
-                    self.app.refresh_viewers()
-                    self.send('connect')
-                    self.show_window()
-                elif tag == b'I':
+                if tag == b'I':
                     self.ip = data.decode()
                     self.app.refresh_viewers()
                     if self.checks_binding:

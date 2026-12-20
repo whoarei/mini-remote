@@ -9,7 +9,7 @@ description: 使用 mini-remote 的 mrctl 管理已授权的局域网远控会�
 
 ## 选择目标
 
-1. 用 `mrctl status --json` 和 `mrctl client sessions --json` 确认角色与连接。设备名和在线公告不能证明身份。需要新连接时使用用户指定的地址和授权方式。配对码、密码只通过标准输入传递，不写进日志或脚本。
+1. 用 `mrctl status --json` 和 `mrctl client sessions --json` 确认角色与连接。设备名和在线公告不能证明身份。需要新连接时使用用户指定的地址和授权方式。密码只通过标准输入传递，不写进日志或脚本。
 2. 选定后所有操作使用同一个 `-s c1`，将示例编号换成真实编号。即使只剩一台也要保留编号。目标不明确时先核对，不能猜测或按窗口焦点选择。
 3. 用 `mrctl -s c1 client stats --json` 确认 `input_ready`。等待就绪要有超时。遇到拒绝、会话失效或权限关闭时停止，并说明原因。
 

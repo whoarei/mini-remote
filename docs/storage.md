@@ -26,7 +26,7 @@ Windows 用户根目录为 `%LOCALAPPDATA%\mini-remote`，Deepin 为 `$XDG_DATA_
 
 ## 直连地址的保存与清理
 
-[直连列表](../core/src/pairing/direct.rs)单独保存在当前用户的配置目录。Windows 为 `%LOCALAPPDATA%\mini-remote\direct-peers`。Deepin 为 `$XDG_CONFIG_HOME/mini-remote/direct-peers`，默认在 `~/.config/mini-remote/`。此文件以明文逐行保存去重后的私网 IPv4，最多 16 项，不含密码、设备密钥或聊天记录。修改时通过同目录的 `direct-peers.lock` 串行更新，再原子替换。
+[直连列表](../core/src/signaling/direct.rs)单独保存在当前用户的配置目录。Windows 为 `%LOCALAPPDATA%\mini-remote\direct-peers`。Deepin 为 `$XDG_CONFIG_HOME/mini-remote/direct-peers`，默认在 `~/.config/mini-remote/`。此文件以明文逐行保存去重后的私网 IPv4，最多 16 项，不含密码、设备密钥或聊天记录。修改时通过同目录的 `direct-peers.lock` 串行更新，再原子替换。
 
 直连地址不进入 SQLite、普通快照或 `.mrbak` 导出。恢复备份不会改变本机直连列表。换机后需重新添加。IP 被重新分配时，原地址可能指向别的电脑，请及时在「设置 → 直连设备」移除过期地址。移除直连地址、清理历史与撤销远控授权是三个独立操作。
 

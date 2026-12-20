@@ -257,7 +257,6 @@ fn decode(ip: Ipv4Addr, port: u16, bytes: &[u8]) -> Result<Device> {
 }
 
 fn check(ip: Ipv4Addr, mut rows: Vec<Device>, explicit: bool, end: Instant) -> Vec<Device> {
-    // An old invitation counts even a bare TCP connect as a failed attempt.
     // For an unadvertised address require a new chat responder first.
     if !rows.is_empty() && !rows.iter().all(|d| d.probe) {
         return rows;
@@ -377,10 +376,6 @@ mod tests {
         assert_eq!(d.ip, ip);
         assert!(d.idle && d.expected.is_none() && !d.trust_paused && d.control_reachable.is_none());
         assert!(decode(ip, CONTROL, idle).is_err());
-        let invitation = br#"{"probe":"1","v":"1","index":"12"}"#;
-        assert!(decode(ip, CHAT, invitation).is_err());
-        assert_eq!(decode(ip, CONTROL, invitation)?.index, "12");
-        assert!(decode(ip, CONTROL, br#"{"probe":"1","v":"1","index":"12345678"}"#).is_err());
         Ok(())
     }
 
@@ -391,9 +386,7 @@ mod tests {
         let worker = thread::spawn(move || -> Result<()> {
             let (s, _) = listener.accept()?;
             assert!(take_query(&s)?);
-            let response = Announcement(serde_json::from_str(
-                r#"{"v":"1","index":"07","probe":"1"}"#,
-            )?);
+            let response = Announcement::access(&"ab".repeat(32), true, false, false);
             response.answer(&s)?;
             let (mut s, _) = listener.accept()?;
             assert!(!take_query(&s)?);
@@ -403,7 +396,7 @@ mod tests {
             Ok(())
         });
         let reply = query(Ipv4Addr::LOCALHOST, port, Instant::now() + TIMEOUT)?;
-        assert_eq!(reply.index, "07");
+        assert!(reply.password);
         TcpStream::connect((Ipv4Addr::LOCALHOST, port))?.write_all(b"\0\0MRQ")?;
         worker.join().unwrap()
     }

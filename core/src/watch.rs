@@ -1,7 +1,7 @@
 //! A one-use viewer receives its ticket only through a confirmed conversation.
 //! The published monitor always appears as #1. Input has no wire permission.
 use crate::{
-    pairing::{code_timeout, Signal},
+    signaling::{handshake_timeout, Signal},
     Display, Msg,
 };
 use anyhow::{ensure, Result};
@@ -23,7 +23,7 @@ pub struct Source {
     pub display: u32,
 }
 impl Source {
-    fn proof(&self) -> Result<crate::pairing::Proof> {
+    fn proof(&self) -> Result<crate::signaling::Proof> {
         ensure!(
             crate::identity::valid(&self.expected)
                 && self.binding.len() == 64
@@ -34,7 +34,7 @@ impl Source {
         context.extend(hex::decode(&self.binding)?);
         context.extend(hex::decode(&self.invite)?);
         context.extend(self.display.to_be_bytes());
-        Ok(crate::pairing::Proof {
+        Ok(crate::signaling::Proof {
             context,
             expected: self.expected.clone(),
         })
@@ -57,7 +57,7 @@ pub fn connect(
     source: Option<&Source>,
 ) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
     ensure!(
-        crate::pairing::direct::allowed(ip) && !crate::desktop::local().addresses.contains(&ip)
+        crate::signaling::direct::allowed(ip) && !crate::desktop::local().addresses.contains(&ip)
     );
     let stream = TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(5))?;
     let std::net::IpAddr::V4(local) = stream.local_addr()?.ip() else {
@@ -72,7 +72,7 @@ fn exchange(
     source: Option<&Source>,
 ) -> Result<Signal> {
     ensure!(crate::access::valid_key(ticket));
-    code_timeout(&stream)?;
+    handshake_timeout(&stream)?;
     let mut signal = Signal::confirm_for(
         stream,
         &hex::decode(ticket)?,

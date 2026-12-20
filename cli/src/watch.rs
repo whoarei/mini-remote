@@ -16,9 +16,6 @@ fn changes(old: &Value, new: &Value) -> Vec<Value> {
             events.push(json!({"event":key,"value":new[key]}));
         }
     }
-    if old["invitation"]["active"] != new["invitation"]["active"] {
-        events.push(json!({"event":if new["invitation"]["active"]==true {"invitation_created"} else {"invitation_ended"}}));
-    }
     for (key, ended) in [("requests", "request_ended"), ("peers", "disconnected")] {
         for id in ids(&old[key]).difference(&ids(&new[key])) {
             events.push(json!({"event":ended,"id":id}));
@@ -121,10 +118,10 @@ mod tests {
     use super::*;
     #[test]
     fn ignores_timers() {
-        let a = json!({"peers":[{"id":"s1","state":"connected","duration_s":3}],"invitation":{"active":true,"expires_in":6}});
-        let b = json!({"peers":[{"id":"s1","state":"connected","duration_s":4}],"invitation":{"active":true,"expires_in":5}});
+        let a = json!({"peers":[{"id":"s1","state":"connected","duration_s":3}]});
+        let b = json!({"peers":[{"id":"s1","state":"connected","duration_s":4}]});
         assert!(changes(&a, &b).is_empty());
-        let events = changes(&a, &json!({"peers":[],"invitation":{"active":false}}));
-        assert_eq!(events[1]["event"], "disconnected");
+        let events = changes(&a, &json!({"peers":[]}));
+        assert_eq!(events[0]["event"], "disconnected");
     }
 }

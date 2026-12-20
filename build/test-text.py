@@ -21,7 +21,7 @@ m = runpy.run_path('host/mini-remote.py', run_name='text_test')
 m['access_settings'].HOST = Path(os.environ['LAB_BIN'])
 m['user_store'].HOST = m['access_settings'].HOST
 gtk, glib = m['Gtk'], m['GLib']
-app = m['Pairing']()
+app = m['RemoteApp']()
 app.set_application_id('com.mini.Remote.TextTest')
 assert app.register()
 app.activate()
@@ -112,9 +112,11 @@ def host():
     assert app.method == 'request' and not app.prompt and not app.settings.data.get('devices')
     wait(lambda: not app.child)
     app.clipboard_enabled.set_active(True)
-    app.launch(os.environ['LAB_IP'], False)
-    wait(lambda: app.until)
-    print(app.current_code(), flush=True)
+    password = secrets.token_urlsafe(24)
+    app.settings.save(dict(app.settings.data, interface='mr1', password=m['access_settings'].helper('--password', password)))
+    app.maintain()
+    wait(lambda: app.standby and app.host_detail.get_text() == '等待连接')
+    print('desktop-test ' + password, flush=True)
     wait(lambda: app.connected_at)
     assert not app.prompt
     win = gtk.Window()
@@ -128,17 +130,10 @@ def host():
     (root/'focus-ready').touch()
     wait(lambda: entry.get_text() == '远程输入 ✓🌍')
     worker = app.child
-    app.invite_again()
-    wait(lambda: app.until)
     app.lock(app.proxy, None, 'Lock', None)
     # On the RK3588, LockedHint stays false throughout an actual DDE lock.
     desktop.change(Locked=True)
-    def closed():
-        with socket.socket() as probe:
-            probe.settimeout(.2)
-            return probe.connect_ex((os.environ['LAB_IP'], 47321)) != 0
-    wait(closed)
-    assert app.locked and not app.until and not app.chat.child
+    wait(lambda: app.locked and not app.chat.child)
     assert app.child is worker and not app.stopping
     entry.set_text('')
     (root/'locked').touch()
@@ -152,9 +147,10 @@ def host():
     (root/'pushed').touch()
     wait(lambda: (root/'revoke').exists())
     app.clipboard_enabled.set_active(False)
+    app.settings.save(dict(app.settings.data, password=None))
     (root/'revoked').touch()
     wait(lambda: not app.child)
-    # Start a new, initially locked worker. Only the isolated pair FIFO
+    # Start a new, initially locked worker. Only the isolated test FIFO
     # carries the generated test password; it never enters argv or logs.
     password = secrets.token_urlsafe(18)
     helper = m['access_settings'].helper
@@ -162,7 +158,7 @@ def host():
                            password=helper('--password', password)))
     app.clipboard_enabled.set_active(True)
     desktop.change(LockedHint=True)
-    wait(lambda: app.standby and app.code.get_text() == '等待连接')
+    wait(lambda: app.standby and app.host_detail.get_text() == '等待连接')
     assert app.locked and not app.chat.child and not app.prompt
     entry.set_text('')
     win.present()
@@ -198,8 +194,8 @@ def client():
     assert cli('client','disconnect')['accepted']
     wait(lambda: not app.viewers)
     print('IP-only control from idle GTK to first frame and input permission passed')
-    code=next(line.strip() for line in sys.stdin if len(line.strip())==8 and line.strip().isdigit())
-    assert cli('client','connect',os.environ['LAB_IP'],'--code-stdin',secret=code)['accepted']
+    password = next(line.split()[1] for line in sys.stdin if line.startswith('desktop-test '))
+    assert cli('client','connect',os.environ['LAB_IP'],'--password-stdin',secret=password)['accepted']
     wait(lambda: app.viewer and app.viewer.enabled and (root/'focus-ready').exists())
     assert cli('client','stats')['text_supported']
     log = root/'activity.jsonl'

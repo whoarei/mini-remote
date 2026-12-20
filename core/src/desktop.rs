@@ -1,5 +1,5 @@
 //! Local UI capabilities. Never advertise these as remote access permissions.
-use crate::pairing::{direct, Device};
+use crate::signaling::{direct, Device};
 use anyhow::{Context, Result};
 use std::{net::Ipv4Addr, path::PathBuf, time::Duration};
 
@@ -47,7 +47,7 @@ pub fn local() -> DesktopInfo {
     }
 }
 
-/// Both shells list peers only, even when advertising an invitation locally.
+/// Both shells list peers only, even when advertising access locally.
 pub fn nearby() -> Result<Vec<Device>> {
     let mut devices = direct::peers(Duration::from_millis(1800))?;
     #[cfg(unix)]

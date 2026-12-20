@@ -1,4 +1,4 @@
-use crate::{pairing::Signal, telemetry::log, Msg};
+use crate::{signaling::Signal, telemetry::log, Msg};
 use anyhow::{ensure, Context, Result};
 use serde_json::json;
 use std::{

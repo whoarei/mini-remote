@@ -1,6 +1,5 @@
 """GTK adapter for a single Rust host worker and its connected members."""
 import json
-import math
 import os
 import signal
 import subprocess
@@ -17,29 +16,26 @@ def host_status(app):
     peers = []
     for sid, (ip, method, start) in app.members.items():
         peers.append(dict(id=f's{app.session_prefix}-{sid}', ip=ip,
-                          auth=method if method in ('code', 'password','watch','request') else 'trusted',
+                          auth=method if method in ('password','watch','request') else 'trusted',
                           state='connected' if start else 'connecting',
                           duration_s=int(now-start) if start else 0))
     requests = [app.request_info] if app.prompt and app.request_info else []
     if app.chat.control_dialog:
         requests.append(dict(id='r-'+app.chat.incoming['sid'], ip=app.chat.incoming['ip']))
-    left = max(0, math.ceil((app.until or 0)-now))
     if app.stopping:
         state = 'stopping'
     elif peers:
         state = 'hosting'
     elif requests:
         state = 'pending'
-    elif left:
-        state = 'inviting'
-    elif app.pending_invite or (app.child and not app.standby):
+    elif app.child and not app.standby:
         state = 'starting'
     else:
         state = 'standby' if app.child else 'idle'
     return dict(state=state, paused=bool(app.settings.data.get('paused') or app.cli_stopped),
-                ip=app.pending_invite or (app.listen_ip if app.child else None),
+                ip=app.listen_ip if app.child else None,
                 sessions=len(peers), max_sessions=16, peers=peers, requests=requests,
-                invitation=dict(active=bool(left), expires_in=left), last_error=app.host_error)
+                last_error=app.host_error)
 
 
 class HostSession:
@@ -63,17 +59,12 @@ class HostSession:
 
     def show_info(self, label, value, detail='', mode=None):
         style = self.info.get_style_context()
-        style.remove_class('invite')
         style.remove_class('peer')
         if mode:
             style.add_class(mode)
-        self.copy_code.set_visible(mode == 'invite')
-        self.progress.set_visible(mode == 'invite')
-        if mode == 'invite':
-            self.progress.set_fraction(1)
-        self.digits.set_visible(bool(value))
+        self.host_detail.set_visible(bool(value))
         self.info_label.set_text(label)
-        self.code.set_text(value)
+        self.host_detail.set_text(value)
         self.detail.set_text(detail)
 
     def disconnect_peer(self, button, session):
@@ -100,7 +91,6 @@ class HostSession:
         if self.prompt:
             self.prompt.destroy()
             self.prompt = None
-        self.until=None
         try:
             self.child.stdin.write(b'DISCONNECT_ALL\n' if disconnect else b'STOP\n')
         except OSError:
@@ -109,13 +99,11 @@ class HostSession:
             # Save known suspensions even if a blocked media backend later
             # needs the forced shutdown fallback.
             self.pause_trusted(self.members.values())
-        # Pairing and ICE can block until their own network timeouts.
+        # Authentication and ICE can block until their own network timeouts.
         GLib.timeout_add(1500, self.force_stop, self.child)
         self.action.set_sensitive(False)
         self.bar.set_sensitive(False)
         self.connections.set_sensitive(False)
-        self.copy_code.hide()
-        self.progress.hide()
         if self.peer_ip:
             self.bar.status.set_text('正在断开连接…')
             self.detail.set_text('正在断开连接…')
@@ -129,26 +117,6 @@ class HostSession:
             child.kill()
         return False
 
-    def toggle(self, *_):
-        if self.viewer or self.editing or self.stopping or self.peer_ip or self.prompt:
-            return
-        self.cli_stopped = False
-        if self.settings.data.get('paused'):
-            self.pause_access()
-            return
-        if self.child:
-            if self.standby:
-                self.after_stop = self.toggle
-                self.stop()
-            return
-        ip = self.addr.get_active_id()
-        if not ip:
-            self.hint.set_text('未找到局域网地址，请检查网络。')
-            return
-        if self.locked:
-            self.hint.set_text('请先解锁本机。')
-            return
-        self.launch(ip, False)
 
     def clipboard_changed(self, *_):
         enabled = self.clipboard_enabled.get_active()
@@ -163,7 +131,7 @@ class HostSession:
                 self.stop()
 
     def launch(self, ip, standby, watch=None, request=None):
-        if self.child or self.exiting or self.stopping:
+        if self.child or self.exiting or self.stopping or sum((standby, bool(watch), bool(request))) != 1:
             return
         if (standby and not self.can_listen()) or (self.locked and (not standby or watch)):
             return
@@ -180,10 +148,10 @@ class HostSession:
         self.addr.set_sensitive(False)
         self.stopping = False
         try:
-            if not request and not self.settings.data.get('keys') and access_settings.HOST.is_file():
+            if standby and not self.settings.data.get('keys') and access_settings.HOST.is_file():
                 self.settings.save(dict(self.settings.data, keys=access_settings.helper('--keys')))
-            policy = self.settings.policy(standby)
             if standby:
+                policy = self.settings.policy()
                 # Pass this with the initial policy, before the first accept.
                 policy['locked'] = self.locked
                 if self.unattended():
@@ -201,7 +169,7 @@ class HostSession:
                     policy['source']=dict(expected=peer,binding=watch['room']['binding'],invite=watch['id'],display=watch['screen']['id'])
             if request:
                 policy = dict(remote=request['ip'], expected=request['peer'])
-            mode = '--request' if request else '--watch' if watch else '--access' if standby else '--invite'
+            mode = '--request' if request else '--watch' if watch else '--access'
             self.child = subprocess.Popen([access_settings.HOST, ip, mode],
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
             if request:
@@ -228,17 +196,6 @@ class HostSession:
         GLib.io_add_watch(self.child.stdout,GLib.IO_IN|GLib.IO_HUP,self.read,self.child)
         GLib.timeout_add(250,self.tick)
 
-    def invite_again(self, *_):
-        if self.watch or self.locked:
-            return
-        if not self.child or not 0 < len(self.members) < 16 or self.stopping or self.until or self.prompt:
-            return
-        self.add_peer.hide()
-        try:
-            self.child.stdin.write(b'INVITE\n')
-        except OSError:
-            self.hint.set_text('无法发出邀请，请检查连接。')
-
     def show_members(self):
         self.peer_ip = '、'.join(ip for ip, _, _ in self.members.values())
         self.method = next(iter(self.members.values()))[1]
@@ -247,7 +204,7 @@ class HostSession:
         label = f'{len(self.members)} 台设备'
         pending = any(not t for _, _, t in self.members.values())
         state = '正在连接' if pending else '仅观看' if self.watch else '远程控制中'
-        if not self.until and not self.prompt:
+        if not self.prompt:
             self.show_info('共享桌面', label,
                            '正在建立连接…' if pending else '', 'peer')
             self.hint.set_text('')
@@ -315,15 +272,8 @@ class HostSession:
         elif line[0] == 'APPROVE':
             self.chat.dismiss_control()
             self.request_access(child, line[1:])
-        elif line[0]=='PAIR':
-            self.until=time.monotonic()+120
-            self.show_info('追加一次性配对码' if self.peer_ip else '一次性配对码',
-                           line[1][:2]+'-'+line[1][2:], '剩余 02:00', 'invite')
-            self.hint.set_text('' if not self.peer_ip else '仅向信任的人提供配对码。')
-            self.tray_state('正在被控 · 等待配对' if self.peer_ip else '等待配对')
-        elif line[0] == 'PAIRED':
+        elif line[0] == 'ADMITTED':
             self.chat.dismiss_control()
-            self.until = None
             _, ip, session, method = line
             self.members[session] = (ip, method, None)
             self.show_members()
@@ -335,8 +285,7 @@ class HostSession:
             self.stream_stats.pop(line[1], None)
             self.members.pop(line[1])
             self.show_members()
-        elif line[0] in ('REJECTED', 'EXPIRED', 'INVITE_CANCELLED', 'INVITE_FAILED'):
-            self.until = None
+        elif line[0] == 'REJECTED':
             self.pending_grant = self.request_info = None
             if self.chat.incoming and self.chat.incoming.get('worker') is self.child:
                 self.chat.dismiss_control()
@@ -345,9 +294,6 @@ class HostSession:
                 self.prompt = None
             if self.members:
                 self.show_members()
-                if line[0] == 'INVITE_FAILED':
-                    self.host_error = 'invite_failed'
-                    self.hint.set_text('邀请失败，请检查本机网卡和端口。')
             elif self.standby:
                 self.show_info('常驻访问', '等待连接', '关闭窗口后仍可连接')
                 self.tray_state('等待连接')
@@ -367,7 +313,7 @@ class HostSession:
         for sid, (_, _, start) in self.members.items():
             if start:
                 self.member_rows[sid][1].set_text(session_bar.duration(start))
-        if not self.until and not self.prompt:
+        if not self.prompt:
             status = '正在连接' if any(not t for _, _, t in self.members.values()) else '远程控制中'
             self.client_status.set_label(f'{status} · {duration}')
             self.detail.set_text('对方可操作本机所有显示器' if status == '远程控制中' else '正在建立连接…')
@@ -404,7 +350,6 @@ class HostSession:
             self.connections.set_sensitive(True)
             self.peer_ip=None
             self.connected_at=None
-            self.until=None
             self.addr.set_sensitive(True)
             self.action.set_sensitive(True)
             self.hint.set_text('连接失败，请检查日志。' if failed else '远程控制已结束。')
@@ -422,14 +367,4 @@ class HostSession:
             return False
         if self.connected_at is not None and not self.stopping:
             self.update_elapsed()
-        if self.until:
-            left=max(0,int(self.until-time.monotonic()+0.99))
-            self.progress.set_fraction(min(1, left / 120))
-            if not left:
-                self.copy_code.hide()
-                self.code.set_text('已过期')
-            self.detail.set_text(f'剩余 {left//60:02d}:{left%60:02d}')
-            self.session_info.set_text('' if self.host_tab.get_active() else self.detail.get_text())
-            if not left and not self.members:
-                self.stop()
         return True

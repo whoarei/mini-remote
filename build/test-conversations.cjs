@@ -63,7 +63,6 @@ async function run(){
       if(args.request){window.grant=args.request;window.hostEvent('REQUEST_READY '+'c'.repeat(64))}
       else if(args.watch)window.hostEvent('WATCH_READY '+'b'.repeat(64));
       else if(args.standby)window.hostEvent('READY');
-      else window.hostEvent('PAIR 12345678 1');
       window.finishHost=()=>args.status.onmessage('HOST_ENDED');
       return;
      }
@@ -313,7 +312,7 @@ async function run(){
   await page.waitForFunction(()=>window.commands.at(-1).op==='ticket');
   assert.equal(await page.evaluate(()=>window.watch.screen.id),2);
   assert.deepEqual(await page.evaluate(()=>window.watch.source),{expected:peer,binding,invite:'screen',display:2});
-  await page.evaluate(()=>{window.hostEvent('PAIRED 192.168.2.9 1 watch');window.hostEvent('CONNECTED 1')});
+  await page.evaluate(()=>{window.hostEvent('ADMITTED 192.168.2.9 1 watch');window.hostEvent('CONNECTED 1')});
   assert.match(await get('#sharing').innerText(),/仅观看/);
   assert(!JSON.stringify(await page.evaluate(()=>window.events)).includes('b'.repeat(64)));
   await click('#end-share');
@@ -366,7 +365,7 @@ async function run(){
   assert.deepEqual(await last(),{op:'permit_control',sid:'approved',key:'c'.repeat(64)});
   assert.deepEqual(await page.evaluate(()=>window.grant),{remote:'192.168.2.9',expected:peer});
   assert(!JSON.stringify(await page.evaluate(()=>window.events)).includes('c'.repeat(64)));
-  await page.evaluate(()=>{window.hostEvent('PAIRED 192.168.2.9 1 request');window.hostEvent('CONNECTED 1')});
+  await page.evaluate(()=>{window.hostEvent('ADMITTED 192.168.2.9 1 request');window.hostEvent('CONNECTED 1')});
   await request('busy');
   assert.deepEqual(await last(),{op:'close',sid:'busy'});
   await click('#end-share');
@@ -402,7 +401,7 @@ async function run(){
   assert(await get('#approval').isVisible());
   await page.evaluate(()=>{window.rejectReply=false});
   await click('#trust-once');assert.deepEqual(await page.evaluate(()=>window.decision),{request:3,allow:true,trust:true});
-  await page.evaluate(()=>{window.hostEvent('PAIRED 192.168.2.9 1 trusted');window.hostEvent('CONNECTED 1')});
+  await page.evaluate(()=>{window.hostEvent('ADMITTED 192.168.2.9 1 trusted');window.hostEvent('CONNECTED 1')});
   page.once('dialog',d=>d.dismiss());
   await click('#access-open');
   assert(await get('#peers').isVisible());

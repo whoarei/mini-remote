@@ -67,7 +67,7 @@ impl Local {
                         continue;
                     }
                     if cmd == "CLOSE_WINDOW" {
-                        // Both shells can still be waiting for PAIRED when the user
+                        // Both shells can still be waiting for ADMITTED when the user
                         // closes the launcher. Serialize with the first admission.
                         let controls = CONTROLS.lock().unwrap();
                         if !standby && controls.is_empty() {
@@ -120,13 +120,6 @@ impl Local {
         }
     }
 
-    // An INVITE queued just before a lock must not reappear after unlock.
-    pub fn next_command(&self) -> Option<String> {
-        self.commands.try_iter().find_map(|(state, command)| {
-            (state == self.admission && !state.locked).then_some(command)
-        })
-    }
-
     fn wait_for(&self, id: u64, deadline: Instant) -> Result<String> {
         while active() && self.admission == desktop_state() && Instant::now() < deadline {
             let Ok((state, command)) = self.commands.recv_timeout(Duration::from_millis(50)) else {
@@ -176,11 +169,6 @@ impl Local {
             })?;
             let kind = RequestKind::from_method(if binding.is_some() { method } else { "once" })?;
             let decision = kind.approve(match verb.as_str() {
-                // Direct, pre-transaction helpers only understood YES for
-                // legacy binding. Both current desktop shells send TRUST.
-                "YES" if !self.managed_grants && kind == RequestKind::LegacyEnrollment => {
-                    Approval::Trust
-                }
                 "YES" => Approval::Once,
                 "TRUST" => Approval::Trust,
                 _ => anyhow::bail!("未获本机授权"),
@@ -206,32 +194,5 @@ impl Local {
             println!("REJECTED {id}");
         }
         result
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn queued_invites_do_not_survive_a_lock_cycle() {
-        let (tx, commands) = mpsc::channel();
-        let mut local = Local {
-            commands,
-            admission: DesktopState::default(),
-            request: 0,
-            managed_grants: false,
-        };
-        let before = local.admission;
-        tx.send((before, "INVITE".into())).unwrap();
-        local.admission.update("LOCKING");
-        assert!(local.admission.locked && local.admission.transitioning);
-        local.admission.update("LOCKED");
-        assert!(local.admission.locked && !local.admission.transitioning);
-        local.admission.update("OPEN");
-        assert!(!local.admission.locked && local.admission != before);
-        assert!(local.next_command().is_none());
-        tx.send((local.admission, "INVITE".into())).unwrap();
-        assert_eq!(local.next_command().as_deref(), Some("INVITE"));
     }
 }

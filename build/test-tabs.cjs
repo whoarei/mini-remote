@@ -22,11 +22,11 @@ async function run() {
       Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text => { window.copied = text; }}});
       const rows = [
         {name:'RK3588-01', os:'linux', ip:'192.168.1.36', saved:true, trusted:true, id:'id1'},
-        {name:'Office-PC', os:'windows', ip:'192.168.1.52', index:'36'},
+        {name:'Office-PC', os:'windows', ip:'192.168.1.52', password:true, enroll_v2:true},
         {name:'RK3588-02', ip:'192.168.1.38', saved:true, trusted:true, offline:true, id:'id2'}
       ];
       window.officeIdle = idle => {
-        rows[1] = {...rows[1], idle, index:idle ? '' : '36'};
+        rows[1] = {...rows[1], idle, password:!idle, enroll_v2:!idle};
       };
       window.requests = [];
       window.workers = new Map();
@@ -86,7 +86,6 @@ async function run() {
             if (cmd === 'cli_show') return;
             if (cmd === 'set_access_paused') {window.savedPause=args.paused;return}
             if (cmd === 'access_status') return {devices:[],confirm:true,paused:!!window.savedPause};
-            if (cmd === 'cancel_invite') return window.eventFromWorker('INVITE_CANCELLED');
             if (cmd === 'audio_settings') return [{
               devices:[{id:'a',name:'HDMI-1'},{id:'b',name:'HDMI-2'}],
               config: window.audioConfig || {enabled:false,allowed:[],mapping:{}}
@@ -158,19 +157,17 @@ async function run() {
             if (cmd === 'share') {
               window.finish = () => args.status.onmessage('HOST_ENDED');
               window.eventFromWorker = args.status.onmessage;
-              if (!window.delayPair) window.eventFromWorker('PAIR 01234567 1');
               return;
             }
-            if (cmd === 'invite_again') return window.eventFromWorker('PAIR 76543210 1');
             if (cmd === 'approve_share') {
               if (args.request === 1 && !args.allow) return window.finish();
               if (args.request === 2) {
                 if (!args.allow) return window.eventFromWorker('REJECTED 2');
-                window.eventFromWorker('PAIRED 192.168.1.37 2 code');
+                window.eventFromWorker('ADMITTED 192.168.1.37 2 password');
                 window.eventFromWorker('CONNECTED 2');
                 return;
               }
-              window.eventFromWorker('PAIRED 192.168.1.36 1 code');
+              window.eventFromWorker('ADMITTED 192.168.1.36 1 password');
               window.eventFromWorker('CONNECTED 1');
               return;
             }
@@ -300,21 +297,16 @@ async function run() {
     await page.evaluate(() => { window.inTray = false; });
     assert.equal(await page.evaluate(() => window.checks),0);
     assert(await get('footer').isHidden());
-    assert(await get('#manual').isHidden());
     await shot('windows');
     await click('#help');
     await page.keyboard.press('F1');
     assert.deepEqual(await page.evaluate(()=>window.helpTopics),['top','controller']);
     assert(await get('#controller').isVisible());
-    await get('#code').fill('192.168.1.52');
+    await get('#ip').fill('192.168.1.52');
     assert.equal(await get('#windows-login, #rdp').count(), 0);
-    await get('#code').fill('12345678');
-    assert(await get('#manual').isVisible());
-    await click('#manual');
     assert(await get('#ip').isVisible());
     await get('#ip').press('Escape');
-    assert(await get('#ip').isHidden() && await get('#manual').isHidden());
-    assert.equal(await get('#code').inputValue(),'');
+    assert.equal(await get('#password').inputValue(),'');
     assert.equal(await get('#out').evaluate(el => getComputedStyle(el,'::before').content),'none');
     await get('#out').press('End');
     assert.equal(await get('#settings').getAttribute('aria-selected'),'true');
@@ -552,26 +544,23 @@ async function run() {
     assert(await get('#stats').isHidden());
     await click('#out');
     await click('#in');
-    assert(await get('.digits').isHidden());
     assert(await get('footer').isHidden());
+    const startHost = () => page.evaluate(()=>{ void beginHost(true); });
     await shot('windows-idle');
-    // Stop immediately, before the first PAIR notification. A late event
+    // Stop before the first worker notification. A late event
     // from this worker must never affect the next host session.
-    await page.evaluate(()=>{window.delayPair=true});
-    await click('#share');
+    await startHost();
     await page.evaluate(()=>{window.previousWorker=window.eventFromWorker});
     await click('#end-share');
-    await get('#share').waitFor();
-    await page.evaluate(()=>{window.delayPair=false});
+    await get('#end-share').waitFor({state:'hidden'});
     await click('#copy-ip');
     assert.equal(await page.evaluate(() => window.copied),'192.168.1.102');
     if (process.env.MINI_UI_PREVIEW) await get('#toast').waitFor({state:'hidden'});
-    await click('#share');
+    await startHost();
     await click('#edit-device-name');
     await click('#suggest-name');
     await click('#save-name');
     assert.equal(await get('#hostname').innerText(),'好奇的水獭');
-    assert.equal(await get('#invite-code').textContent(),'01-234567');
     await click('#edit-device-name');
     await click('#reset-name');
     await click('#save-name');
@@ -579,37 +568,30 @@ async function run() {
     await click('#check-update');
     await click('#dismiss-update');
     await click('#in');
-    assert.equal(await get('#invite-code').textContent(),'01-234567');
-    assert.match(await get('#invite-message').textContent(),/^剩余 \d\d:\d\d$/);
     if (process.env.MINI_UI_PREVIEW) await get('#toast').waitFor({state:'hidden'});
     await shot('windows-share');
     await page.evaluate(()=>{
-      window.previousWorker('APPROVE once 192.168.1.99 code 1');
+      window.previousWorker('APPROVE once 192.168.1.99 password 1');
       window.failStop=true;
     });
     await click('#end-share');
-    assert.equal(await get('#invite-code').textContent(),'01-234567');
-    assert(await get('#remaining').isVisible() && await get('#end-share').isEnabled());
-    assert.equal(await page.evaluate(()=>window.cli({cmd:'host.status'}).then(s=>s.state)),'inviting');
+    assert(await get('#end-share').isEnabled());
+    assert.equal(await page.evaluate(()=>window.cli({cmd:'host.status'}).then(s=>s.state)),'starting');
     assert.equal(await page.evaluate(()=>window.cli({cmd:'host.stop'}).then(s=>s.error)),'failed');
     assert.equal(await page.evaluate(()=>window.cli({cmd:'host.status'}).then(s=>s.paused)),false);
     await page.evaluate(()=>{window.failStop=false});
     await page.keyboard.press('F1');
     assert.equal(await page.evaluate(()=>window.helpTopics.at(-1)),'host');
-    await click('#copy-code');
-    assert.equal(await page.evaluate(() => window.copied),'01234567');
-    assert(await get('#remaining').isVisible());
     await click('#out');
     assert(await get('#connect').isDisabled());
     await click('#settings');
     await click('#audio-settings');
     await get('#audio').waitFor();
-    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 code 1'));
+    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.36 password 1'));
     assert(await get('#audio').isHidden());
     assert(await get('#preferences').isHidden());
     assert(await get('#approval').isVisible());
-    assert(await get('#copy-code').isHidden());
-    assert.equal(await get('#invite-code').textContent(),'192.168.1.36');
+    assert.equal(await get('#host-detail').textContent(),'192.168.1.36');
     await shot('windows-approval');
     await page.evaluate(()=>{window.failStop=true});
     await click('#end-share');
@@ -617,28 +599,21 @@ async function run() {
     await page.evaluate(()=>{window.failStop=false});
     assert(await get('#instructions').isHidden());
     await click('#deny');
-    await click('#share');
+    await startHost();
     await click('#edit-device-name');
-    await page.evaluate(() => window.eventFromWorker('APPROVE bind_code 192.168.1.36 1234567890abcdef 书房 水獭 1'));
+    await page.evaluate(() => window.eventFromWorker('APPROVE bind_password 192.168.1.36 1234567890abcdef 书房 水獭 1'));
     assert(await get('#device-name').isHidden());
-    assert.match(await get('#invite-title').innerText(),/书房 水獭/);
+    assert.match(await get('#host-title').innerText(),/书房 水獭/);
     await click('#allow');
     assert.equal(await get('#sharing').textContent(),'正在被控');
     assert.equal(await get('#peer-list .state').textContent(),'192.168.1.36');
-    assert.equal(await get('#share').textContent(),'邀请更多人');
-    await click('#share');
-    assert.equal(await get('#invite-code').textContent(),'76-543210');
-    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.37 code 2'));
+    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.37 password 2'));
     await click('#deny');
     assert.equal(await get('#peer-list .state').textContent(),'192.168.1.36');
-    await click('#share');
-    await page.evaluate(() => window.eventFromWorker('EXPIRED'));
     assert.equal(await get('#sharing').textContent(),'正在被控');
-    await click('#share');
-    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.37 code 2'));
+    await page.evaluate(() => window.eventFromWorker('APPROVE once 192.168.1.37 password 2'));
     await click('#allow');
     assert.equal(await get('#end-share').textContent(),'断开全部');
-    assert(await get('#share').isVisible());
     assert.deepEqual(await get('#peer-list .state').allTextContents(),['192.168.1.36','192.168.1.37']);
     await page.waitForFunction(() => document.querySelector('#peer-list time').textContent !== '00:00:00');
     await shot('windows-peers');
@@ -651,7 +626,7 @@ async function run() {
     await page.keyboard.press('Escape');
     await page.evaluate(() => {
       for (let id = 3; id <= 16; id++) {
-        window.eventFromWorker('PAIRED 192.168.1.36 ' + id + ' code');
+        window.eventFromWorker('ADMITTED 192.168.1.36 ' + id + ' password');
         window.eventFromWorker('CONNECTED ' + id);
       }
     });
@@ -660,7 +635,6 @@ async function run() {
     await get('#peer-list button').last().click();
     assert.equal(await page.evaluate(() => window.stopped),16);
     assert.equal(await get('#peer-list button').count(),15);
-    assert(await get('#share').isVisible());
     assert(await get('main').evaluate(el => el.scrollWidth <= el.clientWidth));
     await page.evaluate(() => {
       for (let id = 3; id < 16; id++) window.eventFromWorker('LEFT ' + id);
@@ -669,11 +643,10 @@ async function run() {
     await get('#peer-list button').first().click();
     assert.equal(await page.evaluate(() => window.stopped),1);
     assert.equal(await get('#peer-list .state').textContent(),'192.168.1.37');
-    assert(await get('#share').isVisible());
     await click('#end-share');
     await get('#end-share').waitFor({state:'hidden'});
-    await click('#share');
-    await page.evaluate(() => window.eventFromWorker('PAIRED 192.168.1.37 2 code'));
+    await startHost();
+    await page.evaluate(() => window.eventFromWorker('ADMITTED 192.168.1.37 2 password'));
     await click('#settings');
     await click('#check-update');
     await click('#install-update');
@@ -691,38 +664,13 @@ async function run() {
     await click('#dismiss-update');
     await click('#in');
     await get('#in').press('ArrowUp');
-    await click('#use-code');
-    await click('#manual');
-    await get('#code').fill('192.168.1.52');
-    assert.equal(await get('#connect span').textContent(),'下一步');
-    await click('#use-password');
-    assert.equal(await get('#ip').inputValue(),'192.168.1.52');
-    await click('#use-code');
-    await click('#manual');
-    await get('#code').fill('192.168.1.52');
-    await click('#connect');
-    assert.equal(await get('#ip').inputValue(),'192.168.1.52');
     await click('.device:nth-child(2) .quick');
-    assert(await get('#code-prefix').isVisible());
-    assert.equal(await get('#code-prefix').textContent(),'36-');
-    assert.match(await get('#code').getAttribute('placeholder'),/后 6 位/);
-    await shot('windows-pair');
-    await get('#code').fill('99123456');
-    assert(await get('#code-prefix').isHidden());
-    await click('#connect');
-    assert.match(await get('#info').textContent(),/不符/);
-    await click('#troubleshoot');
-    assert.equal(await page.evaluate(()=>window.helpTopics.at(-1)),'faq');
-    await get('#code').fill('36-123456');
-    assert(await get('#code-prefix').isHidden());
+    await get('#password').fill('test-password');
     await get('#remember').check();
-    await click('#in');
-    await click('#out');
     await click('#connect');
-    assert.equal((await latest()).mode,'enroll');
-    assert.equal((await latest()).code,'36123456');
+    assert.equal((await latest()).mode,'enroll_password');
+    assert.equal((await latest()).secret,'test-password');
     await click('#disconnect');
-    await click('#use-password');
     await get('#password').fill('do-not-keep');
     await click('#in');
     await click('#out');
@@ -734,7 +682,7 @@ async function run() {
     await get('#password').fill('测试1234');
     await click('#connect');
     assert.equal((await latest()).mode,'password');
-    assert.equal((await latest()).code,'测试1234');
+    assert.equal((await latest()).secret,'测试1234');
     assert.equal(await get('#password').inputValue(),'');
     await click('#disconnect');
     await click('.device:last-child .quick');
@@ -750,26 +698,19 @@ async function run() {
     assert.equal(await page.evaluate(() => window.requests.length),3);
     await get('.device:nth-child(3)').waitFor({state:'detached'});
     await click('.device:nth-child(2) .select');
-    await get('#code').fill('001234');
-    assert(await get('#code-prefix').isVisible());
+    await get('#password').fill('test-password');
     await click('#connect');
-    assert.equal((await latest()).code,'36001234');
+    assert.equal((await latest()).secret,'test-password');
     assert.equal((await latest()).ip,'192.168.1.52');
     await click('#disconnect');
     await get('#ip').fill('192.168.1.53');
-    assert(await get('#code-prefix').isHidden());
-    await get('#code').fill('001234');
-    await click('#connect');
-    assert.match(await get('#info').textContent(),/8 位/);
-    await get('#code').press('Escape');
     await click('.device:nth-child(2) .select');
-    await get('#code').fill('001234');
+    await get('#password').fill('test-password');
     await page.evaluate(() => window.officeIdle(true));
     await click('#refresh');
     assert.equal(await get('.idle .state').textContent(),'在线 · 未开启被控');
     assert(await get('.idle .select').isEnabled());
-    assert(await get('#code-prefix').isHidden() && await get('#ip').isHidden());
-    assert.equal(await get('#code').inputValue(),'');
+    assert.equal(await get('#password').inputValue(),'');
     assert.match(await get('#info').textContent(),/设备在线/);
     await click('.idle .more');
     await click('#copy-device');
@@ -777,7 +718,7 @@ async function run() {
     assert.equal(await page.evaluate(() => window.requests.length),4);
     await click('.idle .quick');
     assert.equal((await latest()).mode,'request');
-    assert.equal((await latest()).code,'');
+    assert.equal((await latest()).secret,'');
     await click('#connect');
     assert.equal(await page.evaluate(()=>window.focused.length),1);
     await click('.idle .quick');
@@ -808,7 +749,7 @@ async function run() {
     await click('#settings');
     await get('#cli-enabled').uncheck();
     assert.equal((await cli('status')).management,false);
-    assert.equal((await cli('host.invite')).error,'disabled');
+    assert.equal((await cli('host.stop')).error,'disabled');
     assert.equal((await cli('client.snapshot')).error,'disabled');
     await get('#cli-enabled').check();
     const report=await cli('doctor');
@@ -816,18 +757,14 @@ async function run() {
     assert.equal(report.diagnostics.schema,contract.diagnosis.schema);
     assert.equal((await cli('host.capabilities')).displays,2);
     assert.equal((await cli('host.audio.devices'))[0].id,'a');
-    assert.equal((await cli('host.access.status')).temporary_only,false);
     assert.equal((await cli('host.access.status')).clipboard,false);
     assert.equal((await cli('host.pause')).accepted,true);
     assert.equal(await page.evaluate(()=>window.savedPause),true);
-    assert.equal((await cli('host.invite')).error,'busy');
     assert.equal((await cli('host.resume')).accepted,true);
     assert.equal(await page.evaluate(()=>window.savedPause),false);
-    assert.equal((await cli('host.invite',{ip:'192.168.1.102'})).accepted,true);
-    assert.equal((await cli('host.invite.status')).active,true);
+    await startHost();
     assert(await get('#clipboard-enabled').isDisabled());
-    assert(!JSON.stringify(await cli('status')).includes('01234567'));
-    await page.evaluate(()=>window.eventFromWorker('APPROVE once 192.168.1.36 code 1'));
+    await page.evaluate(()=>window.eventFromWorker('APPROVE once 192.168.1.36 password 1'));
     const [pending] = await cli('host.requests');
     assert.equal(pending.ip,'192.168.1.36');
     assert.equal((await cli('host.reject',{id:'r0'})).error,'not_found');
@@ -836,23 +773,20 @@ async function run() {
     assert.equal(session.state,'connected');
     await page.evaluate(()=>window.eventFromWorker('STATS 1 2 29 1700 80 h264'));
     assert.equal((await cli('host.stats'))[0].stats.fps,29);
-    assert.equal((await cli('host.invite')).accepted,true);
-    assert.equal((await cli('host.invite.cancel')).accepted,true);
     assert.equal((await cli('host.status')).sessions,1);
     assert.equal((await cli('host.disconnect',{id:'s0'})).error,'not_found');
     assert.equal((await cli('host.disconnect',{id:session.id})).accepted,true);
     await page.evaluate(()=>window.finish());
     await page.evaluate(()=>{window.delayConnect=true});
-    assert.equal((await cli('client.connect',{ip:'192.168.1.52',mode:'code',code:'36000000'})).accepted,true);
+    assert.equal((await cli('client.connect',{ip:'192.168.1.52',mode:'password',secret:'test-password-0'})).accepted,true);
     assert.equal((await cli('client.status')).state,'connecting');
     assert.equal((await cli('client.connect',{ip:'192.168.1.52',mode:'trusted'})).error,'busy');
     await page.evaluate(()=>{window.delayConnect=false;window.completeConnect()});
     assert.equal((await cli('client.status')).state,'connected');
     assert.equal((await cli('client.snapshot')).worker,true);
     assert.equal((await cli('client.select',{display:1})).worker,true);
-    assert.equal((await cli('host.invite')).error,'busy');
     const one=(await cli('client.status')).id;
-    const two=(await cli('client.connect',{ip:'192.168.1.53',mode:'code',code:'37000000'})).session;
+    const two=(await cli('client.connect',{ip:'192.168.1.53',mode:'password',secret:'other-password'})).session;
     assert.notEqual(one,two);
     const route=(target,operation)=>cli('client.route',{target,operation});
     assert.equal((await cli('client.sessions')).length,2);
@@ -876,17 +810,17 @@ async function run() {
     assert.equal((await route(two,'client.disconnect')).accepted,true);
     assert.equal((await route(two,'client.status')).error,'not_found');
     assert.equal((await cli('client.status')).id,one);
-    assert.equal((await cli('client.connect',{ip:'192.168.1.52',mode:'code',code:'36000001'})).error,'busy');
+    assert.equal((await cli('client.connect',{ip:'192.168.1.52',mode:'password',secret:'test-password-1'})).error,'busy');
     assert.equal((await route('192.168.1.52','client.stats')).session,one);
     assert.equal(await page.evaluate(()=>window.focused.length),3);
     await click('#disconnect');
-    const again=(await cli('client.connect',{ip:'192.168.1.52',mode:'code',code:'36000001'})).session;
+    const again=(await cli('client.connect',{ip:'192.168.1.52',mode:'password',secret:'test-password-1'})).session;
     assert.notEqual(again,one);
     assert.equal((await cli('client.status')).id,again);
     assert.equal((await cli('client.disconnect')).accepted,true);
     await get('#disconnect').waitFor({state:'hidden'});
     assert.equal((await cli('client.status')).state,'idle');
-    for (const ip of ['192.168.1.52','192.168.1.53']) await cli('client.connect',{ip,mode:'code',code:'36000000'});
+    for (const ip of ['192.168.1.52','192.168.1.53']) await cli('client.connect',{ip,mode:'password',secret:'test-password-0'});
     assert.equal((await cli('client.disconnect_all')).accepted,true);
     assert.deepEqual(await cli('client.sessions'),[]);
     await page.setViewportSize({width:430,height:440});
@@ -904,7 +838,6 @@ async function run() {
     await page.evaluate(() => window.officeIdle(false));
     await click('#out');
     await click('.device:nth-child(2) .select');
-    assert.equal(await get('#code-prefix').textContent(),'36-');
     await click('#settings');
     await click('#check-update');
     await shot('windows-update-narrow');
@@ -936,7 +869,7 @@ async function run() {
     await page.evaluate(()=>{window.missing=false;window.blocked=true});
     await click('#refresh');
     assert.equal(await get('.device:first-child .state').textContent(),'远控未响应');
-    await get('#code').fill('10.5.4.3');
+    await get('#ip').fill('10.5.4.3');
     await click('#connect');
     await get('#direct').waitFor();
     assert.equal(await get('#direct-input').inputValue(),'10.5.4.3');
@@ -944,13 +877,13 @@ async function run() {
     await click('#connect-direct');
     assert.equal(await get('#direct-input').inputValue(),'10.5.4.3');
     await click('#direct-cancel');
-    await get('#code').press('Escape');
-    await get('#code').fill('12345678');
+    await get('#password').press('Escape');
+    await get('#password').fill('test-password');
     await page.evaluate(() => activate(document.getElementById('in')));
     await page.goto(url + '?native');
     await get('#minimize').waitFor({state:'hidden'});
     assert(await get('#controller').isVisible());
-    assert.equal(await get('#code').inputValue(),'');
+    assert.equal(await get('#password').inputValue(),'');
     assert.equal(await page.evaluate(() => window.scans),0);
     await page.keyboard.press('Control+3');
     await page.reload();

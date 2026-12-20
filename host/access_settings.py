@@ -95,10 +95,10 @@ class Settings:
         rules = helper('--permissions', [self.permissions(), change])
         self.save(dict(self.data, **rules, **fields))
 
-    def policy(self, standby):
+    def policy(self):
         cfg = self.data
         return dict(keys=cfg.get('keys'), permissions=self.permissions(),
-                    password=cfg.get('password') if standby and not cfg.get('paused') else None)
+                    password=cfg.get('password') if not cfg.get('paused') else None)
 
     def enabled(self):
         cfg = self.data
@@ -128,7 +128,7 @@ def editor(app):
     box = appearance.card('access-form', 12)
     box.set_valign(Gtk.Align.START)
     viewport.add(box)
-    box.add(Gtk.Label(label='配对码验证通过后可直接控制本机。可信设备或持有长期密码的人还可连接锁屏界面。解锁仍需系统验证。',
+    box.add(Gtk.Label(label='可信设备或持有长期密码的人还可连接锁屏界面。解锁仍需系统验证。',
                       name='detail', xalign=0, wrap=True))
     interface = Gtk.ComboBoxText()
     interface.get_accessible().set_name('允许连接的网卡')

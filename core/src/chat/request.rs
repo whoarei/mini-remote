@@ -5,7 +5,7 @@ use super::{addr, open_channel, read_frame, remote, Channel, Event, PORT};
 use crate::{
     access::valid_key,
     host_policy::APPROVAL_TTL,
-    pairing::{code_timeout, Proof, Signal},
+    signaling::{handshake_timeout, Proof, Signal},
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -72,7 +72,7 @@ pub fn accept(stream: TcpStream, ticket: &str, expected: &str) -> Result<Signal>
 
 fn exchange(stream: TcpStream, server: bool, ticket: &str, expected: &str) -> Result<Signal> {
     ensure!(valid_key(ticket) && crate::identity::valid(expected));
-    code_timeout(&stream)?;
+    handshake_timeout(&stream)?;
     Signal::confirm_for(
         stream,
         &hex::decode(ticket)?,

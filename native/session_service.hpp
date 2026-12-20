@@ -14,7 +14,7 @@ constexpr auto Channel = L"\\\\.\\pipe\\MiniRemote.Console.v2";
 constexpr auto Program = L"\\MiniRemoteSession.exe";
 constexpr auto Worker = L"\\MiniRemoteAccess.exe";
 constexpr auto Library = L"\\datachannel.dll";
-constexpr auto Yield = L"Global\\MiniRemoteAccess.Invitation.v2";
+constexpr auto Yield = L"Global\\MiniRemoteAccess.RequestLease.v2";
 constexpr DWORD MaxVideo = 4 * 1024 * 1024;
 
 struct Close {

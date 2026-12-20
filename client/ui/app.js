@@ -1,6 +1,6 @@
 'use strict';
 const $ = selector => document.querySelector(selector);
-const ip = $('#ip'), code = $('#code'), list = $('#devices'), info = $('#info');
+const ip = $('#ip'), list = $('#devices'), info = $('#info');
 const refresh = $('#refresh'), connect = $('#connect'), empty = $('#empty');
 const invoke = window.__TAURI__.core.invoke;
 const appWindow = window.__TAURI__.window.getCurrentWindow();
@@ -8,13 +8,13 @@ $('#minimize').onclick = () => appWindow.minimize();
 // If the tray failed to initialize, Windows provides its own window controls.
 appWindow.isDecorated?.().then(native => { $('#minimize').hidden = native; }).catch(() => {});
 const password = $('#password'), remember = $('#remember'), cancel = $('#cancel');
-const modes = ['code', 'password', 'trusted'];
-const key = d => d.id || (d.ip + '/' + d.index);
+const modes = ['password', 'trusted'];
+const key = d => d.id || d.ip;
 // New listeners can answer a binding check even with no enabled grants.
 // Only legacy listeners need the aggregate capability flag.
 const canTryTrusted = d => !!(d?.saved && (d.trust_status || d.trusted));
 // Keep only the preceding scan, per page. Never extend a grace period
-// from a cached row or hide a changed invitation, address or binding.
+// from a cached row or hide a changed address or binding.
 function deviceHistory() {
   let previous = [], stamp = 0;
   return (rows, failed=false) => {
@@ -33,16 +33,16 @@ function deviceHistory() {
 }
 const controlHistory = deviceHistory();
 let controlTarget='',controlAddress='';
-let mode = 'code', selected, scanning = false, connecting = false;
+let mode = 'password', selected, scanning = false, connecting = false;
 let scheduled, lastSnapshot;
 const tabs = [...document.querySelectorAll('nav [role=tab]')];
-const disconnect = $('#disconnect'), manual = $('#manual');
+const disconnect = $('#disconnect');
 let sharing = false;
 let standbyIdle=false, accessPolicy={devices:[]}, accessBusy=false;
 let hostSession, lastClientError, lastHostError, hostPaused = false;
 let sessionTask;
 const addresses = $('#addresses'), share = $('#share'), endShare = $('#end-share');
-const invite = $('#invite-message'), localStatus = $('#sharing'), approval = $('#approval');
+const hostMessage = $('#host-message'), localStatus = $('#sharing'), approval = $('#approval');
 const checkUpdate = $('#check-update'), updateDialog = $('#update');
 const dismissUpdate = $('#dismiss-update'), installUpdate = $('#install-update');
 const updateMessage = $('#update-message'), progress = $('#update progress');
@@ -301,7 +301,7 @@ versionButton.onclick = checkUpdate.onclick = async () => {
           const active = connecting || sharing;
           if (active || confirmInstall) {
             updateMessage.textContent = `版本 ${latest} 已通过校验。` +
-              (active ? '安装将停止配对和重连，断开全部远程连接。' : '') +
+              (active ? '安装将停止重连，断开全部远程连接。' : '') +
               '\n确定现在安装并重启 mini-remote 吗？';
             progress.hidden = true;
             dismissUpdate.disabled = installUpdate.hidden = false;
@@ -435,80 +435,37 @@ for (const tab of tabs) {
     selectTab(e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs.at(-1) : tabs[next]);
   };
 }
-function addressEntry() {
-  return mode === 'code' && $('#address').hidden && code.value.includes('.');
-}
-const codeDigits = () => code.value.replace(/[- ]/g, '');
 function requestByIp() {
   return mode !== 'trusted' && ip.value.trim() && !remember.checked &&
-    !(mode === 'code' ? code.value : password.value);
+    !password.value;
 }
 function updateEntry() {
-  const index = mode === 'code' && selected?.index;
-  const prefix = $('#code-prefix');
-  prefix.textContent = index ? index + '-' : '';
-  prefix.hidden = !index || codeDigits().length > 6;
-  code.placeholder = index ? '输入后 6 位' : $('#address').hidden ? '输入 8 位配对码或设备 IP' : '输入 8 位配对码';
-  code.setAttribute('aria-label', index ? '配对码前两位为 ' + index + '，输入后 6 位或完整 8 位' : code.placeholder);
-  $('#connect span').textContent = addressEntry() ? '下一步' : requestByIp() ? '请求控制' : '连接';
-  manual.hidden = mode !== 'code' || ($('#address').hidden && (!code.value.trim() || addressEntry()));
-  $('#pair').classList.toggle('ipv4', addressEntry());
+  $('#connect span').textContent = requestByIp() ? '请求控制' : '连接';
 }
-code.oninput = () => {
-  updateEntry();
-  if (!sharing && !connecting) info.textContent = '';
-};
 password.oninput = () => { updateEntry(); info.textContent = ''; };
 remember.onchange = updateEntry;
-function showAddress(visible) {
-  if (visible && addressEntry() && !selected) {
-    ip.value = code.value.trim();
-    code.value = '';
-  }
-  $('#address').hidden = !visible;
-  updateEntry();
-  manual.textContent = visible ? '自动查找' : '指定 IP';
-  manual.setAttribute('aria-expanded', String(visible));
-}
-manual.onclick = () => {
-  if ($('#address').hidden) {
-    showAddress(true);
-    ip.focus();
-  } else {
-    ip.value = '';
-    ip.oninput();
-    showAddress(false);
-    code.focus();
-  }
-};
-
 function updateEnrollment() {
   // Discovery reports whether *any* grant is enabled, never this device's
   // authorization. Allow an explicit password request even with a saved key.
   $('#use-trusted').hidden = !canTryTrusted(selected) || mode === 'trusted';
   $('#use-trusted').textContent = selected?.trust_paused ? '重试免码' : '可信设备';
-  const supported = mode === 'code' ? !selected?.idle && !selected?.temporary_only && !selected?.saved :
-    mode === 'password' && selected?.password && selected?.enroll_v2;
+  const supported = mode === 'password' && selected?.password && selected?.enroll_v2;
   $('.remember').hidden = !supported;
   if ($('.remember').hidden) remember.checked = false;
 }
 function choose(next) {
   if ((sharing && !standbyIdle)) return;
-  if (next === 'password' && addressEntry() && !selected) ip.value = code.value.trim();
   if (next !== mode) remember.checked = false;
   mode = next;
   $('#confirm-forget').hidden = true;
-  $('#use-code').hidden = mode === 'code';
-  $('#use-password').hidden = mode === 'password' || !!selected?.temporary_only;
+  $('#use-password').hidden = mode === 'password';
   updateEnrollment();
-  $('#pair').hidden = mode !== 'code';
   password.hidden = mode !== 'password';
   if (password.hidden) password.value = '';
-  if (mode !== 'code') code.value = '';
-  showAddress(mode !== 'code' || !!ip.value);
+  updateEntry();
   info.textContent = '';
   for (const row of list.children) row.querySelector('.select').setAttribute('aria-pressed', String(!!selected && row.dataset.key === key(selected)));
-  (mode === 'code' ? code : mode === 'trusted' ? connect : password).focus();
+  (mode === 'trusted' ? connect : ip.value ? password : ip).focus();
 }
 for (const name of modes) $('#use-' + name).onclick = () => choose(name);
 
@@ -576,24 +533,24 @@ function render(devices) {
     if (!match) {
       const idle = devices.some(d => d.idle && d.ip === selected.ip);
       selected = undefined;
-      code.value = password.value = '';
+      password.value = '';
       remember.checked = false;
       ip.value = '';
-      choose('code');
+      choose('password');
       info.textContent = idle ? '设备在线，可重新选择并请求本次控制' : '设备已离开，请重新选择';
     } else {
       if (ip.value === selected.ip) ip.value = match.ip;
-      if (selected.index !== match.index || selected.ip !== match.ip ||
+      if (selected.ip !== match.ip ||
           selected.enroll_v2 !== match.enroll_v2 || selected.password !== match.password ||
           selected.saved !== match.saved || canTryTrusted(selected) !== canTryTrusted(match) ||
           selected.trust_paused !== match.trust_paused) {
-        code.value = password.value = '';
+        password.value = '';
         remember.checked = false;
       }
       selected = match;
       if (mode === 'trusted' && !canTryTrusted(match)) {
         const message = info.textContent;
-        choose(match.password ? 'password' : 'code');
+        choose('password');
         info.textContent = message;
       } else {
         updateEnrollment();
@@ -624,32 +581,31 @@ function render(devices) {
       const box = e.currentTarget.getBoundingClientRect();
       openMenu(device, row, box.left, box.bottom);
     };
-    row.querySelector('.detail').textContent = device.ip + (device.index ? ' · 配对码 ' + device.index + '…' : device.offline ? ' · 上次地址' : '');
+    row.querySelector('.detail').textContent = device.ip + (device.offline ? ' · 上次地址' : '');
     row.classList.toggle('idle', !!device.idle);
     const service = device.idle ? device.chat_reachable : device.control_reachable;
     const warning = device.checking ? '正在确认' : service === false ? (device.idle ? '请求服务未响应' : '远控未响应') : '';
-    row.classList.toggle('waiting', !!device.index || !!warning);
+    row.classList.toggle('waiting', !!warning);
     row.querySelector('.state').textContent = warning || (device.idle ? '在线 · 未开启被控' : device.offline ? '离线' :
       paused ? '免码已暂停' : trusted ? '已绑定' :
-      device.index ? '待配对' : device.password ? '长期密码' : '未绑定');
+      device.password ? '长期密码' : '未绑定');
     if (trusted) row.querySelector('.state').title = '本机已保存凭据，免码权限以对方授权为准';
     if (warning) row.querySelector('.state').title = '请刷新或手动重试，检查对方服务和防火墙';
     quick.textContent = device.idle ? '请求控制' : device.offline ? '更新 IP' : paused ? '重试' :
-      trusted ? '连接' : device.index ? '配对' : '选择';
+      trusted ? '连接' : '选择';
     quick.setAttribute('aria-label', quick.textContent + ' ' + (device.name || device.ip));
     select.onclick = () => {
       if ((sharing && !standbyIdle)) return;
       if (!selected || key(selected) !== key(device)) {
-        code.value = password.value = '';
+        password.value = '';
         remember.checked = false;
       }
       if(controlAddress!==device.ip)controlTarget=controlAddress="";
       selected = device;
       ip.value = device.ip;
-      choose(trusted ? 'trusted' : device.password ? 'password' : 'code');
-      if (paused) info.textContent = '免码访问已暂停，请对方恢复后重试，也可使用长期密码或配对码';
-      if (device.temporary_only) info.textContent = '仅限本次连接，不能申请绑定';
-      if (!device.index && !trusted && !device.password) info.textContent = '仅填 IP 请求本次控制，需对方同意';
+      choose(trusted ? 'trusted' : 'password');
+      if (paused) info.textContent = '免码访问已暂停，请对方恢复后重试，也可使用长期密码';
+      if (!trusted && !device.password) info.textContent = '仅填 IP 请求本次控制，需对方同意';
     };
     quick.onclick = () => {
       if ((sharing && !standbyIdle)) return;
@@ -659,7 +615,7 @@ function render(devices) {
         ip.focus();
         ip.select();
       } else if (device.idle) {
-        code.value = '';
+        password.value = '';
         updateEntry();
         $('form').requestSubmit();
       } else if (trusted) $('form').requestSubmit();
@@ -737,9 +693,9 @@ $('#controller form').addEventListener('keydown', event => {
     return;
   }
   selected = undefined;
-  code.value = password.value = ip.value = '';
+  password.value = ip.value = '';
   remember.checked = false;
-  choose('code');
+  choose('password');
 });
 refresh.onclick = scan;
 document.addEventListener('visibilitychange', () => {
@@ -759,7 +715,7 @@ $('#remove').onclick = async () => {
     userStore.save(aliasKey(device),null);
     selected = undefined;
     ip.value = '';
-    choose('code');
+    choose('password');
     lastSnapshot = undefined;
     scan();
   } catch (e) { info.textContent = String(e); }
@@ -880,43 +836,28 @@ $('form').onsubmit = async e => {
     catch (err) { info.textContent = String(err); return; }
   }
   if (sharing || !$('#confirm-forget').hidden) return;
-  if (addressEntry()) {
-    const address = code.value.trim();
-    const parts = address.split('.');
-    if (parts.length !== 4 || !parts.every(n => /^(0|[1-9]\d{0,2})$/.test(n) && Number(n) < 256)) {
-      info.textContent = '请输入有效的 IPv4 地址';
-      return;
-    }
-    code.value = '';
-    ip.value = address;
-    showAddress(true);
-    code.focus();
-    info.textContent = '';
-    await offerDirect(address);
+  const address = ip.value.trim();
+  if (!address) {
+    info.textContent = '请选择设备或填写 IP';
+    ip.focus();
+    return;
+  }
+  const parts = address.split('.');
+  if (parts.length !== 4 || !parts.every(n => /^(0|[1-9]\d{0,2})$/.test(n) && Number(n) < 256)) {
+    info.textContent = '请输入有效的 IPv4 地址';
     return;
   }
   updateEnrollment();
   const ask = requestByIp();
-  let digits = codeDigits();
-  if (mode === 'code' && selected?.index && digits.length === 6) digits = selected.index + digits;
-  if (!ask && mode === 'code' && !/^\d{8}$/.test(digits)) {
-    info.textContent = selected?.index ? '请输入配对码后 6 位或完整 8 位' : '请输入 8 位数字配对码';
+  if (remember.checked && !password.value) {
+    info.textContent = '申请成为可信设备需要输入长期密码';
+    password.focus();
     return;
   }
-  if (!ask && mode === 'code' && selected?.index && selected.index !== digits.slice(0,2)) {
-    info.textContent = '配对码前两位与所选设备不符，请核对';
-    troubleshoot.dataset.error=info.textContent;
-    return;
-  }
-  if (mode !== 'code' && !ip.value.trim()) {
-    info.textContent = '请选择设备或填写 IP';
-    return;
-  }
-  const address = ip.value.trim();
-  if (address && (selected?.ip !== address || selected.offline) && await offerDirect(address)) return;
-  const auth = ask ? 'request' : !remember.checked ? mode : selected?.enroll_v2 ? 'enroll_' + mode : 'enroll';
+  if ((selected?.ip !== address || selected.offline) && await offerDirect(address)) return;
+  const auth = ask ? 'request' : remember.checked ? 'enroll_password' : mode;
   const request = {ip:ip.value.trim(), mode:auth,
-    code:mode === 'password' ? password.value : digits, id:selected?.saved ? selected.id : '', name:selected?.name || ''};
+    secret:password.value, id:selected?.saved ? selected.id : '', name:selected?.name || ''};
   if(controlTarget&&request.ip===controlAddress)request.expected=controlTarget;
   else if(selected?.expected)request.expected=selected.expected;
   if(request.expected||selected?.identity)request.identity=true;
@@ -927,7 +868,7 @@ function startClient(request, fromCli = false) {
   const existing = request.mode !== 'watch' && findControl(request);
   if (existing && fromCli) return null;
   $('#confirm-forget').hidden = true;
-  code.value = password.value = '';
+  password.value = '';
   remember.checked = false;
   updateEntry();
   if (showControl(existing)) return existing.id;

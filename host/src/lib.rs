@@ -30,8 +30,8 @@ use capture::{Rockchip as Backend, Video, VideoBackend};
 #[cfg(unix)]
 use desktop::Desktop;
 use mini_core::{
-    pairing::*,
     rtc::Peer,
+    signaling::*,
     telemetry::{init, log},
     Msg,
 };
@@ -117,7 +117,7 @@ fn session(
     id: u64,
     control: &access::Control,
 ) -> Result<()> {
-    log("paired", json!({"display_count":list.len()}));
+    log("admitted", json!({"display_count":list.len()}));
     let modern = link.modern;
     let screen = link.screen.clone();
     let running = || {
@@ -131,7 +131,7 @@ fn session(
     let d = Desktop::open()?;
     ensure!(
         running() && d.list == list,
-        "pairing stopped or display list changed"
+        "signaling stopped or display list changed"
     );
     control.connected()?;
     let _history = (!unattended())

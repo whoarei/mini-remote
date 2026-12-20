@@ -20,7 +20,7 @@ impl Review {
         let parts: Vec<_> = line.splitn(5, ' ').collect();
         let (id, binding, kind) = match parts.as_slice() {
             ["APPROVE", "once", _, _, id] => (*id, None, RequestKind::Control),
-            ["APPROVE", kind @ ("bind" | "bind_code" | "bind_password"), _, tag, rest] => {
+            ["APPROVE", kind @ "bind_password", _, tag, rest] => {
                 let Some((name, id)) = rest.rsplit_once(' ') else {
                     anyhow::bail!("missing name")
                 };
@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn approvals_are_single_use_scoped_and_expire() -> Result<()> {
-        let mut review = Review::parse("APPROVE once 10.0.0.1 code 7")?;
+        let mut review = Review::parse("APPROVE once 10.0.0.1 password 7")?;
         assert!(review.decision(8, true, false).is_err());
         assert!(review.decision(8, false, false).is_err());
         assert!(review.decision(7, true, true).is_err());
@@ -96,7 +96,7 @@ mod tests {
     fn trust_matches_the_entire_display_name() -> Result<()> {
         let key = "ab".repeat(32);
         let mut review = Review::parse(&format!(
-            "APPROVE bind_code 10.0.0.2 {} 书房 水獭 7",
+            "APPROVE bind_password 10.0.0.2 {} 书房 水獭 7",
             fingerprint(&key)
         ))?;
         review.mark_sent("TRUST");
@@ -108,21 +108,19 @@ mod tests {
     #[test]
     fn only_the_matching_accepted_trust_request_can_be_saved() -> Result<()> {
         let key = "ab".repeat(32);
-        for kind in ["bind", "bind_code", "bind_password"] {
-            let mut review = Review::parse(&format!(
-                "APPROVE {kind} 10.0.0.2 {} PC 1",
-                fingerprint(&key)
-            ))?;
-            assert_eq!(review.decision(1, true, false).is_ok(), kind != "bind");
-            assert!(!review.matches_grant(1, &key, "PC"));
-            let command = review.decision(1, true, true)?;
-            review.mark_sent(command);
-            assert!(review.decision(1, true, true).is_err());
-            assert!(review.matches_grant(1, &key, "PC"));
-            assert!(!review.matches_grant(2, &key, "PC"));
-            assert!(!review.matches_grant(1, &key, "OTHER"));
-            assert!(!review.matches_grant(1, &"cd".repeat(32), "PC"));
-        }
+        let mut review = Review::parse(&format!(
+            "APPROVE bind_password 10.0.0.2 {} PC 1",
+            fingerprint(&key)
+        ))?;
+        assert!(review.decision(1, true, false).is_ok());
+        assert!(!review.matches_grant(1, &key, "PC"));
+        let command = review.decision(1, true, true)?;
+        review.mark_sent(command);
+        assert!(review.decision(1, true, true).is_err());
+        assert!(review.matches_grant(1, &key, "PC"));
+        assert!(!review.matches_grant(2, &key, "PC"));
+        assert!(!review.matches_grant(1, &key, "OTHER"));
+        assert!(!review.matches_grant(1, &"cd".repeat(32), "PC"));
         Ok(())
     }
 }

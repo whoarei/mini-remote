@@ -37,8 +37,8 @@ async function cliCommand(q) {
       device:(await invoke('local_desktop')).name, management:cliEnabled.checked, client:summary, clients:rows, host};
     case 'client.sessions': return rows;
     case 'devices': return (await invoke('list_devices')).map(d => {
-      const {ip,name,os,idle,temporary_only,password,trust_paused,saved,offline}=d;
-      return {ip,name,os,idle,temporary_only,password,saved,offline,trust_paused,
+      const {ip,name,os,idle,password,trust_paused,saved,offline}=d;
+      return {ip,name,os,idle,password,saved,offline,trust_paused,
         chat_reachable:d.chat_reachable,control_reachable:d.control_reachable,
         trusted:canTryTrusted(d) && !trust_paused};
     });
@@ -49,7 +49,7 @@ async function cliCommand(q) {
       const [{devices,config}, displays]=await invoke('audio_settings');
       if (cmd==='host.displays') return displays;
       if (cmd==='host.audio.devices') return devices.map(({id,name})=>({id,name}));
-      return {displays:displays.length,codecs:['h264'],max_sessions:16,temporary_only:false,
+      return {displays:displays.length,codecs:['h264'],max_sessions:16,
         audio_enabled:config.enabled,audio_devices:devices.length};
     }
     case 'client.status': return client;
@@ -61,13 +61,13 @@ async function cliCommand(q) {
       const diagnostics=await window.runtimeDiagnostics.read().catch(()=>null);
       return {version:await window.__TAURI__.app.getVersion(),platform:'windows',role:q.role||'both',
         management:cliEnabled.checked,addresses:local.addresses,lan:!!local.addresses.length,
-        client:client.state,host:host.state,paused:hostPaused,temporary_only:false,
+        client:client.state,host:host.state,paused:hostPaused,
         policy_readable:accessPolicy.readable!==false,diagnostics};
     }
     case 'host.stats':
       return host.peers.map(p=>({id:p.id,stats:hostSession.peers.get(p.id.split('-')[1])?.stats||null}));
     case 'host.access.status': return {
-      temporary_only:false, paused:hostPaused, clipboard:clipboardEnabled.checked,
+       paused:hostPaused, clipboard:clipboardEnabled.checked,
       confirm:false, password:!!accessPolicy.password,
       trusted_devices:accessPolicy.devices.length, trust_enabled:!!accessPolicy.trust_enabled,
       policy_readable:accessPolicy.readable !== false
@@ -77,14 +77,13 @@ async function cliCommand(q) {
     case 'host.status': return host;
     case 'host.sessions': return host.peers;
     case 'host.requests': return host.requests;
-    case 'host.invite.status': return host.invitation;
   }
   const busy = fail('busy','当前会话状态不允许此操作');
   const disabled = fail('disabled','请在设置中开启命令行管理');
   const missing = fail('not_found','目标不存在或已结束');
   if (!cliEnabled.checked) return disabled;
   if (hostSession?.stopPending) return busy;
-  if (['client.connect','host.invite'].includes(cmd) && (checking || updateDialog.open || audioDialog.open)) return busy;
+  if (cmd==='client.connect' && (checking || updateDialog.open || audioDialog.open)) return busy;
   switch (cmd) {
     case 'client.snapshot':
     case 'client.probe':
@@ -122,10 +121,9 @@ async function cliCommand(q) {
     case 'client.connect': {
       if(standbyIdle)await stopIdle();
       if (sharing) return busy;
-      const {mode,ip,code} = q;
+      const {mode,ip,secret} = q;
       if (typeof ip !== 'string' || !ip || !modes.includes(mode) ||
-          (mode==='code' && !/^[0-9]{8}$/.test(code)) ||
-          (mode==='password' && (typeof code!=='string' || !code))) return fail('invalid_args','连接参数无效');
+          (mode==='password' && (typeof secret!=='string' || !secret))) return fail('invalid_args','连接参数无效');
       const duplicate = fail('busy','已有该设备的远控会话，请用 client sessions 查看');
       if (findControl({ip})) return duplicate;
       let id = '',identity;
@@ -135,7 +133,7 @@ async function cliCommand(q) {
         id = matches[0].id;identity=matches[0].identity;
       }
       if (!cliEnabled.checked || sharing || checking || updateDialog.open) return busy;
-      const session=startClient({mode,ip,identity,code:mode==='trusted' ? '' : code,id,name:''},true);
+      const session=startClient({mode,ip,identity,secret:mode==='trusted' ? '' : secret,id,name:''},true);
       if (!session) return duplicate;
       activate($('#out'));
       return {accepted:true,session};
@@ -147,27 +145,6 @@ async function cliCommand(q) {
     case 'client.disconnect_all':
       if (!connecting) return missing;
       await invoke('disconnect');
-      break;
-    case 'host.invite': {
-      if(standbyIdle)await stopIdle();
-      if (hostPaused) return busy;
-      if (connecting || host.requests.length || host.invitation.active || (sharing && share.hidden)) return busy;
-      if (sharing && q.ip && q.ip !== host.ip) return fail('invalid_args','追加邀请必须使用当前地址');
-      if (!sharing) {
-        await localInfo();
-        if (!cliEnabled.checked || connecting || sharing || checking || updateDialog.open) return busy;
-        if (!q.ip && addresses.length !== 1) return fail('invalid_args','请用 --ip 指定本机地址');
-        if (q.ip && !Array.from(addresses.options).some(o=>o.value===q.ip)) return fail('invalid_args','无此本机地址');
-        if (q.ip) addresses.value = q.ip;
-      }
-      activate($('#in'));
-      void share.onclick();
-      await invoke('cli_show');
-      break;
-    }
-    case 'host.invite.cancel':
-      if (!host.invitation.active) return missing;
-      await invoke('cancel_invite');
       break;
     case 'host.review':
     case 'host.reject':

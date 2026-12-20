@@ -4,8 +4,8 @@ use mini_core::storage::binding::Binding;
 use mini_core::storage::bindings_dir as directory;
 pub(crate) use mini_core::storage::crypto::dpapi;
 use mini_core::{
-    access::{temporary, valid_key, valid_password, Credential, Keys, TrustDenied},
-    pairing::*,
+    access::{password_login_for, valid_key, valid_password, Keys, TrustDenied},
+    signaling::*,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -53,10 +53,8 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
                     expected: None,
                     idle: false,
                     ip: b.ip,
-                    temporary_only: false,
                     enroll_v2: false,
                     utf8_name: false,
-                    index: String::new(),
                     id: Some(b.id),
                     name: Some(b.name),
                     os: None,
@@ -80,7 +78,7 @@ pub struct Request {
     // Local viewer label, independent of the remote device's binding id.
     pub client_id: String,
     pub ip: String,
-    pub code: String,
+    pub secret: String,
     pub mode: String,
     pub id: String,
     pub name: String,
@@ -92,29 +90,23 @@ pub struct Request {
 }
 impl Request {
     pub fn resolve(&self) -> Result<(Ipv4Addr, bool)> {
-        if self.ip.is_empty() && matches!(self.mode.as_str(), "code" | "enroll" | "enroll_code") {
-            let found = discover_device(&self.code, 47321)?;
-            Ok((found.ip, self.identity || found.identity))
-        } else {
-            Ok((
-                self.ip.parse().context("请选择设备或输入 IPv4 地址")?,
-                self.identity,
-            ))
-        }
+        Ok((
+            self.ip.parse().context("请选择设备或输入 IPv4 地址")?,
+            self.identity,
+        ))
     }
 
     pub fn open(&self) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
         if self.mode == "request" {
-            ensure!(self.code.is_empty() && self.retry_ms == 0);
+            ensure!(self.secret.is_empty() && self.retry_ms == 0);
             return mini_core::chat::request::connect(self.ip.parse()?, &self.expected);
         }
         if self.mode == "watch" {
-            return mini_core::watch::connect(self.ip.parse()?, &self.code, self.source.as_ref());
+            return mini_core::watch::connect(self.ip.parse()?, &self.secret, self.source.as_ref());
         }
         match self.mode.as_str() {
-            "code" | "enroll" | "enroll_code" => ensure!(valid(&self.code), "配对码格式错误"),
             "password" | "enroll_password" => ensure!(
-                valid_password(&self.code),
+                valid_password(&self.secret),
                 "请输入 6 至 128 个字符的长期密码"
             ),
             "trusted" => ensure!(valid_key(&self.id), "请选择已绑定的设备"),
@@ -139,16 +131,16 @@ impl Request {
         };
         let target = (identity || !self.expected.is_empty()).then_some(self.expected.as_str());
         let link = match self.mode.as_str() {
-            "password" => temporary(sock, &self.code, true, target)
+            "password" => password_login_for(sock, &self.secret, target)
                 .context("长期密码验证失败，请核对密码或稍后重试")?,
             "trusted" => {
-                let record = Binding::load(&self.id).context("无法读取设备凭据，请重新配对")?;
+                let record = Binding::load(&self.id).context("无法读取设备凭据，请重新绑定")?;
                 record
                     .login(sock, self.retry_ms > 0, target)
                     .map_err(|e| login_error(e, self.retry_ms > 0))?
             }
-            "enroll" | "enroll_code" | "enroll_password" => {
-                let reapply = self.mode == "enroll_password" && !self.id.is_empty();
+            "enroll_password" => {
+                let reapply = !self.id.is_empty();
                 let keys = if reapply {
                     Binding::load(&self.id)
                         .context("无法读取设备凭据，请刷新设备列表")?
@@ -157,17 +149,10 @@ impl Request {
                     Keys::new()?
                 };
                 let label = mini_core::device_name::enrollment(self.utf8_name, "Windows");
-                let (mut link, id) = match self.mode.as_str() {
-                    "enroll" if target.is_none() => keys
-                        .enroll(sock, &self.code, &label)
-                        .map(|(link, id)| (link, Some(id))),
-                    "enroll" | "enroll_code" => {
-                        keys.request_device(sock, Credential::Code(&self.code), &label, target)
-                    }
-                    _ if reapply => keys.reapply(sock, &self.id, &self.code, &label, target),
-                    _ => {
-                        keys.request_device(sock, Credential::Password(&self.code), &label, target)
-                    }
+                let (mut link, id) = if reapply {
+                    keys.reapply(sock, &self.id, &self.secret, &label, target)
+                } else {
+                    keys.request_device(sock, &self.secret, &label, target)
                 }
                 .context("未完成可信设备申请，请检查凭据、对方版本和本机授权")?;
                 let Some(id) = id else {
@@ -188,12 +173,11 @@ impl Request {
                 };
                 record
                     .save()
-                    .context("无法保存设备凭据，请在被控端移除后重新配对")?;
+                    .context("无法保存设备凭据，请在被控端移除后重新绑定")?;
                 link.bind_identity(&record.id, &record.keys.public, true)?;
                 link
             }
-            _ => temporary(sock, &self.code, false, target)
-                .context("配对失败，请检查配对码和有效期")?,
+            _ => anyhow::bail!("未知连接方式"),
         };
         Ok((link, local, remote))
     }
@@ -225,7 +209,7 @@ fn login_error(error: anyhow::Error, retry: bool) -> anyhow::Error {
     {
         return error.context(RetryInterrupted);
     }
-    error.context("设备身份验证失败，请核对授权，或用长期密码、配对码重新申请信任")
+    error.context("设备身份验证失败，请核对授权，或用长期密码重新申请信任")
 }
 
 #[derive(Debug)]

@@ -123,26 +123,25 @@ with ExitStack() as stack:
     assert idle['ip'] == server and idle['idle'] and idle['chat_reachable']
     status, = helper('client', '--direct-status')
     assert status['source'] == client and status['device']['chat_reachable']
-    invitation = start(binary, server, '--invite', env=profile('host'))
-    send(invitation)
-    tag, code, _ = line(invitation).split()
-    assert tag == 'PAIR'
+    import secrets
+    password = secrets.token_urlsafe(24)
+    listener = start(binary, server, '--access', env=profile('host'))
+    send(listener, keys=helper('host','--keys'), password=helper('host','--password',password))
+    assert line(listener).strip() == 'READY'
     device, = helper('client', '--nearby')
-    assert device['index'] == code[:2] and device['ip'] == server
+    assert device['password'] and device['ip'] == server
     assert device['control_reachable'] and device['chat_reachable']
-    assert not select.select([chat.stdout, invitation.stdout], [], [], .2)[0]
+    assert not select.select([chat.stdout, listener.stdout], [], [], .2)[0]
     send(caller, op='connect', ip=server, identity=True)
     assert json.loads(line(caller))['t'] == json.loads(line(chat))['t'] == 'ready'
-    # Auto-resolve by code alone and complete authentication. The lab has
-    # no video backend, so stop at the host's authenticated admission event.
     viewer = start(*prefix['client'], binary, '--view', env=profile('client'))
-    send(viewer, mode='code', ip='', code=code)
-    assert line(invitation).strip() == f'PAIRED {client} 1 code'
+    send(viewer, mode='password', ip=server, secret=password)
+    assert line(listener).strip() == f'ADMITTED {client} 1 password'
     assert helper('host', '--direct-remove', client)['addresses'] == []
     assert helper('client', '--direct-status') == [dict(ip=server,local=False,source=client,device=None)]
     assert helper('client', '--nearby') == []
     assert not select.select([chat.stdout], [], [], .2)[0], 'Passive discovery prompted the user'
-    print('Routed discovery, opt-in, chat, invitation visibility and removal passed')
+    print('Routed discovery, opt-in, chat, listener visibility and removal passed')
 
     # A live multicast record alone cannot establish chat reachability.
     assert helper('client', '--direct-peers', '')['addresses'] == []

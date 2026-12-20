@@ -140,7 +140,7 @@ mod tests {
     fn batch_stays_in_one_session() {
         for invalid in [
             r#"[]"#,
-            r#"[["click","1","2"],["host","invite"]]"#,
+            r#"[["click","1","2"],["host","status"]]"#,
             r#"[["run","b.json"]]"#,
             r#"[["type","--stdin"]]"#,
             r#"[["key","a","--frame","@last"]]"#,

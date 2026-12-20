@@ -90,7 +90,7 @@ def open_dialog(app):
         if not report['events']:
             rows.add(Gtk.Label(label='暂无可用记录', xalign=0))
         rows.show_all()
-        message.set_text('摘要不含设备名、IP、配对码、密码或会话内容。')
+        message.set_text('摘要不含设备名、IP、密码或会话内容。')
         summary = report['summary']
         copy.set_sensitive(True)
         return False

@@ -3,7 +3,7 @@
 use super::{addr, establish, read_frame, Channel, Emit, Event, Hub, Purpose, PORT};
 use crate::{
     host_policy::APPROVAL_TTL,
-    pairing::{self, direct},
+    signaling::{self, direct},
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -79,7 +79,7 @@ pub(super) fn incoming(
     let mut magic = [0; 4];
     s.read_exact(&mut magic)?;
     ensure!(&magic == MAGIC);
-    pairing::code_timeout(&s)?;
+    signaling::handshake_timeout(&s)?;
     let mut channel = establish(s, false, None, None, Purpose::Introduction)?;
     let hello = receive(&mut channel)?;
     ensure!(hello["t"] == "add");
@@ -152,14 +152,14 @@ fn cancelled(rx: &Receiver<Event>) -> bool {
 
 // false ends the batch when the user closes the request window.
 fn request(ip: Ipv4Addr, rx: &Receiver<Event>, progress: impl FnOnce()) -> Result<bool> {
-    if pairing::local_peer(ip) {
+    if signaling::local_peer(ip) {
         direct::remember(ip)?;
         return Ok(true);
     }
     let mut s = TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(4))
         .context("无法联系对方，请检查 IP、网络和端口 47322")?;
     ensure!(addr(s.local_addr()?)?.is_private(), "请使用私网地址连接");
-    pairing::code_timeout(&s)?;
+    signaling::handshake_timeout(&s)?;
     s.write_all(MAGIC)?;
     let mut channel = establish(s, true, Some(""), None, Purpose::Introduction)
         .context("对方未响应添加请求，请确认已打开支持此功能的版本")?;

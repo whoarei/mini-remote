@@ -21,7 +21,7 @@ async function stopHost({pause = false, idleOnly = false, suspend = false, tempo
   endShare.disabled = true;
   try {
     // Keep processing events until the backend accepts the request. A failed
-    // write must not erase a code, an approval, the timer or a new peer.
+    // write must not erase an approval or a new peer.
     await invoke('disconnect', {idleOnly, suspend, pause});
   } catch (error) {
     if (current === hostSession) {
@@ -36,9 +36,9 @@ async function stopHost({pause = false, idleOnly = false, suspend = false, tempo
   if (hostPaused) window.hostAccess.recovered();
   if (current === hostSession) {
     current.stopping = true;
-    current.deadline = current.pending = null;
+    current.pending = null;
     share.hidden = approval.hidden = true;
-    clearCode();
+    $('#host-detail').textContent = '';
     hostStatus('正在停止', '正在结束被控会话…');
   } else if (pause || temporary) {
     void localInfo();
@@ -55,8 +55,6 @@ async function stopIdle() {
 }
 
 $('#copy-ip').onclick = () => copyText(addresses.value, 'IP 地址');
-const remaining = $('#remaining'), copyCode = $('#copy-code');
-copyCode.onclick = () => copyText($('#invite-code').textContent.replace(/-/g, ''), '配对码');
 
 let localRevision=0;
 const deviceName = (() => {
@@ -153,17 +151,17 @@ async function localInfo() {
     if (local.addresses.includes(previous)) addresses.value = previous;
     addresses.classList.toggle('single', local.addresses.length === 1);
     $('#copy-ip').disabled = !addresses.value;
-    share.textContent = hostPaused ? '恢复被控' : '生成配对码';
-    share.disabled = !hostPaused && (connecting || !addresses.value);
-    invite.textContent = hostPaused ? '已暂停被控，恢复后可重新邀请' :
+    share.hidden = !hostPaused;
+    share.disabled = false;
+    hostMessage.textContent = hostPaused ? '已暂停被控' :
       connecting ? '请先结束当前远控会话' : !addresses.value ? '未找到局域网地址' :
-      local.addresses.length > 1 ? '选择与对方在同一局域网的网卡地址' : '2 分钟内有效，仅可使用一次';
+      local.addresses.length > 1 ? '选择与对方在同一局域网的网卡地址' : '临时协助需你确认，长期访问可在「管理权限」中设置。';
     return true;
   } catch {
     if (sharing || revision!==localRevision) return;
     share.disabled = true;
     $('#copy-ip').disabled = true;
-    invite.textContent = '读取失败，请刷新';
+    hostMessage.textContent = '读取失败，请刷新';
     return false;
   }
 }
@@ -177,16 +175,10 @@ function lockControls(locked) {
 }
 function hostStatus(label, message) {
   localStatus.textContent = label;
-  localStatus.classList.toggle('waiting', ['等待配对','正在启动','待确认'].includes(label));
-  invite.textContent = message;
+  localStatus.classList.toggle('waiting', ['正在启动','待确认'].includes(label));
+  hostMessage.textContent = message;
   info.textContent = $('#host').hidden ? message : '';
 }
-function clearCode() {
-  remaining.hidden = copyCode.hidden = true;
-  $('#invite-code').classList.remove('live');
-  $('#invite-code').textContent = '';
-}
-
 endShare.onclick = () => stopHost({pause:standbyIdle, suspend:!standbyIdle}).catch(e => { info.textContent = String(e); });
 async function setHostPaused(paused) {
   await invoke('set_access_paused', {paused});
@@ -208,7 +200,7 @@ async function decide(allow,trust=false) {
     if (current !== hostSession || request !== requestId || approval.hidden || current.stopping) return;
     approval.hidden = true;
     current.pending = null;
-    $('#invite-code').textContent = allow ? '正在连接' : '已拒绝';
+    $('#host-detail').textContent = allow ? '正在连接' : '已拒绝';
     hostStatus(allow ? '正在连接' : '已拒绝',allow ? '正在建立连接…' : '已拒绝本次请求');
     publishState();
   } catch (e) {
@@ -223,28 +215,10 @@ function reply(allow,trust=false) {
 $('#allow').onclick = () => reply(true);
 $('#trust-once').onclick = () => reply(true,true);
 $('#deny').onclick = () => reply(false);
-share.onclick = async () => {
-  if (standbyIdle) {
-    try { await stopIdle(); }
-    catch (e) { info.textContent = String(e); return; }
-  }
-  return beginHost();
-};
+share.onclick = () => setHostPaused(false).catch(e => { info.textContent = String(e); });
+
 async function beginHost(standby=false, watch=null, request=null) {
-  if (hostPaused) {
-    if (request) return;
-    try { await setHostPaused(false); }
-    catch (e) { info.textContent = String(e); }
-    return;
-  }
-  if (sharing) {
-    if (request) return;
-    if (hostSession.stopPending || share.hidden) return;
-    share.hidden = true;
-    try { await invoke('invite_again'); }
-    catch (e) { share.hidden = false; info.textContent = String(e); }
-    return;
-  }
+  if (hostPaused || sharing || (!standby && !watch && !request)) return;
   if (!addresses.value || connecting) return;
   sharing = true;
   standbyIdle=false;
@@ -253,17 +227,17 @@ async function beginHost(standby=false, watch=null, request=null) {
   lockControls(true);
   addresses.disabled = $('#local-refresh').disabled = share.hidden = true;
   endShare.hidden = endShare.disabled = false;
-  endShare.textContent = '停止配对';
+  endShare.textContent = '取消连接';
   localStatus.classList.remove('offline');
   $('#in').classList.add('active');
-  hostStatus('正在启动',standby?'正在启动常驻访问…':watch?'正在准备屏幕分享…':request?'正在准备本次控制…':'正在生成一次性配对码…');
+  hostStatus('正在启动',standby?'正在启动常驻访问…':watch?'正在准备屏幕分享…':'正在准备本次控制…');
   $('#host-recovery').hidden=true;
-  let timer, done = false, summary = '被控会话已结束';
+  let done = false, summary = '被控会话已结束';
   const peers = new Map();
   hostSession = {peers, ip:addresses.value, standby,watch:!!watch,prefix:crypto.getRandomValues(new Uint32Array(1))[0].toString(16)};
   publishState();
   lastHostError = null;
-  const title = $('#invite-title'), value = $('#invite-code');
+  const title = $('#host-title'), value = $('#host-detail');
   const peerList = $('#peer-list');
   function updateDurations() {
     for (const p of peers.values()) {
@@ -294,11 +268,9 @@ async function beginHost(standby=false, watch=null, request=null) {
   function showPeers() {
     $('#peers').hidden = !peers.size;
     $('#instructions').hidden = !!peers.size;
-    if (!peers.size || !approval.hidden || timer) return;
+    if (!peers.size || !approval.hidden) return;
     const multiple = peers.size > 1;
     const pending = [...peers.values()].some(p => !p.connected);
-    share.hidden = !!watch||peers.size >= 16 || pending;
-    share.textContent = '邀请更多人';
     endShare.textContent = multiple ? '断开全部' : '断开连接';
     title.textContent = '共享桌面';
     value.textContent = peers.size + ' 台设备';
@@ -334,13 +306,13 @@ async function beginHost(standby=false, watch=null, request=null) {
     }
     if(fields[0]==='READY'||(standby&&fields[0]==='REJECTED'&&!peers.size)){
       window.hostAccess.recovered();
-      standbyIdle=true;lockControls(false);share.hidden=false;approval.hidden=true;
+      standbyIdle=true;lockControls(false);approval.hidden=true;
       hostSession.pending=null;title.textContent='长期访问';value.textContent='等待连接';
-      share.textContent='生成配对码';endShare.textContent='暂停访问';
+      endShare.textContent='暂停访问';
       hostStatus('等待连接','已授权的设备可以直接连接');
       scan();publishState();return;
     }
-    if(fields[0]==='APPROVE'||fields[0]==='PAIRED'){
+    if(fields[0]==='APPROVE'||fields[0]==='ADMITTED'){
       window.devicesPage?.dismissControl();
       standbyIdle=false;lockControls(true);
     }
@@ -366,32 +338,10 @@ async function beginHost(standby=false, watch=null, request=null) {
       showPeers();
       return;
     }
-    clearInterval(timer);
-    timer = null;
-    hostSession.deadline = null;
     hostSession.pending = null;
-    clearCode();
+    value.textContent = '';
     share.hidden = true;
-    if (fields[0] === 'PAIR') {
-      title.textContent = peers.size ? '追加一次性配对码' : '一次性配对码';
-      value.textContent = fields[1].slice(0,2) + '-' + fields[1].slice(2);
-      value.classList.add('live');
-      remaining.hidden = copyCode.hidden = false;
-      const deadline = performance.now() + 120000;
-      hostSession.deadline = deadline;
-      const tick = () => {
-        if (hostSession.stopping) return;
-        remaining.value = Math.max(0, Math.ceil((deadline-performance.now())/1000));
-        if (!remaining.value) clearCode();
-        localStatus.textContent = peers.size ? '正在被控' : '等待配对';
-        localStatus.classList.toggle('waiting', !peers.size);
-        const time = [Math.floor(remaining.value/60),remaining.value%60].map(n=>String(n).padStart(2,'0')).join(':');
-        invite.textContent = remaining.value ? '剩余 ' + time : '配对码已过期';
-      };
-      info.textContent = '';
-      tick();
-      timer = setInterval(tick, 1000);
-    } else if (fields[0] === 'APPROVE') {
+    if (fields[0] === 'APPROVE') {
       for(const d of document.querySelectorAll('#conversation-box[open],#access-policy[open],#rename[open],#device-name[open],#diagnostics[open]'))d.close();
       if (audioDialog.open) audioDialog.close();
       if (updateDialog.open && !dismissUpdate.disabled) updateDialog.close();
@@ -403,28 +353,24 @@ async function beginHost(standby=false, watch=null, request=null) {
       hostSession.pending = {id:'r'+hostSession.prefix+'-'+requestId, ip:fields[2]};
       approval.hidden = false;
       hostStatus('待确认','允许后，对方可查看所有显示器、操作键鼠并收听已共享的声音。');
-      const binding=fields[1].startsWith('bind');
+      const binding=fields[1]==='bind_password';
       $('#trust-once').hidden=!binding;
-      $('#allow').hidden=fields[1]==='bind';
       if(binding){
         title.textContent='可信设备申请 · '+fields.slice(4,-1).join(' ');
-        invite.textContent=(fields[1]==='bind_password'?'长期密码':'配对码')+'已验证 · '+fields[3]+'。允许并信任后，对方可免码控制本机全部屏幕，无需再次确认。';
+        hostMessage.textContent='长期密码已验证 · '+fields[3]+'。允许并信任后，对方可免码控制本机全部屏幕，无需再次确认。';
       }
       info.textContent = '请在 45 秒内核对来源地址并确认';
       $('#deny').focus();
-      $('.invite').scrollIntoView({block:'nearest'});
-    } else if (fields[0] === 'PAIRED') {
+      $('.host-status').scrollIntoView({block:'nearest'});
+    } else if (fields[0] === 'ADMITTED') {
       approval.hidden=true;
       addPeer(fields[2], fields[1],fields[3]);
       if(fields[3]==='trusted')void window.hostAccess?.reload();
       showPeers();
-    } else if (['EXPIRED','INVITE_CANCELLED','REJECTED','INVITE_FAILED'].includes(fields[0])) {
-      if (fields[0] === 'INVITE_FAILED') lastHostError = 'invite_failed';
+    } else if (fields[0] === 'REJECTED') {
       approval.hidden = true;
-      if (!peers.size && lastHostError !== 'grant_failed') summary = fields[0] === 'EXPIRED' ? '配对码过期或尝试次数已用完' : '本次请求未获允许';
-      if (fields[0] === 'INVITE_CANCELLED') summary = '已取消邀请';
+      if (!peers.size && lastHostError !== 'grant_failed') summary = '本次请求未获允许';
       showPeers();
-      if (fields[0] === 'INVITE_FAILED') invite.textContent = '邀请失败，请检查本机网卡和端口';
     }
   };
   try {
@@ -446,7 +392,6 @@ async function beginHost(standby=false, watch=null, request=null) {
     peerList.replaceChildren();
     $('#peers').hidden = true;
     $('#instructions').hidden = false;
-    clearInterval(timer);
     sharing = false;
     standbyIdle=false;
     void window.hostAccess?.reload();
@@ -457,34 +402,32 @@ async function beginHost(standby=false, watch=null, request=null) {
     $('#in').classList.remove('active');
     hostStatus('', summary);
     if(lastHostError && info.textContent===summary) troubleshoot.dataset.error=summary;
-    clearCode();
-    $('#invite-title').textContent = '一次性配对码';
+    value.textContent = '';
+    title.textContent = '远程访问';
     endShare.hidden = approval.hidden = true;
-    share.textContent = '生成配对码';
-    addresses.disabled = $('#local-refresh').disabled = share.hidden = false;
+    addresses.disabled = $('#local-refresh').disabled = false;
     lockControls(false);
-    if (hostPaused) void localInfo();
+    void localInfo();
     scan();
   }
 };
 
 // Read the same state the tray and the two tabs use. Never serialize a worker
-// request, a pairing code, a saved key, or an unfiltered status line.
+// request, a saved key, or an unfiltered status line.
 function hostSnapshot() {
   const h = hostSession;
   const peers = Array.from(h?.peers || [], ([id, p]) => ({
-    id:'s'+h.prefix+'-'+id, ip:p.address, auth:p.auth||'code',
+    id:'s'+h.prefix+'-'+id, ip:p.address, auth:p.auth,
     state:p.connected ? 'connected' : 'connecting',
     duration_s:p.connected ? Math.floor((performance.now()-p.start)/1000) : 0
   }));
   const requests = h?.pending && !approval.hidden ? [h.pending] : [];
   const incoming = window.devicesPage?.pendingControl;
   if (incoming) requests.push(incoming);
-  const expires_in = Math.max(0, Math.ceil(((h?.deadline || 0)-performance.now())/1000));
   const state = incoming ? 'pending' : !h ? 'idle' : h.stopping ? 'stopping' : peers.length ? 'hosting' :
-    requests.length ? 'pending' : expires_in ? 'inviting' : standbyIdle?'standby':'starting';
+    requests.length ? 'pending' : standbyIdle?'standby':'starting';
   return {state, paused:hostPaused, ip:h?.ip || null, sessions:peers.length, max_sessions:16, peers, requests,
-    invitation:{active:expires_in > 0, expires_in}, last_error:lastHostError || null};
+    last_error:lastHostError || null};
 }
 const clipboardEnabled = $('#clipboard-enabled');
 clipboardEnabled.onchange = async () => {

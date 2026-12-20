@@ -2,9 +2,9 @@
 //! No desktop capture privileges, credentials, or media files are needed.
 use anyhow::{bail, ensure, Context, Result};
 use mini_core::{
-    access::{temporary, valid_password},
-    pairing::*,
+    access::{password_login_for, valid_password},
     rtc::Peer,
+    signaling::*,
     Msg, MAX_VIDEO,
 };
 use std::{
@@ -20,7 +20,7 @@ struct Request {
     #[serde(default)]
     id: String,
     ip: String,
-    code: String,
+    secret: String,
     mode: String,
     #[serde(default)]
     hevc: bool,
@@ -30,8 +30,6 @@ struct Request {
     identity: bool,
     #[serde(default)]
     expected: String,
-    #[serde(default)]
-    confirm_address: bool,
     source: Option<mini_core::watch::Source>,
 }
 impl Request {
@@ -56,7 +54,7 @@ pub use mini_core::storage::binding::forget;
 use mini_core::storage::binding::Binding;
 
 fn binding(socket: TcpStream, r: &Request) -> Result<Signal> {
-    use mini_core::access::{Credential, Keys, TrustDenied};
+    use mini_core::access::{Keys, TrustDenied};
     if r.mode == "trusted" {
         return Binding::load(&r.id)?
             .login(socket, false, r.target())
@@ -64,26 +62,21 @@ fn binding(socket: TcpStream, r: &Request) -> Result<Signal> {
                 if error.is::<TrustDenied>() {
                     error
                 } else {
-                    error.context("可信设备验证失败，请核对授权，或用长期密码、配对码重新申请信任")
+                    error.context("可信设备验证失败，请核对授权，或用长期密码重新申请信任")
                 }
             });
     }
-    let reapply = r.mode == "enroll_password" && !r.id.is_empty();
+    let reapply = !r.id.is_empty();
     let keys = if reapply {
         Binding::load(&r.id)?.keys
     } else {
         Keys::new()?
     };
     let name = mini_core::device_name::enrollment(r.utf8_name, "Deepin");
-    let credential = if r.mode == "enroll_password" {
-        Credential::Password(&r.code)
-    } else {
-        Credential::Code(&r.code)
-    };
     let (mut link, id) = if reapply {
-        keys.reapply(socket, &r.id, &r.code, &name, r.target())
+        keys.reapply(socket, &r.id, &r.secret, &name, r.target())
     } else {
-        keys.request_device(socket, credential, &name, r.target())
+        keys.request_device(socket, &r.secret, &name, r.target())
     }
     .context("申请绑定失败")?;
     if let Some(id) = id {
@@ -118,35 +111,21 @@ pub fn run() -> Result<()> {
 fn connect() -> Result<()> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
-    let mut r: Request = serde_json::from_str(&line).context("连接参数无效")?;
+    let r: Request = serde_json::from_str(&line).context("连接参数无效")?;
     let password = r.mode == "password";
     if r.mode == "request" {
-        ensure!(!r.ip.is_empty() && r.code.is_empty());
+        ensure!(!r.ip.is_empty() && r.secret.is_empty());
     } else if r.mode == "watch" || r.mode == "trusted" {
         ensure!(!r.ip.is_empty());
     } else if password || r.mode == "enroll_password" {
-        ensure!(valid_password(&r.code), "长期密码长度应为 6 至 128 个字符");
-    } else {
         ensure!(
-            matches!(r.mode.as_str(), "code" | "enroll_code") && valid(&r.code),
-            "请输入 8 位配对码"
+            valid_password(&r.secret),
+            "长期密码长度应为 6 至 128 个字符"
         );
-    }
-    let remote = if r.ip.is_empty() && !password {
-        let found = discover_device(&r.code, 47321)?;
-        if r.confirm_address {
-            packet(b'D', found.ip.to_string().as_bytes())?;
-            line.clear();
-            io::stdin().read_line(&mut line)?;
-            if serde_json::from_str::<serde_json::Value>(&line)?["t"] != "connect" {
-                return Ok(());
-            }
-        }
-        r.identity |= found.identity;
-        found.ip
     } else {
-        r.ip.parse::<Ipv4Addr>().context("请填写设备 IPv4 地址")?
-    };
+        bail!("未知连接方式");
+    }
+    let remote = r.ip.parse::<Ipv4Addr>().context("请填写设备 IPv4 地址")?;
     ensure!(
         direct::allowed(remote),
         "请在「连接」页点「跨网段添加」，等对方确认后再连接"
@@ -158,7 +137,7 @@ fn connect() -> Result<()> {
     let (link, local, remote) = if r.mode == "request" {
         mini_core::chat::request::connect(remote, &r.expected)?
     } else if r.mode == "watch" {
-        mini_core::watch::connect(remote, &r.code, r.source.as_ref())?
+        mini_core::watch::connect(remote, &r.secret, r.source.as_ref())?
     } else {
         let socket = TcpStream::connect_timeout(&(remote, 47321).into(), Duration::from_secs(5))
             .context("无法连接，请检查设备和端口")?;
@@ -167,10 +146,8 @@ fn connect() -> Result<()> {
         };
         let link = if r.mode == "trusted" || r.mode.starts_with("enroll_") {
             binding(socket, &r)?
-        } else if password {
-            temporary(socket, &r.code, true, r.target()).context("密码验证失败")?
         } else {
-            temporary(socket, &r.code, false, r.target()).context("配对失败，请核对配对码")?
+            password_login_for(socket, &r.secret, r.target()).context("密码验证失败")?
         };
         (link, local, remote)
     };

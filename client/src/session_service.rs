@@ -34,9 +34,9 @@ extern "C" {
     fn win_network_dispatch(run: extern "C" fn() -> i32) -> i32;
     fn win_network_live() -> bool;
     fn win_network_ready() -> bool;
-    fn win_invite_pending() -> bool;
-    fn win_request_invite() -> *mut std::ffi::c_void;
-    fn win_release_invite(handle: *mut std::ffi::c_void);
+    fn win_request_pending() -> bool;
+    fn win_reserve_request() -> *mut std::ffi::c_void;
+    fn win_release_request(handle: *mut std::ffi::c_void);
 }
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
@@ -139,7 +139,7 @@ impl PolicySource for Gate {
         unsafe { win_network_live() }
     }
     fn yielding(&self) -> bool {
-        unsafe { win_invite_pending() }
+        unsafe { win_request_pending() }
     }
     fn permitted(&self) -> Result<BTreeSet<String>> {
         let raw: String = HKLM
@@ -195,21 +195,21 @@ pub fn dispatch() -> i32 {
     unsafe { win_network_dispatch(network_main) }
 }
 
-// A short-lived invitation can borrow the normal control port. A crash
+// A locally approved control request can borrow the normal control port. A crash
 // closes the kernel handle, returning ownership to the service automatically.
-pub struct Invitation(*mut std::ffi::c_void);
-impl Drop for Invitation {
+pub struct RequestLease(*mut std::ffi::c_void);
+impl Drop for RequestLease {
     fn drop(&mut self) {
-        unsafe { win_release_invite(self.0) }
+        unsafe { win_release_request(self.0) }
     }
 }
-pub fn reserve_invitation(ip: Ipv4Addr) -> Result<Option<Invitation>> {
+pub fn reserve_request_port(ip: Ipv4Addr) -> Result<Option<RequestLease>> {
     if !matches!(status(), "ready" | "outdated") {
         return Ok(None);
     }
-    let handle = unsafe { win_request_invite() };
-    ensure!(!handle.is_null(), "无法申请临时配对端口");
-    let lease = Invitation(handle);
+    let handle = unsafe { win_reserve_request() };
+    ensure!(!handle.is_null(), "无法申请本次控制端口");
+    let lease = RequestLease(handle);
     for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(60));
         if std::net::TcpListener::bind((ip, 47321)).is_ok() {

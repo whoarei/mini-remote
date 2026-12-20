@@ -43,17 +43,16 @@ rustup target add aarch64-unknown-linux-gnu
 
 ## 实机回归
 
-仅在已授权的专用测试网络运行。脚本针对测试机的 linaro X11 会话，使用本机已配置的 SSH 密钥临时启动普通用户会话，经管道传递配对码。默认检查只接收画面，不在实际桌面注入输入。测试时关闭其他配对窗口。
+仅在已授权的专用测试网络运行。脚本针对测试机的 linaro X11 会话，使用本机已配置的 SSH 密钥临时启动普通用户会话，经管道传递测试密码。默认检查只接收画面，不在实际桌面注入输入。测试时关闭其他被控监听。
 
 ```powershell
 python build/smoke.py 172.16.0.79
-python build/smoke.py 172.16.0.79 --discover
 python build/smoke.py 172.16.0.79 --abrupt
 # 逐一验证四档画质及原生并排分辨率。
-python build/smoke.py 172.16.0.79 --quality --discover
+python build/smoke.py 172.16.0.79 --quality
 # 在 72 秒合成画面中唤出 Dock，在比例菜单选择「原始比例」，验证物理像素尺寸。
 python build/smoke.py 172.16.0.79 --dock
-# 在隔离桌面验证保持配对码的最小化和托盘双击。
+# 在隔离桌面验证最小化后保留常驻访问和托盘双击。
 python build/smoke.py 172.16.0.79 --tray
 # 36 秒内移动并释放弹出的合成画面窗口，检查移动起止事件及正常结束。
 python build/smoke.py 172.16.0.79 --drag

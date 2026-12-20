@@ -20,7 +20,7 @@ function Get-MiniPercentile([object[]]$Values,[double]$P) {
 }
 $events=@(Read-MiniEvents $ClientLog)
 if (!$Session) { $Session=($events | Where-Object session | Select-Object -Last 1).session }
-if (!$Session) {throw 'No completed pairing in the client log'}
+if (!$Session) {throw 'No completed connection in the client log'}
 if ($HostLog) { $events+=@(Read-MiniEvents $HostLog) }
 $events=@($events | Where-Object session -eq $Session)
 if (!$events.Count) {throw 'Session not found'}

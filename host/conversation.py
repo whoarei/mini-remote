@@ -69,7 +69,7 @@ class Conversations:
         self.side.add(inbox)
         import data_panel
         self.side.add(button('历史记录', lambda: data_panel.open_panel(app, True)))
-        self.side.add(button('本机访问与配对码', lambda: app.host_tab.set_active(True), name='chatlocal'))
+        self.side.add(button('本机访问', lambda: app.host_tab.set_active(True), name='chatlocal'))
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
         self.page.pack_start(body, True, True, 0)
         top = Gtk.Box(name='chat-tools', spacing=4)
@@ -170,8 +170,8 @@ class Conversations:
             old = next((item for item in self.nearby if not item.get('sid') and not item.get('manual') and
                         all(item.get(k) == d.get(k) for k in ('ip','name','id'))), None)
             if old and old is not d:
-                for k in ('identity','index','password','trusted','trust_status','trust_paused','idle','enroll_v2',
-                          'utf8_name','temporary_only','checking','offline','chat_reachable','control_reachable'):
+                for k in ('identity','password','trusted','trust_status','trust_paused','idle','enroll_v2',
+                          'utf8_name','checking','offline','chat_reachable','control_reachable'):
                     old.pop(k, None)
                 old.update(d)
             nearby.append(old or d)
@@ -411,7 +411,7 @@ class Conversations:
         return (a.unlocked() and not (a.exiting or a.installing or a.stopping or a.editing
                 or a.viewer or a.prompt or a.peer_ip or a.after_stop or a.watch or a.cli_stopped
                 or a.settings.error or a.settings.data.get('paused'))
-                and (not a.child or a.standby or a.until))
+                and (not a.child or a.standby))
 
     def dismiss_control(self, notify=True):
         request, self.incoming = self.incoming, None
@@ -432,7 +432,7 @@ class Conversations:
         identity = '身份已核验' if request['verified'] else '身份未核验'
         source = f"{request['ip']} · {identity} · {request['peer'][:16]}"
         dialog = access_settings.ask(self.app.window, '允许本次远程控制？',
-            source + '\n对方未提供密码或配对码。允许后，对方可查看所有屏幕并操作键鼠。'
+            source + '\n对方未提供密码。允许后，对方可查看所有屏幕并操作键鼠。'
             '请先核对请求人，45 秒内未答复将自动拒绝。', '允许本次控制')
         self.control_dialog = dialog
         dialog.get_widget_for_response(Gtk.ResponseType.CANCEL).set_label('拒绝')
@@ -858,7 +858,7 @@ class Conversations:
     def screen(self,r,m,ticket=None):
         a=self.app
         if (not r.get('ready') or time.monotonic()>m['until'] or a.stopping or a.exiting or a.locked or
-                a.editing or a.prompt or a.peer_ip or a.until or (not ticket and (a.viewer or a.settings.data.get('paused')))):
+                a.editing or a.prompt or a.peer_ip or (not ticket and (a.viewer or a.settings.data.get('paused')))):
             m['state']='当前无法开启屏幕会话'
             return
         if a.child:
@@ -867,7 +867,7 @@ class Conversations:
                 a.stop()
             return
         if ticket:
-            params=dict(ip=r['ip'],mode='watch',code=ticket)
+            params=dict(ip=r['ip'],mode='watch',secret=ticket)
             if r.get('peer'):
                 params['source']=dict(expected=r['peer'],binding=r['binding'],invite=m['id'],display=m['screen'])
             a.start_viewer(params)

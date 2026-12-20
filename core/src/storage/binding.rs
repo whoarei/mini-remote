@@ -3,7 +3,7 @@
 use super::{atomic, bindings_dir, index_binding, private_dir};
 use crate::{
     access::{valid_key, Keys, TrustDenied},
-    pairing::Signal,
+    signaling::Signal,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};

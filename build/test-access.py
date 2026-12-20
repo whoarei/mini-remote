@@ -19,7 +19,7 @@ m = runpy.run_path('host/mini-remote.py', run_name='test_access')
 gtk, glib = m['Gtk'], m['GLib']
 ctx = glib.MainContext.default()
 m['access_settings'].HOST = root / 'mini-host'
-app = m['Pairing']()
+app = m['RemoteApp']()
 app.set_application_id('com.mini.Remote.AccessTest')
 assert app.register()
 app.activate()
@@ -41,7 +41,7 @@ def send(method, value=''):
 
 
 def ready():
-    wait(lambda: app.child is not None and app.code.get_text() == '等待连接')
+    wait(lambda: app.child is not None and app.host_detail.get_text() == '等待连接')
 
 
 def listening():
@@ -122,15 +122,15 @@ try:
     assert '的' in initial and initial == cli('status')['device']
     assert (root / 'mini-remote/device-name').read_text(encoding='utf-8') == initial
     assert m['access_settings'].helper('--local-desktop')['name'] == initial
-    wait(lambda: broadcast() == f'true||{initial}', timeout=12)
+    wait(lambda: broadcast() == f'true|{initial}', timeout=12)
     suggestion = m['access_settings'].helper('--suggest-device-name', [initial])
     assert '的' in suggestion and suggestion != initial
     rename_device(suggestion)
     assert 'error' in m['access_settings'].helper('--save-device-name', 'bad\nname')
-    wait(lambda: broadcast() == f'true||{suggestion}', timeout=12)
+    wait(lambda: broadcast() == f'true|{suggestion}', timeout=12)
     app.cli_enabled.set_active(False)
     assert not cli('status')['management']
-    assert cli('host', 'invite', expected=1)['error'] == 'disabled'
+    assert cli('host', 'pause', expected=1)['error'] == 'disabled'
     assert cli('host', 'interfaces') == ['192.168.88.1']
     doctor = cli('doctor', 'host')
     assert doctor['lan']
@@ -152,45 +152,12 @@ try:
         watcher = subprocess.Popen([os.environ['LAB_CLI'], 'host', 'watch', '--json'], stdout=output)
         try:
             wait(lambda: 'snapshot' in events.read_text())
-            assert cli('host', 'invite')['accepted']
-            wait(lambda: app.until)
-            wait(lambda: 'host.invitation_created' in events.read_text())
-            original = app.current_code()
-            # Discovery must never consume the five attempts or open a session.
-            for _ in range(6):
-                with socket.create_connection(('192.168.88.1', 47321), timeout=2) as probe:
-                    probe.sendall(b'?')
-                    probe.shutdown(socket.SHUT_WR)
-                    answer = probe.makefile('rb')
-                    assert answer.read(4) == b'MRP1'
-                    size = int.from_bytes(answer.read(2), 'big')
-                    fields = json.loads(answer.read(size))
-                    assert fields['index'] == original[:2] and fields['probe'] == '1'
-                    assert original not in str(fields)
-                    answer.close()
-            assert app.current_code() == original and not app.members
-            rename_device('书房 PC-2')
-            wait(lambda: broadcast() == f'false|{original[:2]}|书房 PC-2', timeout=12)
-            assert app.current_code() == original
-            rename_device('')
-            assert cli('host', 'invite', 'status')['active']
-            assert app.current_code() not in str(cli('status')) + events.read_text()
-            assert cli('host', 'invite', 'cancel')['accepted']
-            wait(lambda: app.child is None)
-            wait(lambda: 'host.invitation_ended' in events.read_text())
+            assert cli('host','pause')['accepted']
+            wait(lambda: 'paused' in events.read_text())
+            assert cli('host','resume')['accepted']
         finally:
             watcher.terminate()
             watcher.wait(3)
-    check_presence_only()
-    app.action.clicked()
-    wait(lambda: app.until)
-    pending = app.child
-    app.minimize_button.clicked()
-    app.show_item.activate()
-    assert app.current_code() and app.child is pending
-    app.close()
-    wait(lambda: app.child is None)
-    assert pending.poll() is not None and not app.until
     check_presence_only()
     app.show_item.activate()
     app.settings_tab.clicked()
@@ -200,6 +167,9 @@ try:
     set_password()
     ready()
     assert cli('host', 'password', 'status')['enabled']
+    rename_device('书房 PC-2')
+    wait(lambda: broadcast() == 'false|书房 PC-2', timeout=12)
+    rename_device('')
     assert not cli('host', 'access', 'status')['confirm']
     assert cli('host', 'stop')['accepted']
     wait(lambda: not app.child)
@@ -258,21 +228,15 @@ try:
     assert cli('host', 'disconnect', '--all')['accepted']
     ready()
     # Temporary consent must never create a binding, even when the caller asked.
-    for source in ('password', 'code'):
-        credential = 'long-password-for-test'
-        if source == 'code':
-            assert cli('host', 'invite', '--ip', '192.168.88.1')['accepted']
-            wait(lambda: app.until)
-            credential = app.code.get_text().replace('-', '')
-        send(source+'-bind', credential)
-        wait(lambda: app.prompt)
-        assert app.prompt.get_widget_for_response(gtk.ResponseType.APPLY)
-        app.prompt.response(gtk.ResponseType.APPLY)
-        assert client.stdout.readline().strip() == 'once'
-        wait(lambda: app.peer_ip)
-        assert app.method == source and not app.settings.data['devices']
-        app.stop()
-        ready()
+    send('password-bind', 'long-password-for-test')
+    wait(lambda: app.prompt)
+    assert app.prompt.get_widget_for_response(gtk.ResponseType.APPLY)
+    app.prompt.response(gtk.ResponseType.APPLY)
+    assert client.stdout.readline().strip() == 'once'
+    wait(lambda: app.peer_ip)
+    assert app.method == 'password' and not app.settings.data['devices']
+    app.stop()
+    ready()
     send('password-bind', 'long-password-for-test')
     wait(lambda: app.prompt)
     app.prompt.response(gtk.ResponseType.CANCEL)
@@ -307,29 +271,27 @@ try:
         assert cli('host', 'trust', 'revoke', grant['id'])['accepted']
         ready()
     assert not app.settings.data['devices']
-    assert cli('host', 'invite', '--ip', '192.168.88.1')['accepted']
-    wait(lambda: app.until)
-    send('bind', app.code.get_text().replace('-', ''))
+    send('password-bind', 'long-password-for-test')
     wait(lambda: app.prompt)
-    assert not app.prompt.get_widget_for_response(gtk.ResponseType.APPLY)
+    assert app.prompt.get_widget_for_response(gtk.ResponseType.APPLY)
     request = cli('host', 'requests')[0]['id']
     status = cli('doctor')['diagnostics']
     assert status['state']['host']=='pending'
-    assert request not in json.dumps(status) and 'WORK-PC' not in json.dumps(status)
+    assert request not in json.dumps(status) and '书房 水獭' not in json.dumps(status)
     assert cli('host', 'review', request)['accepted']
     assert cli('host', 'reject', 'r0', expected=1)['error'] == 'not_found'
     assert not app.peer_ip
     app.prompt.response(gtk.ResponseType.OK)
     wait(lambda: app.peer_ip)
-    assert client.stdout.readline().strip() == 'true'
+    assert client.stdout.readline().strip() == 'trusted'
     key = app.method
-    assert app.settings.data['devices'][key] == 'WORK-PC'
+    assert app.settings.data['devices'][key] == '书房 水獭'
     trust = cli('host', 'trust', 'list')
     assert len(trust)==1 and key not in str(trust) and not trust[0]['suspended']
     assert cli('host', 'trust', 'revoke', trust[0]['id'], expected=1)['error']=='busy'
     send('other-key')
     other_key = client.stdout.readline().strip()
-    app.settings.save(dict(app.settings.data, devices={key:'WORK-PC', other_key:'SECOND-PC'}))
+    app.settings.save(dict(app.settings.data, devices={key:'书房 水獭', other_key:'SECOND-PC'}))
     app.stop()
     ready()
     # A confirmed lock without a matching Unlock signal. The same worker
@@ -340,7 +302,6 @@ try:
     change(Locked=True)
     wait(listening)
     assert not cli('doctor')['unlocked'] and app.can_listen()
-    assert cli('host', 'invite', expected=1)['error']=='busy'
     send('password-bind', 'long-password-for-test')
     assert client.stdout.readline().strip() == 'denied'
     assert not app.prompt and not app.request_info
@@ -380,7 +341,7 @@ try:
     assert client.stdout.readline().strip() == 'false'
     app.disconnect()
     ready()
-    app.settings.save(dict(app.settings.data, devices={key:'WORK-PC'}, blocked=[key]))
+    app.settings.save(dict(app.settings.data, devices={key:'书房 水獭'}, blocked=[key]))
     send('login')
     assert client.stdout.readline().strip() == 'false'
     change(Locked=False)
@@ -462,18 +423,11 @@ try:
     assert cli('host', 'trust', 'revoke', trust[0]['id'])['accepted']
     ready()
     assert not cli('host', 'trust', 'list')
-    app.action.clicked()
-    wait(lambda: app.until)
-    send('code', app.code.get_text().replace('-', ''))
+    send('password', 'long-password-for-test')
     assert client.stdout.readline().strip() == 'true'
     wait(lambda: app.peer_ip)
-    assert app.method == 'code' and not app.prompt
-    # Simulate PAIRED reaching the UI after a close has already been sent.
-    active = app.child
-    active.stdin.write(b'CLOSE_WINDOW\nINVITE\n')
-    wait(lambda: app.child is active and app.until)
-    assert active.poll() is None and app.peer_ip
-    print('Password, approval, trust, authenticated retry, disconnect, lock, pause and legacy code passed')
+    assert app.method == 'password' and not app.prompt
+    print('Password, approval, trust, authenticated retry, disconnect, lock, and pause passed')
 finally:
     client.kill()
     client.wait()

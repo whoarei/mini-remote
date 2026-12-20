@@ -7,7 +7,7 @@
 ## 准备
 
 1. 先在当前桌面启动 mini-remote，驻留托盘即可。帮助、版本查询和 Skill 查看与导出可以独立运行。
-2. 每次启动时「命令行管理」默认开启。当前用户下的程序可发起连接、邀请、拒绝请求、断开会话，也能在已授权的远控会话中截图和操作键鼠。两端还可暂停、恢复已有访问策略，暂停或撤销已绑定设备。CLI 不输出配对码，不能批准控制、添加信任或设置长期密码。
+2. 每次启动时「命令行管理」默认开启。当前用户下的程序可发起连接、拒绝请求、断开会话，也能在已授权的远控会话中截图和操作键鼠。两端还可暂停、恢复已有访问策略，暂停或撤销已绑定设备。CLI 不能批准控制、添加信任或设置长期密码。
 3. 在「设置」中关闭「命令行管理」后，本次运行期间仍可查询状态和发现设备，已有连接会保留。关闭窗口驻留托盘会保留开关状态，完全退出并重新启动后恢复开启。
 
 **Windows** 安装版和便携版都附带 `mrctl.exe`，安装程序不改 PATH。在安装目录下运行 `.\mrctl.exe`，或在 PowerShell 中设置当前终端别名后使用下面的通用命令。
@@ -24,15 +24,13 @@ mrctl status --json
 
 **首次跨网段连接**请先在一端的图形界面点「连接 → 跨网段添加」，填写对方的私网 IPv4，点「添加设备」。另一端核对来源后点「同意添加」。`mrctl` 不发起或批准直连添加，也不会因执行 `devices` 而弹出添加请求。
 
-**被控电脑**先列出可用地址，选择对方能访问的 IPv4。只有一个地址时可省略 `--ip`。
+**被控电脑**在「本机 → 管理权限」配置长期密码或已有可信设备权限。用下面的命令查看可用地址和访问状态。
 
 ```sh
 mrctl host interfaces --json
-mrctl host invite --ip 192.168.1.100 --json
-mrctl host invite status --json
+mrctl host access status --json
 ```
 
-等待 `active` 为 true，在被控端窗口查看并向信任的人提供完整 8 位配对码。一次性码有效期 120 秒。若已有连接，再执行一次 `host invite` 可邀请更多人加入，沿用当前地址。
 
 **远控电脑**执行 `mrctl devices --json` 查看本轮扫描结果。命令合并同网段公告和已保存地址的直接查询结果，不沿用图形界面的上一轮缓存。只在直连列表保存过的地址若无响应，可能不出现在结果中。
 
@@ -46,25 +44,25 @@ mrctl host invite status --json
 
 两个可达性字段中，`true` 表示服务回答过公开查询，`false` 表示已查询但未获得有效回答。字段缺失表示没有检测结果，例如旧版公告、未开启的被控服务或本轮预算已用完。判断免码连接时还要排除离线记录，最终授权以本次认证为准。
 
-用完整 IPv4 和配对码连接，配对码从标准输入读取，保留前导零，去掉显示用的连字符。
+输入对方的 IPv4 地址，用标准输入传入一行长期密码。
 
 在 PowerShell 7 中运行以下命令。
 
 ```powershell
-Read-Host '8 位配对码' -MaskInput | mrctl client connect 192.168.1.100 --code-stdin --json
+Read-Host '长期密码' -MaskInput | mrctl client connect 192.168.1.100 --password-stdin --json
 mrctl client status --json
 ```
 
 在 Deepin Bash 中运行以下命令。
 
 ```bash
-read -rs -p '8 位配对码 ' code
-printf '%s\n' "$code" | mrctl client connect 192.168.1.100 --code-stdin --json
-unset code
+read -rs -p '长期密码 ' password
+printf '%s\n' "$password" | mrctl client connect 192.168.1.100 --password-stdin --json
+unset password
 mrctl client status --json
 ```
 
-**验证通过后直接连接。** 普通配对、长期密码、可信登录及重连无需本机再次确认。仅填 IP 发起的控制请求和新增信任由图形界面发起，被控端须在 45 秒内明确同意。连接成功后，远控电脑的 `client status` 应显示 `connected`。这表示已建连，画面和输入仍需等待首帧与选屏确认。
+**验证通过后直接连接。** 长期密码、可信登录及重连无需本机再次确认。仅填 IP 发起的控制请求和新增信任由图形界面发起，被控端须在 45 秒内明确同意。连接成功后，远控电脑的 `client status` 应显示 `connected`。这表示已建连，画面和输入仍需等待首帧与选屏确认。
 
 结束时，远控电脑执行 `mrctl client disconnect`。被控电脑也可以执行 `mrctl host sessions --json`，再用返回的完整编号断开指定会话，例如 `mrctl host disconnect s8a13c401-1`。不要缓存上次运行的编号。
 
@@ -106,26 +104,22 @@ mrctl -s c2 client disconnect
 | `version` | 本机 CLI 的版本 |
 | `status` | 主程序版本、平台、本机名、管理开关与两种角色的状态 |
 | `devices` | 刷新局域网设备。`saved` 指本机保存的绑定，`trust_paused` 为上次确认的暂停状态，`trusted` 按本机绑定显示，不代表已通过本次验证。Windows 还可返回 `offline` 离线记录 |
-| `client connect IP --code-stdin` | 从管道读取一行 8 位数字 |
 | `client connect IP --password-stdin` | 对方已启用长期密码时可用。读取一行 UTF-8 密码，保留首尾空格 |
 | `client connect IP --trusted` | 按地址唯一匹配已绑定的在线设备。核实被控端已移除授权后清理本机对应绑定，暂停时保留绑定 |
 | `client sessions` | 列出远控会话，默认以表格显示，支持 `--json` |
 | `client status` | 指定会话的状态和对端地址，空闲时可查询最后一次错误 |
 | `client disconnect` | 取消指定会话的连接或重连，或结束该远控 |
 | `client disconnect --all` | 结束全部远控会话 |
-| `host interfaces` | 可用于邀请的本机 IPv4 列表 |
-| `host status` | 被控状态、当前地址、邀请、请求和成员 |
-| `host invite [--ip IP]` | 创建首次或追加邀请。Deepin 已暂停远控时，先在托盘恢复 |
-| `host invite status` | 查看 `active` 和 `expires_in`，单位为秒 |
-| `host invite cancel` | 撤销尚未使用的邀请，保留已有成员。已进入审批时改用 `host reject` |
+| `host interfaces` | 可用于连接的本机 IPv4 列表 |
+| `host status` | 被控状态、当前地址、请求和成员 |
 | `host requests` | 待处理的远控或绑定审批编号与来源 IP。直连添加弹窗不进入此列表，不能用 `host review` 或 `host reject` 处理 |
 | `host review ID` | 展示本机审批窗口，仍需人工核对 |
 | `host reject ID` | 拒绝对应请求 |
 | `host sessions` | 列出正在连接或已连接的成员，含编号、IP、认证方式、状态和已连接秒数 |
 | `host disconnect ID` | 按会话编号断开一人，支持同 IP 多人 |
-| `host disconnect --all` | 结束本次被控及附带的邀请，断开所有成员。没有成员时用 `host invite cancel` |
+| `host disconnect --all` | 结束本次被控，断开所有成员 |
 
-被控端断开可信成员时会沿用界面的暂停规则，恢复免码访问请进入「远程访问设置」。已配置的常驻监听在临时邀请结束或远控会话退出后按原策略恢复。断开所有成员不会永久关闭长期访问。
+被控端断开可信成员时会沿用界面的暂停规则，恢复免码访问请进入「远程访问设置」。已配置的常驻监听在远控会话退出后按原策略恢复。断开所有成员不会永久关闭长期访问。
 
 ## 在已连接的会话中操作桌面
 
@@ -210,21 +204,21 @@ mrctl -s c1 run steps.json --record activity.jsonl --json
 | --- | --- |
 | `host access status`、`host password status` | 查询访问类型和密码是否启用，不返回凭据。兼容字段 `confirm` 固定为 `false` |
 | `host pause`、`host resume` | 暂停被控、结束当前被控连接，或恢复已有策略。两端都保存暂停状态，重启后仍有效 |
-| `host stop` | 结束当前被控。还会暂时阻止常驻监听自动重启，可执行 `host resume` 或在界面重新发起邀请 |
+| `host stop` | 结束当前被控。还会暂时阻止常驻监听自动重启，可执行 `host resume` 恢复 |
 | `host access settings` | 打开本机访问设置页面。需要人工操作 |
 | `host trust list` | 列出被控端保存的可信设备名称、脱敏编号及暂停状态 |
-| `host trust suspend ID`、`host trust revoke ID` | 暂停或撤销指定设备的免码访问，需无活动会话或邀请。撤销后需重新绑定，原有长期密码仍有效 |
+| `host trust suspend ID`、`host trust revoke ID` | 暂停或撤销指定设备的免码访问，需无活动会话。撤销后需重新绑定，原有长期密码仍有效 |
 | `host displays`、`host audio devices`、`host capabilities` | 查看本机显示器、音频设备、平台支持的编码格式和共享状态，不启动采集 |
 | `doctor [client或host]` | 查询版本、管理开关、地址、角色状态和诊断。两端都返回 `diagnostics`，Deepin 还检查 X11、助手程序和登录会话 |
 | `client stats` | 当前视图、解码尺寸、格式、帧率、往返时延、码率、画面年龄和输入状态 |
 | `host stats` | 按连接列出发送帧率、码率、编码和心跳年龄。每 5 秒采样一次，首个样本前为 null |
 | `watch`、`client watch`、`host watch` | 先输出状态快照，再逐行输出 JSON 变化事件。按 Ctrl+C 结束 |
 
-从 0.14.0 起，`watch` 通过本机 IPC 订阅主程序推送的状态变化，忽略连接时长和倒计时变化。可观察 `host.approval_required`、`host.connected`、`host.disconnected`、`client.state` 等事件。最多 8 路订阅，慢消费者队列满后会被断开。订阅中断后重新运行命令获取新快照，不提供历史回放。环境检查仅描述当前状态，无法替代真实的网络和编解码测试。
+从 0.14.0 起，`watch` 通过本机 IPC 订阅主程序推送的状态变化，忽略连接时长变化。可观察 `host.approval_required`、`host.connected`、`host.disconnected`、`client.state` 等事件。最多 8 路订阅，慢消费者队列满后会被断开。订阅中断后重新运行命令获取新快照，不提供历史回放。环境检查仅描述当前状态，无法替代真实的网络和编解码测试。
 
 ## 供脚本和 AI 使用
 
-`--json` 将成功结果或错误对象作为一行 JSON 写入标准输出。默认成功输出为缩进 JSON 或会话表格，错误说明写入标准错误。不要把密码或配对码作为命令参数，也不要把它们写入脚本、日志或会话记录。
+`--json` 将成功结果或错误对象作为一行 JSON 写入标准输出。默认成功输出为缩进 JSON 或会话表格，错误说明写入标准错误。不要把密码作为命令参数，也不要把它们写入脚本、日志或会话记录。
 
 | 退出码 | 含义 |
 | --- | --- |
@@ -233,9 +227,9 @@ mrctl -s c1 run steps.json --record activity.jsonl --json
 | 2 | 参数或输入凭据格式不正确，`invalid_args` |
 | 3 | 本机通信失败或超时，`ipc`。检查主程序、当前用户和版本 |
 
-写操作返回 `{"accepted":true}` 后，按需每隔 0.5 至 1 秒查询状态，设置总超时。不要依据退出码 0 直接判定已配对，也不要超时后反复提交凭据。
+写操作返回 `{"accepted":true}` 后，按需每隔 0.5 至 1 秒查询状态，设置总超时。不要依据退出码 0 直接判定已连接，也不要超时后反复提交凭据。
 
 - 远控端关注 `client.state` 的 `connecting`、`connected`、`reconnecting`、`stopping`、`idle`。退回空闲时检查 `last_error` 及主窗口提示。
-- 被控端关注 `host.state`、`host.invitation.active`、`host.requests`、`host.peers`。多人共享时可能同时有连接和追加邀请。成员由编号区分，IP 和设备名不代表已验证的身份。
+- 被控端关注 `host.state`、`host.requests`、`host.peers`。多人共享时可能同时有连接和待审批请求。成员由编号区分，IP 和设备名不代表已验证的身份。
 - 收到 `{"error":"disabled","message":"请在设置中开启命令行管理"}` 时，请本机用户决定是否开放。收到 `not_found` 时先重新查询，不要改用断开全部。
 - 收到 `not_ready` 时检查会话、等待首帧或重新查询选屏状态。收到 `stale_frame` 时重新获取画面并重新确认目标位置。
