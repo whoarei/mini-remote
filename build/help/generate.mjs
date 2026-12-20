@@ -24,7 +24,7 @@ function gallery(lines) {
       if (!(x>0 && x<100 && y>0 && y<100)) throw Error('Invalid marker in ' + line);
       return `<i aria-hidden="true" style="left:${x}%;top:${y}%">${i+1}</i>`;
     }).join('') || '';
-    const platform = name.startsWith('deepin') || name==='tray' ? 'deepin' : 'windows';
+    const platform = name.startsWith('deepin') ? 'deepin' : 'windows';
     return `<figure data-os="${platform}"><div class="shot" style="max-width:${w}px"><img alt="${esc(alt)}" width="${w}" height="${h}" src="data:image/png;base64,${bytes.toString('base64')}">${pins}</div><figcaption>${esc(alt)}</figcaption></figure>`;
   });
   return `<div class="gallery g${pictures.length}">${pictures.join('')}</div>`;

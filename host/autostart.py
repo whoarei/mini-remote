@@ -48,9 +48,9 @@ def save(value):
     if not path.exists():
         entry.set_string(ENTRY, 'Type', 'Application')
         entry.set_string(ENTRY, 'Name', 'mini-remote')
-        entry.set_string(ENTRY, 'Exec', '/usr/lib/mini-remote/mini-remote.py --tray')
-        entry.set_string(ENTRY, 'TryExec', '/usr/lib/mini-remote/mini-remote.py')
-        entry.set_string(ENTRY, 'Icon', 'mini-remote')
+    entry.set_string(ENTRY, 'Exec', '/usr/lib/mini-remote/mini-remote --tray')
+    entry.set_string(ENTRY, 'TryExec', '/usr/lib/mini-remote/mini-remote')
+    entry.set_string(ENTRY, 'Icon', 'mini-remote')
     entry.set_boolean(ENTRY, 'Hidden', not value)
     entry.set_boolean(ENTRY, 'X-GNOME-Autostart-enabled', value)
     path.parent.mkdir(parents=True, exist_ok=True)

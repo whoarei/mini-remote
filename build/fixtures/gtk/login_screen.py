@@ -7,22 +7,8 @@ import threading
 from gi.repository import GLib, Gtk
 
 HELPER = '/usr/lib/mini-remote/login_service.py'
-UNIT = 'mini-remote-login.service'
+from login_status import status
 LAN = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
-
-
-def status():
-    try:
-        out = subprocess.check_output(
-            ['/usr/bin/systemctl', 'show', UNIT, '-p', 'UnitFileState', '-p', 'ActiveState'],
-            stderr=subprocess.DEVNULL, timeout=2, text=True)
-    except (OSError, subprocess.SubprocessError):
-        return '无法读取服务状态'
-    if 'UnitFileState=enabled' in out.splitlines():
-        return '已开启' if 'ActiveState=active' in out.splitlines() else '已启用，服务未运行'
-    if 'ActiveState=active' in out.splitlines():
-        return '正在运行，未启用自启动'
-    return '已关闭' if 'UnitFileState=disabled' in out.splitlines() else '未安装服务'
 
 
 def controls(app, page, addresses):

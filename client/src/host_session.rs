@@ -5,9 +5,11 @@ use crate::{host_access, tray, Activity, ClearSession, EXITING, SESSION};
 use anyhow::{ensure, Result};
 use approval::Review;
 use mini_core::{desktop, host_policy::RETRY_TTL};
+#[cfg(windows)]
+use std::process::Command;
 use std::{
     io::Write,
-    process::{ChildStdin, Command, Stdio},
+    process::{ChildStdin, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         Mutex,
@@ -78,6 +80,20 @@ impl Session {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn desktop_changed(&mut self, state: &str) {
+        if state != "OPEN" {
+            self.pending = None;
+            if matches!(self.activity, Activity::Sharing | Activity::Starting) {
+                let _ = self.stop(false);
+                return;
+            }
+        }
+        if let Input::Running(pipe) = &mut self.input {
+            let _ = writeln!(pipe, "DESKTOP {state}");
+        }
+    }
+
     fn close_window(&mut self) -> std::io::Result<()> {
         if self.activity == Activity::Starting && !self.closing {
             if let Input::Running(pipe) = &mut self.input {
@@ -109,7 +125,7 @@ pub fn close_window(expected: u64) -> Result<(), String> {
 
 #[tauri::command]
 pub fn show_control_request(app: tauri::AppHandle) -> Result<(), String> {
-    if !mini_host::desktop_available() || host_access::check_enabled().is_err() {
+    if !crate::desktop_available() || host_access::check_enabled().is_err() {
         return Err("本机无法接收控制请求".into());
     }
     tray::show(&app);
@@ -211,13 +227,20 @@ fn share_worker(
         None => host_access::policy(ip)?,
     };
     let ticket = RETRY.lock().unwrap().take();
-    ensure!(mini_host::desktop_available(), "请先解锁本机");
+    #[cfg(windows)]
+    ensure!(crate::desktop_available(), "请先解锁本机");
+    #[cfg(target_os = "linux")]
+    crate::linux::prepare_host(&mut policy, standby)?;
+    #[cfg(windows)]
     if enrollment {
         ensure!(
             crate::session_service::status() == "ready" && !policy["password"].is_null(),
             "请先启用长期密码并确认无人值守服务正在运行"
         );
     }
+    #[cfg(target_os = "linux")]
+    ensure!(!enrollment, "不支持此访问方式");
+    #[cfg(windows)]
     let _lease = if requested || enrollment {
         crate::session_service::reserve_request_port(ip)?
     } else {
@@ -235,7 +258,11 @@ fn share_worker(
     if SESSION.lock().unwrap().host.as_ref().unwrap().stopped() {
         return Ok(());
     }
-    let mut worker = Command::new(std::env::current_exe()?)
+    #[cfg(windows)]
+    let mut command = Command::new(std::env::current_exe()?);
+    #[cfg(target_os = "linux")]
+    let mut command = crate::linux::bridge();
+    let mut worker = command
         .arg("--host")
         .arg(ip.to_string())
         .arg(if viewing {
@@ -261,6 +288,18 @@ fn share_worker(
         if clipboard && !viewing && !host.clipboard_disabled {
             writeln!(pipe, "CLIPBOARD ON")?;
         }
+        #[cfg(target_os = "linux")]
+        {
+            let state = crate::linux::desktop_state();
+            ensure!(
+                state.state == "OPEN" || (standby && state.state == "LOCKED"),
+                "桌面状态已变化"
+            );
+            if standby {
+                ensure!(policy["login_session"] == serde_json::json!(state.session));
+            }
+            writeln!(pipe, "DESKTOP {}", state.state)?;
+        }
         host.input = Input::Running(pipe);
         Ok(true)
     };
@@ -277,7 +316,7 @@ fn share_worker(
         .map_while(Result::ok)
     {
         if let Some(key) = line.strip_prefix("RETRY_ALLOWED ") {
-            if standby && mini_core::access::valid_key(key) && mini_host::desktop_available() {
+            if standby && mini_core::access::valid_key(key) && crate::desktop_available() {
                 *RETRY.lock().unwrap() = Some((key.to_owned(), Instant::now()));
             }
             continue;
@@ -405,7 +444,7 @@ pub fn disable_clipboard() -> Result<(), String> {
 pub fn approve_share(request: u64, allow: bool, trust: Option<bool>) -> Result<(), String> {
     let mut session = SESSION.lock().map_err(|_| "无法读取会话状态")?;
     let active = session.host.as_mut().ok_or("请求已结束")?;
-    if active.closing || active.stopped() || allow && !mini_host::desktop_available() {
+    if active.closing || active.stopped() || allow && !crate::desktop_available() {
         return Err("请求已结束或桌面已锁定".into());
     }
     let review = active.pending.as_ref().ok_or("请求已结束")?;

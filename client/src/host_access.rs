@@ -1,9 +1,11 @@
 //! Local Windows inbound grants. Never import a controller's outbound bindings.
-use super::access::dpapi;
+use super::{access::dpapi, policy_edit::Change};
 use anyhow::{ensure, Context, Result};
+#[cfg(test)]
+use mini_core::host_policy::DeviceAction;
 use mini_core::{
     access::{Keys, PasswordFile},
-    host_policy::{fingerprint, DeviceAction, DeviceEdit, Permissions},
+    host_policy::{fingerprint, Permissions},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -219,23 +221,6 @@ fn machine_permissions(store: &Store, selected: &[String], password: bool) -> Re
     Ok(rules)
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Change {
-    Save {
-        ip: Ipv4Addr,
-        enabled: bool,
-        trust: Option<bool>,
-        #[serde(default)]
-        edits: Vec<DeviceEdit>,
-        password: String,
-    },
-    Device {
-        id: String,
-        action: DeviceAction,
-    },
-    Reset,
-}
 #[tauri::command]
 pub fn access_status() -> Result<Value, String> {
     Store::load()

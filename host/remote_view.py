@@ -7,7 +7,9 @@ import threading
 import time
 import gi
 from gi.repository import Gtk, Gdk, GLib, GdkPixbuf, Pango
-import access_settings
+from pathlib import Path
+
+HOST = Path(__file__).resolve().with_name("mini-host")
 import clipboard_text
 from window_state import WindowState
 
@@ -194,7 +196,7 @@ class Viewer:
             self.area.connect(name, self.mouse)
         self.area.connect('size-allocate', lambda *_: self.paint())
         box.pack_start(self.area, True, True, 0)
-        self.worker = subprocess.Popen([access_settings.HOST,'--view'],stdin=subprocess.PIPE,
+        self.worker = subprocess.Popen([HOST,'--view'],stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE)
         self.input.put(request)
         threading.Thread(target=self.write, daemon=True).start()

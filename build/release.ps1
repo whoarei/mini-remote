@@ -2,6 +2,7 @@
 param(
  [ValidateSet('all','client','host')][string]$Target='all',
  [string]$Sdk,
+ [string]$WslDistro='Ubuntu-24.04',
  [switch]$Offline,
  [switch]$Stage
 )
@@ -46,6 +47,8 @@ try {
     Get-BuildArchive libdatachannel-v0.25.0.zip 237bef682765b9cdc455b705618e2bae9468bb68673ce5c4b1c510dad978beff
     if (!$Offline){docker build -t mini-remote-cross:rtc --target rtc -f build/Dockerfile .}
     cargo build --locked --release --target aarch64-unknown-linux-gnu -p mini-host -p mrctl --lib -j 2
+    $linuxOffline=if ($Offline){'true'}else{'false'}
+    wsl.exe -d $WslDistro -- bash -lc ('export CARGO_NET_OFFLINE='+$linuxOffline+' CARGO_TARGET_DIR=$HOME/.cache/mini-remote/tauri CARGO_BUILD_JOBS=6; bash build/tauri-arm64.sh')
     docker run --rm --network none --cpus 2 --memory 1500m --mount "type=bind,src=$dir,dst=/src,readonly" --mount "type=bind,src=$Sdk,dst=/sdk,readonly" --mount "type=bind,src=$out,dst=/dist" -w /src -e RK_HEADERS=/sdk/include -e RK_LIBS=/sdk/lib -e CXX=aarch64-linux-gnu-g++ -e RTC_PREFIX=/opt/rtc -e HOST_LIB=/src/target/aarch64-unknown-linux-gnu/release/libmini_host.a -e OUT=/work mini-remote-cross:rtc sh -ec 'sh build/package.sh && cp /work/*.deb /dist/'
  }
  if ($Target -ne 'host'){

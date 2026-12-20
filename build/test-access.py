@@ -14,8 +14,9 @@ from desktop_test import Desktop
 
 root = Path(os.environ['XDG_CONFIG_HOME'])
 assert (root / 'check').is_file() and os.environ['DISPLAY'] != ':0'
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures/gtk'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-m = runpy.run_path('host/mini-remote.py', run_name='test_access')
+m = runpy.run_path('build/fixtures/gtk/mini-remote.py', run_name='test_access')
 gtk, glib = m['Gtk'], m['GLib']
 ctx = glib.MainContext.default()
 m['access_settings'].HOST = root / 'mini-host'

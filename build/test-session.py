@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import shlex
 import shutil
 import signal
 import subprocess
@@ -258,17 +257,16 @@ with TemporaryDirectory() as config:
     os.environ['XDG_CONFIG_HOME'] = config
     os.environ['XDG_CACHE_HOME'] = config
     host = Path(__file__).resolve().parents[1] / 'host'
-    if '--package-layout' in sys.argv:
-        root = host.parent
-        host = Path(config) / 'usr/lib/mini-remote'
-        host.mkdir(parents=True)
-        for line in (root / 'build/package.sh').read_text().splitlines():
-            if line.startswith('install -m ') and line.endswith('"$bin/"'):
-                for source in shlex.split(line)[3:-1]:
-                    if source.startswith('host/'):
-                        shutil.copy2(root / source, host)
-        version = json.loads((root / 'client/tauri.conf.json').read_text())['version']
-        (host / 'VERSION').write_text(version)
+    fixture = host.parent / 'build/fixtures/gtk'
+    src = host
+    host = Path(config) / 'usr/lib/mini-remote'
+    host.mkdir(parents=True)
+    for folder in (src, fixture):
+        for source in folder.glob('*.py'):
+            shutil.copy2(source, host)
+    shutil.copy2(src / 'mini-remote.svg', host)
+    version = json.loads((src.parent / 'client/tauri.conf.json').read_text())['version']
+    (host / 'VERSION').write_text(version)
     sys.path.insert(0, str(host))
     module = runpy.run_path(str(host / 'mini-remote.py'), run_name='session_test')
     for name in ('diagnostics','host_session','host_access','viewer_controls','conversation','chat_transfers','device_name','login_screen','window_state'):

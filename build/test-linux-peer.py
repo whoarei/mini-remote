@@ -46,6 +46,10 @@ def capture():
 
 
 threading.Thread(target=capture, daemon=True).start()
+if os.environ.get('LAB_APP') and os.environ.get('LAB_TAURI') == '1':
+    import runpy
+    runpy.run_path('build/test-tauri-host.py')
+    sys.exit(0)
 if os.environ.get('LAB_DEVICES') == '1':
     import runpy
     runpy.run_path('build/test-device-flow.py', run_name='device_flow')
@@ -60,10 +64,16 @@ password = secrets.token_urlsafe(24)
 def helper(flag, value=None):
     return json.loads(subprocess.check_output([binary,flag],input=json.dumps(value)+'\n',text=True))
 policy = dict(keys=helper('--keys'),password=helper('--password',password))
-with subprocess.Popen([binary, os.environ['LAB_IP'], '--access'],
+command = [binary]
+if os.environ.get('LAB_TAURI') == '1':
+    command = [sys.executable, '-I', '-u', os.environ['BRIDGE'], '--host']
+    policy.update(login_session='lab-seat', locked=False, permissions={})
+with subprocess.Popen([*command, os.environ['LAB_IP'], '--access'],
                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1) as p:
     try:
         p.stdin.write(json.dumps(policy)+'\n')
+        if os.environ.get('LAB_TAURI') == '1':
+            p.stdin.write('DESKTOP OPEN\nCLIPBOARD ON\n')
         def disconnect_first():
             while p.poll() is None:
                 if (Path.home() / 'disconnect-first').exists():
@@ -75,6 +85,8 @@ with subprocess.Popen([binary, os.environ['LAB_IP'], '--access'],
             fields = line.split()
             if fields[0] == 'READY':
                 print(password, flush=True)
+            elif fields[0] == 'LEFT' and os.environ.get('LAB_TAURI') == '1':
+                p.stdin.write('STOP\n')
             elif fields[0] == 'APPROVE':
                 raise AssertionError('password login should connect without a prompt')
             else:

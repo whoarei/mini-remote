@@ -1,0 +1,6 @@
+{
+  "identifier": "linux-titlebar",
+  "platforms": ["linux"],
+  "windows": ["main"],
+  "permissions": ["core:window:allow-close"]
+}

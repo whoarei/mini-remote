@@ -2,6 +2,10 @@ use mini_core::chat::Hub;
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
 use tauri::Manager;
+#[cfg(windows)]
+pub mod files;
+#[cfg(target_os = "linux")]
+#[path = "linux/files.rs"]
 pub mod files;
 
 #[tauri::command]
@@ -56,6 +60,10 @@ pub fn chat(
     request: Value,
     events: tauri::ipc::Channel<Value>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if !crate::linux::chat_available() {
+        return Err("桌面已锁定，解锁后再试".into());
+    }
     let adding = request["op"] == "direct_add";
     hub.command(
         check_consent(request),
@@ -75,7 +83,7 @@ pub fn chat(
 fn check_consent(mut request: Value) -> Value {
     if request["op"] == "direct_reply"
         && request["allow"] == true
-        && (!mini_host::desktop_available() || crate::host_access::check_enabled().is_err())
+        && (!crate::desktop_available() || crate::host_access::check_enabled().is_err())
     {
         request["allow"] = Value::Bool(false);
     }
@@ -83,6 +91,10 @@ fn check_consent(mut request: Value) -> Value {
 }
 #[tauri::command]
 pub fn chat_action(hub: tauri::State<'_, Arc<Hub>>, request: Value) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if !crate::linux::chat_available() {
+        return Err("桌面已锁定".into());
+    }
     if matches!(
         request["op"].as_str(),
         Some("listen" | "connect" | "save_copy" | "direct_add")

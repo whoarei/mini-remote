@@ -3,6 +3,7 @@ window.hostAccess=(()=>{
   const box=$('#access-policy'),summary=$('#access-summary');
   let next=0, revision=0, failures=0, checkingAddress=false, scrollRequested=false, rendered='';
   const host=$('#host'), note=$('#access-note');
+  let loginBusy=false;
   function updateAvailability(){
     const pending=hostSession?.pending||hostSession?.stopPending||hostSession?.stopping;
     box.disabled=!!(accessBusy||connecting||pending);
@@ -11,6 +12,8 @@ window.hostAccess=(()=>{
     note.hidden=!note.textContent;
     const generate=$('#random-password');
     if(generate)generate.disabled=sharing&&!standbyIdle;
+    const login=$('#linux-login');
+    if(login)login.disabled=loginBusy||(sharing&&!standbyIdle);
     updateEye();
   }
   function updateEye(visible){
@@ -26,6 +29,7 @@ window.hostAccess=(()=>{
     eye.setAttribute('aria-pressed',String(show));
   }
   function clearSecrets(){
+    for(const entry of box.querySelectorAll('#linux-login input'))entry.value='';
     const field=$('#new-password');
     if(field){field.value='';updateEye(false);box.oninput?.()}
   }
@@ -138,6 +142,39 @@ window.hostAccess=(()=>{
       if(change.kind==='reset')hostPaused=false;
     },confirmation);
   }
+  function loginSection(saved){
+    const panel=box.querySelector('.machine-access');
+    panel.innerHTML=`<div class="row service-heading"><h2>Deepin 登录前远控</h2><small id="login-state">正在检查…</small></div>
+    <small>使用独立密码接入同网段的登录界面，登录后断开。此项需管理员授权，撤销桌面访问不会关闭它。</small>
+    <fieldset id="linux-login">
+      <label class="policy-address">登录前允许连接的网卡<select id="login-interface"></select></label>
+      <input id="login-secret" type="password" aria-label="登录前远控密码" placeholder="独立远控密码，至少 12 个字符" maxlength="256" autocomplete="new-password">
+      <input id="login-repeat" type="password" aria-label="确认登录前远控密码" placeholder="再次输入，请勿使用系统密码" maxlength="256" autocomplete="new-password">
+      <div class="row service-actions"><button id="login-disable">关闭并清除密码</button><button id="login-apply" class="main-action">开启或更换密码</button></div>
+    </fieldset><small id="login-result" role="status"></small>`;
+    const state=$('#login-state'),result=$('#login-result'),nic=$('#login-interface');
+    for(const [ip,name] of saved.interfaces||[])if(!ip.startsWith('169.254.'))nic.add(new Option(name+' · '+ip,name));
+    invoke('login_screen_status').then(text=>{state.textContent=text}).catch(()=>{state.textContent='无法读取服务状态'});
+    async function configure(enable){
+      const secret=enable?$('#login-secret').value:'';
+      if(enable&&(!nic.value||[...secret].length<12||[...secret].length>128||!secret.trim())){
+        result.textContent='请选择网卡并设置 12 至 128 个字符的独立密码。';return;
+      }
+      if(enable&&secret!==$('#login-repeat').value){result.textContent='两次输入的密码不一致。';return}
+      if(loginBusy||!confirm(enable?'允许持有独立密码的同网段用户控制登录界面？':'关闭登录前远控并删除独立密码？'))return;
+      loginBusy=true;accessBusy=true;updateAvailability();
+      $('#login-secret').value=$('#login-repeat').value='';
+      try{
+        await stopIdle();
+        result.textContent='请完成系统管理员验证。';
+        state.textContent=await invoke('configure_login_screen',{enable,interface:nic.value,secret});
+        result.textContent='登录前远控设置已独立保存。';
+      }catch(e){result.textContent=String(e)}
+      finally{loginBusy=accessBusy=false;updateAvailability();if(!panel.isConnected)void reload()}
+    }
+    $('#login-apply').onclick=()=>configure(true);
+    $('#login-disable').onclick=()=>configure(false);
+  }
   function render(local){
     box.innerHTML=`<div class="desktop-access">
       <label class="policy-address">允许连接的地址 <select id="policy-ip"></select></label>
@@ -181,7 +218,8 @@ window.hostAccess=(()=>{
       $('#access-warning').textContent='无法读取原配置，请先撤销桌面访问再重新设置。';
       $('#access-save').disabled=true;
     }
-    address.replaceChildren(...local.addresses.map(a=>new Option(a,a)));
+    const labels=new Map(saved.interfaces||[]);
+    address.replaceChildren(...local.addresses.map(a=>new Option(labels.has(a)?labels.get(a)+' · '+a:a,a)));
     if(local.addresses.includes(accessPolicy.ip))address.value=accessPolicy.ip;
     else if(local.addresses.includes(addresses.value))address.value=addresses.value;
     address.parentElement.hidden=local.addresses.length===1&&address.value===accessPolicy.ip;
@@ -209,7 +247,8 @@ window.hostAccess=(()=>{
           warning.textContent='长期密码需要 6 至 128 个字符，不能全为空格。';return;
         }
       }
-      const message=request.kind==='reset'?'清除当前用户的可信设备和长期密码，同时撤销这些设备的无人值守访问。':
+      const message=request.kind==='reset'?(linuxDesktop?'清除当前用户的可信设备和长期密码。登录前远控将保留独立设置。':
+        '清除当前用户的可信设备和长期密码，同时撤销这些设备的无人值守访问。'):
         invalidates?'旧密码将立即停用，相关无人值守连接会断开。新密码需在下方更新服务配置后才能用于无人值守。':
         saved.service==='ready'?'保存设置可能中断受影响的无人值守连接。':'';
       try{
@@ -243,16 +282,27 @@ window.hostAccess=(()=>{
       if(!grants.childElementCount)grants.textContent='暂无绑定。对方申请时可选择「允许并信任」。';
     }
     draw();
-    const manage=$('#service-manage'),remove=$('#service-remove'),pause=$('#service-pause');
-    const hint=$('#service-status'),options=$('#service-options'),choices=$('#service-grants');
-    const machinePassword=$('#service-password'),passwordHint=$('#service-password-hint');
-    const enroll=$('#service-enroll');
-    let state='unknown';
-    const chosen=()=>Array.from(choices.querySelectorAll('input:checked')).map(c=>c.value);
     const initialAddress=address.value;
     const edited=()=>edits.size||trust.checked!==!!saved.trust_enabled||use.checked!==!!saved.password||
       secret.value!==''||address.value!==initialAddress;
     const dirty=()=>edited()||!!saved.ip&&address.value!==saved.ip;
+    $('#revoke-all').onclick=()=>apply({kind:'reset'});
+    $('#access-cancel').onclick=()=>{clearSecrets();render(local);updateAvailability()};
+    $('#access-save').onclick=()=>apply({kind:'save',ip:address.value,trust:trust.checked,
+      enabled:use.checked,password:secret.value,edits:Array.from(edits,([id,action])=>({id,action}))});
+    let state='unknown';
+    if(linuxDesktop){
+      loginSection(saved);
+      box.oninput=box.onchange=()=>showService();
+      $('#random-password').addEventListener('click',()=>showService());
+      showService();
+      return;
+    }
+    const manage=$('#service-manage'),remove=$('#service-remove'),pause=$('#service-pause');
+    const hint=$('#service-status'),options=$('#service-options'),choices=$('#service-grants');
+    const machinePassword=$('#service-password'),passwordHint=$('#service-password-hint');
+    const enroll=$('#service-enroll');
+    const chosen=()=>Array.from(choices.querySelectorAll('input:checked')).map(c=>c.value);
     const canUsePassword=!!saved.password&&!hostPaused;
     machinePassword.checked=canUsePassword&&saved.machine_password==='current';
     for(const d of saved.devices){
@@ -265,7 +315,11 @@ window.hostAccess=(()=>{
     const serviceEdited=()=>machinePassword.checked!==(canUsePassword&&saved.machine_password==='current')||
       Array.from(choices.querySelectorAll('input')).some(c=>c.checked!==c.defaultChecked);
     function showService(value){
-      if(!manage.isConnected)return;
+      if(!secret.isConnected)return;
+      $('#access-save').disabled=saved.readable===false||!dirty();
+      $('#access-cancel').hidden=!edited()&&(linuxDesktop||!serviceEdited());
+      $('#revoke-all').hidden=saved.readable!==false&&!saved.password&&!saved.devices.length;
+      if(linuxDesktop)return;
       state=value;
       const install=state==='absent', update=state==='ready'||state==='stopped';
       const available=install||update;
@@ -281,9 +335,6 @@ window.hostAccess=(()=>{
       machinePassword.disabled=!canUsePassword;
       const selected=chosen().length||machinePassword.checked;
       manage.disabled=!available||!validIp||hostPaused||!selected||dirty()||saved.readable===false;
-      $('#access-save').disabled=saved.readable===false||!dirty();
-      $('#access-cancel').hidden=!edited()&&!serviceEdited();
-      $('#revoke-all').hidden=saved.readable!==false&&!saved.password&&!saved.devices.length;
       passwordHint.textContent=!saved.password?'请先在上方启用并保存长期密码。':
         saved.machine_password==='stale'?'原密码已失效。勾选后更新服务配置，才能使用新密码。':
         '勾选后，知道密码的人无需绑定即可控制整机。';
@@ -333,10 +384,7 @@ window.hostAccess=(()=>{
     }
     manage.onclick=()=>configure(state==='absent'?'install':'update');
     remove.onclick=()=>configure('remove');
-    $('#revoke-all').onclick=()=>apply({kind:'reset'});
-    $('#access-cancel').onclick=()=>{clearSecrets();render(local);updateAvailability()};
-    $('#access-save').onclick=()=>apply({kind:'save',ip:address.value,trust:trust.checked,
-      enabled:use.checked,password:secret.value,edits:Array.from(edits,([id,action])=>({id,action}))});
+
   }
   $('#settings-access').onclick=open;
   window.__TAURI__.event?.listen('open-access',open);
@@ -345,10 +393,12 @@ window.hostAccess=(()=>{
     if(!host.hidden&&!document.hidden&&!box.childElementCount)void reload();
   });
   function eligible(){
-    return !accessBusy&&!sharing&&!connecting&&!hostPaused&&accessPolicy.enabled&&
+    return (!linuxDesktop||['OPEN','LOCKED'].includes(desktopState))&&
+      !accessBusy&&!sharing&&!connecting&&!hostPaused&&accessPolicy.enabled&&
       !['ready','stopped','outdated','other_user','unknown'].includes(accessPolicy.service)&&
       !document.querySelector('dialog[open]')&&!checking;
   }
+  const localAddressPresent=ip=>Array.from(addresses.options).some(o=>o.value===ip);
   async function maintain(){
     if(failures && !recovery.hidden)showRetry();
     retry.disabled=!!(checkingAddress||!eligible());
@@ -360,7 +410,8 @@ window.hostAccess=(()=>{
       const available=await localInfo();
       if(!eligible()||ticket!==revision)return;
       if(available===undefined)return;
-      if(!available||!Array.from(addresses.options).some(o=>o.value===accessPolicy.ip)){
+      if(linuxDesktop&&(!accessPolicy.ip||!localAddressPresent(accessPolicy.ip)))await reload();
+      if(!available||!localAddressPresent(accessPolicy.ip)){
         failed();
         return;
       }

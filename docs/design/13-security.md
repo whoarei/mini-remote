@@ -24,7 +24,7 @@
 
 ## 本机控制接口
 
-Windows 的 [mrctl 管道](../../cli/src/pipe.rs)按用户 SID 区分并检查服务端归属。Deepin 的 [CLI 服务](../../host/cli_server.py)检查本机套接字目录和对端 UID。同一用户下的其他程序也可能调用已启用的管理接口。审批保留在被控端界面。多会话命令需要选择具体目标，不能依赖窗口焦点。
+Windows 的 [mrctl 管道](../../cli/src/pipe.rs)按用户 SID 区分并检查服务端归属。Deepin 的 [CLI 服务](../../client/src/linux/socket.rs)检查本机套接字目录和对端 UID。同一用户下的其他程序也可能调用已启用的管理接口。审批保留在被控端界面。多会话命令需要选择具体目标，不能依赖窗口焦点。
 
 ## 撤销与验证
 

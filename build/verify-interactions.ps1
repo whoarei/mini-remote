@@ -24,7 +24,7 @@ try {
             if (!$LinuxTargetDir.StartsWith('/')) { throw 'Expected an absolute Linux target directory' }
             $arguments += "CARGO_TARGET_DIR=$LinuxTargetDir"
         }
-        $arguments += @('sh','-lc','exec sh build/verify-gtk.sh')
+        $arguments += @('sh','-lc','bash build/test-tauri-linux.sh && exec sh build/verify-gtk.sh')
         wsl.exe @arguments
     }
 } finally {

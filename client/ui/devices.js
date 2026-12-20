@@ -615,8 +615,26 @@ window.devicesPage=(()=>{
   refreshAttachment(r,m);
  }
  // Start once per WebView, including tray launches. Changing tabs only refreshes discovery.
- let receiver='starting';
+ let receiver='starting', retryReceiver;
+ const availableDesktop=()=>['OPEN','UNMANAGED'].includes(desktopState);
+ function desktopChanged(next){
+  const wasAvailable=availableDesktop();
+  desktopState=next.state;
+  if(!availableDesktop()){
+   clearTimeout(retryReceiver);
+   receiver='starting';
+   window.hostAccess.leave();
+   if(incoming)decline(incoming);
+   for(const d of document.querySelectorAll('dialog[open]'))d.close();
+   for(const r of rooms.values())if(!r.closed)void event({t:'closed',sid:r.sid});
+  }else if(!wasAvailable){
+   void startReceiver();void window.hostAccess.reload();
+  }
+ }
+
  async function startReceiver(){
+  clearTimeout(retryReceiver);
+  if(!availableDesktop())return;
   const message='暂时无法接收会话，请检查端口 47322，稍后自动重试';
   try{
    await send('listen',null,{on:true});
@@ -625,7 +643,7 @@ window.devicesPage=(()=>{
   }catch{
    receiver='retrying';
    if(!info.textContent)error(message);
-   setTimeout(startReceiver,15000);
+   retryReceiver=setTimeout(startReceiver,15000);
   }
  }
  $('#chat-back').onclick=()=>panel.classList.remove('open');
@@ -703,7 +721,10 @@ window.devicesPage=(()=>{
   for(const r of rooms.values())if(r.peer===e.detail)r.verified=false;
   render();
  });
- void startReceiver();
+ if(linuxDesktop){
+  window.__TAURI__.event.listen('desktop-state',e=>desktopChanged(e.payload))
+   .then(()=>invoke('desktop_state')).then(desktopChanged).catch(error);
+ }else void startReceiver();
  return {show,openPeer,sendDirect:(sid,value)=>send('direct_add',{sid},{value}),
   get receiver(){return receiver},get names(){return nearby.map(d=>d.name)},
   get pendingControl(){return prompt.open && incoming ? {id:'r-'+incoming.sid,ip:incoming.ip} : null},

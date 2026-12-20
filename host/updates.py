@@ -158,4 +158,4 @@ def install(release, path):
 def restart():
     # Reuse the service's main PID and desktop session. Spawning a child and then
     # quitting can cause systemd to terminate the new process with its parent.
-    os.execv('/usr/bin/python3', ['/usr/bin/python3', str(APP_DIR / 'mini-remote.py'), '--tray'])
+    os.execv(APP_DIR / 'mini-remote', ['mini-remote', '--tray'])

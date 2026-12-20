@@ -10,12 +10,6 @@ export MINI_CAPTURE_SOCKET="$work/inert.sock"
 cleanup() {
     kill "${events:-}" "${mock:-}" 2>/dev/null || true
     rm -f "$work/inert.sock" "$work/test.h264" "$work/events"
-    # The tray initializes access settings inside this test's XDG_CONFIG_HOME.
-    if [ -d "$work/config" ]; then
-        rm -f "$work/config/mini-remote/access.json"
-        if [ -d "$work/config/mini-remote" ]; then rmdir "$work/config/mini-remote"; fi
-        rmdir "$work/config"
-    fi
     rmdir "$work"
 }
 trap cleanup EXIT
@@ -40,54 +34,8 @@ PY
 mock=$!
 sleep 0.3
 if [ "$2" = tray ]; then
-    NO_AT_BRIDGE=1 XDG_CONFIG_HOME="$work/config" dbus-run-session -- python3 - "$1" <<'PY'
-import sys, time, runpy
-sys.path.insert(0,'/usr/lib/mini-remote')
-m=runpy.run_path('/usr/lib/mini-remote/mini-remote.py',run_name='mini_tray_test')
-app=m['RemoteApp']()
-app.unlocked=lambda: not app.locked  # isolated Xvfb has no logind seat
-assert app.register()
-app.activate()
-ctx=m['GLib'].MainContext.default()
-def wait(predicate, seconds=4):
-    end=time.monotonic()+seconds
-    while not predicate():
-        if time.monotonic()>end:
-            raise RuntimeError('tray test timed out')
-        ctx.iteration(False)
-        time.sleep(.01)
-try:
-    assert app.addr.set_active_id(sys.argv[1])
-    import secrets
-    password=secrets.token_urlsafe(24)
-    app.settings.save(dict(app.settings.data, interface=app.interfaces()[sys.argv[1]], password=m['access_settings'].helper('--password',password)))
-    app.maintain()
-    wait(lambda: app.standby and app.host_detail.get_text()=='等待连接')
-    worker=app.child
-    app.minimize_button.clicked()
-    assert not app.window.is_visible()
-    event=m['Gdk'].Event.new(m['Gdk'].EventType.BUTTON_PRESS)
-    event.button=1
-    app.tray.emit('button-press-event',event)
-    assert not app.window.is_visible()
-    app.tray.emit('button-press-event',event)
-    assert app.window.is_visible() and app.child is worker
-    app.minimize_button.clicked()
-    assert not app.window.is_visible()
-    print('READY',password,flush=True)
-    wait(lambda: app.connected_at is not None,15)
-    assert not app.window.is_visible() and app.bar.is_visible()
-    assert app.peer_ip and len(app.bar.rows)==1
-    assert app.peer_ip in app.client_address.get_label() and len(app.member_rows)==1
-    assert app.peer_ip in next(iter(app.member_rows.values()))[0].get_children()[0].get_text()
-    assert app.end_item in app.clients_item.get_submenu().get_children()
-    assert app.end_item.get_visible() and app.end_item.get_sensitive()
-    app.settings.save(dict(app.settings.data, paused=True))
-    wait(lambda: app.child is None,15)
-    wait(lambda: app.child is None,15)
-    print('Tray hide, double-click and background access passed',file=sys.stderr)
-finally:
-    app.exit_app()
+    NO_AT_BRIDGE=1 GDK_BACKEND=x11 dbus-run-session -- /usr/bin/python3 - "$1" <<'PY'
+# LAB_TRAY
 PY
     exit 0
 fi

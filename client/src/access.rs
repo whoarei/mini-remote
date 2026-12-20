@@ -1,16 +1,19 @@
-use anyhow::{ensure, Context, Result};
+#[cfg(windows)]
+use anyhow::ensure;
+use anyhow::{Context, Result};
+#[cfg(windows)]
+use mini_core::access::{password_login_for, valid_key, valid_password, Keys, TrustDenied};
+use mini_core::signaling::*;
 pub use mini_core::storage::binding::forget;
 use mini_core::storage::binding::Binding;
 use mini_core::storage::bindings_dir as directory;
+#[cfg(windows)]
 pub(crate) use mini_core::storage::crypto::dpapi;
-use mini_core::{
-    access::{password_login_for, valid_key, valid_password, Keys, TrustDenied},
-    signaling::*,
-};
 use serde::{Deserialize, Serialize};
+use std::{fs, net::Ipv4Addr};
+#[cfg(windows)]
 use std::{
-    fs,
-    net::{Ipv4Addr, SocketAddr, TcpStream},
+    net::{SocketAddr, TcpStream},
     time::Duration,
 };
 #[derive(Serialize)]
@@ -32,6 +35,7 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
     let mut result = vec![];
     for mut device in devices {
         let binding = entries.iter().find(|e| Some(&e.id) == device.id.as_ref());
+        #[cfg(windows)]
         if device.name.is_none() {
             device.name = binding.map(|b| b.name.clone());
         }
@@ -42,6 +46,7 @@ pub fn rows(devices: Vec<Device>) -> Vec<Row> {
             offline: false,
         });
     }
+    #[cfg(windows)]
     for b in entries {
         if !result.iter().any(|r| r.device.id.as_ref() == Some(&b.id)) {
             result.push(Row {
@@ -96,6 +101,7 @@ impl Request {
         ))
     }
 
+    #[cfg(windows)]
     pub fn open(&self) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
         if self.mode == "request" {
             ensure!(self.secret.is_empty() && self.retry_ms == 0);
@@ -182,68 +188,77 @@ impl Request {
         Ok((link, local, remote))
     }
 }
-// An early retry may reach the old listener just before it exits. Only a
-// transport close during a retry handshake is eligible for one extra attempt.
-#[derive(Debug)]
-pub struct RetryInterrupted;
-impl std::fmt::Display for RetryInterrupted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "重连握手中断，请检查网络和设备授权")
-    }
-}
-fn login_error(error: anyhow::Error, retry: bool) -> anyhow::Error {
-    use std::io::{Error, ErrorKind};
-    if error.is::<TrustDenied>() {
-        return error;
-    }
-    if retry
-        && error.downcast_ref::<Error>().is_some_and(|e| {
-            matches!(
-                e.kind(),
-                ErrorKind::ConnectionReset
-                    | ErrorKind::ConnectionAborted
-                    | ErrorKind::BrokenPipe
-                    | ErrorKind::UnexpectedEof
-            )
-        })
-    {
-        return error.context(RetryInterrupted);
-    }
-    error.context("设备身份验证失败，请核对授权，或用长期密码重新申请信任")
-}
-
-#[derive(Debug)]
-pub struct Unavailable;
-impl std::fmt::Display for Unavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "无法连接设备，请确认已开启远控")
-    }
-}
-#[cfg(test)]
-mod tests {
+#[cfg(windows)]
+use errors::login_error;
+#[cfg(windows)]
+pub use errors::{RetryInterrupted, Unavailable};
+#[cfg(windows)]
+mod errors {
     use super::*;
-    #[test]
-    fn only_closed_retry_transports_get_a_second_chance() {
-        use std::io::{Error, ErrorKind};
-        for kind in [
-            ErrorKind::ConnectionReset,
-            ErrorKind::UnexpectedEof,
-            ErrorKind::ConnectionAborted,
-            ErrorKind::BrokenPipe,
-        ] {
-            assert!(login_error(Error::from(kind).into(), true).is::<RetryInterrupted>());
-            assert!(!login_error(Error::from(kind).into(), false).is::<RetryInterrupted>());
+    // An early retry may reach the old listener just before it exits. Only a
+    // transport close during a retry handshake is eligible for one extra attempt.
+    #[derive(Debug)]
+    pub struct RetryInterrupted;
+    impl std::fmt::Display for RetryInterrupted {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "重连握手中断，请检查网络和设备授权")
         }
-        assert!(
-            !login_error(Error::from(ErrorKind::InvalidData).into(), true).is::<RetryInterrupted>()
-        );
-        assert!(!login_error(anyhow::anyhow!("wrong peer key"), true).is::<RetryInterrupted>());
     }
-    #[test]
-    fn dpapi_round_trip() {
-        let mut blob = dpapi(b"test-only", true).unwrap();
-        assert_eq!(dpapi(&blob, false).unwrap(), b"test-only");
-        blob[0] ^= 1;
-        assert!(dpapi(&blob, false).is_err());
+    pub(super) fn login_error(error: anyhow::Error, retry: bool) -> anyhow::Error {
+        use std::io::{Error, ErrorKind};
+        if error.is::<TrustDenied>() {
+            return error;
+        }
+        if retry
+            && error.downcast_ref::<Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::BrokenPipe
+                        | ErrorKind::UnexpectedEof
+                )
+            })
+        {
+            return error.context(RetryInterrupted);
+        }
+        error.context("设备身份验证失败，请核对授权，或用长期密码重新申请信任")
+    }
+
+    #[derive(Debug)]
+    pub struct Unavailable;
+    impl std::fmt::Display for Unavailable {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "无法连接设备，请确认已开启远控")
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn only_closed_retry_transports_get_a_second_chance() {
+            use std::io::{Error, ErrorKind};
+            for kind in [
+                ErrorKind::ConnectionReset,
+                ErrorKind::UnexpectedEof,
+                ErrorKind::ConnectionAborted,
+                ErrorKind::BrokenPipe,
+            ] {
+                assert!(login_error(Error::from(kind).into(), true).is::<RetryInterrupted>());
+                assert!(!login_error(Error::from(kind).into(), false).is::<RetryInterrupted>());
+            }
+            assert!(
+                !login_error(Error::from(ErrorKind::InvalidData).into(), true)
+                    .is::<RetryInterrupted>()
+            );
+            assert!(!login_error(anyhow::anyhow!("wrong peer key"), true).is::<RetryInterrupted>());
+        }
+        #[test]
+        fn dpapi_round_trip() {
+            let mut blob = dpapi(b"test-only", true).unwrap();
+            assert_eq!(dpapi(&blob, false).unwrap(), b"test-only");
+            blob[0] ^= 1;
+            assert!(dpapi(&blob, false).is_err());
+        }
     }
 }

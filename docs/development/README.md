@@ -19,7 +19,7 @@
 ## 修改前确认影响范围
 
 - 新增 [Msg](../../core/src/lib.rs) 字段时，同时核对两端序列化、旧版接收行为、[只读限制](../../core/src/watch.rs)和[通道分派](../../core/src/rtc.rs)。
-- 调整授权时，同时检查 [Windows 审批](../../client/src/host_session/approval.rs)、[Deepin 审批](../../host/host_access.py)和[共享策略](../../core/src/host_policy.rs)。
+- 调整授权时，同时检查 [Windows 审批](../../client/src/host_session/approval.rs)、[Deepin 授权存储](../../client/src/linux/host_access.rs)和[共享策略](../../core/src/host_policy.rs)。
 - 调整数据库时，同时核对[升级事务](../../core/src/storage.rs)、[快照与导入](../../core/src/storage/manage.rs)、[历史读取](../../core/src/storage/history.rs)及旧配置兼容。
 
 构建命令与依赖见[构建说明](../linux-arm64-build.md)。平台打包和验证顺序以[工作流](../../.github/workflows/release.yml)为准。

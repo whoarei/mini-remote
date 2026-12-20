@@ -1,11 +1,15 @@
 use std::{
     fs,
     io::{self, Write},
-    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
+};
+#[cfg(windows)]
+use std::{
+    os::windows::ffi::OsStrExt,
     ptr::{null, null_mut},
 };
 use tauri::{AppHandle, Manager};
+#[cfg(windows)]
 use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
 const MANUAL: &[u8] = include_bytes!("../../dist/mini-remote-help.html");
@@ -60,20 +64,28 @@ fn prepare(root: &Path, topic: &str) -> io::Result<PathBuf> {
 pub fn open_help(app: AppHandle, topic: String) -> Result<(), String> {
     let root = app.path().app_cache_dir().map_err(|e| e.to_string())?;
     let file = prepare(&root, &topic).map_err(|e| format!("无法准备离线帮助，{e}"))?;
-    let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: path is a live, NUL-terminated absolute HTML file name. No arguments.
-    let result = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            windows_sys::w!("open"),
-            path.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if result as isize <= 32 {
-        return Err("无法打开离线帮助，请检查默认浏览器或 HTML 文件关联".into());
+    #[cfg(target_os = "linux")]
+    std::process::Command::new("xdg-open")
+        .arg(&file)
+        .spawn()
+        .map_err(|_| "无法打开离线帮助，请检查默认浏览器")?;
+    #[cfg(windows)]
+    {
+        let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: path is a live, NUL-terminated absolute HTML file name. No arguments.
+        let result = unsafe {
+            ShellExecuteW(
+                null_mut(),
+                windows_sys::w!("open"),
+                path.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize <= 32 {
+            return Err("无法打开离线帮助，请检查默认浏览器或 HTML 文件关联".into());
+        }
     }
     Ok(())
 }
@@ -82,6 +94,7 @@ pub fn open_help(app: AppHandle, topic: String) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn temporary_reader_cannot_prevent_a_manual_update() {
         use std::os::windows::fs::OpenOptionsExt;

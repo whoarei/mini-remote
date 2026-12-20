@@ -9,7 +9,7 @@ function sessionState() {
   const client=rows.length===1 ? rows[0] : {
     state:rows.length?'multiple':'idle',count:rows.length,ip:null,last_error:lastClientError||null
   };
-  return {platform:'windows',management:cliEnabled.checked,host:hostSnapshot(),client,clients:rows};
+  return {platform,management:cliEnabled.checked,host:hostSnapshot(),client,clients:rows};
 }
 const feedInfo=Promise.all([window.__TAURI__.app.getVersion(),deviceName.ready])
   .then(([version])=>({version})).catch(()=>({}));
@@ -33,7 +33,7 @@ async function cliCommand(q) {
   if (targeted && q.target && !matches.length) return fail('not_found','远控会话不存在或已结束');
   const client=matches[0] || summary;
   switch (cmd) {
-    case 'status': return {version:await window.__TAURI__.app.getVersion(), platform:'windows',
+    case 'status': return {version:await window.__TAURI__.app.getVersion(), platform,
       device:(await invoke('local_desktop')).name, management:cliEnabled.checked, client:summary, clients:rows, host};
     case 'client.sessions': return rows;
     case 'devices': return (await invoke('list_devices')).map(d => {
@@ -49,7 +49,7 @@ async function cliCommand(q) {
       const [{devices,config}, displays]=await invoke('audio_settings');
       if (cmd==='host.displays') return displays;
       if (cmd==='host.audio.devices') return devices.map(({id,name})=>({id,name}));
-      return {displays:displays.length,codecs:['h264'],max_sessions:16,
+      return {displays:displays.length,codecs:linuxDesktop?['h264','h265']:['h264'],max_sessions:16,
         audio_enabled:config.enabled,audio_devices:devices.length};
     }
     case 'client.status': return client;
@@ -59,7 +59,7 @@ async function cliCommand(q) {
     case 'doctor': {
       const local=await invoke('local_desktop');
       const diagnostics=await window.runtimeDiagnostics.read().catch(()=>null);
-      return {version:await window.__TAURI__.app.getVersion(),platform:'windows',role:q.role||'both',
+      return {version:await window.__TAURI__.app.getVersion(),platform,role:q.role||'both',
         management:cliEnabled.checked,addresses:local.addresses,lan:!!local.addresses.length,
         client:client.state,host:host.state,paused:hostPaused,
         policy_readable:accessPolicy.readable!==false,diagnostics};

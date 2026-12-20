@@ -40,7 +40,7 @@
     <path transform="translate(571 268) scale(1)" fill="none" stroke="#6646ad" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 3H25V12H3Z M3 16H25V25H3Z M7 7.5H8 M7 20.5H8 M13 7.5H21 M13 20.5H21"/>
     <text x="613" y="290" font-size="21" font-weight="700" text-anchor="start" fill="#6646ad">Deepin ARM64</text>
     <text x="573" y="325" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">Linux x64 · Docker 交叉构建</text>
-    <text x="573" y="355" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">GTK 测试、打包和动态依赖检查</text>
+    <text x="573" y="355" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">Tauri 构建、打包和动态依赖检查</text>
     <path d="M572 370 L983 370" fill="none" stroke="#d2c4f8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="573" y="398" font-size="18" font-weight="650" text-anchor="start" fill="#6646ad">DEB  ·  内含离线手册</text>
     <path d="M261 413V439H520V466" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-n)"/>

@@ -1,4 +1,9 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rerun-if-changed=ui");
+        tauri_build::build();
+        return;
+    }
     // The elevated broker has no dependency on WebView, the user installation
     // or datachannel.dll. Ship it inside the normal, per-user executable.
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());

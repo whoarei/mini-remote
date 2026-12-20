@@ -18,10 +18,13 @@ curl -fsSL --retry 3 https://codeload.github.com/rockchip-linux/mpp/tar.gz/c0876
 curl -fsSL --retry 3 https://codeload.github.com/airockchip/librga/tar.gz/2b32edcb97b601b25683e2941d888c8515da6d55 -o .cache/ci/rga.tar.gz
 docker build --target ci -t mini-remote-cross:ci -f build/Dockerfile .
 cargo build --locked --release --target aarch64-unknown-linux-gnu -p mini-host -p mrctl --lib
+bash build/tauri-arm64.sh
 docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/dist:/dist" mini-remote-cross:ci sh -ec '
   sh build/package.sh
   cmp dist/mini-remote-help.html /work/stage/usr/share/doc/mini-remote/help.html
   bin=/work/stage/usr/lib/mini-remote
+  aarch64-linux-gnu-readelf -d "$bin/mini-remote" | grep -F "[libwebkit2gtk-4.1.so.0]"
+  test -f "$bin/desktop_bridge.py"
   aarch64-linux-gnu-readelf -d "$bin/mini-capture" > /work/deps
   grep -F "[librga.so.2]" /work/deps
   grep -F "[librockchip_mpp.so.1]" /work/deps

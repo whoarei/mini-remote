@@ -44,9 +44,15 @@ pub fn cli_register(channel: Channel<Value>) {
     *UI.lock().unwrap() = Some(channel);
     START.call_once(|| {
         std::thread::spawn(|| {
+            #[cfg(target_os = "linux")]
+            if crate::linux::socket::serve(dispatch, subscribe).is_err() {
+                mini_core::telemetry::log("cli_unavailable", json!({}));
+            }
+            #[cfg(windows)]
             if mrctl::pipe::serve_events(subscribe).is_err() {
                 mini_core::telemetry::log("cli_events_unavailable", json!({}));
             }
+            #[cfg(windows)]
             if mrctl::pipe::serve(dispatch).is_err() {
                 mini_core::telemetry::log("cli_unavailable", json!({}));
             }
@@ -57,6 +63,22 @@ pub fn cli_register(channel: Channel<Value>) {
 fn dispatch(mut request: Value) -> Value {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    #[cfg(target_os = "linux")]
+    if !crate::linux::chat_available()
+        && !matches!(
+            request["cmd"].as_str(),
+            Some(
+                "status"
+                    | "host.status"
+                    | "host.pause"
+                    | "host.stop"
+                    | "client.disconnect"
+                    | "client.disconnect_all"
+            )
+        )
+    {
+        return json!({"error":"busy","message":"请先解锁本机"});
+    }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::channel();
     *PENDING.lock().unwrap() = Some((id, tx));

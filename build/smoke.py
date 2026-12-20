@@ -46,6 +46,8 @@ if ! command -v xvfb-run >/dev/null; then
     export PATH="$tmp/tools/usr/bin:$PATH"
 fi
 """
+        if tray:
+            script=script.replace('# LAB_TRAY',(base/'build/test-tauri-host.py').read_text(encoding='utf8'))
         mode='tray' if tray else 'drag' if drag else 'dock' if dock else 'input'
         size='1920x1080' if dock else '640x480'
         host.stdin.write(bootstrap+f"xvfb-run -a -s '-screen 0 {size}x24 -nolisten tcp' sh -c "+shlex.quote(script)+" fixture \"$1\" "+mode+"\n")
@@ -53,6 +55,13 @@ fi
         host.stdin.write('python3 - "$1" <<PY\n'+fixture+'\nPY\n')
     host.stdin.close()
     line=host.stdout.readline().strip().split()
+    if tray:
+        # D-Bus services may write their startup notices to stdout on Xvfb.
+        while line[:1]!=['READY'] and host.poll() is None:
+            raw=host.stdout.readline()
+            if not raw:
+                break
+            line=raw.strip().split()
     if len(line)!=2 or line[0]!='READY':
         raise RuntimeError('Host was not ready')
     payload=ip+'\n'+line[1]+'\n'

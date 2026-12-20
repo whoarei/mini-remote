@@ -2,13 +2,13 @@
 
 [源码导读](development/README.md) · [发布与升级设计](design/15-update.md) · [测试索引](testing/README.md)
 
-Windows x64 使用 Rust MSVC 构建客户端和 ARM64 Rust 静态库。Docker Desktop 使用本地 Linux 构建器，在 Debian 12 x64 容器里用 aarch64-linux-gnu-g++ 交叉编译 libdatachannel、DRM/RGA/MPP 采集服务，链接静态库后用 dpkg-deb 打包。目标板无需 Docker 或编译工具。设备端窗口使用系统 GTK 3 / Python GI，Windows 表单随 Tauri 打包。
+Windows 和 Deepin 共用 client/ui 及 client/src 的 Tauri 2 主窗口。Windows x64 用 MSVC 构建，使用 WebView2。Deepin ARM64 用 Linux 交叉工具链构建，运行时依赖 WebKitGTK 4.1、Ayatana AppIndicator、GTK 3 和 Python GI。原生查看器还需要 GStreamer。Docker 在 Debian 12 容器中交叉编译 libdatachannel、DRM/RGA/MPP 采集服务，链接 Rust 静态库后将 Tauri 可执行文件和平台组件一起装进 DEB。目标机无需编译工具。
 
 ## 离线手册构建
 
 两端构建机需有 Node.js 22 或 24 和 npm。发布脚本自动安装锁定的构建依赖并生成手册。首次离线编译前先联网执行 `npm ci --prefix build/help --ignore-scripts`。直接运行 Windows Cargo 构建、验证脚本或单独调用 Linux 打包脚本前，先从仓库根目录执行 `node build/help/generate.mjs`。手册输入、测试和版本检查见[构建说明](../build/help/README.md)。
 
-Windows 在编译时嵌入 HTML，按需写入当前用户的版本缓存目录。便携 ZIP 仍只分发原有程序、库和许可证清单。Deepin 安装路径为 `/usr/share/doc/mini-remote/help.html`。发布前检查 DEB 中的 HTML 与 Windows 构建产出的独立手册逐字节一致。
+两端在编译时嵌入 HTML，按需写入当前用户的版本缓存目录。便携 ZIP 仍只分发原有程序、库和许可证清单。Deepin 安装路径为 `/usr/share/doc/mini-remote/help.html`。发布前检查 DEB 中的 HTML 与 Windows 构建产出的独立手册逐字节一致。
 
 ## GitHub Actions 发布
 
@@ -16,7 +16,7 @@ Windows 在编译时嵌入 HTML，按需写入当前用户的版本缓存目录�
 
 [CI & Release](https://github.com/whoarei/mini-remote/actions/workflows/release.yml) 在 PR 和主分支推送时测试并构建 Windows x64 安装程序、便携 ZIP 与 Deepin ARM64 DEB。发布前统一修改 `Cargo.toml`、`client/tauri.conf.json` 和 `build/deb/control`，同步 `Cargo.lock` 与安装文档并提交。发布正式版有两种方式。
 
-- **标签发布**　推送对应提交和标签，例如 `git tag -a v0.24.0 -m "mini-remote 0.24.0"` 后执行 `git push origin v0.24.0`。
+- **标签发布**　推送对应提交和标签，例如 `git tag -a v0.25.0 -m "mini-remote 0.25.0"` 后执行 `git push origin v0.25.0`。
 - **手动发布**　在 Actions → CI & Release → Run workflow 选择分支。标签留空时使用工作区版本，也可输入匹配的 `vX.Y.Z`。构建成功后自动补建标签。已有标签须指向同一提交，已发布版本不会被覆盖。
 
 只有发布任务使用内置 `GITHUB_TOKEN` 的仓库内容写权限。两端检查通过后发布三个包、`mini-remote-help.html` 和 `SHA256SUMS`，无需配置个人令牌。新版本的文件命名和更新规则见[发布与在线更新设计](updates.md)。
@@ -24,6 +24,16 @@ Windows 在编译时嵌入 HTML，按需写入当前用户的版本缓存目录�
 Linux x64 构建机可安装 Rust 1.95.0 和 `aarch64-unknown-linux-gnu` 目标后运行 `bash build/ci-arm64.sh`，需要 Docker、curl 和 unzip。CI 从固定提交下载 MPP 1.1.0 与 librga 1.10.6，按 SHA-256 校验，在容器中交叉编译 MPP 并将用于链接的 librga 副本的 SONAME 设为设备使用的 `librga.so.2`。链接及打包阶段禁用网络。两份板级运行库均由目标系统提供，CI 不读取设备或本地 SDK。交叉编译和动态依赖检查不能替代 RK3588 硬件验收。
 
 ## 本机构建发布包
+构建 Deepin 包时，Windows 还需 WSL2，默认发行版为 `Ubuntu-24.04`，可用 `-WslDistro` 指定其他发行版。WSL 中安装 Rust、Docker 和交叉工具。首次运行需要在该发行版内访问 Docker 引擎。
+
+```sh
+sudo apt-get install build-essential gcc-aarch64-linux-gnu pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libsqlite3-dev
+rustup target add aarch64-unknown-linux-gnu
+# 先在仓库根目录生成离线手册，然后执行
+bash build/tauri-arm64.sh
+```
+
+[交叉构建脚本](../build/tauri-arm64.sh)通过一次性 Debian 容器解包 arm64 开发库，缓存到 `~/.cache/mini-remote/tauri-bookworm-arm64`。可通过 `TAURI_SYSROOT` 指定缓存目录。构建后 `.cache/tauri-arm64/` 保存 Tauri 程序和链接阶段使用的 ARM64 SQLite 库。DEB 运行时使用系统的 libsqlite3-0。离线构建也要预先缓存 WSL 的 Rust 工具链、crate 和该目录。单独构建 Windows 无需 WSL。
 
 开发环境为 PowerShell 7.4+、稳定版 Rust（实测 1.95）、MSVC 2022 C++ 工具、CMake、Windows SDK、Docker Desktop Linux 引擎、OpenSSH、curl.exe 和 tar。以下命令从 mini-remote 根目录执行。
 
@@ -41,7 +51,7 @@ rustup target add aarch64-unknown-linux-gnu
 - 构建容器通过只读挂载读取源代码和 SDK，最终链接及打包阶段无网络连接。构建 SDK 不随包发布。发行文件在 `dist/`，包含 ARM64 DEB、Windows x64 安装程序、便携 ZIP、独立手册和 SHA256SUMS。Windows 需要保留 DLL 和 EXE 同目录。
 - 若当前客户端运行中，给 `release.ps1` 传入 `-Stage` 将候选包单独生成到 `.cache/candidate/`。切换版本前在客户端和设备端结束旧会话，成对更新 DEB 和 Windows 程序。
 - `./build/verify.ps1` 执行格式检查、共享模块、CLI 与 Windows 应用单元测试，以及四个模块的 Clippy 检查。Linux 模块使用 ARM64 目标。
-- 单独开发命令行可执行 `cargo build --locked -p mrctl`。Windows 安装包与 ZIP 在主程序旁放置 `mrctl.exe`。ARM64 交叉构建用 `cargo build --locked --release --target aarch64-unknown-linux-gnu -p mini-host -p mrctl --lib`，由打包脚本链接 `libmrctl.a` 和 `native/cli_main.cpp`，安装到 `/usr/bin/mrctl`。GTK 接口随主程序安装为 `cli_server.py`。
+- 单独开发命令行可执行 `cargo build --locked -p mrctl`。Windows 安装包与 ZIP 在主程序旁放置 `mrctl.exe`。ARM64 交叉构建用 `cargo build --locked --release --target aarch64-unknown-linux-gnu -p mini-host -p mrctl --lib`，由打包脚本链接 `libmrctl.a` 和 `native/cli_main.cpp`，安装到 `/usr/bin/mrctl`。Linux 主程序通过 `client/src/linux/socket.rs` 提供本机接口。
 - 在 Visual Studio x64 开发者 PowerShell 执行 `./build/test-display.ps1`，验证 GPU 缩放和锐化、视口裁剪、快捷键、滚轮锚点与输入映射。测试使用本机隐藏窗口，不连接被控电脑。
 - 当前已在本机运行 Docker 构建、DEB 安装和跨机验证。基础镜像标签和 APT 包尚未锁定到镜像摘要及快照，不保证不同日期逐字节复现。
 
@@ -56,7 +66,7 @@ python build/smoke.py 172.16.0.79 --abrupt
 python build/smoke.py 172.16.0.79 --quality
 # 在 72 秒合成画面中唤出 Dock，在比例菜单选择「原始比例」，验证物理像素尺寸。
 python build/smoke.py 172.16.0.79 --dock
-# 在隔离桌面验证最小化后保留常驻访问和托盘双击。
+# 在隔离的 Xvfb 桌面验证托盘启动、重复启动与合成画面远控。
 python build/smoke.py 172.16.0.79 --tray
 # 36 秒内移动并释放弹出的合成画面窗口，检查移动起止事件及正常结束。
 python build/smoke.py 172.16.0.79 --drag

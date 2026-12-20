@@ -16,9 +16,10 @@ if __name__ != 'text_host':
     # shares temporary files to coordinate the clipboard checks.
     os.environ['XDG_CONFIG_HOME'] = str(Path.home()/'controller-config')
     os.environ['XDG_DATA_HOME'] = str(Path.home()/'controller-data')
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures/gtk'))
 sys.path.insert(0,str(Path('host').resolve()))
-m = runpy.run_path('host/mini-remote.py', run_name='text_test')
-m['access_settings'].HOST = Path(os.environ['LAB_BIN'])
+m = runpy.run_path('build/fixtures/gtk/mini-remote.py', run_name='text_test')
+m['access_settings'].HOST = m['remote_view'].HOST = Path(os.environ['LAB_BIN'])
 m['user_store'].HOST = m['access_settings'].HOST
 gtk, glib = m['Gtk'], m['GLib']
 app = m['RemoteApp']()

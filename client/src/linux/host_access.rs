@@ -1,0 +1,237 @@
+//! Preserve Deepin's per-user access.json. Interface names survive DHCP changes.
+use crate::{policy_edit::Change, SESSION};
+use anyhow::{ensure, Context, Result};
+use mini_core::{
+    access::{Keys, PasswordFile},
+    desktop,
+    host_policy::{fingerprint, Permissions},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::Write,
+    net::Ipv4Addr,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+static STORE: Mutex<()> = Mutex::new(());
+#[derive(Serialize, Deserialize, Default)]
+struct Store {
+    interface: Option<String>,
+    keys: Option<Keys>,
+    password: Option<PasswordFile>,
+    #[serde(flatten)]
+    rules: Permissions,
+    #[serde(default)]
+    confirm: bool,
+}
+
+pub fn addresses() -> Vec<(Ipv4Addr, String)> {
+    let mut rows: Vec<_> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|a| match a.ip() {
+            std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => Some((ip, a.name)),
+            _ => None,
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+fn interface(ip: Ipv4Addr) -> Result<String> {
+    addresses()
+        .into_iter()
+        .find(|a| a.0 == ip)
+        .map(|a| a.1)
+        .context("请重新选择本机 IP")
+}
+fn path() -> Result<PathBuf> {
+    Ok(desktop::config_dir()?.join("access.json"))
+}
+impl Store {
+    fn read(file: &Path) -> Result<Self> {
+        let f = match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(file)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(f.metadata()?.len() < 4 * 1024 * 1024);
+        let s: Self = serde_json::from_reader(f)?;
+        s.rules.validate()?;
+        Ok(s)
+    }
+    fn save(&self, file: &Path) -> Result<()> {
+        let parent = file.parent().context("配置目录不存在")?;
+        fs::create_dir_all(parent)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+        tmp.write_all(&serde_json::to_vec(self)?)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(file)?;
+        Ok(())
+    }
+    fn ip(&self) -> Option<Ipv4Addr> {
+        let name = self.interface.as_ref()?;
+        addresses()
+            .into_iter()
+            .find(|(_, i)| i == name)
+            .map(|(ip, _)| ip)
+    }
+    fn snapshot(&self) -> Value {
+        let devices = self.rules.devices.iter().map(|(key,name)| {
+            json!({"id":fingerprint(key),"name":name,"suspended":self.rules.blocked.contains(key)})
+        }).collect::<Vec<_>>();
+        json!({"devices":devices,"ip":self.ip(),"interface":self.interface,"interfaces":addresses(),
+            "trust_enabled":self.rules.trust,"paused":self.rules.paused,"password":self.password.is_some(),
+            "enabled":!self.rules.paused && self.interface.is_some() && (self.password.is_some()||!self.rules.allowed().is_empty())})
+    }
+    fn update(&mut self, change: Change) -> Result<()> {
+        match change {
+            Change::Save {
+                ip,
+                enabled,
+                trust,
+                password,
+                edits,
+            } => {
+                self.interface = Some(interface(ip)?);
+                self.rules = self.rules.clone().edited(edits)?;
+                if let Some(t) = trust {
+                    self.rules.trust = t
+                }
+                if !enabled {
+                    self.password = None
+                } else if !password.is_empty() {
+                    self.password = Some(PasswordFile::register(&password)?)
+                } else {
+                    ensure!(self.password.is_some(), "请设置长期密码")
+                }
+                if self.keys.is_none() && (enabled || self.rules.trust) {
+                    self.keys = Some(Keys::new()?)
+                }
+            }
+            Change::Device { id, action } => self.rules.edit(&id, action)?,
+            Change::Reset => *self = Self::default(),
+        }
+        Ok(())
+    }
+}
+fn modify(change: impl FnOnce(&mut Store) -> Result<()>) -> Result<()> {
+    let _lock = STORE.lock().unwrap();
+    let path = path()?;
+    let mut s = Store::read(&path)?;
+    change(&mut s)?;
+    s.save(&path)
+}
+#[tauri::command]
+pub fn access_status() -> Result<Value, String> {
+    path()
+        .and_then(|p| Store::read(&p))
+        .map(|s| s.snapshot())
+        .map_err(|_| "无法读取访问配置".into())
+}
+#[tauri::command]
+pub async fn access_change(change: Change) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = SESSION.try_lock().map_err(|_| "会话繁忙")?;
+        if !guard.idle() || !super::chat_available() {
+            return Err("请先解锁本机并结束远控会话".into());
+        }
+        let _lock = STORE.lock().unwrap();
+        let path = path().map_err(|_| "找不到配置目录")?;
+        let mut s = if matches!(change, Change::Reset) {
+            Store::default()
+        } else {
+            Store::read(&path).map_err(|_| "原配置损坏，未覆盖")?
+        };
+        s.update(change).map_err(|e| e.to_string())?;
+        s.save(&path).map_err(|_| "无法保存权限设置")?;
+        crate::host_session::clear_retry();
+        Ok(s.snapshot())
+    })
+    .await
+    .map_err(|_| "访问设置任务失败")?
+}
+pub fn check_enabled() -> Result<()> {
+    ensure!(!Store::read(&path()?)?.rules.paused, "远控已暂停");
+    Ok(())
+}
+pub fn policy(ip: Ipv4Addr) -> Result<Value> {
+    let _lock = STORE.lock().unwrap();
+    let path = path()?;
+    let mut s = Store::read(&path)?;
+    ensure!(s.ip() == Some(ip) && !s.rules.paused);
+    if s.keys.is_none() {
+        s.keys = Some(Keys::new()?);
+        s.save(&path)?;
+    }
+    Ok(json!({"keys":s.keys,"permissions":s.rules,"password":s.password}))
+}
+pub fn pause(key: &str) -> Result<()> {
+    modify(|s| {
+        s.rules.suspend(key);
+        Ok(())
+    })
+}
+pub fn grant(ip: Ipv4Addr, key: &str, name: &str) -> Result<()> {
+    ensure!(super::desktop_available());
+    modify(|s| {
+        s.interface = Some(interface(ip)?);
+        s.rules.grant(key, name)
+    })
+}
+pub fn save_pause(paused: bool) -> Result<()> {
+    crate::host_session::clear_retry();
+    modify(|s| {
+        s.rules.paused = paused;
+        Ok(())
+    })
+}
+#[tauri::command]
+pub fn set_access_paused(paused: bool) -> Result<(), String> {
+    let sessions = SESSION.try_lock().map_err(|_| "会话繁忙")?;
+    if sessions.host.is_some() {
+        return Err("请先结束被控会话".into());
+    }
+    save_pause(paused).map_err(|_| "保存访问设置失败".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_access_upgrade_keeps_credentials_private() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("access.json");
+        let peer = Keys::new()?.public;
+        let keys = Keys::new()?;
+        let password = PasswordFile::register("test-only-password")?;
+        let legacy = json!({"interface":"eth0","trust":true,"paused":false,"confirm":true,
+            "devices":{(peer.clone()):"测试设备"},"blocked":[],"keys":keys,"password":password});
+        fs::write(&file, legacy.to_string())?;
+        let mut s = Store::read(&file)?;
+        assert_eq!(s.rules.allowed(), std::slice::from_ref(&peer));
+        let status = s.snapshot();
+        assert_eq!(status["password"], true);
+        assert!(status.get("keys").is_none());
+        assert!(!status.to_string().contains(&peer));
+        s.rules.suspend(&peer);
+        s.save(&file)?;
+        let saved: Value = serde_json::from_slice(&fs::read(&file)?)?;
+        for field in ["keys", "password", "interface", "devices"] {
+            assert_eq!(saved[field], legacy[field]);
+        }
+        assert!(Store::read(&file)?.rules.allowed().is_empty());
+        assert_eq!(fs::metadata(file)?.permissions().mode() & 0o777, 0o600);
+        Ok(())
+    }
+}

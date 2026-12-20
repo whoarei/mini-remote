@@ -6,7 +6,7 @@
 
 ## 第一期 · 兼容迁移
 
-Windows 用户根目录为 `%LOCALAPPDATA%\mini-remote`，Deepin 为 `$XDG_DATA_HOME/mini-remote`（默认 `~/.local/share/mini-remote`）。数据库位于根目录的 `data/mini-remote.db`。每个系统用户一个库，安装版和便携版共享。Windows 通过 Tauri storage 命令，Deepin 通过 mini-host --storage 标准输入调用 Rust 公共模块。GTK 与前端均不执行 SQL。
+Windows 用户根目录为 `%LOCALAPPDATA%\mini-remote`，Deepin 为 `$XDG_DATA_HOME/mini-remote`（默认 `~/.local/share/mini-remote`）。数据库位于根目录的 `data/mini-remote.db`。每个系统用户一个库，安装版和便携版共享。两端通过 Tauri 的 `storage` 命令调用 Rust 公共模块。Deepin 原生查看器和提示条通过 `mini-host --storage` 保存状态。界面不执行 SQL。
 
 存储版本由 PRAGMA user_version 控制。新库在 BEGIN IMMEDIATE 内建表并执行 quick_check，启用 WAL、FULL 同步、外键和忙等待。遇到更高版本拒绝写入。settings 采用有类型的 JSON，窗口和音频使用只读视图，保留原字段、DPI、框架尺寸和未知扩展。devices.identity_id 只用于管理备注，不能授权登录。
 

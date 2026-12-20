@@ -2,7 +2,7 @@
 Name=mini-remote
 Name[zh_CN]=mini-remote 远程控制
 Type=Application
-Exec=/usr/lib/mini-remote/mini-remote.py
+Exec=/usr/lib/mini-remote/mini-remote
 Icon=mini-remote
 Terminal=false
 Categories=Network;RemoteAccess;

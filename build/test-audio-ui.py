@@ -8,6 +8,7 @@ import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, GLib
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures/gtk'))
 sys.path.insert(0, str(Path('host').resolve()))
 from audio_settings import Editor
 from remote_view import AudioMenu

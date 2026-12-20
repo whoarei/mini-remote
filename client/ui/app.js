@@ -1,11 +1,14 @@
 'use strict';
+const linuxDesktop=window.__MINI_LINUX__===true;
+const platform=linuxDesktop?'linux':'windows';
+let desktopState=linuxDesktop?'STARTING':'OPEN';
 const $ = selector => document.querySelector(selector);
 const ip = $('#ip'), list = $('#devices'), info = $('#info');
 const refresh = $('#refresh'), connect = $('#connect'), empty = $('#empty');
 const invoke = window.__TAURI__.core.invoke;
 const appWindow = window.__TAURI__.window.getCurrentWindow();
-$('#minimize').onclick = () => appWindow.minimize();
-// If the tray failed to initialize, Windows provides its own window controls.
+$('#minimize').onclick = () => linuxDesktop ? appWindow.close() : appWindow.minimize();
+// A platform without a tray uses its own window controls.
 appWindow.isDecorated?.().then(native => { $('#minimize').hidden = native; }).catch(() => {});
 const password = $('#password'), remember = $('#remember'), cancel = $('#cancel');
 const modes = ['password', 'trusted'];
@@ -279,7 +282,7 @@ versionButton.onclick = checkUpdate.onclick = async () => {
       return;
     }
     const confirmInstall = connecting || sharing;
-    const method = kind==='setup' ? '安装版将下载并校验安装程序，静默覆盖安装。' :
+    const method = kind==='deb'?'将下载并校验 ARM64 安装包，安装需管理员授权。':kind==='setup' ? '安装版将下载并校验安装程序，静默覆盖安装。' :
       '便携版将下载 ZIP，按文件清单更新当前目录。';
     updateMessage.textContent = `当前版本 ${current}，发现新版本 ${latest}。\n${method}完成后自动重启 mini-remote。` +
       (confirmInstall ? '\n下载不会断开连接，安装前会再次确认。' : '');
@@ -422,7 +425,7 @@ document.addEventListener('keydown', e => {
   const slot = e.ctrlKey && /^[1-4]$/.test(e.key) ? Number(e.key)-1 : -1;
   if (slot < 0 && e.key !== 'F5') return;
   e.preventDefault(); // never reload the WebView during a session
-  if (e.repeat || $('dialog[open]') || $(':popover-open')) return;
+  if (e.repeat || $('dialog[open]') || (CSS.supports('selector(:popover-open)')&&$(':popover-open'))) return;
   if (slot >= 0) selectTab(tabs[slot]);
   else if (!$('#conversations').hidden) void window.devicesPage?.show();
   else if (!$('#controller').hidden) void scan();

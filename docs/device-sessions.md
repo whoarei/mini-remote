@@ -80,7 +80,7 @@
 ## 当前实现
 
 - 仅凭 IP 请求控制时，对方须在 45 秒内允许本次连接。已在远控时再次连接同一目标会切回原窗口。被控端拒绝同一控制端的重复连接，并允许不同控制端同时加入。
-- 两端共用 [Rust 权限规则](../core/src/host_policy.rs)和[被控工作进程](../host/src/access.rs)。[Windows 存储](../client/src/host_access.rs)保留当前用户 DPAPI 加密和选定 IPv4，[GTK 存储](../host/access_settings.py)保留用户配置文件和网卡名。入站和出站绑定彼此独立。
+- 两端共用 [Rust 权限规则](../core/src/host_policy.rs)和[被控工作进程](../host/src/access.rs)。[Windows 存储](../client/src/host_access.rs)保留当前用户 DPAPI 加密和选定 IPv4，[Deepin 存储](../client/src/linux/host_access.rs)保留用户配置文件和网卡名。入站和出站绑定彼此独立。
 - [会话通道](../core/src/chat.rs)在程序启动时自动监听 TCP 47322，包括托盘启动。发送首条消息前完成 Noise XX 握手，支持持钥证明的设备可以从会话顶部单独核验身份。双方须在加密通道内确认会话协议 v4。版本不一致时会提示更新，待发送的内容保留在本机。同一端口也分流[直连添加](../core/src/chat/introduction.rs)、[本次控制请求](../core/src/chat/request.rs)和[公开状态查询](../core/src/signaling/direct.rs)。三者都不会创建聊天记录。
 - 两端用独立会话编号隔离正文、草稿、附件与邀请。文字上限 8 KiB。设备会话服务共用 16 个连接名额，握手、待确认的申请及短查询也会暂时占用名额。每条最多 16 个未完成附件，单文件上限 16 GiB。接收目录由本机指定，临时文件通过 SHA-256 校验后以不覆盖方式提交。图片自动接收至内存，校验格式、尺寸及完整性后生成静态缩略图。会话内存缓存最近 64 张以内，累计不超过 32 MiB。启用聊天历史时另存加密原件，主动保存可获得普通图片文件。
 
@@ -107,7 +107,7 @@
 | Windows 前端 | `node build/test-enrollment.cjs` | Edge 和模拟 Tauri 接口，检查能力切换、取消勾选、仅本次提示和事件脱敏 |
 | 会话与访问设置 | `node build/test-conversations.cjs` | 双设备草稿分离、文件读块、手动接收、第二屏邀请、仅观看状态及权限设置 |
 | Windows 本机策略 | `cargo test --locked -p mini-remote host_access` | 临时文件与当前用户 DPAPI 往返、默认关闭、非明文存储、移除与重置 |
-| GTK 界面 | `dbus-run-session -- xvfb-run -a /usr/bin/python3 build/test-session.py` | 设备列表、草稿、附件筛选、审批、已有远控和主题回归 |
+| 旧 GTK 客户端兼容用例 | `dbus-run-session -- xvfb-run -a /usr/bin/python3 build/test-session.py` | 设备列表、草稿、附件筛选、审批、已有远控和主题回归 |
 | 双机模拟 | `LAB_DEVICES=1 unshare -Urn sh build/test-dual.sh` | 设置 LAB_BIN 为本机构建的 Linux mini-host 路径，LAB_FRAME 为合成 640 × 480 H.264 IDR 帧路径。两个隔离网络实际传文件、观看并确认首帧、关闭画面继续聊天，再验证 Linux 控制端绑定及重连 |
 | Linux 被控端 | `sh build/test-access.sh` | 独立网络命名空间、临时配置和 Xvfb，运行控制端测试程序、GTK、Rust 工作进程与 CLI，媒体后端使用测试替身 |
 | 跨网段直连 | `LAB_DIRECT_EXPIRY=1 sh build/test-access.sh` | 禁用组播的隔离网络，核对拒绝、取消、45 秒过期、同意后双向保存、设备会话、密码认证、移除与服务恢复。此测试不传输实际画面 |

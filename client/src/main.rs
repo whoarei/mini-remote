@@ -1,19 +1,37 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::{audio, desktop_available, host_access, tray, update};
+#[cfg(windows)]
+use mini_host::desktop_available;
 mod access;
+#[cfg(windows)]
 mod audio;
+#[cfg(windows)]
 mod autostart;
 mod cli;
 mod conversation;
+#[cfg(windows)]
 mod display;
 mod help;
+#[cfg(windows)]
 mod host_access;
 mod host_session;
+mod policy_edit;
+#[cfg(windows)]
 mod session_service;
+#[cfg(windows)]
 mod taskbar;
+#[cfg(windows)]
 mod tray;
+#[cfg(windows)]
 mod update;
+#[cfg(windows)]
 mod viewer;
+#[cfg(windows)]
 mod viewer_cli;
+#[cfg(windows)]
 mod window_state;
 use access::Request;
 use anyhow::{ensure, Context, Result};
@@ -228,6 +246,19 @@ fn disconnect(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[tauri::command]
+fn focus_viewer(client_id: String) -> Result<(), String> {
+    let mut sessions = SESSION.lock().unwrap();
+    let pipe = sessions
+        .viewers
+        .get_mut(&client_id)
+        .and_then(|v| v.pipe.as_mut())
+        .ok_or("远控窗口尚未就绪")?;
+    writeln!(pipe, "FOCUS").map_err(|_| "无法切换窗口".into())
+}
+
+#[cfg(windows)]
 #[tauri::command]
 fn focus_viewer(client_id: String) -> Result<(), String> {
     use std::ptr::{null, null_mut};
@@ -281,6 +312,10 @@ async fn connect(
     let cancelled = Arc::new(AtomicBool::new(false));
     let activity = {
         let mut sessions = SESSION.try_lock().map_err(|_| "正在更新或启动会话")?;
+        #[cfg(target_os = "linux")]
+        if !desktop_available() {
+            return Err("请先解锁本机".into());
+        }
         if sessions.host.is_some() || EXITING.load(Ordering::SeqCst) {
             return Err("请先结束被控会话或等待退出".into());
         }
@@ -374,7 +409,11 @@ fn run_worker(
     if cancelled.load(Ordering::SeqCst) {
         return Ok("closed".into());
     }
-    let mut worker = Command::new(std::env::current_exe()?)
+    #[cfg(windows)]
+    let mut command = Command::new(std::env::current_exe()?);
+    #[cfg(target_os = "linux")]
+    let mut command = linux::bridge();
+    let mut worker = command
         .arg("--worker")
         .env(
             "MINI_REMOTE_WINDOW_THEME",
@@ -459,10 +498,14 @@ fn run_worker(
 #[tauri::command]
 fn open_data_directory() -> Result<(), String> {
     let path = mini_core::desktop::config_dir().map_err(|_| "找不到数据目录")?;
-    std::process::Command::new("explorer.exe")
-        .arg(path)
-        .spawn()
-        .map_err(|_| "无法打开目录".to_string())?;
+    Command::new(if cfg!(windows) {
+        "explorer.exe"
+    } else {
+        "xdg-open"
+    })
+    .arg(path)
+    .spawn()
+    .map_err(|_| "无法打开目录".to_string())?;
     Ok(())
 }
 #[tauri::command]
@@ -474,36 +517,42 @@ async fn storage(request: serde_json::Value) -> Result<serde_json::Value, String
 }
 fn main() {
     let cmd = std::env::args().nth(1).unwrap_or_default();
-    if cmd == "--access-service" {
-        std::process::exit(session_service::dispatch());
-    }
-    if cmd == "--remove-session-service" {
-        std::process::exit(if session_service::remove_for_uninstall() {
-            0
-        } else {
-            1
-        });
-    }
-    if cmd == "--cleanup-uninstall" {
-        let ok = mini_core::storage::request(serde_json::json!({"op":"purge_history"})).is_ok();
-        std::process::exit(if ok { 0 } else { 1 });
-    }
-    if cmd == "--host" {
-        let Some(ip) = std::env::args().nth(2).and_then(|s| s.parse().ok()) else {
-            std::process::exit(1)
-        };
-        if let Err(e) = mini_host::windows_host(ip) {
-            mini_core::telemetry::failure("failure", &e);
-            std::process::exit(1);
+    #[cfg(windows)]
+    {
+        if cmd == "--access-service" {
+            std::process::exit(session_service::dispatch());
         }
-        return;
-    }
-    if matches!(cmd.as_str(), "--worker" | "--smoke") {
-        viewer::run(cmd == "--smoke");
-        return;
+        if cmd == "--remove-session-service" {
+            std::process::exit(if session_service::remove_for_uninstall() {
+                0
+            } else {
+                1
+            });
+        }
+        if cmd == "--cleanup-uninstall" {
+            let ok = mini_core::storage::request(serde_json::json!({"op":"purge_history"})).is_ok();
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+        if cmd == "--host" {
+            let Some(ip) = std::env::args().nth(2).and_then(|s| s.parse().ok()) else {
+                std::process::exit(1)
+            };
+            if let Err(e) = mini_host::windows_host(ip) {
+                mini_core::telemetry::failure("failure", &e);
+                std::process::exit(1);
+            }
+            return;
+        }
+        if matches!(cmd.as_str(), "--worker" | "--smoke") {
+            viewer::run(cmd == "--smoke");
+            return;
+        }
     }
     init_version("discovery", env!("CARGO_PKG_VERSION"));
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder.append_invoke_initialization_script(";window.__MINI_LINUX__=true;");
+    builder
         .manage(Arc::new(mini_core::chat::Hub::default()))
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.get(1).map(String::as_str) != Some("--tray") {
@@ -514,6 +563,7 @@ fn main() {
             if let Err(e) = mini_core::storage::initialize() {
                 mini_core::telemetry::failure("migration_error", &e);
             }
+            #[cfg(windows)]
             if let Ok(v) = winreg::HKCU
                 .open_subkey(r"Software\mini-remote")
                 .and_then(|k| k.get_value::<u32, _>("SessionBar"))
@@ -529,8 +579,16 @@ fn main() {
             tray::login_setting,
             diagnostics,
             help::open_help,
+            #[cfg(windows)]
             session_service::windows_service_status,
+            #[cfg(windows)]
             session_service::windows_service_manage,
+            #[cfg(target_os = "linux")]
+            linux::login_screen_status,
+            #[cfg(target_os = "linux")]
+            linux::configure_login_screen,
+            #[cfg(target_os = "linux")]
+            linux::desktop_state,
             cli::cli_register,
             cli::cli_publish,
             cli::cli_reply,
@@ -573,7 +631,10 @@ fn main() {
         .expect("unable to start UI")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(windows)]
                 window_state::flush(app);
+                #[cfg(target_os = "linux")]
+                linux::shutdown(app);
             }
         });
 }

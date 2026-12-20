@@ -6,10 +6,18 @@
 
 | 职责 | Windows x64 | Deepin ARM64 / X11 |
 | --- | --- | --- |
-| 主窗口 | [Tauri 命令与启动分派](../../client/src/main.rs)、[WebView 界面](../../client/ui/app.js) | [GTK 主程序](../../host/mini-remote.py) |
-| 被控进程管理 | [host_session.rs](../../client/src/host_session.rs) | [host_session.py](../../host/host_session.py) |
+| 主窗口 | [同一套 Tauri 主程序](../../client/src/main.rs)与[界面](../../client/ui)，使用 WebView2 | 相同主程序和界面，使用 WebKitGTK 4.1 |
+| 被控进程管理 | [共享会话管理](../../client/src/host_session.rs)启动本机工作进程 | 相同会话管理通过[系统适配器](../../host/desktop_bridge.py)启动 mini-host |
 | 桌面操作 | [Windows 后端](../../host/src/windows.rs)和[原生采集输入](../../native/windows_host.cpp) | [X11 桌面](../../host/src/desktop.rs)和[本机采集客户端](../../host/src/capture.rs) |
 | 控制端 | [Rust 会话](../../client/src/viewer.rs)和 [Win32 窗口](../../native/viewer.cpp) | [Rust 查看进程](../../host/src/view.rs)和 [GTK 查看器](../../host/remote_view.py) |
+
+## 主窗口共用范围
+
+两端都从 [index.html](../../client/ui/index.html) 加载设备、连接、本机、设置四页，使用同一套样式、主题、缩放、键盘导航、密码显隐和审批操作。修改主窗口只需维护 client/ui。系统差别集中在[本机设置](../../client/ui/access.js)中的服务区域和 [Linux 平台模块](../../client/src/linux)。Windows 无人值守使用管理员授权的桌面凭据。Deepin 登录前远控使用独立密码，服务的开启和关闭仍由 pkexec 授权。
+
+Deepin 从 /usr/lib/mini-remote/mini-remote 启动。旧自启项的 mini-remote.py 仅转交启动参数。托盘、单实例、命令行套接字、长期访问策略和设备会话由 Tauri 主进程管理。系统适配器通过私有管道传递 logind 和 DDE 锁屏状态、调用文件选择器、处理剪贴板和系统更新。查看器、被控提示条和采集服务独立运行，视频帧不经过 WebView。
+
+升级沿用 access.json 的网卡名、密码注册记录、授权和暂停状态。首次启动会读取旧版主窗口位置、页面、缩放、主题和配色，已有 WebView 偏好优先。关闭主窗口隐藏到托盘，退出程序才会结束后台工作。
 
 普通桌面优先使用当前用户的权限。Windows 原生窗口用 Media Foundation 和 D3D11 处理视频。Deepin 查看器在启动时查找可用解码元素，再决定可以声明哪些能力。当前 Deepin 被控路径依赖 RK3588 的 DRM、RGA 与 MPP，不能从支持 Linux 查看推断其他显卡也能被控。
 

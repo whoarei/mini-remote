@@ -13,6 +13,7 @@ async function run(){
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(version=>{
+   window.__MINI_LINUX__=location.search==='?linux';
    const ip='192.168.2.9',local='192.168.2.10';
    const rows=[{ip,name:'Office-PC',os:'windows',idle:true},{ip:'192.168.2.11',name:'RK3588-01',os:'linux',password:true,enroll_v2:true}];
    window.renamePeer=name=>{rows[0].name=name};
@@ -26,11 +27,25 @@ async function run(){
     }
    let config={ip:local,password:false,confirm:true,enabled:false,devices:[]};
    window.__TAURI__={
-    event:{listen:(name,handler)=>{if(name==='open-access')window.openAccess=handler}},
+    event:{listen:async(name,handler)=>{
+      if(name==='open-access')window.openAccess=handler;
+      if(name==='desktop-state')window.desktopTransition=state=>handler({payload:{state}});
+    }},
     app:{getVersion:async()=>version},window:{getCurrentWindow:()=>({isVisible:async()=>true,
      onDragDropEvent:async cb=>{window.nativeDrop=cb}
     })},
     core:{Channel:class{},invoke:async(cmd,args,options)=>{
+     if(window.__MINI_LINUX__){
+      if(cmd==='desktop_state')return {state:'OPEN'};
+      if(cmd==='login_setting')return true;
+      if(cmd==='login_screen_status')return '已关闭';
+      if(cmd==='configure_login_screen'){window.loginRequest=args;return args.enable?'已开启':'已关闭'}
+      if(cmd==='access_status')return {...config,interfaces:[[local,'eth0']]};
+      if(cmd==='diagnostics')return window.report;
+      if(cmd==='audio_settings')return [{devices:[{id:'a',name:'HDMI-1'},{id:'b',name:'HDMI-2'}],
+        config:{enabled:true,allowed:['a','b'],mapping:{1:'a',2:'b'}}},[{id:1,primary:true},{id:2,primary:false}]];
+      if(cmd.startsWith('windows_service'))window.unexpected=cmd;
+     }
      if(cmd==='chat_file_bytes'){
       window.raw={headers:options.headers,data:Array.from(args)};return;
      }
@@ -113,7 +128,65 @@ async function run(){
    await page.mouse.move(0,0);
    if(process.env.MINI_UI_PREVIEW)await page.screenshot({animations:'disabled',path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
   };
-  await page.goto(pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href);
+  const url=pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href;
+  await page.goto(url+'?linux');
+  await get('.chat-peer').first().waitFor();
+  await get('.chat-peer').first().click();
+  await shot('deepin-devices');
+  await click('#chat-add');
+  await get('#direct-input').fill('192.168.2.9');
+  await get('#direct-input').press('Enter');
+  await get('.direct-primary').waitFor();
+  await shot('deepin-direct-add');
+  await click('.direct-primary');
+  await page.evaluate(()=>window.incoming({t:'direct_request',sid:'d1',name:'Office-PC',ip:'10.2.3.4',peer:'mr1-'+'b'.repeat(64),verified:false}));
+  await get('#direct-request').waitFor();
+  await shot('deepin-direct-request');
+  await click('#direct-deny');
+  await click('#out');await shot('deepin-remote');
+  await click('#settings');await shot('deepin-settings');
+  await page.evaluate(data=>{window.report=data},contract.diagnosis);
+  await click('#diagnose');await get('#diag-checks strong').first().waitFor();
+  await shot('deepin-diagnostics');
+  await page.keyboard.press('Escape');
+  await click('#audio-settings');await get('#audio-outputs input').first().waitFor();
+  await shot('deepin-audio');
+  await page.keyboard.press('Escape');
+  await click('#in');
+  await get('#linux-login').waitFor();
+  assert.equal(await get('#service-manage').count(),0);
+  await shot('deepin-idle');
+  await get('#policy-pass').check();
+  await get('#new-password').fill('example-only');
+  await click('#password-eye');
+  assert.equal(await get('#new-password').getAttribute('type'),'text');
+  await click('#password-eye');
+  await get('.machine-access').evaluate(e=>e.scrollIntoView({block:'end'}));
+  await shot('deepin-access');
+  await get('#login-secret').fill('independent-demo');
+  await click('#login-apply');
+  assert.match(await get('#login-result').textContent(),/不一致/);
+  await get('#login-repeat').fill('independent-demo');
+  page.once('dialog',d=>d.accept());
+  await click('#login-apply');
+  await page.waitForFunction(()=>window.loginRequest?.enable);
+  assert.equal(await page.evaluate(()=>window.loginRequest.interface),'eth0');
+  assert.equal(await get('#login-secret').inputValue(),'');
+  await click('#access-save');
+  await page.waitForFunction(()=>window.standby===true,null,{timeout:8000});
+  assert.equal(await page.evaluate(()=>window.lastSave.password),'example-only');
+  await page.evaluate(()=>{window.hostEvent('ADMITTED 192.168.2.9 1 password');window.hostEvent('CONNECTED 1')});
+  await get('#host').evaluate(e=>e.scrollTo(0,0));
+  await shot('deepin-peers');
+  await page.evaluate(()=>window.desktopTransition('LOCKED'));
+  assert.equal(await get('#new-password').count(),0);
+  await page.evaluate(()=>window.desktopTransition('OPEN'));
+  await get('#linux-login').waitFor();
+  assert.equal(await page.evaluate(()=>window.unexpected),undefined);
+  assert.deepEqual(errors,[]);
+  await page.evaluate(()=>localStorage.clear());
+  console.log('Deepin shared pages, login service, password, host and lock transition passed');
+  await page.goto(url);
   await get('.chat-peer').first().waitFor();
   assert(await get('#draft').isEnabled());
   assert.deepEqual(await page.evaluate(()=>window.commands),[{op:'listen',on:true}]);

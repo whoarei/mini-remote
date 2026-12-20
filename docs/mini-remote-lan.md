@@ -1,6 +1,6 @@
 # 局域网直连实现与历史方案
 
-> 初次阅读请从[软件设计说明书](design/README.md)开始。本页保留局域网实现细节、旧版本行为和早期选型。当前工作区版本为 0.24.0，实测记录见[运行与验收](operations.md)。
+> 初次阅读请从[软件设计说明书](design/README.md)开始。本页保留局域网实现细节、旧版本行为和早期选型。当前工作区版本为 0.25.0，实测记录见[运行与验收](operations.md)。
 
 [系统总体架构](design/02-architecture.md) · [网络协议](design/03-network.md) · [设备发现](design/04-discovery.md) · [历史资料](archive/README.md)
 
@@ -14,7 +14,7 @@
 
 ## 设备发现与跨网段添加
 
-本节描述 `v0.24.0` 标签之后的源码。下面按版本保留历史方案。当前操作入口见[使用指南](usage.md#跨网段添加设备)，确认流程见[设备会话](device-sessions.md#直连设备与远控授权)。
+本节描述 `v0.25.0` 的设备发现与添加流程。下面按版本保留历史方案。当前操作入口见[使用指南](usage.md#跨网段添加设备)，确认流程见[设备会话](device-sessions.md#直连设备与远控授权)。
 
 ### 从发现到显示
 
@@ -39,7 +39,7 @@
 
 ![发现、首次漏检、再次漏检和恢复的状态转换，以及连续五轮扫描的例子](diagrams/presence.svg)
 
-[Windows](../client/ui/app.js)和 [Deepin](../host/access_settings.py)按页面分别保留上一轮真实结果。若同一 IP 或同一主机公钥已出现新记录，立即采用本轮状态。绑定、选中项和草稿会影响离线条目是否保留。命令行只使用本轮结果。
+[共享主界面](../client/ui/app.js)按页面分别保留上一轮真实结果。若同一 IP 或同一主机公钥已出现新记录，立即采用本轮状态。绑定、选中项和草稿会影响离线条目是否保留。命令行只使用本轮结果。
 
 - Windows 的「设备」和「连接」页通常在本轮扫描结束 5 秒后发起下一轮。页面或窗口隐藏时跳过，被控等状态也会限制「连接」页扫描。Deepin 使用 5 秒定时器检查可见页，锁屏、正在扫描或与当前操作冲突时跳过。两端都可手动刷新。
 - 用户主动点「添加设备」或「重新添加」时才会对跨网段地址发起添加请求。同网段只在本机保存地址。已配置的私网地址可通过直接查询被发现，mDNS 仍只接纳同网段地址。添加与刷新都不会启动画面采集。
@@ -49,7 +49,7 @@
 
 | 组件 | 选型 | 落地要点 |
 | --- | --- | --- |
-| Deepin 桌面 | GTK 3 + Python GI、Rust 普通用户工作进程 | XRandR 枚举显示器，XTest 注入键鼠，X11 查询指针位置 |
+| Deepin 桌面 | Tauri 2 + WebKitGTK 4.1，Rust 普通用户工作进程 | XRandR 枚举显示器，XTest 注入键鼠，X11 查询指针位置 |
 | Deepin 画面采集 | systemd 按需启动本机 mini-capture | DRM 获取帧，RGA 裁剪并转 NV12，MPP 编成 H.264 或 H.265。通过 Unix 套接字传输压缩帧 |
 | 网络 | Rust mdns-sd，libdatachannel C 接口 | 通过 mDNS 或指定 IP 查找设备，TCP 承载设备会话、认证与信令，媒体和键鼠通过 WebRTC 直连 |
 | Windows | Tauri 2、Rust 会话进程、Win32、Media Foundation、D3D11 | 被控端通过 GDI 采集和 Media Foundation 编码。控制端的原生视频窗口直接渲染，画面不经过 WebView |
@@ -116,7 +116,7 @@
 
 ## 0.19.0 · 登录与设备名称
 
-Deepin 新增单独授权的 LightDM 登录界面远控，已登录桌面支持锁屏时保留或恢复授权连接。Windows 在 0.24.0 加入由管理员独立授权的无人值守服务，当前源码也支持用已获整机授权的长期密码接入。两端可修改设备显示名称并在局域网中更新。详见[登录前远控](usage.md#登录前远控)和[设备名称](usage.md#设备名称)。
+Deepin 新增单独授权的 LightDM 登录界面远控，已登录桌面支持锁屏时保留或恢复授权连接。Windows 在 0.24.0 加入由管理员独立授权的无人值守服务，从 0.25.0 起也支持用已获整机授权的长期密码接入。两端可修改设备显示名称并在局域网中更新。详见[登录前远控](usage.md#登录前远控)和[设备名称](usage.md#设备名称)。
 
 ## 0.18.0 · 图片与文件收发
 
@@ -154,11 +154,11 @@ mrctl 支持 JSON 批处理、画面稳定等待、按需记录和内置 Skill�
 
 批量脚本和 Agent Skill 已在 0.14.0 加入，MCP 接口仍属后续计划。
 
-多设备远控时，Windows 按会话编号保存独立的查看器进程、标准输入管道和取消信号。可信重连期间保留原编号和角色占用。Deepin GTK 按编号维护查看器集合，每个窗口独立解码，关闭最后一条连接后才恢复被控策略。两端都将 GUI 的当前选择和 CLI 的目标解析分开。CLI 在多连接时必须给出唯一目标，之后每条输入、变化探测和截图请求均携带同一编号和视图代号。
+多设备远控时，Windows 按会话编号保存独立的查看器进程、标准输入管道和取消信号。可信重连期间保留原编号和角色占用。Deepin 主进程同样按编号维护查看器集合，每个窗口独立解码，关闭最后一条连接后才恢复被控策略。两端都将 GUI 的当前选择和 CLI 的目标解析分开。CLI 在多连接时必须给出唯一目标，之后每条输入、变化探测和截图请求均携带同一编号和视图代号。
 
 ## 0.12.0 · 双角色命令行
 
-[mrctl](cli.md) 是独立 Rust 程序。每次调用通过本机 IPC 发送一条 JSON 请求并读取一条响应。Windows 由 [Tauri 主进程](../client/src/cli.rs) 通过 Channel 把请求交给连接页处理，Deepin 由 [GTK 接口](../host/cli_server.py) 将会话操作调度到主线程。设备扫描在后台执行。两端沿用界面已有的登录、审批和断开流程，CLI 退出不会停止会话。
+[mrctl](cli.md) 是独立 Rust 程序。每次调用通过本机 IPC 发送一条 JSON 请求并读取一条响应。两端由 [Tauri 主进程](../client/src/cli.rs) 通过 Channel 把请求交给连接页处理，Deepin 的 [Unix 套接字](../client/src/linux/socket.rs)核对调用方身份。设备扫描在后台执行。两端沿用界面已有的登录、审批和断开流程，CLI 退出不会停止会话。
 
 会话和审批编号带有本次被控进程的随机前缀，避免旧请求影响新的会话。
 
@@ -184,7 +184,7 @@ Windows 和 Deepin 在主窗口打开或驻留托盘期间都会发布 mDNS 在�
 | Deepin 长期访问生效 | 在线记录和常驻访问 `v=2` | 监听所选 IPv4 |
 | 完全退出 | 停止发布 | 不监听 |
 
-Windows 由 Tauri 主进程维护在线记录，Deepin 由 GTK 启动独立的 `mini-host --presence` 子进程，父进程关闭管道后子进程退出。两端共用 [Rust 发布与扫描逻辑](../core/src/signaling.rs)，每 5 秒检查一次本机地址和名称，发生变化时重新发布。在线记录只包含版本、设备名、系统类型和局域网地址，不含公钥或访问权限。
+两端均由 Tauri 主进程维护在线记录。两端共用 [Rust 发布与扫描逻辑](../core/src/signaling.rs)，每 5 秒检查一次本机地址和名称，发生变化时重新发布。在线记录只包含版本、设备名、系统类型和局域网地址，不含公钥或访问权限。
 
 被控监听进程单独发布常驻访问记录。扫描时，若在线记录中的地址与被控服务匹配，列表优先展示被控服务。停止监听后，刷新列表仍可看到在线设备。旧版会忽略端口为 0 的在线记录，仍可发现原有常驻访问服务。两端都升级到 0.11.0 后才支持空闲互见。
 
@@ -202,10 +202,10 @@ Windows 与 Deepin 的被控提示条默认贴在主屏右侧，可拖动到左�
 
 | 职责 | 共享规则或执行位置 | 平台适配 |
 | --- | --- | --- |
-| 授权范围和设备权限 | [host_policy.rs](../core/src/host_policy.rs)处理仅本次、信任、暂停、恢复、移除和重连条件 | [Windows 配置](../client/src/host_access.rs)和 [GTK 配置](../host/access_settings.py)读写本机原有格式 |
-| 认证和批准 | [auth.rs](../host/src/access/auth.rs)选择允许的凭据，[local.rs](../host/src/access/local.rs)核对请求编号、决定、时限和保存回执 | [Windows 审批](../client/src/host_session/approval.rs)和 [GTK 审批](../host/host_access.py)在本机复核桌面状态 |
-| 被控和分享 | [access.rs](../host/src/access.rs)管理监听、审批、成员及断开原因 | [Windows 进程](../client/src/host_session.rs)、[WebView](../client/ui/host.js)和 [GTK 会话](../host/host_session.py)处理进程回收和状态展示 |
-| 主动远控 | 控制端和被控端的凭据分开存储 | [Windows 查看器](../client/src/viewer.rs)和 [GTK 控制页](../host/viewer_controls.py)负责外连和窗口 |
+| 授权范围和设备权限 | [host_policy.rs](../core/src/host_policy.rs)处理仅本次、信任、暂停、恢复、移除和重连条件 | [Windows 配置](../client/src/host_access.rs)和 [Deepin 配置](../client/src/linux/host_access.rs)读写本机原有格式 |
+| 认证和批准 | [auth.rs](../host/src/access/auth.rs)选择允许的凭据，[local.rs](../host/src/access/local.rs)核对请求编号、决定、时限和保存回执 | [两端的审批流程](../client/src/host_session/approval.rs)在本机复核桌面状态 |
+| 被控和分享 | [access.rs](../host/src/access.rs)管理监听、审批、成员及断开原因 | [共享会话管理](../client/src/host_session.rs)和 [WebView](../client/ui/host.js)处理进程回收和状态展示 |
+| 主动远控 | 控制端和被控端的凭据分开存储 | [Windows 查看器](../client/src/viewer.rs)和 [Deepin 查看器](../host/remote_view.py)负责外连和窗口 |
 
 普通停止、关闭主窗口和手动断开是三种不同操作。退出、更新和暂停访问用 `STOP`，保留各设备的授权。手动断开用 `DISCONNECT` 或 `DISCONNECT_ALL`，暂停对应设备的免码权限。只有完成连接后意外中断且设备仍获授权，工作进程才允许短时重试。重启监听时沿用剩余时间，暂停或撤销后不能使用旧的重试资格。
 
@@ -224,7 +224,7 @@ Windows x64 新增当前用户安装程序，保留便携 ZIP。两种方式共�
 两个平台均采用同一认证、信令、RTC 媒体和控制协议。一次会话保持单向视频和双向控制消息。切换方向需要结束会话并重新授权。两个角色共用 Rust 被控会话循环，平台能力由各自的桌面和视频后端提供。
 
 - Windows 的 Tauri 主窗口通过匿名管道管理独立的 `--host` 进程。仅凭 IP 请求控制和新增绑定需要本机批准，长期凭据验证成功后直接接入。在默认交互桌面上通过 GDI 和 Media Foundation 生成 H.264，使用 Win32 输入接口。侧边被控提示条由被控进程维护。
-- Linux 的 GTK 主窗口使用 `mini-host --view` 发起连接。该模式不打开采集设备。认证凭据及输入由 stdin 传入，stdout 传送带长度的状态消息与 H.264 帧。GStreamer 解码后交给 GTK 显示，首帧显示后才应答 Ack，随后按 Selected 开放操作。支持长期密码、可信设备和本次控制请求。
+- Linux 的 Tauri 主窗口通过系统适配器使用 `mini-host --view` 发起连接。该模式不打开采集设备。认证凭据及输入由 stdin 传入，stdout 传送带长度的状态消息与 H.264 帧。GStreamer 解码后交给 GTK 显示，首帧显示后才应答 Ack，随后按 Selected 开放操作。支持长期密码、可信设备和本次控制请求。
 
 ## 一期设计与历史实现
 
@@ -232,7 +232,7 @@ mini-remote 是通用局域网远程控制工具。Windows 客户端连接被控
 
 一期被控端只适配 Deepin ARM64 / X11 的 RK3588 硬编码。显示器枚举、键鼠注入和视频处理各自通过接口接入。会话层使用统一的视图描述和编码结果，不依赖 Rockchip。其他被控平台需要单独适配和验证。
 
-**选型决定**　共享 Rust 模块通过 C 接口适配 libdatachannel。视频走单向 H.264 媒体轨道，键鼠和控制消息走双向 DataChannel。被控端采用 GTK 3，Windows 使用 Tauri 2 连接页和独立 Win32 会话进程。
+**选型决定**　共享 Rust 模块通过 C 接口适配 libdatachannel。视频走单向 H.264 媒体轨道，键鼠和控制消息走双向 DataChannel。两端的 Tauri 2 主窗口与原生远控窗口各自独立。
 
 ```text
 被控端                                               Windows x64
@@ -255,7 +255,7 @@ mini-remote 是通用局域网远程控制工具。Windows 客户端连接被控
 
 ## 0.3.0 · 双标签主窗口
 
-两端共用 `core/src/desktop.rs` 的设备查询，按本机网络地址排除自身。Windows 通过 Tauri 调用，Linux 由 GTK 在后台线程调用 `mini-host --nearby`，不启动采集。标签只决定当前页面。Windows 仍使用独立的会话进程，主窗口通过已有的匿名管道发送停止请求，会话进程释放输入并正常退出。Linux 的审批和会话状态由常驻 GTK 应用维护，切换页面不会重启监听。
+两端主窗口通过 Tauri 调用 `core/src/desktop.rs` 查询设备，按本机网络地址排除自身。切换页面不会重启监听或采集。会话结束时主程序通过匿名管道通知对应工作进程释放输入并退出。
 
 0.4.0 已加入上述两个平台原先缺少的角色。
 
@@ -347,17 +347,11 @@ mini-remote 是通用局域网远程控制工具。Windows 客户端连接被控
 - 复用同一套测试覆盖单屏、双屏、画面坐标、首帧、丢包恢复、改码率、反复重建、热插拔、资源释放和硬编不可用。对不支持的能力检查明确的错误与 UI 提示。
 - 新增同编码格式的硬件后端只修改平台模块、注册和构建配置。若需要在认证、键鼠或 Windows 显示界面中加入厂商判断，应重新检查接口边界。
 
-## 主窗口与 Rust + Tauri 2 候选方案（早期选型）
+## 双平台主窗口与会话窗口
 
-当前 GTK 窗口通过管道控制 Rust 工作进程。已连接时关闭主窗口会保留会话，提示条、主窗口和托盘均可断开连接。
+Windows 和 Deepin 编译同一个 [Tauri 2 程序](../client/src/main.rs)，加载同一份[本地界面](../client/ui)。主窗口隐藏后保留托盘、在线状态和现有连接。访问策略编辑、设备列表和审批共用同一流程，系统服务设置按平台显示。
 
-| 层次 | 推荐实现与验证点 |
-| --- | --- |
-| 桌面 UI | Tauri 2 加本地静态资源。设备上按需创建主窗口，定位到活动显示器并确认位置后再展示。外部导航和远程脚本禁用。连接后销毁主 WebView，保留状态菜单，验证 Deepin 托盘可见性及内存回收 |
-| 共享业务层 | Rust 管理认证、发现、信令、会话和进程生命周期。只向前端开放必要的状态读取及认证、刷新、取消、断开命令。前端不接触设备权限和媒体缓冲区 |
-| WebRTC 绑定 | 使用启用媒体模块的 libdatachannel 原生库。核对 [datachannel-sys](https://docs.rs/datachannel-sys/latest/datachannel_sys/) 的实际版本，0.23.0+0.23.2 的接口列表缺少 H.264 解包。建议两端锁定同版原生库，使用 [v0.25.0 的 rtc.h](https://github.com/paullouisageneau/libdatachannel/blob/v0.25.0/include/rtc/rtc.h) 生成最小 FFI 绑定并封装资源所有权、回调生命周期和线程退出，避免混用旧绑定与新库 |
-| 视频与键鼠 | 设备保留独立硬件采集进程。Windows 用 Tauri 做连接页，用原生 Win32 窗口承载 Media Foundation + D3D11 远控画面，原生收集鼠标键盘。视频帧不经过 JS、Canvas 或 Tauri IPC |
-| 构建及验收 | 在独立 ARM64 构建环境准备 WebKitGTK 4.1 和 GTK 开发包。现场已安装两者运行库，尚未验证 Tauri 应用启动。Windows 使用 WebView2。分别测未打开、等待连接、销毁 WebView 后和传输中四种状态的总 CPU、进程组 PSS 与 AVS 掉帧。若资源回收不达标，设备窗口回到 GTK 方案 |
+Windows 使用 WebView2 和独立 Win32 查看器。Deepin 使用 WebKitGTK 4.1 和独立 GTK/GStreamer 查看器。原生进程负责媒体和键鼠，主界面通过管道发送命令、接收状态。详见[平台适配](design/14-platform.md)。
 
 ## 验证顺序和上线条件
 

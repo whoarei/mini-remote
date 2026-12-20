@@ -2,6 +2,8 @@
 
 [设计目录](design/README.md) · [测试索引](testing/README.md) · [会话超时与恢复](design/07-session.md#暂停恢复与结束)
 
+0.25.0 统一 Windows 和 Deepin 的主窗口，新增跨网段添加与 Windows 无人值守密码授权。Deepin 需安装 WebKitGTK 4.1。
+
 0.24.0 新增 Windows 无人值守服务，包含设备会话的文件传输协议更新，升级前请先完成传输。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
 
 ## 设备发现与直连验收
@@ -12,7 +14,7 @@
 | --- | --- | --- |
 | 公告与查询 | `cargo test --locked -p mini-core signaling::` | 拒绝无效服务组合和非私网的直连输入。查询回复不能覆盖本机信任字段 |
 | Windows UI | `./build/verify-interactions.ps1 -WindowsOnly` | 模拟 Tauri 接口，检查邀请粘贴、等待和取消、过期回执、同意与拒绝、移除和漏检恢复 |
-| GTK UI | `sh build/verify-gtk.sh --ui-only` | 使用模拟助手与虚拟桌面，检查 IP 选择、确认前锁屏、自动刷新、草稿保留和服务状态 |
+| Linux 主窗口 | `bash build/test-tauri-linux.sh` | 在隔离网络和 Xvfb 启动真实 Tauri，验证 WebKitGTK、旧配置、命令行、暂停、恢复与诊断 |
 | 网络与审批 | `LAB_DIRECT_EXPIRY=1 sh build/test-access.sh` | 在隔离的 Linux 网络命名空间中关闭组播，指定双向路由。检查拒绝、取消、实际等待 45 秒过期、同意后仅保存 TCP 实际来源和目标、聊天握手、指定 IP 并用密码认证。移除后刷新不再触发弹窗 |
 | 服务恢复 | 同一脚本的 [test-direct.py](../build/test-direct.py) | 切回同一子网并开启组播，保留在线公告，停止和恢复 47322。检查 `chat_reachable` 从 `false` 恢复为 `true` |
 
@@ -65,19 +67,19 @@
 
 ## 0.18.0 收发功能验收
 
-本地开发包使用 0.17.0 内部版本号，正式包由 GitHub Actions 从版本提交重新构建。Windows 界面测试使用 Edge 和模拟的 Tauri 接口。GTK 在 Xvfb 中按安装清单运行，验证图标提示、复制图片、另存为取消、保存目录切换和暂停后的进度显示。
+本地开发包使用 0.17.0 内部版本号，正式包由 GitHub Actions 从版本提交重新构建。Windows 界面测试使用 Edge 和模拟的 Tauri 接口。旧 GTK 兼容用例在 Xvfb 中运行，验证图标提示、复制图片、另存为取消、保存目录切换和暂停后的进度显示。
 
 两个隔离的 Linux 网络命名空间使用真实会话进程验证图片与文件收发、接收前无落盘、路径不外发、同名自动编号和会话结束后另存副本。Windows 与 Linux 的核心测试还覆盖同时保存同名文件、校验失败和取消后的清理。未在 Windows 与实体 RK3588 之间实测本版互传。
 
 ## 跨平台自动化验收
 
-在已配置 Edge、Playwright 和 WSL 的 Windows 开发机上，从仓库根目录执行以下命令。Linux 环境需要 Rust、g++、iproute2、GTK 3、Ayatana AppIndicator、Xvfb、D-Bus 和可用的非特权用户及网络命名空间。
+在已配置 Edge、Playwright 和 WSL 的 Windows 开发机上，从仓库根目录执行以下命令。Linux 环境需要 Rust、g++、iproute2、xdotool、WebKitGTK 4.1 开发包、GTK 3、Ayatana AppIndicator、Xvfb、D-Bus 和可用的非特权用户及网络命名空间。
 
 ```powershell
 ./build/verify-interactions.ps1 -Distribution Ubuntu-24.04
 ```
 
-两端使用同一份 [交互验收数据](../build/ui-contract.json)，检查主窗口尺寸、导航、设置顺序、帮助目标、诊断字段、复制动作和重试间隔。Windows 测试使用 Edge 和模拟的 Tauri 接口，开机自启动测试不会改写实际注册表。GTK 测试从打包脚本提取安装清单，在临时目录加载程序。随后 [访问集成测试](../build/test-access.sh) 在独立网络内运行真实工作进程，使用模拟媒体后端，验证端口冲突、崩溃恢复、审批和可信授权。任一阶段失败都会以非零状态退出。
+两端使用同一份 [交互验收数据](../build/ui-contract.json)，检查主窗口尺寸、导航、设置顺序、帮助目标、诊断字段、复制动作和重试间隔。Windows 测试使用 Edge 和模拟的 Tauri 接口，开机自启动测试不会改写实际注册表。同一套页面测试覆盖 Linux 平台分支，包括独立登录密码和锁屏切换。Linux 实际窗口测试先生成离线手册，再运行 `bash build/test-tauri-linux.sh`。设置 `MINI_UI_PREVIEW` 可保存窗口截图。旧 GTK 主程序仅保存在 `build/fixtures/gtk`，用于兼容性回归，不随 DEB 发布。随后 [访问集成测试](../build/test-access.sh) 在独立网络内运行真实工作进程，使用模拟媒体后端，验证端口冲突、崩溃恢复、审批和可信授权。任一阶段失败都会以非零状态退出。
 
 CI 分别运行 `./build/verify-interactions.ps1 -WindowsOnly` 和 `sh build/verify-gtk.sh --ui-only`。本地 Linux 完整验收使用 `sh build/verify-gtk.sh`。双虚拟桌面的 WebRTC 测试见下文。
 
@@ -90,7 +92,7 @@ CI 分别运行 `./build/verify-interactions.ps1 -WindowsOnly` 和 `sh build/ver
 | 检查标题栏 | 版本号和调色板可用，窗口控制按钮只有「最小化到托盘」 |
 | 移动和缩放窗口，切换主标签页，退出托盘后再次启动 | 主窗口恢复普通窗口位置、尺寸和上次手动选择的标签页。远控窗口在下次连接时单独恢复布局 |
 | 最大化后退出，再打开并还原 | 保留最大化前的普通窗口尺寸。移除外接屏后，重新打开的窗口位于可用屏幕上 |
-| 常驻监听期间最小化，再双击托盘或选择「打开主窗口」 | 恢复窗口不会重启工作进程 |
+| 常驻监听期间最小化，再从托盘选择「打开主窗口」 | 恢复窗口不会重启工作进程 |
 | 在主窗口按 Alt+F4 | 保留常驻访问和已有连接 |
 | 启动后立即停止，或模拟停止失败 | 已受理的停止请求在进程结束后释放会话。请求失败时保留当前信息，可再次停止或审批 |
 | 分享或被控期间打开「本机」页 | 当前连接显示在设置上方。通过设置、托盘或 CLI 跳转也不停止原会话。保存时取消确认仍保留连接，确认后等待工作进程退出再应用修改 |
@@ -103,7 +105,7 @@ CI 分别运行 `./build/verify-interactions.ps1 -WindowsOnly` 和 `sh build/ver
 | 主动断开可信连接，或退出程序 | 主动断开暂停该设备的免码访问，退出程序不额外暂停设备 |
 | 对比 `host pause` 和 `host stop` | 前者在重启后仍然暂停，后者仅阻止本次运行自动恢复监听 |
 
-Windows 运行 `node build/test-tabs.cjs`、`node build/test-conversations.cjs` 和 `cargo test --locked -p mini-remote`。GTK 运行 `dbus-run-session -- xvfb-run -a /usr/bin/python3 build/test-session.py` 和 `sh build/test-access.sh`。发布前在实际桌面补测系统快捷键、托盘还原及退出确认。Windows 托盘创建失败时应有系统标题栏，最小化到任务栏，关闭时走退出流程。
+Windows 运行 `node build/test-tabs.cjs`、`node build/test-conversations.cjs` 和 `cargo test --locked -p mini-remote`。Linux 运行 `bash build/test-tauri-linux.sh` 和 `sh build/test-access.sh`。发布前在实际桌面补测系统快捷键、托盘还原及退出确认。Windows 托盘创建失败时应有系统标题栏，最小化到任务栏，关闭时走退出流程。
 
 ## 2026-12-17 设备会话开发版验收
 
@@ -112,7 +114,7 @@ Windows 运行 `node build/test-tabs.cjs`、`node build/test-conversations.cjs` 
 | 检查 | 实测范围 |
 | --- | --- |
 | Rust | `build/verify.ps1` 的 56 项测试通过，含协议、凭据、分块传输、图片校验、单屏授权和 CLI。专用局域网发现实测与交互式 WebView2 托盘图标测试按原配置跳过。Windows 与 ARM64 的 Clippy 检查通过 |
-| 界面 | Edge 运行 `build/test-tabs.cjs`、`build/test-enrollment.cjs` 和 `build/test-conversations.cjs`，使用模拟 IPC，覆盖默认入口、窄窗口、草稿隔离、文件操作、只读邀请与访问设置。GTK 在独立 D-Bus 和 Xvfb 运行 `build/test-session.py` |
+| 界面 | Edge 运行 `build/test-tabs.cjs`、`build/test-enrollment.cjs` 和 `build/test-conversations.cjs`，使用模拟 IPC，覆盖默认入口、窄窗口、草稿隔离、文件操作、只读邀请与访问设置。旧 GTK 兼容用例在独立 D-Bus 和 Xvfb 运行 `build/test-session.py` |
 | 授权 | WSL 隔离网络运行 `sh build/test-access.sh`，验证密码限流、审批、仅本次、绑定、重连、暂停、撤销和旧流程。该脚本使用媒体替身 |
 | 真实传输 | 编译原生 Linux x64 mini-host，使用 libdatachannel、独立网络命名空间、Xvfb 与合成 H.264 帧。分别以 `LAB_DEVICES=1`、`LAB_TEXT=1` 和普通模式运行 `unshare -Urn sh build/test-dual.sh`。验证双方核对、文件字节一致、单屏观看首帧和结束后继续聊天、Linux 绑定和免码重连、多人键鼠、文本剪贴板与 CLI 截图 |
 | 包和手册 | 构建 Windows x64 便携 ZIP 和 Deepin ARM64 DEB。核对 ZIP 清单、DEB 会话模块及两端离线手册。手册含 22 张图，离线搜索、平台过滤和帮助跳转测试通过 |
@@ -271,7 +273,7 @@ Windows 在 x64 开发环境编译 `build/test-encoder.cpp`，链接库与 `buil
 ## 0.3.0 双标签回归
 
 - Windows 安装 Node、Playwright 和 Edge 后运行 `node build/test-tabs.cjs`。以模拟的 Tauri 接口检查切页、绑定、密码、地址、断开与最小窗口布局。设置 `MINI_UI_PREVIEW` 为已有目录可保存界面截图。
-- Linux 运行 `dbus-run-session -- xvfb-run -a /usr/bin/python3 build/test-session.py`，检查 GTK 外观切换、剪贴板、地址选择、托盘和逐个断开操作。设置 `MINI_UI_PREVIEW` 为已有目录可保存 GTK 主窗口截图。运行 `sh build/test-access.sh` 检查隔离网络的认证、真实查询时排除自身、监听进程保持及撤销授权。
+- Linux 运行 `dbus-run-session -- xvfb-run -a /usr/bin/python3 build/test-session.py`，检查旧版 GTK 外观切换、剪贴板、地址选择、托盘和逐个断开操作。设置 `MINI_UI_PREVIEW` 为已有目录可保存 GTK 主窗口截图。运行 `sh build/test-access.sh` 检查隔离网络的认证、真实查询时排除自身、监听进程保持及撤销授权。
 - 实机另验 Windows 主窗口断开后远端键鼠释放、双屏画质与偏好保存、Deepin 托盘和锁屏，以及不同版本之间的连接。
 
 ## 日志与排障
@@ -374,7 +376,7 @@ Windows 视频处理器按源尺寸转换 NV12，关闭驱动自动图像增强�
 
 - Deepin RK3588 采集适配 Linux X11、单个 DRM card0、线性 XR24 共享帧缓冲。双屏并排要求恰好两块等分辨率、水平相邻的显示器。单屏最大 1920×1080，并排最大 3840×1080。暂未支持任意两屏组合、竖排、跨显卡和旋转。
 - 显示编号按本次桌面几何位置排序，主屏来自 XRandR。捕获不保证包含额外硬件叠加层。客户端回显通用箭头，未同步自定义光标位图。
-- Windows x64 和 Deepin ARM64 均可发起和接受远控。Deepin 使用 Python GI / GTK 3，Windows 使用 Tauri 主窗口和独立 Win32 查看器。Windows 控制端的可信设备会话意外掉线后可在 30 秒内尝试自动重连，Deepin 控制端需手动重连。
+- Windows x64 和 Deepin ARM64 均可发起和接受远控，两端共用 Tauri 主窗口。视频由 Windows 原生窗口或 Deepin GTK/GStreamer 查看器显示。Windows 控制端的可信设备会话意外掉线后可在 30 秒内尝试自动重连，Deepin 控制端需手动重连。
 - Windows 被控端使用 GDI 和 Media Foundation 编码 H.264。RK3588 使用硬编码，按能力选择 H.265 或 H.264。多人共享同一视图时按接收反馈调整帧率，详见[多人视频设计](shared-video.md)。
 - [设备会话](device-sessions.md)支持聊天、图片、普通文件和单屏只读观看。普通远控支持按需共享纯文本剪贴板，默认关闭。只读观看和 Windows 无人值守均不转发剪贴板和声音。暂无本机全局抢回热键或麦克风转发。
 - 仅用于授权的可信局域网。可信设备使用 Noise KK，长期密码登录和密码绑定使用 OPAQUE 和 Argon2。各流程通过 HKDF-SHA256 派生信令密钥，使用 ChaCha20-Poly1305 保护确认消息及 SDP，TCP 信令未另套 TLS。正式推广前应审计认证实现、特权采集进程与依赖再分发许可。

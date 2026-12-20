@@ -37,7 +37,7 @@
     <text x="486" y="147" font-size="21" font-weight="700" text-anchor="start" fill="#08796b">Deepin 桌面用户</text>
     <rect x="481" y="174" width="227" height="76" rx="12" fill="white" stroke="#dbe4ee" stroke-width="1.5"/>
     <path transform="translate(497.6 196.6) scale(1.1)" fill="none" stroke="#08796b" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M9 8A5 5 0 1 1 19 8A5 5 0 1 1 9 8 M4 25V23C4 14 24 14 24 23V25Z"/>
-    <text x="541" y="207" font-size="20" font-weight="700" text-anchor="start" fill="#122942">GTK 主窗口</text>
+    <text x="541" y="207" font-size="20" font-weight="700" text-anchor="start" fill="#122942">Tauri 主窗口</text>
     <text x="541" y="233" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">设置与审批</text>
     <rect x="760" y="174" width="229" height="76" rx="12" fill="white" stroke="#dbe4ee" stroke-width="1.5"/>
     <path transform="translate(776.6 196.6) scale(1.1)" fill="none" stroke="#08796b" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 4H25V19H3Z M14 19V24 M8 24H20"/>
