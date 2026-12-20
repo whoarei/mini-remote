@@ -60,7 +60,7 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.next_client = 1
         self.selected_client = None
         self.window = None
-        self.login_dialog = None
+        self.login_busy = False
         self.syncing = False
         self.stopping = False
         self.members = {}
@@ -152,6 +152,7 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
         if not old or not self.addr.set_active_id(old):
             self.addr.set_active(0)
         self.update_address()
+        self.refresh_access(addresses)
 
     def prepare(self):
         if self.window is not None:
@@ -165,6 +166,8 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.window.connect('key-press-event', self.help_key)
         self.theme_picker = appearance.ThemePicker(self)
         self.window.connect('delete-event', self.close)
+        self.window.connect('hide', lambda *_: self.clear_access())
+        self.window.connect('show', lambda *_: self.refresh_access())
         self.make_caption()
         self.make_content()
         self.bar = session_bar.SessionBar(self)
@@ -284,13 +287,16 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
                     self.discover()
                 elif self.host_tab.get_active():
                     self.update_ips()
+                    self.refresh_access()
                 else:
                     self.sync_autostart()
             return True
         if event.keyval != Gdk.KEY_F1 or event.state & Gtk.accelerator_get_default_mod_mask():
             return False
         page = self.pages.get_visible_child_name()
-        self.open_help('trust' if page == 'access' else page)
+        focus = self.window.get_focus()
+        in_access = self.access_page and focus and focus.is_ancestor(self.access_page)
+        self.open_help('trust' if in_access else page)
         return True
 
     def make_content(self):
@@ -406,9 +412,9 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.clipboard_enabled = Gtk.Switch()
         self.clipboard_enabled.connect('notify::active', self.clipboard_changed)
         option('edit-paste', '共享文本剪贴板', self.clipboard_enabled, '允许已授权控制端读写剪贴板。中文输入使用粘贴并替换剪贴板。')
-        self.access_button = Gtk.Button(label='管理权限', name='quick', width_request=108)
+        self.access_button = Gtk.Button(label='前往本机', name='quick', width_request=108)
         self.access_button.connect('clicked', self.configure)
-        option('changes-prevent', '远程访问设置', self.access_button, '管理可信设备和长期密码。被控期间需先确认断开。')
+        option('changes-prevent', '远程访问设置', self.access_button, '在「本机」页管理长期密码、可信设备和登录前远控。')
         audio = Gtk.Button(label='管理音源', name='quick', width_request=108)
         audio.connect('clicked', lambda _: audio_settings.edit(self))
         option('audio-volume-high', '远程声音', audio, '选择允许共享的输出设备，并为显示器绑定音源。')
@@ -485,7 +491,10 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
     def make_host(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
                       margin_top=32, margin_bottom=22, margin_start=38, margin_end=38)
-        self.pages.add_named(box, 'host')
+        self.host_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.host_content = box
+        self.host_scroll.add(box)
+        self.pages.add_named(self.host_scroll, 'host')
         heading = Gtk.Box(spacing=8)
         heading.add(Gtk.Label(label='允许控制本机', name='title'))
         self.local_refresh = appearance.refresh_button('刷新本机地址')
@@ -529,13 +538,6 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.info.add(actions)
         box.add(self.info)
 
-        access = Gtk.Box(spacing=10)
-        self.access_summary = Gtk.Label(name='detail', xalign=0, wrap=True)
-        access.pack_start(self.access_summary, True, True, 0)
-        self.host_access_button = Gtk.Button(label='管理权限', name='quick')
-        self.host_access_button.connect('clicked', self.configure)
-        access.add(self.host_access_button)
-        box.add(access)
         self.recovery = Gtk.Box(spacing=8)
         self.recovery_hint = Gtk.Label(name='pending', wrap=True, xalign=0)
         self.recovery.pack_start(self.recovery_hint, True, True, 0)
@@ -547,26 +549,29 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
         self.recovery.hide()
         box.add(self.recovery)
 
-        self.details = Gtk.Stack()
-        box.pack_start(self.details, True, True, 0)
-        help_box = Gtk.Box(spacing=10, margin_top=6, valign=Gtk.Align.START)
-        shield = appearance.symbol('changes-prevent')
-        shield.set_valign(Gtk.Align.START)
-        help_box.add(shield)
-        help_box.add(Gtk.Label(label='将本机 IP 告知对方，核对请求后允许本次控制。\n最多 16 人可查看所有屏幕并操作键鼠。',
-                               name='explanation', wrap=True, xalign=0))
-        help_box.set_name('help')
-        self.details.add_named(help_box, 'help')
         clients = appearance.card('clients', 6)
         clients.add(Gtk.Label(label='当前连接', name='heading', xalign=0))
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.connections = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.member_rows = {}
-        scroll.add(self.connections)
-        clients.pack_start(scroll, True, True, 0)
-        self.details.add_named(clients, 'clients')
-        self.hint = Gtk.Label(name='hint', xalign=0, wrap=True)
+        clients.add(self.connections)
+        self.details = clients
+        clients.show_all()
+        clients.set_no_show_all(True)
+        clients.hide()
+        box.add(self.details)
+        self.hint = Gtk.Label(name='hint', xalign=0, wrap=True, no_show_all=True)
+        self.hint.connect('notify::label', lambda w, *_: w.set_visible(bool(w.get_text())))
         box.add(self.hint)
+        header = Gtk.Box(spacing=10)
+        header.add(Gtk.Label(label='远程访问设置', name='access-title', xalign=0))
+        self.access_summary = Gtk.Label(name='detail', xalign=1, wrap=True)
+        header.pack_start(self.access_summary, True, True, 0)
+        box.add(header)
+        self.access_header = header
+        self.access_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.add(self.access_area)
+        box.add(Gtk.Label(label='临时协助只需告知对方本机 IP，核对请求后允许本次控制。普通桌面最多支持 16 人共同操作。',
+                          name='detail', wrap=True, xalign=0))
 
     def update_address(self):
         ip = self.listen_ip if self.child else self.addr.get_active_id()
@@ -608,8 +613,8 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
         def switch(tab):
             draw(tab.get_active())
             if tab.get_active():
-                if self.access_page is not None:
-                    self.finish_access()
+                if page != 'host':
+                    self.clear_access()
                 self.pages.set_visible_child_name(page)
                 # Ignore initial selection and changes requested by workers or CLI.
                 if self.window.get_mapped() and Gtk.get_current_event() is not None:
@@ -625,7 +630,9 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
                     elif page == 'settings':
                         self.sync_autostart()
                     elif page == 'host' and hasattr(self, 'hint'):
+                        self.host_scroll.get_vadjustment().set_value(0)
                         self.update_ips()
+                        self.refresh_access()
         self.appearance.icon_updates.append(lambda: draw(button.get_active()))
         draw(button.get_active())
         content.pack_start(icon, False, False, 0)
@@ -864,8 +871,6 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
     def close_auxiliary_dialogs(self):
         if self.direct_dialog:
             self.direct_dialog.destroy()
-        if self.login_dialog:
-            self.login_dialog.destroy()
         if self.diagnostics_dialog:
             self.diagnostics_dialog.destroy()
         if self.name_dialog:
@@ -873,7 +878,6 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
 
     def hide_to_tray(self, *_):
         self.close_auxiliary_dialogs()
-        self.finish_access()
         self.secret.set_text('')
         # Keep active sessions and mDNS publication untouched.
         self.window.hide()
@@ -978,8 +982,7 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
             self.cli.publish()
         self.clipboard_enabled.set_sensitive(self.clipboard_enabled.get_active() or not (self.members or self.prompt))
         self.bottom.set_visible(bool(self.viewer or self.child or text != '未开启'))
-        self.access_button.set_sensitive(not self.viewer and not self.stopping)
-        self.host_access_button.set_sensitive(not self.viewer and not self.stopping)
+        self.access_available()
         if self.viewer:
             self.session_info.set_text('')
             self.status.set_text(('●  仅观看' if getattr(self.viewer,'watch',False) else '●  远控中')+f' · {len(self.viewers)}')
@@ -1036,7 +1039,6 @@ class RemoteApp(HostAccess, HostSession, ViewerControls, Gtk.Application):
 
     def close(self,*_):
         self.close_auxiliary_dialogs()
-        self.finish_access()
         self.secret.set_text('')
         # A close cancels the pending connection. Existing sessions may be
         # managed via the tray while the window is hidden.

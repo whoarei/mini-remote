@@ -26,6 +26,7 @@ async function run(){
     }
    let config={ip:local,password:false,confirm:true,enabled:false,devices:[]};
    window.__TAURI__={
+    event:{listen:(name,handler)=>{if(name==='open-access')window.openAccess=handler}},
     app:{getVersion:async()=>version},window:{getCurrentWindow:()=>({isVisible:async()=>true,
      onDragDropEvent:async cb=>{window.nativeDrop=cb}
     })},
@@ -41,11 +42,16 @@ async function run(){
      if(cmd==='windows_service_status')return window.broker||'absent';
      if(cmd==='windows_service_manage'){
        if(window.cancelElevation)throw '已取消管理员授权';
-       window.serviceRequest=args;window.broker=args.install?'ready':'absent';config.service=window.broker;return window.broker;
+       window.serviceRequest=args;
+       window.broker=args.action==='remove'?'absent':'ready';
+       config={...config,service:window.broker,machine_password:args.password?'current':'off',
+          machine_ip:config.ip,devices:config.devices.map(d=>({...d,machine:args.devices.includes(d.id)}))};
+       return window.broker;
      }
      if(cmd==='access_change'){
       const c=args.change;
       window.lastSave=c;
+      if(config.machine_password==='current'&&(!c.enabled||c.password))config.machine_password='stale';
       config={...config,trust_enabled:c.trust,password:c.enabled,enabled:c.enabled};return config;
      }
      if(cmd==='cli_publish')window.events.push(args.state);
@@ -57,12 +63,12 @@ async function run(){
      if(cmd==='choose_chat_files'){window.images=args.images;return ['C:\\设计\\项目 1.png']}
      if(cmd==='audio_settings')return [{},[{id:1,w:1920,h:1080,x:0,y:0,primary:true},{id:2,w:1280,h:720,x:1920,y:0,primary:false}]];
      if(cmd==='share'){
-      window.watch=args.watch;window.standby=args.standby;
+      window.watch=args.watch;window.standby=args.access==='standby';window.desktopAccess=args.access;
       window.hostEvent=args.status.onmessage;
-      if(args.standby && window.failListen){window.hostEvent('HOST_ERROR 无法监听');return}
+      if(window.standby && window.failListen){window.hostEvent('HOST_ERROR 无法监听');return}
       if(args.request){window.grant=args.request;window.hostEvent('REQUEST_READY '+'c'.repeat(64))}
       else if(args.watch)window.hostEvent('WATCH_READY '+'b'.repeat(64));
-      else if(args.standby)window.hostEvent('READY');
+      else if(args.access)window.hostEvent('READY');
       window.finishHost=()=>args.status.onmessage('HOST_ENDED');
       return;
      }
@@ -359,6 +365,7 @@ async function run(){
   assert.equal(await page.evaluate(()=>window.grant),undefined);
   await page.setViewportSize({width,height});
   await request('approved');
+  if(process.env.MINI_UI_PREVIEW)await get('#toast').waitFor({state:'hidden'});
   await shot('windows-request');
   await click('#control-allow');
   await page.waitForFunction(()=>window.commands.at(-1).op==='permit_control');
@@ -370,14 +377,21 @@ async function run(){
   assert.deepEqual(await last(),{op:'close',sid:'busy'});
   await click('#end-share');
   await page.setViewportSize({width:430,height:440});
-  await click('#access-open');await get('#policy-pass').check();
+  await click('#settings');await click('#settings-access');
+  assert(await get('#host #access-policy').isVisible());
+  assert.equal(await get('dialog[open]').count(),0);
+  await get('#policy-pass').check();
   assert.equal(await get('#policy-confirm').count(),0);
   assert.equal(await get('#rdp-settings').count(),0);
   assert(!await get('#policy-trust').isChecked());
   assert(await get('#service-manage').isDisabled());
   assert.equal(await get('#service-manage').textContent(),'安装服务');
   await page.evaluate(()=>{window.failListen=true});
-  await click('#random-password');await click('#access-save');
+  await click('#random-password');
+  assert.equal(await get('#new-password').getAttribute('type'),'text');
+  await click('#password-eye');
+  assert.equal(await get('#new-password').getAttribute('type'),'password');
+  await click('#access-save');
   for(const [i,seconds] of contract.retrySeconds.entries()){
    await get('#host-recovery').waitFor();
    assert.match(await get('#host-recovery').textContent(),new RegExp(seconds+' 秒后'));
@@ -390,9 +404,13 @@ async function run(){
   assert(await get('#host-recovery').isHidden());
   await page.waitForFunction(()=>window.standby===true,null,{timeout:8000});
   await page.evaluate(()=>{window.failStop=true});
-  await click('#access-open');
-  assert(!await get('#access-policy').isVisible());
+  await click('#settings');await page.evaluate(()=>window.openAccess());
+  assert(await get('#host #access-policy').isVisible());
+  await get('#new-password').fill('test-failed-save');
+  await click('#access-save');
   assert(await get('#end-share').isEnabled());
+  assert(await get('#access-warning').textContent());
+  await click('#access-cancel');
   await page.evaluate(()=>{window.failStop=false});
   await page.evaluate(()=>window.hostEvent('APPROVE bind_password 192.168.2.9 12345678 OFFICE 3'));
   assert(await get('#allow').isVisible()&&await get('#trust-once').isVisible());
@@ -402,20 +420,26 @@ async function run(){
   await page.evaluate(()=>{window.rejectReply=false});
   await click('#trust-once');assert.deepEqual(await page.evaluate(()=>window.decision),{request:3,allow:true,trust:true});
   await page.evaluate(()=>{window.hostEvent('ADMITTED 192.168.2.9 1 trusted');window.hostEvent('CONNECTED 1')});
-  page.once('dialog',d=>d.dismiss());
-  await click('#access-open');
+  await click('#settings');await click('#settings-access');
+  assert(await get('#host #access-policy').isVisible());
   assert(await get('#peers').isVisible());
-  assert(!await get('#access-policy').isVisible());
+  assert(await get('#peers').evaluate(el=>el.offsetTop<document.querySelector('#access-policy').offsetTop));
+  await get('#new-password').fill('pending-changes');
+  assert(await get('#password-eye').isDisabled());
+  page.once('dialog',d=>d.dismiss());
+  await click('#access-save');
+  assert(await get('#peers').isVisible());
+  assert.equal(await get('#new-password').inputValue(),'pending-changes');
   page.once('dialog',d=>d.accept());
-  await click('#access-open');
-  await get('#access-policy').waitFor();
-  assert(!await get('#peers').isVisible());
+  await click('#access-save');
+  await get('#peers').waitFor({state:'hidden'});
+  assert(await get('#access-policy').isVisible());
+  assert.equal(await get('#new-password').inputValue(),'');
   assert(await get('#policy-trust').isChecked());
   assert(await get('#service-manage').isDisabled());
   await get('#grants button').first().click();
   assert.equal(await get('#grants button').first().textContent(),'恢复连接');
   await click('#access-cancel');
-  await click('#access-open');
   assert.equal(await get('#grants button').first().textContent(),'暂停');
   await get('#service-grants input').check();
   page.once('dialog',d=>d.dismiss());await click('#service-manage');
@@ -425,16 +449,88 @@ async function run(){
   assert.match(await get('#service-status').textContent(),/取消/);
   await page.evaluate(()=>window.cancelElevation=false);
   page.once('dialog',d=>d.accept());await click('#service-manage');
-  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{install:true,devices:['12345678abcdef01']});
-  await get('#access-policy').waitFor({state:'hidden'});
-  await click('#access-open');
-  assert.equal(await get('#service-manage').textContent(),'卸载服务');
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'install',devices:['12345678abcdef01'],password:false});
+  await get('#access-policy:enabled').waitFor();
+  assert.equal(await get('#service-manage').textContent(),'更新服务配置');
+  assert(await get('#service-grants input').isChecked());
+  assert(!await get('#service-password').isChecked());
+  await get('#service-password').check();
   page.once('dialog',d=>d.accept());await click('#service-manage');
-  await get('#access-policy').waitFor({state:'hidden'});
-  await click('#access-open');
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'update',devices:['12345678abcdef01'],password:true});
+  await get('#access-policy:enabled').waitFor();
+  assert(await get('#service-password').isChecked());
+  await get('#new-password').fill('changed-password');
+  assert(await get('#service-manage').isDisabled());
+  page.once('dialog',d=>d.accept());await click('#access-save');
+  await get('#access-policy:enabled').waitFor();
+  assert(!await get('#service-password').isChecked());
+  assert.match(await get('#service-password-hint').textContent(),/原密码已失效/);
+  await get('#service-grants input').uncheck();
+  assert(await get('#service-manage').isDisabled());
+  await get('#service-password').check();
+  page.once('dialog',d=>d.accept());await click('#service-manage');
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'update',devices:[],password:true});
+  await get('#access-policy:enabled').waitFor();
+  page.once('dialog',d=>d.accept());await click('#service-remove');
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'remove',devices:[],password:false});
+  await get('#access-policy:enabled').waitFor();
   await get('#grants button').first().click();
   await click('#access-save');
   assert.deepEqual(await page.evaluate(()=>window.lastSave.edits),[{id:'12345678abcdef01',action:'pause'}]);
+  // A clean install has no device grants. Saving a password must not opt in.
+  await page.goto(pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href+'?password');
+  await click('#in');
+  assert(await get('#service-password').isDisabled());
+  await get('#policy-pass').check();
+  assert(await get('#password-eye').isDisabled());
+  await get('#new-password').fill('not-for-storage');
+  if(process.env.MINI_UI_PREVIEW){
+    await page.setViewportSize({width:960,height:664});
+    await page.evaluate(()=>document.querySelector('main').scrollTop=0);
+    await shot('windows-password');
+    await page.setViewportSize({width:430,height:440});
+  }
+  await click('#password-eye');
+  assert.equal(await get('#new-password').getAttribute('type'),'text');
+  assert.equal(await get('#password-eye').getAttribute('aria-label'),'隐藏密码');
+  await click('#password-eye');
+  assert.equal(await get('#new-password').inputValue(),'not-for-storage');
+  assert.equal(await get('#new-password').getAttribute('type'),'password');
+  await click('#password-eye');
+  await click('#out');await click('#in');
+  assert.equal(await get('#new-password').inputValue(),'');
+  assert(!await get('#policy-pass').isChecked());
+  await get('#policy-pass').check();
+  await get('#new-password').fill('fresh-password');
+  assert.equal(await get('#new-password').getAttribute('type'),'password');
+  assert(await get('#service-manage').isDisabled());
+  await click('#access-save');
+  await get('#access-policy:enabled').waitFor();
+  assert.equal(await get('#service-grants input').count(),0);
+  assert(!await get('#policy-trust').isChecked());
+  assert(!await get('#service-password').isChecked());
+  assert(await get('#service-manage').isDisabled());
+  await get('#service-password').check();
+  assert(await get('#service-manage').isEnabled());
+  assert(await get('#access-policy').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await page.setViewportSize({width:width,height:Math.max(970,height)});
+  await page.evaluate(()=>document.querySelector('main').scrollTop=0);
+  if(process.env.MINI_UI_PREVIEW)await get('#toast').waitFor({state:'hidden'});
+  await shot('windows-unattended');
+  page.once('dialog',d=>d.accept());await click('#service-manage');
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'install',devices:[],password:true});
+  await get('#access-policy:enabled').waitFor();
+  assert.match(await get('#access-summary').textContent(),/长期密码/);
+  assert(await get('#service-password').isChecked());
+  page.once('dialog',d=>d.accept());await click('#service-enroll');
+  await page.waitForFunction(()=>window.desktopAccess==='enrollment');
+  assert.equal(await get('#end-share').textContent(),'结束等待');
+  await click('#end-share');
+  await get('#end-share').waitFor({state:'hidden'});
+  await get('#policy-pass').uncheck();
+  page.once('dialog',d=>d.accept());await click('#access-save');
+  await get('#access-policy:enabled').waitFor();
+  assert(await get('#service-password').isDisabled()&&await get('#service-manage').isDisabled());
   await page.goto(pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href+'?retry');
   await page.waitForFunction(()=>!!window.retryListen);
   assert.match(await get('#info').textContent(),/47322/);

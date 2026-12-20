@@ -121,6 +121,76 @@ static void pairPipe() {
     assert(!win_console_live());
     peer.join();
 }
+// Exercise the elevated reconfiguration sequence with no SCM or registry
+// side effects. Both the broker and listener command lines must match.
+namespace configTest {
+constexpr auto Program = L"\\MiniRemoteSession.exe";
+constexpr auto Worker = L"\\MiniRemoteAccess.exe";
+constexpr auto Access = L"MiniRemoteAccess";
+constexpr auto Service = L"MiniRemoteSession";
+const std::wstring hash(64, L'a');
+std::wstring owner, events;
+bool stopped, written, started;
+std::wstring self() { return L"C:\\staging\\setup.exe"; }
+std::wstring imageDir() { return L"C:\\fixture"; }
+std::wstring currentUser() { return owner; }
+bool payload(const std::wstring &path, std::vector<BYTE> &, DWORD) {
+    return path == L"C:\\staging\\policy.bin";
+}
+bool digestOk(const std::vector<BYTE> &, const std::wstring &digest) { return digest == hash; }
+namespace machine {
+struct ServiceHandle {
+    PCWSTR name;
+    PCWSTR get() const { return name; }
+    explicit operator bool() const { return true; }
+};
+ServiceHandle open(PCWSTR name, DWORD rights) {
+    assert(!(rights & (SERVICE_CHANGE_CONFIG | DELETE)));
+    if (name == Service)
+        assert(!(rights & SERVICE_STOP));
+    return {name};
+}
+} // namespace machine
+DWORD pid(PCWSTR) { return 12; }
+std::wstring command(PCWSTR name) {
+    return name == Service ? L"\"C:\\fixture\\MiniRemoteSession.exe\" --service owner " + hash
+                           : L"\"C:\\fixture\\MiniRemoteAccess.exe\" --access-service";
+}
+bool stopService(PCWSTR name) {
+    assert(name == Access);
+    events += L"S";
+    return stopped;
+}
+bool storePolicy(std::vector<BYTE> &, const std::wstring &account, bool replace) {
+    assert(account == L"owner" && replace);
+    events += L"W";
+    return written;
+}
+bool start(PCWSTR name) {
+    assert(name == Access);
+    events += L"R";
+    return started;
+}
+#include "../native/session_configure.inc"
+void test() {
+    owner = L"other";
+    assert(configure(hash, hash) == 6 && events.empty());
+    owner = L"owner";
+    assert(configure(hash, L"bad digest") == 4 && events.empty());
+    assert(configure(std::wstring(64, L'b'), hash) == 6 && events.empty());
+    assert(configure(hash, hash) == 12 && events == L"S");
+    events.clear();
+    stopped = true;
+    assert(configure(hash, hash) == 13 && events == L"SWR");
+    events.clear();
+    written = true;
+    assert(configure(hash, hash) == 14 && events == L"SWR");
+    events.clear();
+    started = true;
+    assert(configure(hash, hash) == 0 && events == L"SWR");
+}
+} // namespace configTest
+
 int main() {
     _set_error_mode(_OUT_TO_STDERR);
     Request stream = {StartVideo, -1920, 0, 3840, 1080, 3840, 1080, 30, 16};
@@ -136,7 +206,8 @@ int main() {
     assert(!validInput({Input, 1, 1, 9}));
     assert(!validInput({Input, 4, 0, 0}));
     assert(!win_console_open(0x0a000001)); // SCM has not authorized this test process.
+    configTest::test();
     pairPipe();
     transitions();
-    puts("Machine input bounds, local-only channel, frame transfer and manual stop passed");
+    puts("Service reconfiguration, machine input bounds, local-only channel, frame transfer and manual stop passed");
 }

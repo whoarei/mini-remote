@@ -40,7 +40,7 @@ def host_status(app):
 
 class HostSession:
     def refresh_members(self):
-        self.details.set_visible_child_name('clients' if self.members else 'help')
+        self.details.set_visible(bool(self.members))
         for sid in self.member_rows.keys() - self.members.keys():
             self.member_rows.pop(sid)[0].destroy()
         for sid, (ip, _, start) in self.members.items():
@@ -150,6 +150,7 @@ class HostSession:
         try:
             if standby and not self.settings.data.get('keys') and access_settings.HOST.is_file():
                 self.settings.save(dict(self.settings.data, keys=access_settings.helper('--keys')))
+                self.refresh_access()
             if standby:
                 policy = self.settings.policy()
                 # Pass this with the initial policy, before the first accept.
@@ -201,6 +202,7 @@ class HostSession:
         self.method = next(iter(self.members.values()))[1]
         self.connected_at = min((t for _, _, t in self.members.values() if t), default=None)
         self.refresh_members()
+        self.host_scroll.get_vadjustment().set_value(0)
         label = f'{len(self.members)} 台设备'
         pending = any(not t for _, _, t in self.members.values())
         state = '正在连接' if pending else '仅观看' if self.watch else '远程控制中'
@@ -273,10 +275,12 @@ class HostSession:
             self.chat.dismiss_control()
             self.request_access(child, line[1:])
         elif line[0] == 'ADMITTED':
+            self.clear_access()
             self.chat.dismiss_control()
             _, ip, session, method = line
             self.members[session] = (ip, method, None)
             self.show_members()
+            self.refresh_access()
         elif line[0] == 'CONNECTED':
             ip, method, _ = self.members[line[1]]
             self.members[line[1]] = (ip, method, time.monotonic())

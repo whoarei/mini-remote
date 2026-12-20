@@ -380,6 +380,19 @@ mod tests {
     }
 
     #[test]
+    fn password_only_service_does_not_offer_desktop_trust_or_enrollment() -> Result<()> {
+        let ip = Ipv4Addr::new(10, 1, 2, 3);
+        for enrollment in [false, true] {
+            let reply = Announcement::access(&"ab".repeat(32), true, false, enrollment)
+                .without_trust_status();
+            let d = decode(ip, CONTROL, &serde_json::to_vec(&reply.0)?)?;
+            assert!(d.password && !d.trusted && !d.trust_status);
+            assert_eq!(d.enroll_v2, enrollment);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn queries_have_distinct_framing_and_leave_handshakes_intact() -> Result<()> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();

@@ -771,6 +771,11 @@ async function run() {
     await click('#allow');
     const [session] = await cli('host.sessions');
     assert.equal(session.state,'connected');
+    await click('#settings');
+    assert.equal((await cli('host.access.settings')).accepted,true);
+    assert(await get('#host #access-policy').isVisible());
+    assert(await get('#peers').isVisible());
+    assert.equal((await cli('host.sessions'))[0].id,session.id);
     await page.evaluate(()=>window.eventFromWorker('STATS 1 2 29 1700 80 h264'));
     assert.equal((await cli('host.stats'))[0].stats.fps,29);
     assert.equal((await cli('host.status')).sessions,1);

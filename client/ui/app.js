@@ -161,7 +161,8 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();
   if (e.repeat) return;
   const dialog=$('dialog[open]');
-  const context={audio:'allow-sound',update:'update',diagnostics:'faq',direct:'missing',rename:'controller','device-name':'host',out:'controller',in:'host',settings:'settings',chats:'conversations','conversation-box':'conversations','access-policy':'trust'};
+  const context={audio:'allow-sound',update:'update',diagnostics:'faq',direct:'missing',rename:'controller','device-name':'host',out:'controller',in:'host',settings:'settings',chats:'conversations','conversation-box':'conversations'};
+  if (!dialog && document.activeElement?.closest('#access-policy')) return openHelp('trust');
   openHelp(context[dialog?.id || $('nav [aria-selected=true]').id] || 'top');
 });
 // Keep a failure link only as long as its corresponding status is visible.
@@ -373,7 +374,10 @@ function activate(tab) {
   if (!sharing && !connecting) info.textContent = '';
   if (tab === $('#out')) scan();
   else clearTimeout(scheduled);
-  if (tab === $('#in')) localInfo();
+  if (tab === $('#in')) {
+    void localInfo();
+    void window.hostAccess?.reload();
+  } else window.hostAccess?.leave();
   if (tab === $('#chats')) window.devicesPage?.show();
   if (tab === $('#settings')) void refreshLogin();
 }
@@ -422,7 +426,7 @@ document.addEventListener('keydown', e => {
   if (slot >= 0) selectTab(tabs[slot]);
   else if (!$('#conversations').hidden) void window.devicesPage?.show();
   else if (!$('#controller').hidden) void scan();
-  else if (!$('#host').hidden && !sharing) void localInfo();
+  else if (!$('#host').hidden) $('#local-refresh').click();
   else if (!$('#preferences').hidden) void refreshLogin();
 });
 for (const tab of tabs) {
@@ -702,9 +706,12 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     password.value = '';
     updateEntry();
-    if ($('#access-policy').open) $('#access-policy').close();
+    window.hostAccess?.leave();
   }
-  else scan();
+  else {
+    scan();
+    if (!$('#host').hidden) void window.hostAccess?.reload();
+  }
 });
 window.addEventListener('focus', scan);
 $('#keep').onclick = () => { $('#confirm-forget').hidden = true; };
@@ -740,8 +747,7 @@ function showControl(c) {
 function renderClients(selectedId = picker.value) {
   const all = Array.from(clients.values());
   connecting = all.length > 0;
-  $('#access-open').disabled = connecting;
-  $('#settings-access').disabled = connecting;
+  window.hostAccess?.updateAvailability();
   publishState();
   const current = clients.get(selectedId) || all.at(-1);
   picker.replaceChildren(...all.map(c => new Option(c.id+' · '+(c.ip || '连接中'),c.id)));

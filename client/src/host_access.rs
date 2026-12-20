@@ -70,7 +70,12 @@ impl Store {
         }
     }
     fn save(&self) -> Result<()> {
-        crate::session_service::sync_grants(&self.keys.public, self.ip, &self.permissions())?;
+        crate::session_service::sync_grants(
+            &self.keys.public,
+            self.ip,
+            &self.permissions(),
+            self.password.as_ref(),
+        )?;
         self.write(&path()?)
     }
     fn write(&self, dest: &std::path::Path) -> Result<()> {
@@ -120,8 +125,11 @@ impl Store {
             .map(|(key, g)| json!({"name":g.name,"id":fingerprint(key),"suspended":g.paused,"machine":approved.contains(&fingerprint(key))}))
             .collect();
         let service = crate::session_service::status();
+        let (machine_password, machine_ip) =
+            crate::session_service::provisioned(self.password.as_ref());
         json!({
             "service": service,
+            "machine_password":machine_password, "machine_ip":machine_ip,
             "ip":self.ip,"password":self.password.is_some(),
             "paused":self.paused,"trust_enabled":self.trust,
             "enabled": !self.paused && self.ip.is_some() &&
@@ -163,18 +171,38 @@ impl Store {
     }
 }
 
-pub fn machine_profile(selected: &[String]) -> Result<Value> {
+pub fn machine_profile(
+    selected: &[String],
+    password: bool,
+) -> Result<crate::session_service::Profile> {
     let store = Store::load()?;
     let ip = store.ip.context("请先保存本机 IP")?;
+    let local = mini_core::desktop::local();
+    ensure!(local.addresses.contains(&ip), "请重新选择本机 IP 并保存");
+    let rules = machine_permissions(&store, selected, password)?;
+    let identity = mini_core::identity::service_snapshot(&store.keys.public, &rules.allowed())
+        .context("无法准备设备身份，请检查本机身份和所选设备")?;
+    Ok(crate::session_service::Profile {
+        ip,
+        name: local.name,
+        keys: store.keys,
+        grants: rules,
+        identity,
+        password: if password { store.password } else { None },
+    })
+}
+
+fn machine_permissions(store: &Store, selected: &[String], password: bool) -> Result<Permissions> {
+    ensure!(!store.paused, "请先恢复远程访问");
     ensure!(
-        mini_core::desktop::local().addresses.contains(&ip),
-        "请重新选择本机 IP 并保存"
+        !password || store.password.is_some(),
+        "请先启用并保存长期密码"
     );
     let mut rules = store.permissions();
     let allowed = rules.allowed();
     ensure!(
-        !selected.is_empty() && selected.len() <= 64,
-        "请先选择允许无人值守的可信设备"
+        (password || !selected.is_empty()) && selected.len() <= 64,
+        "请选择长期密码或至少一台可信设备，最多 64 台"
     );
     let mut approved = Vec::new();
     for id in selected {
@@ -188,11 +216,9 @@ pub fn machine_profile(selected: &[String]) -> Result<Value> {
     }
     rules.devices.retain(|key, _| approved.contains(key));
     rules.blocked.clear();
-    let identity = mini_core::identity::service_snapshot(&store.keys.public, &approved)
-        .context("无法准备设备身份，请先核验可信设备")?;
-    Ok(json!({"ip":ip,"name":mini_core::desktop::local().name,
-       "keys":store.keys,"grants":rules,"identity":identity}))
+    Ok(rules)
 }
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
@@ -428,6 +454,36 @@ mod tests {
             assert_eq!(store.snapshot()["enabled"], enabled);
         }
         assert!(store.devices.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn machine_requires_an_explicit_enabled_method() -> Result<()> {
+        let mut store = Store::new()?;
+        assert!(machine_permissions(&store, &[], false).is_err());
+        assert!(machine_permissions(&store, &[], true).is_err());
+        store.password = Some(PasswordFile::register("example-password")?);
+        assert!(machine_permissions(&store, &[], false).is_err());
+        assert!(machine_permissions(&store, &[], true)?.allowed().is_empty());
+        let key = Keys::new()?.public;
+        let mut rules = store.permissions();
+        rules.grant(&key, "Office")?;
+        store.apply(rules);
+        let selected = [fingerprint(&key)];
+        for password in [false, true] {
+            assert_eq!(
+                machine_permissions(&store, &selected, password)?.allowed(),
+                vec![key.clone()]
+            );
+        }
+        assert!(machine_permissions(&store, &[], true)?.devices.is_empty());
+        assert!(
+            machine_permissions(&store, &[fingerprint(&key), fingerprint(&key)], true).is_err()
+        );
+        store.devices.get_mut(&key).unwrap().paused = true;
+        assert!(machine_permissions(&store, &selected, true).is_err());
+        store.paused = true;
+        assert!(machine_permissions(&store, &[], true).is_err());
         Ok(())
     }
 }

@@ -29,7 +29,7 @@ svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .brand{color:var(--accent);width:24px;height:24px;stroke-width:5.5}
 small{font:600 12px "Segoe UI";color:var(--sub);pointer-events:none}
 button{cursor:pointer;border:none;border-radius:6px;background:transparent;font:inherit;font-size:13px;color:var(--accent);gap:6px;padding:6px;justify-content:center}
-.preference>button,.settings-heading button,.quick,#access-open,#chat-local{
+.preference>button,.settings-heading button,.quick,#chat-local{
  color:var(--ink);background:var(--neutral);min-height:32px;border:1px solid var(--border);padding:5px 12px
 }
 .settings-heading button,.quick{background:var(--paper);border-color:var(--edge)}
@@ -86,11 +86,40 @@ section{max-width:876px;margin:0 auto;padding:26px 40px 22px}
 h1,h2{margin:0;font-size:19px;font-weight:600}
 h2{font-size:14px}
 .controller-title{margin-bottom:16px}
-#access-open:hover:enabled,#chat-local:hover:enabled{background:var(--hover)}
-#access-policy .service-heading{margin:14px 0 2px;border-top:1px solid var(--border);padding-top:10px}
-#service-grants label{display:flex;align-items:center;gap:6px;overflow-wrap:anywhere;margin:8px 0}
-#service-risk{color:var(--sub);margin-top:8px}
-#service-pause{margin-top:6px;color:var(--accent)}
+#chat-local:hover:enabled{background:var(--hover)}
+#access-policy{border:none;padding:0;margin:0;min-width:0;display:grid;gap:22px}
+#access-policy:disabled{opacity:.7}
+#access-policy label{display:flex;align-items:center;gap:7px;margin:10px 0;overflow-wrap:anywhere}
+#access-policy input[type=checkbox]{margin:0;accent-color:var(--accent)}
+#access-policy h3{font-size:14px;margin:16px 0 4px}
+#access-policy small,#instructions,#access-note{font-size:13px;line-height:1.6;color:var(--sub)}
+#access-policy .policy-address{justify-content:space-between;flex-wrap:wrap;margin-top:0}
+#access-policy #policy-ip{width:auto;max-width:100%;margin:0}
+#access-policy #pass-tools{max-width:460px;gap:10px}
+#pass-tools .password-field{position:relative;flex:1;min-width:0}
+#access-policy #new-password{margin:0;padding-right:42px}
+#new-password::-ms-reveal{display:none}
+#password-eye{position:absolute;right:3px;top:50%;transform:translateY(-50%);width:34px;height:34px;color:var(--sub)}
+#password-eye:hover:enabled{color:var(--accent)}
+#password-eye[aria-pressed=false] .eye-slash{display:none}
+#access-policy .row{flex-wrap:wrap;gap:8px;margin-bottom:0}
+#access-policy .access-actions,#access-policy .service-actions{justify-content:flex-end;margin-top:14px}
+#access-policy #revoke-all{margin-right:auto}
+#access-warning:empty,#host-detail:empty{display:none}
+#grants{color:var(--sub)}
+#grants>div{border-bottom:1px solid var(--border);padding:3px 0;color:var(--ink)}
+#grants>div button:last-child{color:var(--red)}
+#access-policy .service-heading{margin:0 0 6px}
+.machine-access{border-top:1px solid var(--border);padding-top:18px}
+#service-password-hint{margin-left:21px}
+#service-grants:not(:empty){border-top:1px solid var(--border);margin-top:10px;padding-top:10px}
+#service-grants:not(:empty)::before{content:"允许以下可信设备免码连接";font-size:13px;color:var(--sub)}
+#service-options{margin:10px 0}
+#service-enroll,#service-pause{color:var(--accent)}
+#service-manage{border:1px solid var(--accent);color:var(--accent);padding:7px 12px;border-radius:7px}
+#service-remove{color:var(--red);margin-right:auto;order:-1}
+#service-manage:disabled,#access-save:disabled{opacity:.52}
+#access-note{margin:0 0 12px;color:var(--orange)}
 #preferences{padding-block:22px 12px}
 .settings-heading{margin-bottom:12px}
 .settings-heading h1,.group h2{margin-right:auto}
@@ -196,12 +225,11 @@ h2{font-size:14px}
 .select .state{margin-left:auto;min-width:104px;font-weight:500}
 .quick{width:68px;flex:none;padding:4px 10px}
 .local{user-select:text;overflow-wrap:anywhere}
-.host-status{background:var(--rail);border:1px solid var(--border);border-radius:9px;padding:25px 24px}
+.host-status{background:var(--rail);border:1px solid var(--border);border-radius:9px;padding:12px 16px}
 .interfaces{margin:0;gap:18px}
 #host-title{font-size:15px;font-weight:600}
 #host-message{margin-top:5px;font-size:13px;color:var(--sub)}
 #instructions{display:flex;align-items:flex-start;gap:10px;color:var(--sub);font-size:13px;line-height:1.85}
-#instructions svg{margin-top:3px}
 #peers h2{margin-bottom:8px}
 #addresses{font:inherit;padding:7px;border:1px solid var(--border);border-radius:7px;color:inherit}
 .local .row{flex-wrap:wrap}
@@ -210,8 +238,11 @@ h2{font-size:14px}
 #share{min-height:40px;border-radius:7px}
 #end-share,#deny{color:var(--red)}
 #approval{margin-top:18px}
-.access-line{font-size:13px;color:var(--sub);margin-top:12px;padding-block:6px 16px;border-bottom:1px solid var(--border)}
-.notice{margin-top:16px}
+.access-line{flex-wrap:wrap;gap:4px 12px;margin:18px 0 10px;scroll-margin-top:18px}
+.access-line h2,.service-heading h2{font-size:16px}
+#access-summary{font-size:13px;color:var(--sub)}
+#peers{margin:14px 0;padding:14px 16px;border:1px solid var(--edge);border-radius:9px}
+#instructions{margin-top:20px;border-top:1px solid var(--border);padding-top:12px}
 #host:has(#approval:not([hidden])) #instructions{display:none}
 #sharing:empty,footer:has(#sharing:empty):has(#info:empty):not(:has(button:not([hidden]))){display:none}
 footer{grid-column:2;grid-row:3;min-height:46px;border-top:1px solid var(--border);padding-block:5px;font-size:13px;color:var(--sub)}
@@ -265,7 +296,7 @@ input,select{background:var(--paper);color:inherit;accent-color:var(--accent)}
 .machine .address{margin:0}
 #alias{border:1px solid var(--border);border-radius:8px;padding:8px;font:inherit;width:100%;margin-top:14px}
 #save-rename,#save-name{background:var(--accent);color:var(--paper);padding-inline:18px}
-.local .machine{gap:6px;margin:18px 0;flex-wrap:nowrap}
+.local .machine{gap:6px;margin:12px 0;flex-wrap:nowrap}
 .address{gap:4px;color:var(--sub)}
 #addresses.single{appearance:none;border-color:transparent;padding:4px;color:var(--ink);opacity:1}
 #hostname,#settings-device-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

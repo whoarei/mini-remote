@@ -130,7 +130,7 @@ Section "Uninstall"
     MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "检测到 Windows 无人值守服务。是否同时移除当前账户的服务？移除需要管理员确认。选择否会保留服务，卸载应用后仍可远控。" /SD IDCANCEL IDNO keepSessionService IDCANCEL quitUninstall
     ExecWait '"$INSTDIR\mini-remote.exe" --remove-session-service' $1
     StrCmp $1 0 keepSessionService
-    MessageBox MB_OK|MB_ICONEXCLAMATION "未能移除无人值守服务。已取消卸载，您可以在「本机 → 管理权限」中卸载服务后重试。" /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "未能移除无人值守服务。已取消卸载，您可以在「本机」页的「Windows 无人值守」区域中卸载服务后重试。" /SD IDOK
     quitUninstall:
     Abort
     keepSessionService:

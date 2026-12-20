@@ -25,7 +25,7 @@ async function test() {
     page.setDefaultTimeout(3200);
     const $ = selector => page.locator(selector);
     assert.equal(await $('main section').count(),10);
-    assert.equal(await $('main img').count(),28);
+    assert.equal(await $('main img').count(),29);
     assert.equal(await $('.popular a[href="#direct"]').count(),1);
     assert.equal(await $('#direct').count(),1);
     assert.match(await $('main').textContent(),/仅填 IP/);
@@ -55,7 +55,7 @@ async function test() {
       }
     }
     assert(!await $('main').textContent().then(s=>/允许接收会话|发起会话|核对连接码/.test(s)));
-    for(const word of ['跨网段添加设备','同意添加','正在确认','control_reachable','登录前远控','修改设备名称','运行诊断','保存原图','仅观看','长期密码','剪贴板','ambiguous_session','CLIPBOARD PUSH','原始比例']){
+    for(const word of ['跨网段添加设备','同意添加','正在确认','control_reachable','登录前远控','修改设备名称','运行诊断','保存原图','仅观看','前往本机','保存桌面设置','更新服务配置','长期密码','剪贴板','ambiguous_session','CLIPBOARD PUSH','原始比例']){
       await $('#search').fill(word);
       assert(await $('#matches a').count()>0);
       assert(await $('main mark').count()>0);

@@ -116,21 +116,27 @@ pub fn show_control_request(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopMode {
+    Standby,
+    Enrollment,
+}
+
 #[tauri::command]
 pub fn share(
     window: tauri::Window,
     ip: std::net::Ipv4Addr,
     clipboard: bool,
-    standby: Option<bool>,
+    access: Option<DesktopMode>,
     watch: Option<serde_json::Value>,
     request: Option<serde_json::Value>,
     status: tauri::ipc::Channel<String>,
 ) -> Result<(), String> {
-    let standby = standby.unwrap_or(false);
-    if standby as u8 + watch.is_some() as u8 + request.is_some() as u8 != 1 {
+    if access.is_some() as u8 + watch.is_some() as u8 + request.is_some() as u8 != 1 {
         return Err("被控方式冲突".into());
     }
-    let activity = if standby {
+    let activity = if access == Some(DesktopMode::Standby) {
         Activity::Listening
     } else {
         Activity::Starting
@@ -150,7 +156,7 @@ pub fn share(
     let events = status.clone();
     let worker = tauri::async_runtime::spawn_blocking(move || {
         let _clear = clear;
-        let result = share_worker(window, ip, clipboard, standby, watch, request, &events);
+        let result = share_worker(window, ip, clipboard, access, watch, request, &events);
         if SESSION
             .lock()
             .unwrap()
@@ -183,7 +189,7 @@ fn share_worker(
     window: tauri::Window,
     ip: std::net::Ipv4Addr,
     clipboard: bool,
-    standby: bool,
+    access: Option<DesktopMode>,
     watch: Option<serde_json::Value>,
     request: Option<serde_json::Value>,
     status: &tauri::ipc::Channel<String>,
@@ -193,6 +199,8 @@ fn share_worker(
         desktop::local().addresses.contains(&ip),
         "请重新选择本机局域网地址"
     );
+    let standby = access == Some(DesktopMode::Standby);
+    let enrollment = access == Some(DesktopMode::Enrollment);
     let viewing = watch.is_some();
     let requested = request.is_some();
     let mut policy = match watch.or(request) {
@@ -204,7 +212,13 @@ fn share_worker(
     };
     let ticket = RETRY.lock().unwrap().take();
     ensure!(mini_host::desktop_available(), "请先解锁本机");
-    let _lease = if requested {
+    if enrollment {
+        ensure!(
+            crate::session_service::status() == "ready" && !policy["password"].is_null(),
+            "请先启用长期密码并确认无人值守服务正在运行"
+        );
+    }
+    let _lease = if requested || enrollment {
         crate::session_service::reserve_request_port(ip)?
     } else {
         None
@@ -228,6 +242,8 @@ fn share_worker(
             "--watch"
         } else if requested {
             "--request"
+        } else if enrollment {
+            "--enroll-only"
         } else {
             "--access"
         })

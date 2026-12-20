@@ -25,28 +25,19 @@ def status():
     return '已关闭' if 'UnitFileState=disabled' in out.splitlines() else '未安装服务'
 
 
-def prompt(app, title, detail):
-    dialog = Gtk.Dialog(title=title, transient_for=app.window, modal=True, destroy_with_parent=True)
-    dialog.set_resizable(False)
-    box = dialog.get_content_area()
-    box.set_border_width(16)
-    box.set_spacing(12)
-    box.add(Gtk.Label(label=detail, max_width_chars=40, xalign=0, wrap=True))
-    app.login_dialog = dialog
-    dialog.connect('destroy', lambda *_: setattr(app, 'login_dialog', None))
-    dialog.add_button('取消', Gtk.ResponseType.CANCEL)
-    return dialog, box
-
-
-def manage(app, button, notice):
-    if app.locked or app.child or not app.editing:
-        return
-    dialog, box = prompt(app, '登录前远控 · ' + status(),
-                         '重启或注销后，允许同一局域网内持有独立密码的人控制登录界面。'
-                         '系统仍会验证账户，登录后本次连接断开。此设置对整台电脑生效，需管理员确认。')
+def controls(app, page, addresses):
+    """Independent system settings, kept separate from the desktop draft."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    header = Gtk.Box(spacing=8)
+    header.pack_start(Gtk.Label(label='Deepin 登录前远控', name='access-title', xalign=0), True, True, 0)
+    state = Gtk.Label(label='正在检查…', name='detail', xalign=1)
+    header.add(state)
+    box.add(header)
+    box.add(Gtk.Label(label='使用独立密码接入同网段的登录界面，登录后断开。此项需管理员授权，撤销桌面访问不会关闭它。',
+                      name='detail', xalign=0, wrap=True))
     interface = Gtk.ComboBoxText()
     interface.get_accessible().set_name('登录前允许连接的网卡')
-    for ip, name in app.interfaces().items():
+    for ip, name in addresses.items():
         if any(ipaddress.ip_address(ip) in net for net in LAN):
             interface.append(name, f'{name}    {ip}')
     interface.set_active(0)
@@ -56,56 +47,82 @@ def manage(app, button, notice):
         entry = Gtk.Entry(visibility=False, max_length=128, placeholder_text=label)
         entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
         entry.connect('destroy', lambda field: field.set_text(''))
+        entry.get_accessible().set_name(label)
         fields.append(entry)
         box.add(entry)
-    error = Gtk.Label(name='danger', wrap=True, xalign=0)
-    box.add(error)
-    dialog.add_button('关闭并清除密码', Gtk.ResponseType.REJECT)
-    dialog.add_button('开启或更换密码', Gtk.ResponseType.OK)
-    dialog.show_all()
-    try:
-        while True:
-            response = dialog.run()
-            if response == Gtk.ResponseType.REJECT:
-                request = dict(action='disable')
-                break
-            if response != Gtk.ResponseType.OK:
-                return
+    notice = Gtk.Label(name='detail', wrap=True, xalign=0, no_show_all=True)
+    notice.connect('notify::label', lambda w, *_: w.set_visible(bool(w.get_text())))
+    box.add(notice)
+    actions = Gtk.Box(spacing=6)
+    disable = Gtk.Button(label='关闭并清除密码', name='danger')
+    enable = Gtk.Button(label='开启或更换密码', name='quick')
+    actions.add(disable)
+    actions.pack_end(enable, False, False, 0)
+    box.add(actions)
+
+    def refresh(value):
+        if app.access_page is page:
+            state.set_text(value)
+            actions.set_sensitive(not app.login_busy)
+        return False
+
+    actions.set_sensitive(not app.login_busy)
+    threading.Thread(target=lambda: GLib.idle_add(refresh, status()), daemon=True).start()
+
+    def submit(_, activate):
+        if app.login_busy or app.locked or app.access_page is not page:
+            return
+        request = dict(action='disable')
+        if activate:
             secret = fields[0].get_text()
             if not interface.get_active_id():
-                error.set_text('请选择已连接的局域网网卡。')
-            elif len(secret) < 12 or not secret.strip() or not secret.isprintable():
-                error.set_text('请输入 12 至 128 个可见字符。')
-            elif secret != fields[1].get_text():
-                error.set_text('两次输入的密码不一致。')
-            else:
-                request = dict(action='enable', interface=interface.get_active_id(), secret=secret)
-                break
-    finally:
-        dialog.destroy()
-    if app.locked or app.child or not app.editing:
-        return
-    button.set_sensitive(False)
-    notice.set_text('请完成系统管理员验证。')
+                notice.set_text('请选择已连接的局域网网卡。')
+                return
+            if len(secret) < 12 or not secret.strip() or not secret.isprintable():
+                notice.set_text('请输入 12 至 128 个可见字符。')
+                return
+            if secret != fields[1].get_text():
+                notice.set_text('两次输入的密码不一致。')
+                return
+            request = dict(action='enable', interface=interface.get_active_id(), secret=secret)
+        if not app.confirm_action('更改登录前远控？',
+                                  '同网段内持有独立密码的人将能控制登录界面。' if activate else '将停用系统服务并删除登录前远控密码。',
+                                  '开启或更换密码' if activate else '关闭并清除密码'):
+            return
+        if app.locked or app.access_page is not page or not box.is_sensitive() or app.prompt:
+            return
+        for field in fields:
+            field.set_text('')
+        app.login_busy = True
+        actions.set_sensitive(False)
+        notice.set_text('请完成系统管理员验证。')
+        threading.Thread(target=apply, args=(request,), daemon=True).start()
 
-    def done(message):
-        if not button.in_destruction() and button.get_parent() is not None:
-            button.set_sensitive(True)
+    def done(message, value):
+        app.login_busy = False
+        if app.access_page is page:
+            refresh(value)
             notice.set_text(message)
+        elif app.access_page:
+            app.access_page.refresh_login(value)
+        return False
 
-    def apply():
+    def apply(request):
         try:
             result = subprocess.run(['/usr/bin/pkexec', HELPER, 'configure'],
                                     input=json.dumps(request, ensure_ascii=False).encode(),
                                     timeout=120, stderr=subprocess.DEVNULL)
             if result.returncode == 0:
-                message = '登录前远控' + status() + '，已独立保存。'
+                message = '登录前远控设置已独立保存。'
             elif result.returncode in (126, 127):
                 message = '未获得管理员授权。'
             else:
                 message = '操作失败，请检查 LightDM、网卡和系统服务。'
         except (OSError, subprocess.SubprocessError):
             message = '无法完成管理员验证，请检查系统授权服务。'
-        GLib.idle_add(done, message)
+        GLib.idle_add(done, message, status())
 
-    threading.Thread(target=apply, daemon=True).start()
+    page.refresh_login = refresh
+    enable.connect('clicked', submit, True)
+    disable.connect('clicked', submit, False)
+    return box

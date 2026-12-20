@@ -108,15 +108,15 @@ async function cliCommand(q) {
         await setHostPaused(cmd === 'host.pause');
       }
       break;
+    case 'host.access.settings':
+      await invoke('cli_show');
+      window.hostAccess.open();
+      break;
     case 'host.trust.suspend':
     case 'host.trust.revoke':
-    case 'host.access.settings':
-      if(connecting || sharing&&!standbyIdle)return busy;
-      if(cmd==='host.access.settings'){await invoke('cli_show');await window.hostAccess.open();}
-      else {
-        if(!accessPolicy.devices.some(d=>d.id===q.id))return missing;
-        await window.hostAccess.change({kind:'device',id:q.id,action:cmd.endsWith('revoke')?'remove':'pause'});
-      }
+      if(accessBusy||connecting||sharing&&!standbyIdle)return busy;
+      if(!accessPolicy.devices.some(d=>d.id===q.id))return missing;
+      await window.hostAccess.change({kind:'device',id:q.id,action:cmd.endsWith('revoke')?'remove':'pause'});
       break;
     case 'client.connect': {
       if(standbyIdle)await stopIdle();

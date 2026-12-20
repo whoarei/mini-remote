@@ -63,7 +63,7 @@ bool provision(const std::wstring &name, const std::wstring &acl, PCWSTR field, 
     RegCloseKey(key);
     return ok;
 }
-bool storePolicy(std::vector<BYTE> &encrypted, const std::wstring &account) {
+bool storePolicy(std::vector<BYTE> &encrypted, const std::wstring &account, bool replace = false) {
     const auto access = serviceSid();
     if (access.empty() || account.empty())
         return false;
@@ -79,8 +79,20 @@ bool storePolicy(std::vector<BYTE> &encrypted, const std::wstring &account) {
     Local sealed(machineData.pbData);
     // Decrypting a machine DPAPI blob only requires read access, so even
     // other services running under LocalService must not see this value.
+    if (replace) {
+        // Open, never create. Keep the original service-only read ACL.
+        HKEY vault;
+        const auto path = std::wstring(ConfigRoot) + L"\\Vault";
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), 0, KEY_SET_VALUE, &vault) != ERROR_SUCCESS)
+            return false;
+        const auto result = RegSetValueExW(vault, L"Profile", 0, REG_BINARY, machineData.pbData,
+                                           machineData.cbData);
+        RegCloseKey(vault);
+        return result == ERROR_SUCCESS;
+    }
     const std::wstring base = L"D:P(A;;KA;;;SY)(A;;KA;;;BA)";
-    const wchar_t mask[] = L"*";
+    // Deny access until the installing account publishes its current restrictions.
+    const wchar_t mask[] = L"";
     return provision(L"Vault", base + L"(A;;KR;;;" + access + L")", L"Profile", REG_BINARY,
                      machineData.pbData, machineData.cbData) &&
            provision(L"Rules", base + L"(A;;0x20003;;;" + access + L")(A;;0x20003;;;" + account + L")",
@@ -120,7 +132,7 @@ bool firewall(const std::wstring &exe, bool enable) {
     }
     return true;
 }
-bool removeService(SC_HANDLE handle) {
+bool stopService(SC_HANDLE handle) {
     if (!handle)
         return true;
     SERVICE_STATUS state{};
@@ -129,10 +141,13 @@ bool removeService(SC_HANDLE handle) {
         if (!QueryServiceStatus(handle, &state))
             return false;
         if (state.dwCurrentState == SERVICE_STOPPED)
-            return DeleteService(handle) != FALSE;
+            return true;
         Sleep(100);
     }
     return false;
+}
+bool removeService(SC_HANDLE handle) {
+    return !handle || (stopService(handle) && DeleteService(handle));
 }
 bool removeFiles(const std::wstring &dir) {
     for (auto component : {Program, Worker, Library}) {
@@ -224,6 +239,7 @@ int install(const std::wstring &hash, const std::wstring &profileHash) {
     removeFiles(dir);
     return result;
 }
+#include "session_configure.inc"
 int uninstall() {
     const auto dir = imageDir();
     if (dir.empty() || FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))

@@ -116,6 +116,13 @@ impl Announcement {
             ],
         )
     }
+    // A restricted listener cannot report the state of desktop grants.
+    // Do not steer a previously bound controller to an unavailable login.
+    pub fn without_trust_status(mut self) -> Self {
+        self.0.remove("trust_status");
+        self
+    }
+
     fn idle(name: &str) -> Self {
         Self::new(name, &[("v", "3")])
     }

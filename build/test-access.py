@@ -89,7 +89,7 @@ def broadcast():
 
 
 def set_password():
-    assert app.pages.get_visible_child_name() == 'access'
+    assert app.pages.get_visible_child_name() == 'host'
     assert not any(isinstance(w, gtk.Dialog) and w.get_visible() for w in gtk.Window.list_toplevels())
     items = list(controls(app.access_page))
     toggle = next(w for w in items if isinstance(w, gtk.CheckButton) and w.get_label() == '允许长期密码连接')
@@ -101,15 +101,15 @@ def set_password():
     toggle.set_active(False)
     assert not field.get_parent().get_visible() and field.get_text() == ''
     toggle.set_active(True)
-    save = next(w for w in items if isinstance(w, gtk.Button) and w.get_label() == '保存')
+    save = next(w for w in items if isinstance(w, gtk.Button) and w.get_label() == '保存桌面设置')
     field.set_text('123')
     save.clicked()
-    assert app.editing and not app.settings.data.get('password')
+    assert not app.editing and not app.settings.data.get('password')
     field.set_text('long-password-for-test')
     assert not any(isinstance(w, gtk.CheckButton) and w.get_label() == '每次连接均需在本机确认' for w in items)
     save.clicked()
-    assert app.pages.get_visible_child_name() == 'settings' and not app.editing
-    assert not app.access_page
+    assert app.pages.get_visible_child_name() == 'host' and not app.editing
+    assert app.access_page and app.settings.data.get('password')
 
 
 client = subprocess.Popen([root/'check'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -162,7 +162,7 @@ try:
     app.show_item.activate()
     app.settings_tab.clicked()
     access = next(w for w in controls(app.preferences)
-                  if isinstance(w, gtk.Button) and w.get_label() == '管理权限')
+                  if isinstance(w, gtk.Button) and w.get_label() == '前往本机')
     access.clicked()
     set_password()
     ready()
@@ -206,7 +206,12 @@ try:
     assert app.child is listener and not app.stopping
     access.clicked()
     wait(lambda: app.access_page is not None)
-    next(w for w in controls(app.access_page) if isinstance(w, gtk.Button) and w.get_label() == '取消').clicked()
+    assert app.child is listener and not app.stopping
+    assert cli('host', 'access', 'settings')['accepted']
+    assert app.host_tab.get_active() and app.child is listener and not app.editing
+    next(w for w in controls(app.access_page) if isinstance(w, gtk.CheckButton) and w.get_label() == '允许长期密码连接').set_active(False)
+    next(w for w in controls(app.access_page) if isinstance(w, gtk.Button) and w.get_label() == '放弃修改').clicked()
+    assert app.child is listener and not app.stopping
     ready()
     listener = app.child
     app.remote_tab.clicked()

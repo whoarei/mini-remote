@@ -121,30 +121,26 @@ def check_main_zoom():
 def check_login_settings():
     from gi.repository import GLib, Gtk
     import login_screen
-    button = next(b for b in walk(app.access_page)
-                  if isinstance(b, Gtk.Button) and b.get_label() == '管理登录前远控…')
-    def fill():
-        dialog = app.login_dialog
-        fields = [e for e in walk(dialog) if isinstance(e, Gtk.Entry)]
+    def button(label):
+        return next(b for b in walk(app.access_page) if isinstance(b, Gtk.Button) and b.get_label() == label)
+    fields = [e for e in walk(app.access_page) if isinstance(e, Gtk.Entry)][-2:]
+    with patch.object(login_screen, 'status', return_value='已关闭'), \
+            patch.object(app,'confirm_action',return_value=True), \
+            patch.object(subprocess, 'run', return_value=Mock(returncode=0)) as action:
+        enable = button('开启或更换密码')
+        enable.clicked()
+        action.assert_not_called()
         for entry in fields:
             entry.set_text('isolated-fixture')
-        dialog.response(Gtk.ResponseType.OK)
-        return False
-    with patch.object(login_screen, 'status', return_value='已关闭'), \
-            patch.object(subprocess, 'run', return_value=Mock(returncode=0)) as action:
-        GLib.idle_add(fill)
-        button.clicked()
-        wait(lambda: button.get_sensitive())
-        assert app.login_dialog is None and app.editing
+        enable.clicked()
+        wait(lambda: not app.login_busy)
+        assert app.host_tab.get_active() and not app.editing
+        assert not any(field.get_text() for field in fields)
         assert action.call_args.args[0] == ['/usr/bin/pkexec', login_screen.HELPER, 'configure']
         assert json.loads(action.call_args.kwargs['input']) == dict(
             action='enable', interface='test0', secret='isolated-fixture')
-        def disable():
-            app.login_dialog.response(Gtk.ResponseType.REJECT)
-            return False
-        GLib.idle_add(disable)
-        button.clicked()
-        wait(lambda: button.get_sensitive())
+        button('关闭并清除密码').clicked()
+        wait(lambda: not app.login_busy)
         assert json.loads(action.call_args.kwargs['input']) == {'action': 'disable'}
 
 
@@ -253,7 +249,7 @@ def check_idle():
     assert not app.action.get_visible() and not app.host_detail.get_visible()
     assert app.address_view.get_visible_child() is app.local_ip
     assert app.local_ip.get_text() == '192.168.1.2'
-    assert app.details.get_visible_child_name() == 'help' and not app.member_rows
+    assert not app.details.get_visible() and not app.member_rows
     assert '长期访问' in app.detail.get_text() and not app.bottom.get_visible()
     assert ip not in app.item.get_label() and ip not in app.bar.status.get_text()
 
@@ -408,7 +404,7 @@ with TemporaryDirectory() as config:
         assert [r.get_children()[-1].get_label() for r in settings
                 if isinstance(r.get_children()[-1], module['Gtk'].Button)
                 and r.get_children()[-1] is not app.theme] == contract['actions']
-        assert app.host_access_button.get_label() == app.access_button.get_label()
+        assert app.access_button.get_label() == '前往本机'
         screenshot('settings')
         saved = ['10.22.33.44']
         def direct_helper(action, value=None):
@@ -833,15 +829,37 @@ with TemporaryDirectory() as config:
         app.settings_tab.clicked()
         assert not app.secret.get_text()
         app.configure()
-        assert app.pages.get_visible_child_name() == 'access'
+        assert app.pages.get_visible_child_name() == 'host'
+        assert app.access_page and app.access_page.is_ancestor(app.host_scroll)
+        assert not app.editing and not any(w.get_visible() and isinstance(w,module['Gtk'].Dialog)
+                                           for w in module['Gtk'].Window.list_toplevels())
         screenshot('access')
         check_login_settings()
+        toggle=next(b for b in walk(app.access_page) if isinstance(b,module['Gtk'].CheckButton)
+                    and b.get_label()=='允许长期密码连接')
+        toggle.set_active(True)
+        field=next(e for e in walk(app.access_page) if isinstance(e,module['Gtk'].Entry))
+        eye=module['Gtk'].EntryIconPosition.SECONDARY
+        assert not field.get_icon_sensitive(eye)
+        field.set_text('discard-on-tab-change')
+        app.host_scroll.get_vadjustment().set_value(0)
+        screenshot('password')
+        assert field.get_icon_sensitive(eye) and not field.get_visibility()
+        field.emit('icon-press',eye,None)
+        assert field.get_visibility()
+        field.emit('icon-press',eye,None)
+        assert not field.get_visibility() and field.get_text()=='discard-on-tab-change'
+        field.set_text('')
+        assert not field.get_icon_sensitive(eye)
+        field.set_text('discard-on-tab-change')
+        field.grab_focus()
         with patch.object(app, 'open_help') as opened:
             assert app.help_key(None, key)
             opened.assert_called_with('trust')
-            assert app.editing
+            assert not app.editing
+        app.settings_tab.clicked()
+        assert not app.editing and app.access_page is None and not field.get_text()
         app.host_tab.clicked()
-        assert not app.editing and app.access_page is None
         assert not app.settings.path.exists()
         incoming = dict(t='control_request', sid='only-ip', ip=ip, local='192.168.1.2',
                         peer='mr1-'+'a'*64, verified=False)
@@ -903,7 +921,7 @@ with TemporaryDirectory() as config:
         with patch.object(app, 'confirm_action', return_value=False) as confirm:
             app.configure()
             app.request_exit()
-            assert confirm.call_count == 2 and not app.exiting and not app.stopping
+            assert confirm.call_count == 1 and not app.exiting and not app.stopping
             assert app.child is worker
         app.window.close()
         check_idle()
@@ -925,7 +943,7 @@ with TemporaryDirectory() as config:
             app.show_item.activate()
             assert app.window.is_visible() and app.host_detail.get_text() == '1 台设备'
             assert app.info_label.get_text() == '共享桌面'
-            assert app.details.get_visible_child_name() == 'clients'
+            assert app.details.get_visible()
             assert ip in app.member_rows['1'][0].get_children()[0].get_text()
             assert app.local_ip.get_text() == '192.168.1.2'
             assert '远程控制中' in app.status.get_text()
@@ -941,7 +959,7 @@ with TemporaryDirectory() as config:
                 with patch.object(app, 'confirm_action', return_value=False) as confirm:
                     app.request_exit()
                     app.configure()
-                    assert confirm.call_count == 2 and not app.stopping and not app.exiting
+                    assert confirm.call_count == 1 and not app.stopping and not app.exiting
                 app.close()
                 assert app.bar.is_visible() and worker.poll() is None
                 wait(lambda: app.bar.rows['1'][1].get_text() > '00:00:00')
@@ -1052,15 +1070,27 @@ with TemporaryDirectory() as config:
         wait(lambda: app.peer_ip == ip)
         answers = iter([responses.CANCEL, responses.OK])
         buttons = []
-        with patch.object(module['access_settings'], 'ask', answer):
+        with patch.object(module['access_settings'], 'ask', answer), \
+                patch.object(module['access_settings'], 'helper', return_value={'public':'test-host'}):
             app.request_exit()
             assert not app.exiting and worker.poll() is None
             app.configure()
-            assert buttons == ['退出', '断开并继续']
-            assert app.stopping and not app.access_page
-        wait(lambda: app.access_page is not None)
-        assert worker.poll() is not None and app.child is None
-        app.finish_access()
+            assert buttons == ['退出'] and not app.stopping and app.access_page
+            assert app.pages.get_visible_child_name() == 'host' and worker.poll() is None
+            trust=next(w for w in walk(app.access_page) if isinstance(w,module['Gtk'].CheckButton)
+                       and w.get_label()=='允许可信设备免码连接')
+            trust.set_active(True)
+            save=next(w for w in walk(app.access_page) if isinstance(w,module['Gtk'].Button)
+                      and w.get_label()=='保存桌面设置')
+            with patch.object(app,'confirm_action',return_value=False) as declined:
+                save.clicked()
+                declined.assert_called_once()
+                assert not app.stopping and not app.settings.data.get('trust')
+            save.clicked()
+            assert buttons == ['退出', '断开并保存'] and app.stopping
+        wait(lambda: app.child is None)
+        assert worker.poll() is not None and app.settings.data.get('trust')
+        assert app.host_tab.get_active() and app.access_page
         check_idle()
 
         worker = start(admitted, ignore_stop=True)

@@ -32,13 +32,19 @@ pub(super) struct Policy {
 }
 impl Policy {
     #[cfg(windows)]
-    pub fn machine(keys: Keys, permissions: Permissions) -> Result<Self> {
+    pub fn machine(
+        keys: Keys,
+        permissions: Permissions,
+        password: Option<PasswordFile>,
+    ) -> Result<Self> {
         permissions.validate()?;
         let allowed = permissions.allowed();
-        ensure!(valid_key(&keys.public) && !allowed.is_empty());
+        ensure!(valid_key(&keys.public) && !permissions.paused);
+        ensure!(password.is_some() || !allowed.is_empty());
         Ok(Self {
             keys: Some(keys),
             permissions: Some(permissions),
+            password,
             allowed,
             ..Self::default()
         })
@@ -229,12 +235,12 @@ mod tests {
     fn machine_requires_a_live_grant_and_rechecks_the_retry_window() -> Result<()> {
         let peer = Keys::new()?;
         let mut permissions = Permissions::default();
-        assert!(Policy::machine(Keys::new()?, permissions.clone()).is_err());
+        assert!(Policy::machine(Keys::new()?, permissions.clone(), None).is_err());
         permissions.grant(&peer.public, "Office")?;
         let mut blocked = permissions.clone();
         blocked.suspend(&peer.public);
-        assert!(Policy::machine(Keys::new()?, blocked).is_err());
-        let policy = Policy::machine(Keys::new()?, permissions)?;
+        assert!(Policy::machine(Keys::new()?, blocked, None).is_err());
+        let policy = Policy::machine(Keys::new()?, permissions, None)?;
         assert!(policy.password.is_none() && !policy.allows_locked_method("password"));
         assert!(policy.allows_locked_method(&peer.public));
         assert!(policy

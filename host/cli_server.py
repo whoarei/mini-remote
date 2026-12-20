@@ -256,12 +256,14 @@ def dispatch(app, q):
             if app.settings.error:
                 return FAILED
         return ACCEPTED
-    if cmd in ('host.trust.suspend', 'host.trust.revoke', 'host.access.settings'):
+    if cmd == 'host.access.settings':
+        if app.locked:
+            return BUSY
+        app.configure()
+        return ACCEPTED
+    if cmd in ('host.trust.suspend', 'host.trust.revoke'):
         if app.viewer or app.members or app.prompt or app.locked or app.after_stop:
             return BUSY
-        if cmd == 'host.access.settings':
-            app.configure()
-            return ACCEPTED
         matches = [key for key in devices if access_settings.fingerprint(key) == q.get('id')]
         if len(matches) != 1 or app.settings.error:
             return MISSING

@@ -7,7 +7,7 @@ use std::{
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, WindowEvent, Wry,
+    AppHandle, Emitter, Manager, WindowEvent, Wry,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, SendMessageW, ICON_BIG, ICON_SMALL, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION,
@@ -195,6 +195,7 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
         }
     }
     let open = MenuItem::with_id(app, "open", "打开主窗口", true, None::<&str>)?;
+    let access = MenuItem::with_id(app, "access", "远程访问设置", true, None::<&str>)?;
     let help = MenuItem::with_id(app, "help", "使用帮助", true, None::<&str>)?;
     let disconnect = MenuItem::with_id(app, "disconnect", "断开连接", false, None::<&str>)?;
     let login = CheckMenuItem::with_id(
@@ -210,6 +211,7 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
         app,
         &[
             &open,
+            &access,
             &help,
             &disconnect,
             &PredefinedMenuItem::separator(app)?,
@@ -236,6 +238,10 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
         })
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open" => show(app),
+            "access" => {
+                show(app);
+                let _ = app.emit("open-access", ());
+            }
             "help" => {
                 if let Err(e) = crate::help::open_help(app.clone(), "top".into()) {
                     message(&e, false);
@@ -319,12 +325,14 @@ fn handle_window_events(window: &tauri::WebviewWindow) {
                     if shown == SHOW_REQUESTS.load(Ordering::Acquire)
                         && generation == host_session::generation()
                     {
+                        let _ = ui.emit("access-hidden", ());
                         let _ = ui.hide();
                     }
                 });
             });
         }
         WindowEvent::Resized(_) if main.is_minimized().unwrap_or(false) => {
+            let _ = main.emit("access-hidden", ());
             let _ = main.hide();
         }
         _ => {}

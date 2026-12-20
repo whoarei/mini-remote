@@ -375,6 +375,15 @@ dialog .option .cut{min-width:0} dialog .option small{white-space:normal}
  #modal:has(#savePolicy) .settingRow{padding:6px 0}
  #modal .policyActions{padding:8px 0}
 }
+main.local{display:block;overflow:auto}
+main.local>aside,main.local>#chat{display:none}
+#localPage{max-width:790px;margin:0 auto;padding:26px}
+#localPage .settingRow{padding:14px 0;border-top:1px solid var(--line)}
+#localPage .row{gap:8px;flex-wrap:wrap}
+#localPage .targetLine{margin:16px 0}
+#localPage .policyActions{margin:18px 0}
+#localPage .grant{margin:10px 0}
+#localPage small{display:block}
 </style>
 </head>
 <body>
@@ -396,6 +405,7 @@ dialog .option .cut{min-width:0} dialog .option small{white-space:normal}
 </nav>
 
 <main>
+ <section id="localPage" hidden></section>
  <aside>
   <div class="row"><h1 class="grow">设备会话</h1><button class="square" data-do="new" title="选择设备" aria-label="选择设备"><i data-icon="plus"></i></button></div>
   <label class="row" id="searchBox"><i data-icon="search"></i><input id="search" type="search" placeholder="搜索设备名或 IP" aria-label="搜索设备"></label>
@@ -657,19 +667,21 @@ const localHost={name:'Studio-PC',ip:localIP,os:'Windows',confirm:true,password:
 const bound=i=>devices[i].saved&&devices[i].grants.get(-1);
 const controlsLocal=()=>sessions.some(s=>isLive(s)&&s.local);
 const controlsRemote=()=>sessions.some(s=>isLive(s)&&!s.local);
+function leaveLocal(){
+ $('#localPage').replaceChildren();
+ $('#localPage').hidden=true;
+ $('main').classList.remove('local');
+}
 function localAccess(){
- const n=[...localHost.grants.values()].filter(Boolean).length;
- openBox('本机访问',`<div class="row targetLine"><span class="avatar d0">${icon('desktop')}</span>
- <span class="grow"><strong>Studio-PC</strong><small>Windows · ${localIP}</small></span>${btn('copyIP','复制本机 IP','copy')}</div>
- <div class="row settingRow"><span class="grow"><strong>长期访问</strong>
- <small>长期密码${localHost.password?'已开启':'已关闭'} · ${n} 台可信设备可用</small>
- <small>${localHost.confirm?'每次连接均需本机确认':'长期访问无需逐次确认'}</small></span>
- <button class="link" data-do="policy">管理权限 ${icon('next')}</button></div>
- ${(localHost.password||n)?'<button class="neutral" data-do="simulateAccess">模拟长期访问</button>':''}`);
+ modal.close();
+ modal.replaceChildren();
+ $('main').classList.add('local');
+ $('#localPage').hidden=false;
+ policy();
 }
 function simulateAccess(){
  if(controlsRemote())return directionNotice();
- const eligible=devices.map((d,i)=>i).filter(i=>!offline(i)&&!isLive(sessions[i])&&(localHost.password||localHost.grants.get(i)));
+ const eligible=devices.map((d,i)=>i).filter(i=>!offline(i)&&!isLive(sessions[i]));
  if(!eligible.length)return openBox('模拟对方连接','<p>没有其他符合条件的在线设备。</p><button class="neutral" data-do="local">返回本机访问</button>');
  openBox('模拟对方连接',`<p>选择一台电脑，模拟它向 Studio-PC 请求控制。</p>
  <label class="row settingRow">来源设备<select class="right" id="source">${eligible.map(i=>`<option value="${i}">${devices[i].name}</option>`).join('')}</select></label>
@@ -774,19 +786,25 @@ function policy(host=-1){
  const source=key=>key===-1?localHost:devices[key];
  const grants=new Map(d.grants);
  let password=d.password?d.examplePassword:'';
- openBox('远程访问设置',`<div class="row targetLine"><span class="avatar d0">${icon('desktop')}</span>
- <span class="grow"><strong>${d.name}</strong><small>${d.os} · ${d.ip}</small></span><small>${host===-1?'本机':'模拟对方设置'}</small></div>
- <div class="settingRow"><label class="permission"><input id="confirmEach" type="checkbox" ${d.confirm?'checked':''}>每次连接均需在本机确认</label>
+ const contents=`<div class="row targetLine"><span class="avatar d0">${icon('desktop')}</span>
+ <span class="grow"><strong>${d.name}</strong><small>${d.os} · ${d.ip}</small></span>${host===-1?btn('copyIP','复制本机 IP','copy'):'<small>模拟对方设置</small>'}</div>
+ <div class="settingRow"><h2>远程访问设置</h2>
  <small id="policyNote"></small></div>
  <div class="settingRow"><label class="permission"><input id="usePassword" type="checkbox" ${d.password?'checked':''}>允许长期密码连接</label>
  <div class="row" id="passwordTools"><small class="grow" id="mockPass"></small><button class="link" id="rotate">生成演示密码</button></div></div>
  <div class="settingRow"><strong>可信设备</strong>
  <div id="grants"></div></div>
- <div class="row end policyActions"><button class="danger" id="clearAccess">撤销全部访问</button><span class="grow"></span><button class="neutral" data-do="close">取消</button><button class="primary" id="savePolicy">保存</button></div>`);
+ <div class="row end policyActions"><button class="danger" id="clearAccess">撤销全部访问</button><span class="grow"></span><button class="neutral" data-do="${host===-1?'local':'close'}">放弃修改</button><button class="primary" id="savePolicy">保存桌面设置</button></div>`;
+ if(host===-1){
+  $('#localPage').innerHTML=`<div class="row"><h1 class="grow">允许控制本机</h1><button class="neutral" data-do="home">返回设备</button></div>
+  ${controlsLocal()?'<button class="link" data-do="sessions">查看当前连接</button>':''}${contents}
+  <button class="neutral" data-do="simulateAccess">模拟对方连接</button>`;
+ }else{
+  leaveLocal();
+  openBox('模拟对方设置',contents);
+ }
  function updatePolicy(){
-  const confirm=$('#confirmEach').checked;
-  $('#policyNote').classList.toggle('warning',!confirm);
-  $('#policyNote').textContent=confirm?'验证通过后，由本机决定是否允许控制。':'可信设备和持有长期密码的人可直接控制本机。新增信任仍需确认。';
+  $('#policyNote').textContent='可信设备和持有长期密码的人可直接控制本机。新增信任仍需确认。';
   $('#passwordTools').hidden=!$('#usePassword').checked;
   $('#mockPass').textContent=password===d.examplePassword?'已设置演示密码':password;
   $('#grants').innerHTML=Array.from(grants,([key,enabled])=>`<div class="row grant">
@@ -807,16 +825,17 @@ function policy(host=-1){
   }else grants.delete(Number(b.dataset.remove));
   updatePolicy();
  };
- $('#confirmEach').onchange=updatePolicy;
  $('#usePassword').onchange=()=>$('#usePassword').checked&&!password?rotate():updatePolicy();
  $('#rotate').onclick=rotate;
  $('#clearAccess').onclick=()=>{
-  grants.clear();$('#usePassword').checked=false;password='';$('#confirmEach').checked=true;
+  if(!window.confirm('撤销全部桌面访问？保存后生效。'))return;
+  grants.clear();$('#usePassword').checked=false;password='';
   updatePolicy();$('#grants').innerHTML='<small class="warning">保存后将移除全部可信设备并停用长期密码。</small>';
  };
  $('#savePolicy').onclick=()=>{
   const passwordChanged=d.password&&(!$('#usePassword').checked||password!==d.examplePassword);
-  d.confirm=$('#confirmEach').checked;
+  if(host===-1&&controlsLocal()&&!window.confirm('保存将断开当前被控连接或屏幕分享，继续吗？'))return;
+  d.confirm=false;
   d.grants=grants;
   d.password=$('#usePassword').checked;
   d.examplePassword=d.password?password:'';
@@ -824,12 +843,13 @@ function policy(host=-1){
   sessions.forEach((s,i)=>{
    if(!isLive(s)||(host===-1?!s.local:s.local||i!==host))return;
    const key=host===-1?i:-1;
-   if((s.mode==='trusted'&&!grants.get(key))||(s.mode==='password'&&passwordChanged)){
+   if(host===-1||(s.mode==='trusted'&&!grants.get(key))||(s.mode==='password'&&passwordChanged)){
     s.phase=s.phase==='active'?'ended':'cancelled';
     stopped++;
    }
   });
   modal.close();refreshBinding();paintSessions();renderThread(false);
+  if(host===-1)localAccess();
   notify(d.name+' · 已保存访问设置'+(stopped?'，已停止相关连接':''));
  };
  updatePolicy();
@@ -967,6 +987,7 @@ function renderIdentity(){
  <small>${d.os} · ${d.ip}</small>`;
 }
 function select(i){
+ leaveLocal();
  modal.close();
  $('main').classList.remove('list');
  if(!order.includes(i))order.unshift(i);
@@ -1159,6 +1180,7 @@ document.addEventListener('click',async e=>{
  switch(action){
   case 'select':select(i);break;
   case 'home':case 'list':
+   leaveLocal();
    if(matchMedia('(max-width:685px)').matches)$('main').classList.add('list');
    else $('#search').focus();
    break;
@@ -1181,7 +1203,6 @@ document.addEventListener('click',async e=>{
   case 'approveTrust':approveSession(true);break;
   case 'forget':forgetAccess();break;
   case 'confirmForget':devices[target].saved=false;modal.close();refreshBinding();notify('已清除本地绑定');break;
-  case 'policy':policy();break;
   case 'peerPolicy':policy(target);break;
   case 'new':devicePicker();break;
   case 'share':case 'control':composeSession(action);break;

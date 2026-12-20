@@ -155,7 +155,7 @@ async function localInfo() {
     share.disabled = false;
     hostMessage.textContent = hostPaused ? '已暂停被控' :
       connecting ? '请先结束当前远控会话' : !addresses.value ? '未找到局域网地址' :
-      local.addresses.length > 1 ? '选择与对方在同一局域网的网卡地址' : '临时协助需你确认，长期访问可在「管理权限」中设置。';
+      local.addresses.length > 1 ? '选择与对方在同一局域网的网卡地址' : '临时协助需你确认，长期访问按下方设置生效。';
     return true;
   } catch {
     if (sharing || revision!==localRevision) return;
@@ -166,7 +166,7 @@ async function localInfo() {
   }
 }
 
-$('#local-refresh').onclick = localInfo;
+$('#local-refresh').onclick = () => {void localInfo();void window.hostAccess.reload();};
 function lockControls(locked) {
   for (const item of document.querySelectorAll('#controller button, #controller input')) {
     item.disabled = locked;
@@ -217,8 +217,8 @@ $('#trust-once').onclick = () => reply(true,true);
 $('#deny').onclick = () => reply(false);
 share.onclick = () => setHostPaused(false).catch(e => { info.textContent = String(e); });
 
-async function beginHost(standby=false, watch=null, request=null) {
-  if (hostPaused || sharing || (!standby && !watch && !request)) return;
+async function beginHost(standby=false, watch=null, request=null, enrollment=false) {
+  if (hostPaused || sharing || (!standby && !watch && !request && !enrollment)) return;
   if (!addresses.value || connecting) return;
   sharing = true;
   standbyIdle=false;
@@ -230,7 +230,7 @@ async function beginHost(standby=false, watch=null, request=null) {
   endShare.textContent = '取消连接';
   localStatus.classList.remove('offline');
   $('#in').classList.add('active');
-  hostStatus('正在启动',standby?'正在启动常驻访问…':watch?'正在准备屏幕分享…':'正在准备本次控制…');
+  hostStatus('正在启动',enrollment?'正在准备桌面绑定…':standby?'正在启动常驻访问…':watch?'正在准备屏幕分享…':'正在准备本次控制…');
   $('#host-recovery').hidden=true;
   let done = false, summary = '被控会话已结束';
   const peers = new Map();
@@ -304,8 +304,18 @@ async function beginHost(standby=false, watch=null, request=null) {
       endShare.textContent='停止分享';
       hostStatus('等待观看','等待对方打开画面…');return;
     }
+    if(enrollment&&(fields[0]==='READY'||fields[0]==='REJECTED')){
+      hostSession.pending=null;
+      approval.hidden=true;
+      title.textContent='普通桌面绑定';
+      value.textContent='等待申请';
+      endShare.textContent='结束等待';
+      hostStatus('等待申请','请对方刷新设备列表，输入长期密码并勾选「申请成为可信设备」。等待期间无人值守暂停，最多等待 5 分钟。');
+      publishState();return;
+    }
     if(fields[0]==='READY'||(standby&&fields[0]==='REJECTED'&&!peers.size)){
       window.hostAccess.recovered();
+      queueMicrotask(()=>window.hostAccess.updateAvailability());
       standbyIdle=true;lockControls(false);approval.hidden=true;
       hostSession.pending=null;title.textContent='长期访问';value.textContent='等待连接';
       endShare.textContent='暂停访问';
@@ -313,10 +323,12 @@ async function beginHost(standby=false, watch=null, request=null) {
       scan();publishState();return;
     }
     if(fields[0]==='APPROVE'||fields[0]==='ADMITTED'){
+      window.hostAccess?.clearSecrets();
+      if(!$('#host').hidden)$('main').scrollTop=0;
       window.devicesPage?.dismissControl();
       standbyIdle=false;lockControls(true);
     }
-    if (fields[0] !== 'STATS') queueMicrotask(publishState);
+    if (fields[0] !== 'STATS') queueMicrotask(()=>{publishState();window.hostAccess?.updateAvailability()});
     if (fields[0] === 'STATS') {
       const peer = peers.get(fields[1]);
       if (peer) peer.stats = {view:+fields[2],fps:+fields[3],kbps:+fields[4],heartbeat_age_ms:+fields[5],codec:fields[6]};
@@ -342,7 +354,7 @@ async function beginHost(standby=false, watch=null, request=null) {
     value.textContent = '';
     share.hidden = true;
     if (fields[0] === 'APPROVE') {
-      for(const d of document.querySelectorAll('#conversation-box[open],#access-policy[open],#rename[open],#device-name[open],#diagnostics[open]'))d.close();
+      for(const d of document.querySelectorAll('#conversation-box[open],#rename[open],#device-name[open],#diagnostics[open]'))d.close();
       if (audioDialog.open) audioDialog.close();
       if (updateDialog.open && !dismissUpdate.disabled) updateDialog.close();
       $('#toast').hidden = true;
@@ -352,6 +364,7 @@ async function beginHost(standby=false, watch=null, request=null) {
       requestId = Number(fields.at(-1));
       hostSession.pending = {id:'r'+hostSession.prefix+'-'+requestId, ip:fields[2]};
       approval.hidden = false;
+      window.hostAccess?.updateAvailability();
       hostStatus('待确认','允许后，对方可查看所有显示器、操作键鼠并收听已共享的声音。');
       const binding=fields[1]==='bind_password';
       $('#trust-once').hidden=!binding;
@@ -374,7 +387,8 @@ async function beginHost(standby=false, watch=null, request=null) {
     }
   };
   try {
-    sessionTask = runHost({ip:addresses.value,clipboard:clipboardEnabled.checked,standby,
+    sessionTask = runHost({ip:addresses.value,clipboard:clipboardEnabled.checked,
+      access:enrollment?'enrollment':standby?'standby':null,
       request:request?{remote:request.ip,expected:request.peer}:null,
       watch:watch?{remote:watch.remote,screen:watch.screen,source:watch.source}:null}, onStatus);
     await sessionTask;
@@ -400,6 +414,7 @@ async function beginHost(standby=false, watch=null, request=null) {
     publishState();
     localStatus.classList.add('offline');
     $('#in').classList.remove('active');
+    if(enrollment&&peers.size&&!lastHostError)summary='普通桌面连接已结束。如需授权整机访问，请在下方更新服务配置。';
     hostStatus('', summary);
     if(lastHostError && info.textContent===summary) troubleshoot.dataset.error=summary;
     value.textContent = '';

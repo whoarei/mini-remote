@@ -82,6 +82,7 @@ class HostAccess:
             if self.child and not self.stopping and not self.watch:
                 self.worker_desktop('OPEN')
             self.chat.start()
+            self.refresh_access()
             self.maintain()
             return
         if not (self.active_session() and self.unattended()):
@@ -101,12 +102,13 @@ class HostAccess:
         else:
             self.stop()
         self.chat.stop()
-        self.finish_access(resume=False)
+        self.clear_access()
         self.close_viewers()
         if not self.child and self.can_listen():
             self.maintain()
 
     def sync_access(self):
+        self.refresh_access()
         cfg = self.settings.data
         count = len(set(cfg.get('devices', {})).difference(cfg.get('blocked', []))) if cfg.get('trust') else 0
         password = '已开启' if cfg.get('password') else '已关闭'
@@ -121,7 +123,7 @@ class HostAccess:
             self.show_info('远程访问', '已暂停', '恢复后可接受连接')
             self.hint.set_text('暂停期间不会接受远程连接')
         elif not self.child:
-            self.show_info('远程访问', '', '临时协助需你确认，长期访问可在「管理权限」中设置。')
+            self.show_info('远程访问', '', '临时协助需你确认，长期访问按下方设置生效。')
             self.tray_state('未开启')
             if self.settings.error:
                 self.hint.set_text('读取访问设置失败，常驻访问已关闭。')
@@ -129,7 +131,7 @@ class HostAccess:
                 self.hint.set_text('可在「设置 → 远程访问设置」中恢复已暂停的可信设备。')
 
     def pause_access(self, *_):
-        self.finish_access(resume=False)
+        self.clear_access()
         if self.settings.error:
             self.stop()
             self.hint.set_text('无法读取访问设置，请先检查配置。')
@@ -148,47 +150,89 @@ class HostAccess:
         self.maintain()
 
     def configure(self, *_):
-        if self.viewer or self.editing or self.stopping or self.exiting or self.after_stop or self.locked:
+        if self.exiting or self.locked or self.installing:
             return
-        if self.child:
-            child = self.child
-            if not self.standby or self.peer_ip or self.prompt:
-                if not self.confirm_action('要打开远程访问设置吗？',
-                                           '继续将停止屏幕分享和当前被控连接。', '断开并继续'):
-                    return
-                if self.child is not child or self.stopping or self.exiting or self.locked:
-                    return
-            self.after_stop = self.configure
-            self.stop()
-            return
-        self.retry = None
-        self.settings_tab.set_active(True)
-        self.window.show_all()
-        self.window.deiconify()
-        self.window.present()
-        self.preferences_notice.set_text('')
-        try:
-            self.access_page = access_settings.editor(self)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            self.preferences_notice.set_text('无法读取访问设置，请检查网卡和程序版本。')
-            self.maintain()
-            return
-        self.editing = True
-        self.pages.add_named(self.access_page, 'access')
-        self.access_page.show_all()
-        self.pages.set_visible_child_name('access')
+        self.show_window(tab=self.host_tab)
+        self.refresh_access()
+        if self.members or self.prompt:
+            self.host_scroll.get_vadjustment().set_value(0)
+        else:
+            def scroll():
+                if self.access_page and self.host_tab.get_active():
+                    pos = self.access_header.translate_coordinates(self.host_content, 0, 0)
+                    if pos:
+                        self.host_scroll.get_vadjustment().set_value(max(0, pos[1] - 16))
+                return False
+            GLib.idle_add(scroll)
 
-    def finish_access(self, resume=True):
+    def clear_access(self):
+        if self.access_page is not None:
+            self.access_page.destroy()
+            self.access_page = None
+
+    def refresh_access(self, addresses=None):
+        if (not self.window or not self.window.get_visible() or not self.host_tab.get_active()
+                or self.locked or self.exiting):
+            return
+        try:
+            if self.access_page is not None and self.access_page.source is self.settings.data and (
+                    addresses is None or self.access_page.addresses == addresses):
+                self.access_available()
+                return
+            self.clear_access()
+            self.access_page = access_settings.editor(self, self.interfaces() if addresses is None else addresses)
+            self.access_area.add(self.access_page)
+            self.access_page.show_all()
+            self.access_available()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.hint.set_text('无法读取访问设置，请检查网卡后刷新。')
+
+    def access_available(self):
         if self.access_page is None:
             return
-        self.pages.set_visible_child_name('settings')
-        self.access_page.destroy()
-        self.access_page = None
-        self.editing = False
-        self.listener_recovered()
-        self.sync_access()
-        if resume:
+        self.access_page.set_sensitive(not (self.viewer or self.stopping or self.prompt or self.after_stop))
+        self.access_page.viewer_note.set_visible(bool(self.viewer))
+        self.access_page.sharing(bool(self.child and (self.members or not self.standby)))
+
+    def save_access(self, page, changes, warning, revoke=False):
+        # A live grant or suspension can replace the snapshot while the
+        # confirmation prompt runs. Never write an older list over it.
+        def current():
+            return (self.access_page is page and page.source is self.settings.data
+                    and not (self.viewer or self.prompt or self.locked or self.exiting or self.editing))
+
+        if not current() or self.stopping or self.after_stop:
+            return
+        worker = self.child
+        live = bool(worker and (self.members or not self.standby))
+        if live or revoke:
+            detail = '删除当前用户的可信设备和长期密码。登录前远控需单独关闭。' if revoke else ''
+            if live:
+                detail += '继续将断开当前被控连接或屏幕分享。'
+            if not self.confirm_action('撤销桌面访问？' if revoke else '保存远程访问设置？',
+                                       detail, '全部撤销' if revoke else '断开并保存'):
+                return
+        if not current() or self.child is not worker or self.stopping or self.after_stop:
+            return
+
+        def commit():
+            if current() and not self.child:
+                try:
+                    self.settings.save(changes)
+                    self.listener_recovered()
+                    self.sync_access()
+                    self.hint.set_text('已撤销桌面访问。' if revoke else '桌面设置已保存。')
+                except OSError:
+                    warning.set_text('设置未保存，请检查配置目录权限。')
+            self.access_available()
             self.maintain()
+
+        self.retry = None
+        if worker:
+            self.after_stop = commit
+            self.stop()
+        else:
+            commit()
 
     def retry_seconds(self):
         return max(0, math.ceil(self.listen_next-time.monotonic())) if self.listen_failures else 0
@@ -285,11 +329,13 @@ class HostAccess:
         if binding:
             dialog.add_button('仅允许本次控制', Gtk.ResponseType.APPLY)
         self.prompt = dialog
+        self.access_available()
 
         def reply(_, response):
             if self.prompt is not dialog:
                 return
             self.prompt = None
+            self.access_available()
             dialog.destroy()
             if self.child is not child or self.stopping:
                 return

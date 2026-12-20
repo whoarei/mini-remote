@@ -64,7 +64,7 @@ CSS = """
 #main #rail #symbol { color:inherit; }
 #main #rail button:checked { color:@accent; background:@tint; font-weight:600; }
 #bottom { min-height:41px; padding:0 18px; border-top:1px solid @line; }
-#main #info { background:@surface; border:1px solid @line; border-radius:9px; padding:24px; }
+#main #info { background:@surface; border:1px solid @line; border-radius:9px; padding:12px 16px; }
 #main #info #heading { font-size:15px; }
 #main #form button:not(#action) { color:@subtle; }
 #main #form button:not(#action):hover, #main #refresh:hover #symbol { color:@accent; }
@@ -176,6 +176,9 @@ CSS = """
 #main #option switch:not(:checked) { background:mix(@subtle, @paper, 0.3); }
 #main #option switch slider { margin:0; min-width:16px; min-height:16px; border:0; border-radius:16px; background:white; box-shadow:none; }
 #main #access-form { padding:0 2px; }
+#main #access-title { font-size:16px; font-weight:600; }
+#main #access-form entry { min-width:50px; }
+#main #access-form #heading { margin-top:4px; }
 #main #access-form checkbutton { color:@ink; }
 """
 

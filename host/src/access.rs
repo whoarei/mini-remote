@@ -200,9 +200,13 @@ struct Listener {
     discovery: Option<Discovery>,
 }
 impl Listener {
-    fn open(ip: Ipv4Addr, policy: &Policy, first: bool, locked: bool) -> Result<Self> {
-        let socket = TcpListener::bind((ip, 47321))?;
-        socket.set_nonblocking(true)?;
+    fn open(
+        ip: Ipv4Addr,
+        policy: &Policy,
+        first: bool,
+        locked: bool,
+        enrollment: bool,
+    ) -> Result<Self> {
         let keys = policy.keys.as_ref().context("no host identity")?;
         ensure!(policy.password.is_some() || !policy.allowed.is_empty());
         let announcement = Announcement::access(
@@ -211,6 +215,17 @@ impl Listener {
             !policy.allowed.is_empty(),
             !locked,
         );
+        let announcement = if enrollment {
+            announcement.without_trust_status()
+        } else {
+            announcement
+        };
+        Self::bind(ip, announcement, first)
+    }
+
+    fn bind(ip: Ipv4Addr, announcement: Announcement, first: bool) -> Result<Self> {
+        let socket = TcpListener::bind((ip, 47321))?;
+        socket.set_nonblocking(true)?;
         if first {
             log("host_ready", json!({}));
             println!("READY");
@@ -352,11 +367,21 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
         .then(|| -> Result<ApprovedRequest> { Ok(serde_json::from_str(&input()?)?) })
         .transpose()?;
     let greeter = cfg!(unix) && mode.as_deref() == Some("--greeter");
+    // A local, unlocked console may temporarily borrow the service port
+    // for one interactive binding. Never accept ordinary logins on this path.
+    let enrollment = cfg!(windows) && mode.as_deref() == Some("--enroll-only");
     let standby = greeter || mode.as_deref() == Some("--access");
     let mut policy = match mode.as_deref() {
         #[cfg(unix)]
         Some("--greeter") => Policy::greeter()?,
         Some("--access") => Policy::load()?,
+        #[cfg(windows)]
+        Some("--enroll-only") => {
+            let mut policy = Policy::load()?;
+            ensure!(policy.managed_grants() && policy.password.is_some());
+            policy.allowed.clear();
+            policy
+        }
         Some("--request") => Policy::default(),
         _ => anyhow::bail!("unknown host mode"),
     };
@@ -389,7 +414,8 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     let mut limits = Limits::default();
     let mut next_id = 0;
     let mut listener: Option<Listener> = None;
-    let mut last_network_check = Instant::now();
+    let started = Instant::now();
+    let mut last_network_check = started;
     let result = (|| -> Result<()> {
         if let Some(request) = request {
             let desktop = desktop_state();
@@ -467,14 +493,20 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 thread::sleep(Duration::from_millis(40));
                 continue;
             }
-            let room = sessions.len() < if greeter { 1 } else { MAX_PEERS };
-            if !room || !standby || (policy.allowed.is_empty() && policy.password.is_none()) {
+            if enrollment && sessions.is_empty() && started.elapsed() >= Duration::from_secs(300) {
+                return Ok(());
+            }
+            let room = sessions.len() < if greeter || enrollment { 1 } else { MAX_PEERS };
+            if !room
+                || !(standby || enrollment)
+                || (policy.allowed.is_empty() && policy.password.is_none())
+            {
                 listener = None;
                 thread::sleep(Duration::from_millis(40));
                 continue;
             }
             if listener.is_none() {
-                match Listener::open(ip, &policy, sessions.is_empty(), desktop.locked) {
+                match Listener::open(ip, &policy, sessions.is_empty(), desktop.locked, enrollment) {
                     Ok(socket) => listener = Some(socket),
                     Err(e) if !sessions.is_empty() => {
                         // Port contention must not disconnect an existing controller.
@@ -489,7 +521,9 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 }
             }
             let incoming = listener.as_mut().unwrap();
-            let Some((s, remote, first)) = incoming.accept(!greeter && !desktop.locked)? else {
+            let Some((s, remote, first)) =
+                incoming.accept(!greeter && !enrollment && !desktop.locked)?
+            else {
                 thread::sleep(Duration::from_millis(40));
                 continue;
             };
@@ -509,6 +543,9 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             } else {
                 first
             };
+            if enrollment && tag != PASSWORD_ENROLL {
+                continue;
+            }
             let auth = policy.authenticate(
                 s,
                 remote,
@@ -564,7 +601,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     }
                     match reviewed {
                         Ok(link) => link,
-                        Err(_) if standby || !sessions.is_empty() => {
+                        Err(_) if standby || enrollment || !sessions.is_empty() => {
                             // A transport failure after local consent must also
                             // release the pending UI without dropping other peers.
                             if kind != "bind_password" {

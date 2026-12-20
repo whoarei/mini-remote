@@ -98,7 +98,8 @@ pub fn service_snapshot(host: &str, grants: &[String]) -> Result<serde_json::Val
         v.verified
             .retain(|id, _| v.links.values().any(|l| l.committed && &l.peer == id));
         v.suspended.clear();
-        ensure!(!v.rotate && !grants.is_empty());
+        // Password-only service profiles keep the host identity but no peer pins.
+        ensure!(!v.rotate);
         Ok(serde_json::to_value(v)?)
     })
 }

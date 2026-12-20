@@ -58,7 +58,7 @@
 .chat-actions svg{color:var(--accent)}
 .chat-actions .main-action{margin-left:auto;padding:8px 15px;color:var(--paper)}
 .chat-actions .main-action svg{color:inherit}
-#conversation-box,#access-policy{width:min(420px,96vw);max-height:92vh;overflow:auto;color:var(--ink);background:var(--paper)}
+#conversation-box{width:min(420px,96vw);max-height:92vh;overflow:auto;color:var(--ink);background:var(--paper)}
 #conversation-box input,#conversation-box select,#access-policy select,#new-password{width:100%;display:block;margin:9px 0}
 #conversation-box small,#access-policy small{display:block;font-weight:400;line-height:1.6}
 #picture{display:block;width:100%;max-height:65vh;object-fit:contain}
@@ -125,11 +125,9 @@
  #messages{padding:5px 13px}
 }
 #conversation-box .main-action{margin:13px 0 0 auto}
-#access-policy label{display:block;margin-top:15px}
-#access-policy h3{font-size:14px}
 #grants{font-size:13px;overflow-wrap:anywhere}
 #pass-tools button{white-space:nowrap}
-#access-risk,#access-warning,#revoke-all,#chat-close{color:var(--red)}
+#access-warning,#revoke-all,#chat-close{color:var(--red)}
 #approval{gap:6px;flex-wrap:wrap}
 #approval:has(#trust-once:not([hidden])) #allow{background:var(--bg);color:var(--ink)}
 @media(max-width:740px){

@@ -32,6 +32,9 @@ fn machine_identity_survives_without_a_profile_and_keeps_only_selected_pins() ->
         }
         v.mark(&peer, "binding")
     })?;
+    let empty = service_snapshot(&host, &[])?;
+    ensure!(empty["links"].as_object().unwrap().is_empty());
+    ensure!(empty["verified"].as_object().unwrap().is_empty());
     let value = service_snapshot(&host, &[active])?;
     ensure!(value["links"].as_object().unwrap().len() == 1);
     use_service_snapshot(value)?;

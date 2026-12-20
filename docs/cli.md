@@ -24,7 +24,7 @@ mrctl status --json
 
 **首次跨网段连接**请先在一端的图形界面点「连接 → 跨网段添加」，填写对方的私网 IPv4，点「添加设备」。另一端核对来源后点「同意添加」。`mrctl` 不发起或批准直连添加，也不会因执行 `devices` 而弹出添加请求。
 
-**被控电脑**在「本机 → 管理权限」配置长期密码或已有可信设备权限。用下面的命令查看可用地址和访问状态。
+**被控电脑**在「本机」页配置长期密码或已有可信设备权限。用下面的命令查看可用地址和访问状态。
 
 ```sh
 mrctl host interfaces --json
@@ -205,7 +205,7 @@ mrctl -s c1 run steps.json --record activity.jsonl --json
 | `host access status`、`host password status` | 查询访问类型和密码是否启用，不返回凭据。兼容字段 `confirm` 固定为 `false` |
 | `host pause`、`host resume` | 暂停被控、结束当前被控连接，或恢复已有策略。两端都保存暂停状态，重启后仍有效 |
 | `host stop` | 结束当前被控。还会暂时阻止常驻监听自动重启，可执行 `host resume` 恢复 |
-| `host access settings` | 打开本机访问设置页面。需要人工操作 |
+| `host access settings` | 显示「本机」页的远程访问设置。查看时保留监听和已有会话，修改权限需人工操作 |
 | `host trust list` | 列出被控端保存的可信设备名称、脱敏编号及暂停状态 |
 | `host trust suspend ID`、`host trust revoke ID` | 暂停或撤销指定设备的免码访问，需无活动会话。撤销后需重新绑定，原有长期密码仍有效 |
 | `host displays`、`host audio devices`、`host capabilities` | 查看本机显示器、音频设备、平台支持的编码格式和共享状态，不启动采集 |
