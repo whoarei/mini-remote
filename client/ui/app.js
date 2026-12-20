@@ -529,6 +529,34 @@ function openMenu(device, row, x, y) {
   menu.style.top = Math.max(6, Math.min(y, innerHeight - menu.offsetHeight - 8)) + 'px';
 }
 menu.onclick = () => menu.hidePopover();
+// Session events can change a row even when discovery returns the same snapshot.
+const deviceRows = new Map();
+const controlLabels = {connecting:'正在连接', connected:'正在控制', reconnecting:'正在重连', stopping:'正在断开'};
+function updateDeviceStates() {
+  for (const [row, device] of deviceRows) {
+    const control = !device.offline && findControl(device);
+    const trusted = canTryTrusted(device);
+    const paused = trusted && device.trust_paused && !device.offline;
+    const service = device.idle ? device.chat_reachable : device.control_reachable;
+    const warning = device.checking ? '正在确认' : service === false ? (device.idle ? '请求服务未响应' : '远控未响应') : '';
+    const state = row.querySelector('.state'), quick = row.querySelector('.quick');
+    row.classList.toggle('waiting', !control && !!warning);
+    row.classList.toggle('trust-paused', !control && !!paused);
+    if (control) {
+      state.textContent = controlLabels[control.state];
+      state.removeAttribute('title');
+      quick.textContent = control.state === 'connected' ? '切回' : '查看状态';
+    } else {
+      state.textContent = warning || (device.idle ? '在线 · 可请求控制' : device.offline ? '离线' :
+        paused ? '免码已暂停' : trusted ? '已绑定' : device.password ? '长期密码' : '未绑定');
+      if (trusted) state.title = '本机已保存凭据，免码权限以对方授权为准';
+      if (warning) state.title = '请刷新或手动重试，检查对方服务和防火墙';
+      quick.textContent = device.idle ? '请求控制' : device.offline ? '更新 IP' : paused ? '重试' :
+        trusted ? '连接' : '选择';
+    }
+    quick.setAttribute('aria-label', quick.textContent + ' ' + (device.name || device.ip));
+  }
+}
 function render(devices) {
   const snapshot = JSON.stringify(devices);
   if (snapshot === lastSnapshot) return;
@@ -565,13 +593,14 @@ function render(devices) {
       }
     }
   }
+  deviceRows.clear();
   for (const device of devices) {
     const row = $('#device').content.firstElementChild.cloneNode(true);
+    deviceRows.set(row, device);
     const trusted = canTryTrusted(device);
     const paused = trusted && device.trust_paused && !device.offline;
     row.dataset.key = key(device);
     row.classList.toggle('saved', trusted && !paused);
-    row.classList.toggle('trust-paused', !!paused);
     row.classList.toggle('offline', Boolean(device.offline));
     const select = row.querySelector('.select'), quick = row.querySelector('.quick');
     select.setAttribute('aria-pressed', String(Boolean(selected && key(selected) === key(device))));
@@ -590,17 +619,6 @@ function render(devices) {
     };
     row.querySelector('.detail').textContent = device.ip + (device.offline ? ' · 上次地址' : '');
     row.classList.toggle('idle', !!device.idle);
-    const service = device.idle ? device.chat_reachable : device.control_reachable;
-    const warning = device.checking ? '正在确认' : service === false ? (device.idle ? '请求服务未响应' : '远控未响应') : '';
-    row.classList.toggle('waiting', !!warning);
-    row.querySelector('.state').textContent = warning || (device.idle ? '在线 · 未开启被控' : device.offline ? '离线' :
-      paused ? '免码已暂停' : trusted ? '已绑定' :
-      device.password ? '长期密码' : '未绑定');
-    if (trusted) row.querySelector('.state').title = '本机已保存凭据，免码权限以对方授权为准';
-    if (warning) row.querySelector('.state').title = '请刷新或手动重试，检查对方服务和防火墙';
-    quick.textContent = device.idle ? '请求控制' : device.offline ? '更新 IP' : paused ? '重试' :
-      trusted ? '连接' : '选择';
-    quick.setAttribute('aria-label', quick.textContent + ' ' + (device.name || device.ip));
     select.onclick = () => {
       if ((sharing && !standbyIdle)) return;
       if (!selected || key(selected) !== key(device)) {
@@ -633,6 +651,7 @@ function render(devices) {
     };
     fragment.append(row);
   }
+  updateDeviceStates();
   list.replaceChildren(fragment);
   showOffline();
   $('#count').textContent = String(devices.length);
@@ -750,6 +769,7 @@ function showControl(c) {
 function renderClients(selectedId = picker.value) {
   const all = Array.from(clients.values());
   connecting = all.length > 0;
+  updateDeviceStates();
   window.hostAccess?.updateAvailability();
   publishState();
   const current = clients.get(selectedId) || all.at(-1);

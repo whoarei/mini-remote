@@ -708,7 +708,7 @@ async function run() {
     await get('#password').fill('test-password');
     await page.evaluate(() => window.officeIdle(true));
     await click('#refresh');
-    assert.equal(await get('.idle .state').textContent(),'在线 · 未开启被控');
+    assert.equal(await get('.idle .state').textContent(),'在线 · 可请求控制');
     assert(await get('.idle .select').isEnabled());
     assert.equal(await get('#password').inputValue(),'');
     assert.match(await get('#info').textContent(),/设备在线/);
@@ -719,16 +719,24 @@ async function run() {
     await click('.idle .quick');
     assert.equal((await latest()).mode,'request');
     assert.equal((await latest()).secret,'');
+    assert.equal(await get('.idle .state').textContent(),'正在控制');
+    assert.equal(await get('.idle .quick').textContent(),'切回');
+    assert.equal(await get('.idle .quick').getAttribute('aria-label'),'切回 Office-PC');
+    assert.equal(await get('.device:first-child .state').textContent(),'已绑定');
     await click('#connect');
     assert.equal(await page.evaluate(()=>window.focused.length),1);
     await click('.idle .quick');
     assert.equal(await page.evaluate(()=>window.requests.length),5);
     assert.equal(await page.evaluate(()=>window.focused.at(-1)),await get('#client-picker').inputValue());
     await click('#disconnect');
+    assert.equal(await get('.idle .state').textContent(),'在线 · 可请求控制');
+    assert.equal(await get('.idle .quick').textContent(),'请求控制');
     // A download-only choice during reconnect is never consent to install.
     await click('.device:first-child .quick');
+    assert.equal(await get('.device:first-child .state').textContent(),'正在控制');
     await page.evaluate(() => window.retry());
     await get('#cancel').waitFor();
+    assert.equal(await get('.device:first-child .state').textContent(),'正在重连');
     await click('.device:first-child .quick');
     assert.equal(await page.evaluate(()=>window.requests.length),6);
     assert.equal(await page.evaluate(()=>window.focused.length),2);
