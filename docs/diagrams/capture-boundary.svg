@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="713" viewBox="0 0 1040 713" role="img" aria-labelledby="title desc">
+  <title id="title">Deepin 如何隔离网络与特权采集</title>
+  <desc id="desc">Windows 通过已认证连接控制 Deepin 的普通用户进程。采集进程只接受本机 Unix 套接字，按活动会话核对请求并返回压缩帧。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+    <marker id="arr-b" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2257c7"/></marker>
+    <marker id="arr-g" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#08796b"/></marker>
+    <marker id="arr-v" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#6646ad"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="711" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">08</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">Deepin 如何隔离网络与特权采集</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">部署边界图</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="network">
+    <rect x="32" y="109" width="267" height="497" rx="15" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="53" y="148" font-size="21" font-weight="700" text-anchor="start" fill="#2257c7">Windows 控制端</text>
+    <rect x="47" y="162" width="237" height="74" rx="12" fill="white" stroke="#dbe4ee" stroke-width="1.5"/>
+    <path transform="translate(63.599999999999994 183.6) scale(1.1)" fill="none" stroke="#2257c7" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 4H25V19H3Z M14 19V24 M8 24H20"/>
+    <text x="107" y="194" font-size="20" font-weight="700" text-anchor="start" fill="#122942">主窗口</text>
+    <text x="107" y="220" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">Tauri 与 Rust</text>
+    <path d="M165 238 L165 280" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <rect x="111" y="244" width="108" height="30" rx="6" fill="#edf4ff" stroke="none" stroke-width="1.5"/>
+    <text x="165" y="264" font-size="16" font-weight="600" text-anchor="middle" fill="#2257c7">匿名管道</text>
+    <rect x="47" y="282" width="237" height="147" rx="12" fill="white" stroke="#dbe4ee" stroke-width="1.5"/>
+    <path transform="translate(63.599999999999994 340.1) scale(1.1)" fill="none" stroke="#2257c7" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M2 5H26V20H2Z M7 25H21 M14 20V25 M10 9L18 13L10 17Z"/>
+    <text x="107" y="350.5" font-size="20" font-weight="700" text-anchor="start" fill="#122942">会话子进程</text>
+    <text x="107" y="376.5" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">Win32 查看器</text>
+    <text x="55" y="518" font-size="18" font-weight="650" text-anchor="start" fill="#2257c7">本机解码与显示</text>
+    <text x="55" y="552" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">视频帧不经过 WebView</text>
+  </g>
+  <g id="session">
+    <rect x="462" y="109" width="546" height="305" rx="15" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="486" y="147" font-size="21" font-weight="700" text-anchor="start" fill="#08796b">Deepin 桌面用户</text>
+    <rect x="481" y="174" width="227" height="76" rx="12" fill="white" stroke="#dbe4ee" stroke-width="1.5"/>
+    <path transform="translate(497.6 196.6) scale(1.1)" fill="none" stroke="#08796b" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M9 8A5 5 0 1 1 19 8A5 5 0 1 1 9 8 M4 25V23C4 14 24 14 24 23V25Z"/>
+    <text x="541" y="207" font-size="20" font-weight="700" text-anchor="start" fill="#122942">GTK 主窗口</text>
+    <text x="541" y="233" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">设置与审批</text>
+    <rect x="760" y="174" width="229" height="76" rx="12" fill="white" stroke="#dbe4ee" stroke-width="1.5"/>
+    <path transform="translate(776.6 196.6) scale(1.1)" fill="none" stroke="#08796b" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 4H25V19H3Z M14 19V24 M8 24H20"/>
+    <text x="820" y="207" font-size="20" font-weight="700" text-anchor="start" fill="#122942">X11 桌面</text>
+    <text x="820" y="233" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">XRandR / XTest</text>
+    <rect x="481" y="280" width="508" height="119" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="735" y="334.5" font-size="20" font-weight="700" text-anchor="middle" fill="#08796b">mini-host  ·  普通用户进程</text>
+    <text x="735" y="360.5" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">验证远端身份，处理网络与输入</text>
+    <path d="M594 251 L594 280" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arr-g)" marker-end="url(#arr-g)"/>
+    <path d="M875 251 L875 280" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arr-g)" marker-end="url(#arr-g)"/>
+    <path d="M285 301 L479 301" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arr-b)" marker-end="url(#arr-b)"/>
+    <text x="382" y="290" font-size="18" font-weight="600" text-anchor="middle" fill="#2257c7">TCP 47321</text>
+    <path d="M479 349 L286 349" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <text x="382.5" y="338" font-size="18" font-weight="600" text-anchor="middle" fill="#08796b">WebRTC 画面</text>
+    <path d="M285 394 L479 394" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arr-b)" marker-end="url(#arr-b)"/>
+    <text x="382" y="383" font-size="18" font-weight="600" text-anchor="middle" fill="#2257c7">控制与指针</text>
+  </g>
+  <g id="capture">
+    <rect x="462" y="494" width="546" height="112" rx="14" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="485" y="530" font-size="20" font-weight="700" text-anchor="start" fill="#6646ad">mini-capture   ·   systemd 按连接启动</text>
+    <text x="485" y="563" font-size="17" font-weight="500" text-anchor="start" fill="#122942">校验调用者 UID、活动会话和画面范围</text>
+    <text x="485" y="590" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">DRM 读取画面    →    RGA 裁剪缩放    →    MPP 编码</text>
+    <path d="M658 401 L658 490" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-v)"/>
+    <path d="M920 490 L920 401" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <path d="M511 453 L987 453" fill="none" stroke="#ad98db" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 5"/>
+    <rect x="693" y="438" width="192" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="789" y="458" font-size="16" font-weight="600" text-anchor="middle" fill="#6646ad">本机 Unix 套接字</text>
+    <text x="641" y="444" font-size="16" font-weight="650" text-anchor="end" fill="#6646ad">采集参数</text>
+    <text x="905" y="484" font-size="16" font-weight="650" text-anchor="end" fill="#08796b">压缩视频帧</text>
+  </g>
+    <rect x="32" y="635" width="976" height="48" rx="10" fill="#f3efff" stroke="none" stroke-width="1.5"/>
+    <rect x="32" y="645" width="4" height="28" rx="2" fill="#6646ad" stroke="none" stroke-width="1.5"/>
+    <text x="52" y="666" font-size="17" font-weight="600" text-anchor="start" fill="#6646ad">特权进程仅使用本机套接字。远端不能直接打开采集设备，也不能指定本机命令或文件路径。</text>
+</svg>

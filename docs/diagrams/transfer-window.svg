@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="682" viewBox="0 0 1040 682" role="img" aria-labelledby="title desc">
+  <title id="title">接收方确认进度后，发送窗口向前移动</title>
+  <desc id="desc">每格代表 8 块，每块 32 KiB。初始允许发送 64 块，确认前 8 块后，窗口向后续数据移动 8 块。仅在普通文件完整校验后提交。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+    <marker id="arr-b" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2257c7"/></marker>
+    <marker id="arr-g" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#08796b"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="680" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">06</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">接收方确认进度后，发送窗口向前移动</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">文件传输示意图</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="preparation">
+    <rect x="32" y="108" width="283" height="77" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <path transform="translate(48.599999999999994 131.1) scale(1.1)" fill="none" stroke="#2257c7" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M6 2H17L23 8V26H6Z M17 2V9H23 M10 14H19 M10 19H19"/>
+    <text x="92" y="141.5" font-size="20" font-weight="700" text-anchor="start" fill="#122942">发出文件信息</text>
+    <text x="92" y="167.5" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">文件名与大小</text>
+    <path d="M316 147 L371 147" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <rect x="374" y="108" width="292" height="77" rx="12" fill="#fff5df" stroke="#f1d093" stroke-width="1.5"/>
+    <path transform="translate(390.6 131.1) scale(1.1)" fill="none" stroke="#99520e" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M9 8A5 5 0 1 1 19 8A5 5 0 1 1 9 8 M4 25V23C4 14 24 14 24 23V25Z"/>
+    <text x="434" y="141.5" font-size="20" font-weight="700" text-anchor="start" fill="#122942">接收方同意</text>
+    <text x="434" y="167.5" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">创建本机临时文件</text>
+    <path d="M668 147 L722 147" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <rect x="725" y="108" width="283" height="77" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <path transform="translate(741.6 131.1) scale(1.1)" fill="none" stroke="#08796b" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 3H12V12H3Z M16 3H25V12H16Z M3 16H12V25H3Z M16 16H25V25H16Z"/>
+    <text x="785" y="141.5" font-size="20" font-weight="700" text-anchor="start" fill="#122942">开放发送窗口</text>
+    <text x="785" y="167.5" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">累计位置为 0</text>
+  </g>
+  <g id="window">
+    <text x="32" y="230" font-size="20" font-weight="700" text-anchor="start" fill="#122942">以一个大文件为例</text>
+    <text x="1007" y="229" font-size="17" font-weight="500" text-anchor="end" fill="#455e76">每格 8 块  ×  32 KiB  =  256 KiB</text>
+    <text x="34" y="283" font-size="18" font-weight="650" text-anchor="start" fill="#122942">开始传输</text>
+    <text x="34" y="307" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">已写入 0 B</text>
+    <rect x="196" y="259" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="234.5" y="294" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">1–8</text>
+    <rect x="277" y="259" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="315.5" y="294" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">9–16</text>
+    <rect x="358" y="259" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="396.5" y="294" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">17–24</text>
+    <rect x="439" y="259" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="477.5" y="294" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">25–32</text>
+    <rect x="520" y="259" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="558.5" y="294" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">33–40</text>
+    <rect x="601" y="259" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="639.5" y="294" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">41–48</text>
+    <rect x="682" y="259" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="720.5" y="294" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">49–56</text>
+    <rect x="763" y="259" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="801.5" y="294" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">57–64</text>
+    <rect x="844" y="259" width="77" height="56" rx="5" fill="#f4f6fa" stroke="#cedbe7" stroke-width="1.5"/>
+    <text x="882.5" y="294" font-size="17" font-weight="650" text-anchor="middle" fill="#526a83">65–72</text>
+    <rect x="925" y="259" width="77" height="56" rx="5" fill="#f4f6fa" stroke="#cedbe7" stroke-width="1.5"/>
+    <text x="963.5" y="294" font-size="17" font-weight="650" text-anchor="middle" fill="#526a83">73–80</text>
+    <rect x="192" y="254" width="652" height="66" rx="9" fill="none" stroke="#2257c7" stroke-width="2"/>
+    <text x="34" y="412" font-size="18" font-weight="650" text-anchor="start" fill="#122942">前 8 块已确认</text>
+    <text x="34" y="436" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">已写入 256 KiB</text>
+    <rect x="196" y="388" width="77" height="56" rx="5" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="234.5" y="423" font-size="17" font-weight="650" text-anchor="middle" fill="#08796b">1–8</text>
+    <rect x="277" y="388" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="315.5" y="423" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">9–16</text>
+    <rect x="358" y="388" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="396.5" y="423" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">17–24</text>
+    <rect x="439" y="388" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="477.5" y="423" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">25–32</text>
+    <rect x="520" y="388" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="558.5" y="423" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">33–40</text>
+    <rect x="601" y="388" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="639.5" y="423" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">41–48</text>
+    <rect x="682" y="388" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="720.5" y="423" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">49–56</text>
+    <rect x="763" y="388" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="801.5" y="423" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">57–64</text>
+    <rect x="844" y="388" width="77" height="56" rx="5" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="882.5" y="423" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">65–72</text>
+    <rect x="925" y="388" width="77" height="56" rx="5" fill="#f4f6fa" stroke="#cedbe7" stroke-width="1.5"/>
+    <text x="963.5" y="423" font-size="17" font-weight="650" text-anchor="middle" fill="#526a83">73–80</text>
+    <rect x="273" y="383" width="652" height="66" rx="9" fill="none" stroke="#2257c7" stroke-width="2"/>
+    <path d="M256 330H330V375" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <text x="355" y="361" font-size="18" font-weight="650" text-anchor="start" fill="#08796b">接收方发回累计确认，发送端又可多发 8 块</text>
+    <rect x="196" y="471" width="19" height="19" rx="4" fill="#e7f8f3" stroke="#08796b" stroke-width="1.5"/>
+    <text x="225" y="487" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">已确认</text>
+    <rect x="358" y="471" width="19" height="19" rx="4" fill="#edf4ff" stroke="#2257c7" stroke-width="1.5"/>
+    <text x="387" y="487" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">可发送范围，共 64 块 / 2 MiB</text>
+    <rect x="760" y="471" width="19" height="19" rx="4" fill="#f3f6fa" stroke="#526a83" stroke-width="1.5"/>
+    <text x="789" y="487" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">尚未获准发送</text>
+  </g>
+  <g id="commit">
+    <path d="M32 515 L1008 515" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="32" y="538" width="276" height="66" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="170" y="578" font-size="18" font-weight="700" text-anchor="middle" fill="#2257c7">接收并写入临时文件</text>
+    <path d="M310 571 L366 571" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <rect x="369" y="538" width="302" height="66" rx="12" fill="#fff5df" stroke="#f1d093" stroke-width="1.5"/>
+    <text x="520" y="578" font-size="18" font-weight="700" text-anchor="middle" fill="#99520e">核对长度和 SHA-256</text>
+    <path d="M673 571 L729 571" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <rect x="732" y="538" width="276" height="66" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="870" y="578" font-size="18" font-weight="700" text-anchor="middle" fill="#08796b">保存文件，不覆盖同名项</text>
+  </g>
+    <rect x="32" y="620" width="976" height="48" rx="10" fill="#f3f6fa" stroke="none" stroke-width="1.5"/>
+    <rect x="32" y="630" width="4" height="28" rx="2" fill="#526a83" stroke="none" stroke-width="1.5"/>
+    <text x="52" y="651" font-size="17" font-weight="600" text-anchor="start" fill="#526a83">接收暂停时不再推进窗口，已获准的数据仍可能到达。低速时可提前确认，断线后需重发。</text>
+</svg>

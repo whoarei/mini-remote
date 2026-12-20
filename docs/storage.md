@@ -1,5 +1,7 @@
 # mini-remote 本地存储设计
 
+[设计目录](design/README.md) · [12　本地数据与迁移](design/12-storage.md)
+
 0.21.0 的数据库 v3 接入[统一设备身份认证](device-identity.md)。新版连接完成自动持钥证明后，从第一条消息开始按设备 ID 归档。人工核验仅标记设备归属。旧记录保持原会话隔离。
 
 ## 第一期 · 兼容迁移
@@ -32,6 +34,8 @@ Windows 用户根目录为 `%LOCALAPPDATA%\mini-remote`，Deepin 为 `$XDG_DATA_
 
 ## 第二期 · 数据管理与备份
 
+![本机快照和加密导出的数据来源、恢复范围，以及不迁移的凭据和普通文件](diagrams/storage.svg)
+
 设置中的「数据与存储」可查数据库（含 WAL）、加密图片、可清图标缓存、日志和备份的文件大小。该统计不包含用户文档、程序安装文件、WebView2 的整个浏览器目录。缓存清理只操作已知子目录下的图标或缩略图。清理日志只截断固定角色的 .jsonl 和 .prev，运行中的日志仍会继续写入。
 
 - Windows 默认收件位置由系统文档 API 决定，Deepin 使用 GLib 用户文档路径。自定义位置必须是本机已存在的绝对目录。变更只影响后续接收。文件仍通过同目录临时文件和不覆盖提交，重名自动编号。
@@ -53,6 +57,10 @@ Windows 用户根目录为 `%LOCALAPPDATA%\mini-remote`，Deepin 为 `$XDG_DATA_
 | 远控连接 | 关闭 | 成功建立的控制或观看会话在正常结束时记录地址、方向及起止时间。强制终止可能缺失记录 |
 
 数据库 v3 增加 peer_profiles，原 devices 表和旧历史密文原位保留。自动持钥证明通过后在加密载荷中写入对端 ID 和当时的核验状态。会话号继续区分每次连接，设备历史按完整 ID 精确筛选。旧协议不能归入新设备档案。实时消息列表仍受原大小限制。历史为独立只读视图，已结束会话的邀请、票据、控制权限、未完成附件和草稿不恢复。
+
+![devices 与 peer_profiles 保留各自主键，历史查询在解密后匹配 peer，图片按记录编号读取](diagrams/schema.svg)
+
+图中只列出与设备查询相关的字段。表定义见 [初始结构](../core/src/storage/schema.sql)、[历史记录](../core/src/storage/history.sql) 和 [v3 迁移](../core/src/storage.rs)。设备页通过 [`UNION ALL`](../core/src/storage/manage.rs) 汇总资料，历史页通过[解密后的完整 ID](../core/src/storage/history.rs)筛选。
 
 独立历史密钥 history.key 位于配置目录。Windows 通过当前用户 DPAPI 保护，Deepin 限制为 0600，目录创建时使用 0700。已有历史时密钥缺失或指纹不符会停止保存或读取，不自动覆盖旧密钥。该机制不能防止拥有同一用户权限的程序读取数据。设备别名和普通偏好没有单独加密。聊天正文及历史密钥不写入运行日志。
 

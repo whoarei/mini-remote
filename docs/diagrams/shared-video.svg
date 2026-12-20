@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="640" viewBox="0 0 1040 640" role="img" aria-labelledby="title desc">
+  <title id="title">三位控制者，两个活跃视图</title>
+  <desc id="desc">控制端 A 与 B 订阅同一视图，共用一次采集编码。控制端 C 单独订阅另一屏，每位控制端有独立传输，接收反馈按视图汇总。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+    <marker id="arr-b" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2257c7"/></marker>
+    <marker id="arr-g" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#08796b"/></marker>
+    <marker id="arr-v" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#6646ad"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="638" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">11</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">三位控制者，两个活跃视图</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">视频分发图</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="lanes">
+    <text x="34" y="130" font-size="19" font-weight="700" text-anchor="start" fill="#122942">被控端的屏幕</text>
+    <text x="302" y="130" font-size="19" font-weight="700" text-anchor="start" fill="#122942">按视图共享采集和编码</text>
+    <text x="773" y="130" font-size="19" font-weight="700" text-anchor="start" fill="#122942">独立 WebRTC 连接</text>
+    <rect x="43" y="196" width="168" height="102" rx="9" fill="white" stroke="#2257c7" stroke-width="2.7"/>
+    <rect x="52" y="205" width="150" height="84" rx="5" fill="#edf4ff" stroke="none" stroke-width="1.5"/>
+    <text x="127" y="254" font-size="22" font-weight="700" text-anchor="middle" fill="#2257c7">屏幕 1</text>
+    <path d="M127 299 L127 314" fill="none" stroke="#2257c7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M99 315 L155 315" fill="none" stroke="#2257c7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="43" y="400" width="168" height="102" rx="9" fill="white" stroke="#6646ad" stroke-width="2.7"/>
+    <rect x="52" y="409" width="150" height="84" rx="5" fill="#f3efff" stroke="none" stroke-width="1.5"/>
+    <text x="127" y="458" font-size="22" font-weight="700" text-anchor="middle" fill="#6646ad">屏幕 2</text>
+    <path d="M127 503 L127 518" fill="none" stroke="#6646ad" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M99 519 L155 519" fill="none" stroke="#6646ad" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="streams">
+    <path d="M214 246 L298 246" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <rect x="302" y="174" width="346" height="144" rx="13" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="325" y="212" font-size="22" font-weight="700" text-anchor="start" fill="#2257c7">视图 1</text>
+    <text x="626" y="211" font-size="17" font-weight="600" text-anchor="end" fill="#2257c7">2 位订阅者</text>
+    <rect x="323" y="236" width="114" height="60" rx="7" fill="white" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="380" y="273" font-size="19" font-weight="650" text-anchor="middle" fill="#2257c7">编码器</text>
+    <path d="M441 267 L473 267" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <rect x="481" y="242" width="17" height="46" rx="3" fill="#2257c7" stroke="#bbd3fa" stroke-width="1.5"/>
+    <rect x="505" y="242" width="17" height="46" rx="3" fill="white" stroke="#bbd3fa" stroke-width="1.5"/>
+    <rect x="529" y="242" width="17" height="46" rx="3" fill="white" stroke="#bbd3fa" stroke-width="1.5"/>
+    <rect x="553" y="242" width="17" height="46" rx="3" fill="white" stroke="#bbd3fa" stroke-width="1.5"/>
+    <rect x="577" y="242" width="17" height="46" rx="3" fill="white" stroke="#bbd3fa" stroke-width="1.5"/>
+    <rect x="601" y="242" width="17" height="46" rx="3" fill="white" stroke="#bbd3fa" stroke-width="1.5"/>
+    <path d="M214 450 L298 450" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-v)"/>
+    <rect x="302" y="378" width="346" height="144" rx="13" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="325" y="416" font-size="22" font-weight="700" text-anchor="start" fill="#6646ad">视图 2</text>
+    <text x="626" y="415" font-size="17" font-weight="600" text-anchor="end" fill="#6646ad">1 位订阅者</text>
+    <rect x="323" y="440" width="114" height="60" rx="7" fill="white" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="380" y="477" font-size="19" font-weight="650" text-anchor="middle" fill="#6646ad">编码器</text>
+    <path d="M441 471 L473 471" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-v)"/>
+    <rect x="481" y="446" width="17" height="46" rx="3" fill="#6646ad" stroke="#d2c4f8" stroke-width="1.5"/>
+    <rect x="505" y="446" width="17" height="46" rx="3" fill="white" stroke="#d2c4f8" stroke-width="1.5"/>
+    <rect x="529" y="446" width="17" height="46" rx="3" fill="white" stroke="#d2c4f8" stroke-width="1.5"/>
+    <rect x="553" y="446" width="17" height="46" rx="3" fill="white" stroke="#d2c4f8" stroke-width="1.5"/>
+    <rect x="577" y="446" width="17" height="46" rx="3" fill="white" stroke="#d2c4f8" stroke-width="1.5"/>
+    <rect x="601" y="446" width="17" height="46" rx="3" fill="white" stroke="#d2c4f8" stroke-width="1.5"/>
+    <rect x="777" y="153" width="231" height="78" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <path transform="translate(793.6 176.6) scale(1.1)" fill="none" stroke="#2257c7" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 4H25V19H3Z M14 19V24 M8 24H20"/>
+    <text x="837" y="187" font-size="20" font-weight="700" text-anchor="start" fill="#122942">控制端 A</text>
+    <text x="837" y="213" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">查看屏幕 1</text>
+    <rect x="777" y="264" width="231" height="78" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <path transform="translate(793.6 287.6) scale(1.1)" fill="none" stroke="#2257c7" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 4H25V19H3Z M14 19V24 M8 24H20"/>
+    <text x="837" y="298" font-size="20" font-weight="700" text-anchor="start" fill="#122942">控制端 B</text>
+    <text x="837" y="324" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">查看屏幕 1</text>
+    <rect x="777" y="411" width="231" height="78" rx="12" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <path transform="translate(793.6 434.6) scale(1.1)" fill="none" stroke="#6646ad" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 4H25V19H3Z M14 19V24 M8 24H20"/>
+    <text x="837" y="445" font-size="20" font-weight="700" text-anchor="start" fill="#122942">控制端 C</text>
+    <text x="837" y="471" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">查看屏幕 2</text>
+    <path d="M649 246H710V192H774" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <path d="M710 246V303H774" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <circle cx="710" cy="246" r="5" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <path d="M649 450 L774 450" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-v)"/>
+  </g>
+  <g id="feedback">
+    <path d="M891 344V368H566V321" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 6" marker-end="url(#arr-g)"/>
+    <text x="728" y="360" font-size="16" font-weight="600" text-anchor="middle" fill="#08796b">按视图汇总延迟与丢帧反馈</text>
+    <path d="M891 491V548H566V526" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 6" marker-end="url(#arr-g)"/>
+    <rect x="630" y="533" width="216" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="738" y="553" font-size="16" font-weight="600" text-anchor="middle" fill="#08796b">各连接独立反馈</text>
+    <text x="33" y="555" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">每个视图最多缓存 6 帧压缩数据</text>
+  </g>
+    <rect x="32" y="575" width="976" height="48" rx="10" fill="#edf4ff" stroke="none" stroke-width="1.5"/>
+    <rect x="32" y="585" width="4" height="28" rx="2" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="52" y="606" font-size="17" font-weight="600" text-anchor="start" fill="#2257c7">A 和 B 共享画质与编码格式，各自维护发送进度。最后一位订阅者离开视图后，释放对应编码器。</text>
+</svg>

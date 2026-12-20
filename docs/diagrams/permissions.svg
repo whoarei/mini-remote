@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="643" viewBox="0 0 1040 643" role="img" aria-labelledby="title desc">
+  <title id="title">一次确认能授予哪些权限</title>
+  <desc id="desc">比较添加直连地址、身份核验、只读观看、本次控制与允许并信任。勾选项为本次操作直接产生的结果，其他既有权限不包含在内。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+  </defs>
+    <rect x="1" y="1" width="1038" height="641" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">05</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">一次确认能授予哪些权限</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">权限矩阵</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="matrix">
+    <rect x="32" y="109" width="976" height="394" rx="14" fill="white" stroke="#dbe4ee" stroke-width="1.5"/>
+    <rect x="33" y="110" width="974" height="62" rx="13" fill="#f6f9fc" stroke="none" stroke-width="1.5"/>
+    <text x="56" y="149" font-size="19" font-weight="700" text-anchor="start" fill="#122942">用户操作</text>
+    <text x="434" y="149" font-size="18" font-weight="650" text-anchor="middle" fill="#122942">保存直连 IP</text>
+    <text x="598" y="149" font-size="18" font-weight="650" text-anchor="middle" fill="#122942">仅观看单屏</text>
+    <text x="762" y="149" font-size="18" font-weight="650" text-anchor="middle" fill="#122942">本次控制</text>
+    <text x="926" y="149" font-size="18" font-weight="650" text-anchor="middle" fill="#122942">以后免码</text>
+    <path d="M352 111 L352 501" fill="none" stroke="#dbe4ee" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M516 111 L516 501" fill="none" stroke="#dbe4ee" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M680 111 L680 501" fill="none" stroke="#dbe4ee" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M844 111 L844 501" fill="none" stroke="#dbe4ee" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M33 173 L1007 173" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(55.44 191.44) scale(1.04)" fill="none" stroke="#2257c7" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M11 10L16 5A6 6 0 0 1 24 13L19 18 M17 18L12 23A6 6 0 0 1 4 15L9 10 M9 19L19 9"/>
+    <text x="105" y="201" font-size="19" font-weight="650" text-anchor="start" fill="#122942">同意添加</text>
+    <text x="105" y="225" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">双方保存直连地址</text>
+    <circle cx="434" cy="206" r="16" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <path transform="translate(423.36 195.36) scale(0.76)" fill="none" stroke="#fff" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M4 14L11 21L24 7"/>
+    <path d="M590 206 L606 206" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M754 206 L770 206" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M918 206 L934 206" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M33 239 L1007 239" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(55.44 257.44) scale(1.04)" fill="none" stroke="#6646ad" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M14 2L24 6V13Q24 21 14 26Q4 21 4 13V6Z M9 13L13 17L19 10"/>
+    <text x="105" y="267" font-size="19" font-weight="650" text-anchor="start" fill="#122942">确认核验</text>
+    <text x="105" y="291" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">记录身份归属</text>
+    <path d="M426 272 L442 272" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M590 272 L606 272" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M754 272 L770 272" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M918 272 L934 272" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M33 305 L1007 305" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(55.44 323.44) scale(1.04)" fill="none" stroke="#6646ad" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M1 14Q14 -4 27 14Q14 32 1 14Z M10 14A4 4 0 1 0 18 14A4 4 0 1 0 10 14"/>
+    <text x="105" y="333" font-size="19" font-weight="650" text-anchor="start" fill="#122942">观看</text>
+    <text x="105" y="357" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">接受本次单屏分享</text>
+    <path d="M426 338 L442 338" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="598" cy="338" r="16" fill="#6646ad" stroke="none" stroke-width="1.5"/>
+    <path transform="translate(587.36 327.36) scale(0.76)" fill="none" stroke="#fff" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M4 14L11 21L24 7"/>
+    <path d="M754 338 L770 338" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M918 338 L934 338" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M33 371 L1007 371" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(55.44 389.44) scale(1.04)" fill="none" stroke="#08796b" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 4H25V19H3Z M14 19V24 M8 24H20"/>
+    <text x="105" y="399" font-size="19" font-weight="650" text-anchor="start" fill="#122942">允许本次控制</text>
+    <text x="105" y="423" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">只批准这次远控</text>
+    <path d="M426 404 L442 404" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M590 404 L606 404" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="762" cy="404" r="16" fill="#08796b" stroke="none" stroke-width="1.5"/>
+    <path transform="translate(751.36 393.36) scale(0.76)" fill="none" stroke="#fff" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M4 14L11 21L24 7"/>
+    <path d="M918 404 L934 404" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M33 437 L1007 437" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path transform="translate(55.44 455.44) scale(1.04)" fill="none" stroke="#08796b" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M12 11A7 7 0 1 1 17 16L14 19H10V23H4V18L12 11Z M20 8h.1"/>
+    <text x="105" y="465" font-size="19" font-weight="650" text-anchor="start" fill="#122942">允许并信任</text>
+    <text x="105" y="489" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">批准这个方向的绑定</text>
+    <path d="M426 470 L442 470" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M590 470 L606 470" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="762" cy="470" r="16" fill="#08796b" stroke="none" stroke-width="1.5"/>
+    <path transform="translate(751.36 459.36) scale(0.76)" fill="none" stroke="#fff" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M4 14L11 21L24 7"/>
+    <circle cx="926" cy="470" r="16" fill="#08796b" stroke="none" stroke-width="1.5"/>
+    <path transform="translate(915.36 459.36) scale(0.76)" fill="none" stroke="#fff" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M4 14L11 21L24 7"/>
+  </g>
+  <g id="key">
+    <circle cx="53" cy="538" r="11" fill="#08796b" stroke="none" stroke-width="1.5"/>
+    <path transform="translate(45.02 530.02) scale(0.57)" fill="none" stroke="#fff" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M4 14L11 21L24 7"/>
+    <text x="74" y="544" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">本次操作直接产生的结果</text>
+    <path d="M335 538 L350 538" fill="none" stroke="#93a3b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="365" y="544" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">本次不新增这项权限</text>
+    <text x="1006" y="544" font-size="16" font-weight="500" text-anchor="end" fill="#455e76">已有授权单独保留</text>
+  </g>
+    <rect x="32" y="569" width="976" height="48" rx="10" fill="#e7f8f3" stroke="none" stroke-width="1.5"/>
+    <rect x="32" y="579" width="4" height="28" rx="2" fill="#08796b" stroke="none" stroke-width="1.5"/>
+    <text x="52" y="600" font-size="17" font-weight="600" text-anchor="start" fill="#08796b">免码访问只在已批准的方向生效，仍需核对绑定密钥和当前授权。反向控制需要对方另行授权。</text>
+</svg>

@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="796" viewBox="0 0 1040 796" role="img" aria-labelledby="title desc">
+  <title id="title">一方输入 IP，双方如何保存地址</title>
+  <desc id="desc">首次跨网段添加。发起方和接收方建立专用通道，接收方明确同意后再核对发起方仍在等待，双方先后保存真实地址。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+    <marker id="arr-b" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2257c7"/></marker>
+    <marker id="arr-g" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#08796b"/></marker>
+    <marker id="arr-a" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#99520e"/></marker>
+    <marker id="arr-v" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#6646ad"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="794" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">04</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">一方输入 IP，双方如何保存地址</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">跨网段时序图</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="participants">
+    <rect x="38" y="106" width="258" height="74" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="167" y="138" font-size="20" font-weight="700" text-anchor="middle" fill="#2257c7">发起方 A</text>
+    <text x="167" y="164" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">10.2.3.4</text>
+    <path d="M167 181 L167 704" fill="none" stroke="#bbd3fa" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 6"/>
+    <rect x="441" y="106" width="258" height="74" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="570" y="138" font-size="20" font-weight="700" text-anchor="middle" fill="#08796b">接收方 B</text>
+    <text x="570" y="164" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">192.168.1.102</text>
+    <path d="M570 181 L570 704" fill="none" stroke="#9fd9cb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 6"/>
+    <rect x="784" y="106" width="222" height="74" rx="12" fill="#fff5df" stroke="#f1d093" stroke-width="1.5"/>
+    <text x="895" y="138" font-size="20" font-weight="700" text-anchor="middle" fill="#99520e">B 的本机用户</text>
+    <text x="895" y="164" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">核对来源与身份</text>
+    <path d="M895 181 L895 704" fill="none" stroke="#f1d093" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 6"/>
+  </g>
+  <g id="request">
+    <path d="M168 236 L568 236" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <text x="368" y="225" font-size="18" font-weight="600" text-anchor="middle" fill="#2257c7">MRD1  ·  TCP 47322</text>
+    <path d="M168 293 L568 293" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arr-v)" marker-end="url(#arr-v)"/>
+    <text x="368" y="282" font-size="18" font-weight="600" text-anchor="middle" fill="#6646ad">加密通道与双向持钥证明</text>
+    <path d="M168 350 L568 350" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <text x="368" y="339" font-size="18" font-weight="600" text-anchor="middle" fill="#2257c7">add  ·  发送设备名</text>
+    <path d="M572 402 L893 402" fill="none" stroke="#99520e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-a)"/>
+    <text x="732.5" y="391" font-size="18" font-weight="600" text-anchor="middle" fill="#99520e">显示 A 的来源 IP</text>
+    <path d="M568 391 L168 391" fill="none" stroke="#99520e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 4" marker-end="url(#arr-a)"/>
+    <text x="368" y="380" font-size="18" font-weight="600" text-anchor="middle" fill="#99520e">pending  ·  等待确认</text>
+    <path d="M893 455 L572 455" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <text x="732.5" y="444" font-size="18" font-weight="600" text-anchor="middle" fill="#08796b">45 秒内点「同意添加」</text>
+  </g>
+  <g id="commit">
+    <path d="M568 506 L168 506" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <text x="368" y="495" font-size="18" font-weight="600" text-anchor="middle" fill="#08796b">confirm  ·  等待回复，读超时 3 秒</text>
+    <path d="M168 560 L568 560" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <text x="368" y="549" font-size="18" font-weight="600" text-anchor="middle" fill="#2257c7">confirm  ·  A 仍在等待</text>
+    <rect x="589" y="527" width="391" height="56" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="608" y="562" font-size="18" font-weight="650" text-anchor="start" fill="#08796b">B 先保存 TCP 来源  10.2.3.4</text>
+    <path d="M568 623 L168 623" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 4" marker-end="url(#arr-g)"/>
+    <text x="368" y="612" font-size="18" font-weight="600" text-anchor="middle" fill="#08796b">accepted  ·  确认已保存</text>
+    <rect x="44" y="646" width="472" height="56" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="65" y="681" font-size="18" font-weight="650" text-anchor="start" fill="#2257c7">A 再保存目标地址  192.168.1.102</text>
+    <rect x="589" y="605" width="391" height="97" rx="12" fill="#fff0f0" stroke="#f5c1c3" stroke-width="1.5"/>
+    <text x="608" y="640" font-size="19" font-weight="700" text-anchor="start" fill="#b23d47">拒绝、超时或等待期间取消</text>
+    <text x="608" y="674" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">终止请求，不新增本条地址。</text>
+  </g>
+    <rect x="32" y="725" width="976" height="48" rx="10" fill="#f3f6fa" stroke="none" stroke-width="1.5"/>
+    <rect x="32" y="735" width="4" height="28" rx="2" fill="#526a83" stroke="none" stroke-width="1.5"/>
+    <text x="52" y="756" font-size="17" font-weight="600" text-anchor="start" fill="#526a83">两次保存分别完成。若最后的回执丢失，可重新添加。添加成功后，远控仍需单独授权。</text>
+</svg>

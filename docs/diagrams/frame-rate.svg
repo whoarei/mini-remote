@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="666" viewBox="0 0 1040 666" role="img" aria-labelledby="title desc">
+  <title id="title">拥塞出现后，帧率怎样下降和恢复</title>
+  <desc id="desc">三位控制者都请求 30 fps，前四轮两人持续严重拥塞，之后全部正常。按当前每秒调节规则推算，第 4 轮降到 16 fps，第 19 轮恢复 30 fps。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+  </defs>
+    <rect x="1" y="1" width="1038" height="664" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">12</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">拥塞出现后，帧率怎样下降和恢复</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">策略推算图</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="parameters">
+    <text x="35" y="124" font-size="18" font-weight="700" text-anchor="start" fill="#122942">示例条件</text>
+    <text x="133" y="124" font-size="18" font-weight="500" text-anchor="start" fill="#455e76">3 位控制者均请求 30 fps，前 4 轮有 2 位持续严重拥塞，之后全部正常。</text>
+  </g>
+  <g id="chart">
+    <rect x="100" y="178" width="180" height="314" rx="0" fill="#fff5df" stroke="none" stroke-width="1.5"/>
+    <rect x="280" y="178" width="702" height="314" rx="0" fill="#e7f8f3" stroke="none" stroke-width="1.5"/>
+    <text x="190" y="166" font-size="17" font-weight="700" text-anchor="middle" fill="#99520e">拥塞期</text>
+    <text x="650" y="166" font-size="17" font-weight="700" text-anchor="middle" fill="#08796b">恢复期</text>
+    <path d="M100 479 L982 479" fill="none" stroke="#cbd7dc" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 5"/>
+    <text x="82" y="485" font-size="17" font-weight="500" text-anchor="end" fill="#455e76">10</text>
+    <path d="M100 411.5 L982 411.5" fill="none" stroke="#cbd7dc" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 5"/>
+    <text x="82" y="417.5" font-size="17" font-weight="500" text-anchor="end" fill="#455e76">15</text>
+    <path d="M100 344 L982 344" fill="none" stroke="#cbd7dc" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 5"/>
+    <text x="82" y="350" font-size="17" font-weight="500" text-anchor="end" fill="#455e76">20</text>
+    <path d="M100 276.5 L982 276.5" fill="none" stroke="#cbd7dc" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 5"/>
+    <text x="82" y="282.5" font-size="17" font-weight="500" text-anchor="end" fill="#455e76">25</text>
+    <path d="M100 209 L982 209" fill="none" stroke="#cbd7dc" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 5"/>
+    <text x="82" y="215" font-size="17" font-weight="500" text-anchor="end" fill="#455e76">30</text>
+    <text x="44" y="168" font-size="17" font-weight="650" text-anchor="start" fill="#122942">fps</text>
+    <path d="M100 492 L100 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="100" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">0</text>
+    <path d="M145 492 L145 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="145" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">1</text>
+    <path d="M190 492 L190 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="190" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">2</text>
+    <path d="M235 492 L235 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="235" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">3</text>
+    <path d="M280 492 L280 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="280" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">4</text>
+    <path d="M325 492 L325 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="325" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">5</text>
+    <path d="M370 492 L370 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="370" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">6</text>
+    <path d="M415 492 L415 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="415" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">7</text>
+    <path d="M460 492 L460 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="460" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">8</text>
+    <path d="M505 492 L505 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="505" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">9</text>
+    <path d="M550 492 L550 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="550" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">10</text>
+    <path d="M595 492 L595 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="595" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">11</text>
+    <path d="M640 492 L640 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="640" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">12</text>
+    <path d="M685 492 L685 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="685" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">13</text>
+    <path d="M730 492 L730 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="730" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">14</text>
+    <path d="M775 492 L775 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="775" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">15</text>
+    <path d="M820 492 L820 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="820" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">16</text>
+    <path d="M865 492 L865 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="865" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">17</text>
+    <path d="M910 492 L910 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="910" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">18</text>
+    <path d="M955 492 L955 498" fill="none" stroke="#526a83" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="955" y="519" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">19</text>
+    <path d="M100 209H145V209H190V276.5H235V344H280V398H325V398H370V398H415V357.5H460V357.5H505V357.5H550V317H595V317H640V317H685V276.5H730V276.5H775V276.5H820V236H865V236H910V236H955V209" fill="none" stroke="#2257c7" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="100" cy="209" r="6" fill="white" stroke="#2257c7" stroke-width="3"/>
+    <text x="119" y="199" font-size="17" font-weight="700" text-anchor="middle" fill="#2257c7">30</text>
+    <circle cx="190" cy="276.5" r="6" fill="white" stroke="#2257c7" stroke-width="3"/>
+    <text x="209" y="266.5" font-size="17" font-weight="700" text-anchor="middle" fill="#2257c7">25</text>
+    <circle cx="235" cy="344" r="6" fill="white" stroke="#2257c7" stroke-width="3"/>
+    <text x="254" y="334" font-size="17" font-weight="700" text-anchor="middle" fill="#2257c7">20</text>
+    <circle cx="280" cy="398" r="6" fill="white" stroke="#2257c7" stroke-width="3"/>
+    <text x="303" y="425" font-size="18" font-weight="700" text-anchor="middle" fill="#2257c7">16</text>
+    <circle cx="415" cy="357.5" r="6" fill="white" stroke="#2257c7" stroke-width="3"/>
+    <text x="434" y="347.5" font-size="17" font-weight="700" text-anchor="middle" fill="#2257c7">19</text>
+    <circle cx="550" cy="317" r="6" fill="white" stroke="#2257c7" stroke-width="3"/>
+    <text x="569" y="307" font-size="17" font-weight="700" text-anchor="middle" fill="#2257c7">22</text>
+    <circle cx="685" cy="276.5" r="6" fill="white" stroke="#2257c7" stroke-width="3"/>
+    <text x="704" y="266.5" font-size="17" font-weight="700" text-anchor="middle" fill="#2257c7">25</text>
+    <circle cx="820" cy="236" r="6" fill="white" stroke="#2257c7" stroke-width="3"/>
+    <text x="839" y="226" font-size="17" font-weight="700" text-anchor="middle" fill="#2257c7">28</text>
+    <circle cx="955" cy="209" r="6" fill="white" stroke="#2257c7" stroke-width="3"/>
+    <text x="945" y="200" font-size="18" font-weight="700" text-anchor="end" fill="#2257c7">30</text>
+    <text x="520" y="550" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">采样轮次  ·  每轮约 1 秒</text>
+  </g>
+  <g id="rules">
+    <rect x="32" y="573" width="465" height="68" rx="12" fill="#fff5df" stroke="#f1d093" stroke-width="1.5"/>
+    <text x="52" y="600" font-size="18" font-weight="700" text-anchor="start" fill="#99520e">连续拥塞 2 轮后开始下调</text>
+    <text x="52" y="625" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">本例目标 16 fps，每轮最多下降 5 fps</text>
+    <rect x="518" y="573" width="490" height="68" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="538" y="600" font-size="18" font-weight="700" text-anchor="start" fill="#08796b">连续正常 3 轮后上调 3 fps</text>
+    <text x="538" y="625" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">上调后重新计数，最高恢复到请求上限</text>
+  </g>
+</svg>

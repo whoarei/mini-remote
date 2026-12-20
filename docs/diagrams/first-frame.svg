@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="744" viewBox="0 0 1040 744" role="img" aria-labelledby="title desc">
+  <title id="title">切换画面后，何时恢复键鼠输入</title>
+  <desc id="desc">被控端切换视图后暂停输入，发出新视图版本和画面首帧。控制端显示后确认，被控端再确认输入目标。旧版本事件不会作用于新视图。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+    <marker id="arr-b" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2257c7"/></marker>
+    <marker id="arr-g" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#08796b"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="742" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">10</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">切换画面后，何时恢复键鼠输入</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">会话时序图</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="roles">
+    <rect x="34" y="108" width="242" height="73" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="155" y="139.5" font-size="20" font-weight="700" text-anchor="middle" fill="#2257c7">控制端</text>
+    <text x="155" y="165.5" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">查看器</text>
+    <rect x="548" y="108" width="242" height="73" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="669" y="139.5" font-size="20" font-weight="700" text-anchor="middle" fill="#08796b">被控端</text>
+    <text x="669" y="165.5" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">普通远控会话</text>
+    <path d="M155 182 L155 637" fill="none" stroke="#bbd3fa" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 6"/>
+    <path d="M669 182 L669 637" fill="none" stroke="#9fd9cb" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 6"/>
+    <text x="902" y="153" font-size="20" font-weight="700" text-anchor="middle" fill="#122942">输入状态</text>
+  </g>
+  <g id="exchange">
+    <path d="M156 235 L667 235" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <text x="411.5" y="224" font-size="18" font-weight="600" text-anchor="middle" fill="#2257c7">View  ·  选择视图与画质</text>
+    <path d="M668 316 L157 316" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <text x="412.5" y="305" font-size="18" font-weight="600" text-anchor="middle" fill="#08796b">Ready  ·  新版本 E、首帧时间戳</text>
+    <path d="M668 382 L157 382" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <text x="412.5" y="371" font-size="18" font-weight="600" text-anchor="middle" fill="#08796b">发送新视图首帧</text>
+    <rect x="40" y="405" width="230" height="42" rx="8" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="155" y="432" font-size="17" font-weight="650" text-anchor="middle" fill="#2257c7">解码并显示首帧</text>
+    <path d="M156 490 L667 490" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <text x="411.5" y="479" font-size="18" font-weight="600" text-anchor="middle" fill="#2257c7">Ack  ·  已显示版本 E</text>
+    <path d="M668 562 L157 562" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <text x="412.5" y="551" font-size="18" font-weight="600" text-anchor="middle" fill="#08796b">Selected  ·  版本 E、目标屏幕</text>
+    <path d="M156 631 L667 631" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <text x="411.5" y="620" font-size="18" font-weight="600" text-anchor="middle" fill="#2257c7">输入携带版本 E 和目标屏幕</text>
+  </g>
+  <g id="interlock">
+    <rect x="805" y="203" width="198" height="273" rx="12" fill="#fff5df" stroke="#f1d093" stroke-width="1.5"/>
+    <path transform="translate(885.38 231.38) scale(1.33)" fill="none" stroke="#99520e" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M5 12H23V25H5Z M9 12V8A5 5 0 0 1 19 8V12 M14 17V20"/>
+    <text x="904" y="297" font-size="21" font-weight="700" text-anchor="middle" fill="#99520e">暂停输入</text>
+    <text x="904" y="345" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">释放按键</text>
+    <text x="904" y="381" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">递增视图版本</text>
+    <text x="904" y="417" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">等待首帧确认</text>
+    <path d="M904 478 L904 511" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <rect x="805" y="513" width="198" height="132" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <path transform="translate(890 529) scale(1)" fill="none" stroke="#08796b" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M4 14L11 21L24 7"/>
+    <text x="904" y="582" font-size="20" font-weight="700" text-anchor="middle" fill="#08796b">允许输入</text>
+    <text x="904" y="616" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">逐条校验版本和目标</text>
+    <path d="M672 490H770V558H802" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+  </g>
+    <rect x="32" y="673" width="976" height="48" rx="10" fill="#f3f6fa" stroke="none" stroke-width="1.5"/>
+    <rect x="32" y="683" width="4" height="28" rx="2" fill="#526a83" stroke="none" stroke-width="1.5"/>
+    <text x="52" y="704" font-size="17" font-weight="600" text-anchor="start" fill="#526a83">旧版本或目标不符的事件被忽略。仅观看会话没有键鼠权限，即使已显示画面也不能控制。</text>
+</svg>

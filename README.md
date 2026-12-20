@@ -1,5 +1,7 @@
 # mini-remote 0.24.0
 
+[文档中心](docs/README.md) · **[软件设计说明书](docs/design/README.md)** · [使用指南](docs/usage.md) · [源码导读](docs/development/README.md)
+
 mini-remote 支持 Windows 和 Deepin 电脑在局域网内互相远控，无需云端或中继。普通桌面模式最多支持 16 人同时协助。每人可独立选屏、调节音量，所有人共用鼠标和键盘焦点。
 
 ## 当前源码 · 跨网段添加设备
@@ -12,7 +14,9 @@ mini-remote 支持 Windows 和 Deepin 电脑在局域网内互相远控，无需
 
 ### Windows 无人值守
 
-在被控机「本机 → 管理权限」中选择允许控制整机的可信设备，点「安装服务」并通过管理员验证。服务默认关闭。安装后无需打开 RDP 或运行托盘，Windows 和 Deepin 控制端均可从「连接」进入当前控制台。登录和解锁仍由 Windows 验证。
+**当前源码支持只用长期密码安装，无需先绑定设备。** 在被控机「本机」页设置局域网 IP 和长期密码，点「保存桌面设置」。向下滚动到「Windows 无人值守」，勾选「使用已保存的长期密码」、选择可信设备，或同时启用两者。点「安装服务」，用当前 Windows 账户确认管理员授权。退出托盘或重启后，Windows 和 Deepin 控制端都可以从「连接」接入，无需开启 RDP。
+
+保存新密码后，旧密码立即失效。重新勾选密码并点「更新服务配置」，经管理员确认后新密码才可用于无人值守。调整设备范围或 IP 也可以直接更新。早期 0.24.0 服务仅支持可信设备，服务程序版本不匹配时需先卸载旧服务再安装。
 
 **授权覆盖登录界面及切换用户后的桌面，请先征得所有使用者同意。** 无人值守模式一次只允许一位控制者，不共享剪贴板和音频。操作前请阅读[设置与限制](docs/usage.md#windows-无人值守)。
 
@@ -63,7 +67,7 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 
 设备会话需要两端都使用新版。程序启动后自动接收局域网会话，文字和图片直接显示，普通文件仍需接收方确认。新版会话自动验证设备密钥，可独立核验归属。旧会话按连接隔离。请仅在可信局域网中使用。
 
-点「分享屏幕」只邀请对方观看指定屏幕，需要操作键鼠时另点「请求控制」。两端都可以在「本机 → 管理权限」或「设置 → 远程访问设置」管理长期访问，默认关闭。
+点「分享屏幕」只邀请对方观看指定屏幕，需要操作键鼠时另点「请求控制」。Windows 和 Deepin 都能在「本机」页直接管理长期密码和可信设备，长期访问默认关闭。当前连接列在设置上方。从「设置 → 远程访问设置 → 前往本机」或托盘也可跳转到这里，查看设置不会中断连接。
 
 [使用步骤](docs/help/01-start.md) · [功能与测试范围](docs/device-sessions.md)
 
@@ -110,7 +114,13 @@ Windows 和 Deepin 均附带 [mrctl](docs/cli.md)。启动 mini-remote 后，在
 
 命令行权限对同一用户下的所有程序生效。详见[多设备选择](docs/cli.md#同时远控多台电脑)和[截图、坐标换算与输入](docs/cli.md#在已连接的会话中操作桌面)。
 
+## 设计与开发
+
+从 [01　项目目标与设计原则](docs/design/01-overview.md) 开始，跟随一次远控，了解两端如何发现设备、核对身份、协商画面并确认输入目标。完整的 [15 篇设计说明](docs/design/README.md) 按主题组织，正文附设计图和源码入口。
+
+[系统总体架构](docs/design/02-architecture.md) · [架构决策记录](docs/adr/README.md) · [构建与发布](docs/linux-arm64-build.md) · [测试与验收](docs/testing/README.md)
+
 ## 更多用法
 
 - [多人协助](docs/usage.md#多人共享桌面) · [远程声音](docs/usage.md#远程声音) · [画质与缩放](docs/usage.md#windows-控制端的画质与显示比例) · [Deepin 长期访问](docs/usage.md#deepin-被控端的长期访问)
-- [完整使用指南](docs/usage.md) · [安全设计](docs/security-design.md) · [构建](docs/linux-arm64-build.md) · [运行与排障](docs/operations.md) · [项目架构](docs/mini-remote-lan.md)
+- [完整使用指南](docs/usage.md) · [安全设计](docs/design/13-security.md) · [运行与排障](docs/operations.md)

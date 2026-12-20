@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="774" viewBox="0 0 1040 774" role="img" aria-labelledby="title desc">
+  <title id="title">从发现新版本到安装</title>
+  <desc id="desc">后台检查仅作提示，用户确认后才下载。校验通过后重新检查会话状态与安装决定，满足条件再按包类型安装。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+    <marker id="arr-b" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2257c7"/></marker>
+    <marker id="arr-g" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#08796b"/></marker>
+    <marker id="arr-a" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#99520e"/></marker>
+    <marker id="arr-r" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#b23d47"/></marker>
+    <marker id="arr-n" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#526a83"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="772" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">17</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">从发现新版本到安装</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">更新决策图</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="check">
+    <rect x="32" y="107" width="332" height="74" rx="12" fill="#f3f6fa" stroke="#cedbe7" stroke-width="1.5"/>
+    <path transform="translate(48.599999999999994 128.6) scale(1.1)" fill="none" stroke="#526a83" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 14A11 11 0 1 1 25 14A11 11 0 1 1 3 14 M14 7V14L19 17"/>
+    <text x="92" y="139" font-size="20" font-weight="700" text-anchor="start" fill="#122942">自动检查</text>
+    <text x="92" y="165" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">首次启动及之后每 7 天</text>
+    <path d="M366 144 L443 144" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-n)"/>
+    <rect x="445" y="107" width="222" height="74" rx="12" fill="#f3f6fa" stroke="#cedbe7" stroke-width="1.5"/>
+    <text x="556" y="139" font-size="20" font-weight="700" text-anchor="middle" fill="#526a83">有新版时提示</text>
+    <text x="556" y="165" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">不自动下载</text>
+    <rect x="32" y="227" width="332" height="78" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <path transform="translate(48.599999999999994 250.6) scale(1.1)" fill="none" stroke="#2257c7" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M14 3V18 M7 11L14 18L21 11 M4 20V25H24V20"/>
+    <text x="92" y="261" font-size="20" font-weight="700" text-anchor="start" fill="#122942">手动检查</text>
+    <text x="92" y="287" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">点击版本号或「检查更新」</text>
+    <path d="M366 266 L443 266" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <rect x="445" y="227" width="222" height="78" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="556" y="261" font-size="19" font-weight="700" text-anchor="middle" fill="#2257c7">发现新版</text>
+    <text x="556" y="287" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">用户确认下载方式</text>
+    <path d="M670 266 L750 266" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <rect x="753" y="227" width="255" height="78" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="880.5" y="261" font-size="20" font-weight="700" text-anchor="middle" fill="#2257c7">校验安装包</text>
+    <text x="880.5" y="287" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">核对大小和 SHA-256</text>
+    <rect x="753" y="107" width="255" height="74" rx="12" fill="#fff0f0" stroke="#f5c1c3" stroke-width="1.5"/>
+    <text x="880.5" y="139" font-size="20" font-weight="700" text-anchor="middle" fill="#b23d47">停止本次更新</text>
+    <text x="880.5" y="165" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">不打断现有连接</text>
+    <path d="M880 225 L880 184" fill="none" stroke="#b23d47" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-r)"/>
+    <rect x="901.5" y="188" width="75" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="939" y="208" font-size="16" font-weight="600" text-anchor="middle" fill="#b23d47">不通过</text>
+  </g>
+  <g id="gates">
+    <path d="M880 307V350H686V381" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <rect x="789" y="335" width="72" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="825" y="355" font-size="16" font-weight="600" text-anchor="middle" fill="#2257c7">通过</text>
+    <rect x="364" y="383" width="644" height="97" rx="14" fill="#fff5df" stroke="#f1d093" stroke-width="1.5"/>
+    <text x="686" y="421" font-size="21" font-weight="700" text-anchor="middle" fill="#99520e">仍有活动会话，或之前仅选择了下载？</text>
+    <text x="686" y="456" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">安装前再次检查连接、重连和远控状态</text>
+    <path d="M362 431 L278 431" fill="none" stroke="#99520e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-a)"/>
+    <rect x="296.5" y="395" width="45" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="319" y="415" font-size="16" font-weight="600" text-anchor="middle" fill="#99520e">是</text>
+    <rect x="32" y="383" width="243" height="97" rx="12" fill="#fff5df" stroke="#f1d093" stroke-width="1.5"/>
+    <text x="153.5" y="426.5" font-size="19" font-weight="700" text-anchor="middle" fill="#99520e">再次确认安装</text>
+    <text x="153.5" y="452.5" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">有活动时确认断开</text>
+    <path d="M153 482V545H361" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <text x="253" y="527" font-size="16" font-weight="600" text-anchor="middle" fill="#08796b">确认且会话已退出</text>
+    <path d="M686 481 L686 513" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <rect x="700" y="485" width="136" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="768" y="505" font-size="16" font-weight="600" text-anchor="middle" fill="#08796b">否，已获确认</text>
+    <rect x="364" y="516" width="644" height="58" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="686" y="552" font-size="20" font-weight="700" text-anchor="middle" fill="#08796b">按运行平台和包类型安装</text>
+    <path d="M686 576V605H184V632" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <path d="M520 606 L520 632" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <path d="M686 605H856V632" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <rect x="32" y="634" width="304" height="77" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="184" y="667.5" font-size="20" font-weight="700" text-anchor="middle" fill="#2257c7">Windows 安装版</text>
+    <text x="184" y="693.5" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">Setup 静默覆盖安装</text>
+    <rect x="368" y="634" width="304" height="77" rx="12" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="520" y="667.5" font-size="20" font-weight="700" text-anchor="middle" fill="#6646ad">Windows 便携版</text>
+    <text x="520" y="693.5" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">按 ZIP 清单备份与替换</text>
+    <rect x="704" y="634" width="304" height="77" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="856" y="667.5" font-size="20" font-weight="700" text-anchor="middle" fill="#08796b">Deepin</text>
+    <text x="856" y="693.5" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">管理员授权后由 APT 安装</text>
+  </g>
+    <text x="520" y="751" font-size="17" font-weight="600" text-anchor="middle" fill="#455e76">手动检查发现新版本后才进入下载流程。取消安装或无法结束活动会话时，不启动安装程序。</text>
+</svg>

@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="620" viewBox="0 0 1040 620" role="img" aria-labelledby="title desc">
+  <title id="title">一次漏检后，列表如何变化</title>
+  <desc id="desc">页面只保留上一轮的实际发现结果。未满 15 秒且首次漏检时正在确认，再次漏检则离线或移除，重新发现后用当前记录更新。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+    <marker id="arr-g" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#08796b"/></marker>
+    <marker id="arr-a" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#99520e"/></marker>
+    <marker id="arr-n" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#526a83"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="618" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">03</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">一次漏检后，列表如何变化</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">状态转换图</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="machine">
+    <rect x="36" y="193" width="254" height="90" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="163" y="233" font-size="20" font-weight="700" text-anchor="middle" fill="#08796b">本轮已发现</text>
+    <text x="163" y="259" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">按实际服务显示状态</text>
+    <rect x="393" y="193" width="254" height="90" rx="12" fill="#fff5df" stroke="#f1d093" stroke-width="1.5"/>
+    <text x="520" y="233" font-size="20" font-weight="700" text-anchor="middle" fill="#99520e">正在确认</text>
+    <text x="520" y="259" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">仅沿用上一轮记录</text>
+    <rect x="750" y="193" width="254" height="90" rx="12" fill="#f3f6fa" stroke="#cedbe7" stroke-width="1.5"/>
+    <text x="877" y="233" font-size="20" font-weight="700" text-anchor="middle" fill="#526a83">离线或移出列表</text>
+    <text x="877" y="259" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">依据本机绑定及草稿</text>
+    <path d="M291 238 L390 238" fill="none" stroke="#99520e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-a)"/>
+    <rect x="296" y="200" width="90" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="341" y="220" font-size="16" font-weight="600" text-anchor="middle" fill="#99520e">首次漏检</text>
+    <path d="M649 238 L747 238" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-n)"/>
+    <rect x="653" y="200" width="90" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="698" y="220" font-size="16" font-weight="600" text-anchor="middle" fill="#526a83">再次漏检</text>
+    <path d="M520 191V137H163V190" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <rect x="263" y="122" width="158" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="342" y="142" font-size="16" font-weight="600" text-anchor="middle" fill="#08796b">下轮重新发现</text>
+    <path d="M877 191V107H117V190" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#arr-g)"/>
+    <rect x="429" y="92" width="262" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="560" y="112" font-size="16" font-weight="600" text-anchor="middle" fill="#08796b">重新发现，采用本轮结果</text>
+    <path d="M163 285V340H877V285" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#arr-n)"/>
+    <rect x="327" y="325" width="386" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="520" y="345" font-size="16" font-weight="600" text-anchor="middle" fill="#526a83">距上轮已满 15 秒，本轮也没有发现</text>
+  </g>
+  <g id="rounds">
+    <path d="M32 379 L1008 379" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="36" y="414" font-size="19" font-weight="700" text-anchor="start" fill="#122942">连续刷新示例</text>
+    <text x="1004" y="414" font-size="16" font-weight="500" text-anchor="end" fill="#455e76">同一页面 · 相邻两轮间隔均小于 15 秒</text>
+    <path d="M119 467 L921 467" fill="none" stroke="#cfdae7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="120" y="451" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">发现</text>
+    <circle cx="120" cy="467" r="8" fill="white" stroke="#08796b" stroke-width="4"/>
+    <rect x="49" y="489" width="142" height="34" rx="17" fill="#e7f8f3" stroke="none" stroke-width="1.5"/>
+    <text x="120" y="511.95" font-size="17" font-weight="650" text-anchor="middle" fill="#08796b">正常</text>
+    <text x="320" y="451" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">漏检</text>
+    <circle cx="320" cy="467" r="8" fill="white" stroke="#99520e" stroke-width="4"/>
+    <rect x="249" y="489" width="142" height="34" rx="17" fill="#fff5df" stroke="none" stroke-width="1.5"/>
+    <text x="320" y="511.95" font-size="17" font-weight="650" text-anchor="middle" fill="#99520e">正在确认</text>
+    <text x="520" y="451" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">恢复</text>
+    <circle cx="520" cy="467" r="8" fill="white" stroke="#08796b" stroke-width="4"/>
+    <rect x="449" y="489" width="142" height="34" rx="17" fill="#e7f8f3" stroke="none" stroke-width="1.5"/>
+    <text x="520" y="511.95" font-size="17" font-weight="650" text-anchor="middle" fill="#08796b">正常</text>
+    <text x="720" y="451" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">漏检</text>
+    <circle cx="720" cy="467" r="8" fill="white" stroke="#99520e" stroke-width="4"/>
+    <rect x="649" y="489" width="142" height="34" rx="17" fill="#fff5df" stroke="none" stroke-width="1.5"/>
+    <text x="720" y="511.95" font-size="17" font-weight="650" text-anchor="middle" fill="#99520e">正在确认</text>
+    <text x="920" y="451" font-size="16" font-weight="500" text-anchor="middle" fill="#455e76">漏检</text>
+    <circle cx="920" cy="467" r="8" fill="white" stroke="#526a83" stroke-width="4"/>
+    <rect x="849" y="489" width="142" height="34" rx="17" fill="#f3f6fa" stroke="none" stroke-width="1.5"/>
+    <text x="920" y="511.95" font-size="17" font-weight="650" text-anchor="middle" fill="#526a83">离线或移除</text>
+  </g>
+    <rect x="32" y="549" width="976" height="48" rx="10" fill="#edf4ff" stroke="none" stroke-width="1.5"/>
+    <rect x="32" y="559" width="4" height="28" rx="2" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="52" y="580" font-size="17" font-weight="600" text-anchor="start" fill="#2257c7">两次扫描相隔 15 秒或更久时，不再沿用上轮记录。已有会话单独检测连接状态。</text>
+</svg>

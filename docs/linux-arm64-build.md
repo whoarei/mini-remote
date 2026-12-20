@@ -1,5 +1,7 @@
 # mini-remote 构建与发布
 
+[源码导读](development/README.md) · [发布与升级设计](design/15-update.md) · [测试索引](testing/README.md)
+
 Windows x64 使用 Rust MSVC 构建客户端和 ARM64 Rust 静态库。Docker Desktop 使用本地 Linux 构建器，在 Debian 12 x64 容器里用 aarch64-linux-gnu-g++ 交叉编译 libdatachannel、DRM/RGA/MPP 采集服务，链接静态库后用 dpkg-deb 打包。目标板无需 Docker 或编译工具。设备端窗口使用系统 GTK 3 / Python GI，Windows 表单随 Tauri 打包。
 
 ## 离线手册构建
@@ -9,6 +11,8 @@ Windows x64 使用 Rust MSVC 构建客户端和 ARM64 Rust 静态库。Docker De
 Windows 在编译时嵌入 HTML，按需写入当前用户的版本缓存目录。便携 ZIP 仍只分发原有程序、库和许可证清单。Deepin 安装路径为 `/usr/share/doc/mini-remote/help.html`。发布前检查 DEB 中的 HTML 与 Windows 构建产出的独立手册逐字节一致。
 
 ## GitHub Actions 发布
+
+![发布流水线并行构建 Windows 和 Deepin，经版本与产物校验后只在标签或手动触发时发布](diagrams/release.svg)
 
 [CI & Release](https://github.com/whoarei/mini-remote/actions/workflows/release.yml) 在 PR 和主分支推送时测试并构建 Windows x64 安装程序、便携 ZIP 与 Deepin ARM64 DEB。发布前统一修改 `Cargo.toml`、`client/tauri.conf.json` 和 `build/deb/control`，同步 `Cargo.lock` 与安装文档并提交。发布正式版有两种方式。
 

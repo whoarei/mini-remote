@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="694" viewBox="0 0 1040 694" role="img" aria-labelledby="title desc">
+  <title id="title">同一提交如何生成两端发布包</title>
+  <desc id="desc">校验版本后并行构建 Windows x64 和 Deepin ARM64。普通推送和拉取请求只生成构建产物。正式发布还需核对手册一致性、标签和已有 Release。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+    <marker id="arr-b" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2257c7"/></marker>
+    <marker id="arr-g" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#08796b"/></marker>
+    <marker id="arr-v" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#6646ad"/></marker>
+    <marker id="arr-n" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#526a83"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="692" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">16</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">同一提交如何生成两端发布包</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">构建流水线图</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="version">
+    <rect x="32" y="107" width="273" height="78" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <path transform="translate(48.599999999999994 130.6) scale(1.1)" fill="none" stroke="#2257c7" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M9 6L2 14L9 22 M19 6L26 14L19 22 M16 3L12 25"/>
+    <text x="92" y="141" font-size="20" font-weight="700" text-anchor="start" fill="#122942">同一提交</text>
+    <text x="92" y="167" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">GitHub Actions</text>
+    <path d="M307 146 L371 146" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <rect x="373" y="107" width="635" height="78" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="690.5" y="141" font-size="20" font-weight="700" text-anchor="middle" fill="#2257c7">核对版本与标签</text>
+    <text x="690.5" y="167" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">Cargo.toml  /  tauri.conf.json  /  build/deb/control</text>
+    <path d="M690 187V213H261V240" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <path d="M690 213H779V240" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-v)"/>
+  </g>
+  <g id="builders">
+    <rect x="32" y="243" width="459" height="168" rx="14" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <path transform="translate(54 268) scale(1)" fill="none" stroke="#2257c7" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 4H25V19H3Z M14 19V24 M8 24H20"/>
+    <text x="96" y="290" font-size="21" font-weight="700" text-anchor="start" fill="#2257c7">Windows x64</text>
+    <text x="56" y="325" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">MSVC · Rust · Tauri</text>
+    <text x="56" y="355" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">安装、更新、UI 和手册测试</text>
+    <path d="M55 370 L466 370" fill="none" stroke="#bbd3fa" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="56" y="398" font-size="18" font-weight="650" text-anchor="start" fill="#2257c7">Setup   /   ZIP   /   离线手册</text>
+    <rect x="549" y="243" width="459" height="168" rx="14" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <path transform="translate(571 268) scale(1)" fill="none" stroke="#6646ad" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 3H25V12H3Z M3 16H25V25H3Z M7 7.5H8 M7 20.5H8 M13 7.5H21 M13 20.5H21"/>
+    <text x="613" y="290" font-size="21" font-weight="700" text-anchor="start" fill="#6646ad">Deepin ARM64</text>
+    <text x="573" y="325" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">Linux x64 · Docker 交叉构建</text>
+    <text x="573" y="355" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">GTK 测试、打包和动态依赖检查</text>
+    <path d="M572 370 L983 370" fill="none" stroke="#d2c4f8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="573" y="398" font-size="18" font-weight="650" text-anchor="start" fill="#6646ad">DEB  ·  内含离线手册</text>
+    <path d="M261 413V439H520V466" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-n)"/>
+    <path d="M779 413V439H520" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="520" cy="439" r="4" fill="#526a83" stroke="none" stroke-width="1.5"/>
+  </g>
+  <g id="publish">
+    <rect x="33" y="468" width="347" height="82" rx="12" fill="#f3f6fa" stroke="#cedbe7" stroke-width="1.5"/>
+    <text x="206.5" y="504" font-size="20" font-weight="700" text-anchor="middle" fill="#526a83">保留构建产物</text>
+    <text x="206.5" y="530" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">PR 或主分支普通推送</text>
+    <rect x="439" y="468" width="569" height="82" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="723.5" y="504" font-size="20" font-weight="700" text-anchor="middle" fill="#2257c7">两个平台均通过</text>
+    <text x="723.5" y="530" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">按触发方式决定是否发布</text>
+    <path d="M437 509 L383 509" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-n)"/>
+    <path d="M730 552 L730 588" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
+    <rect x="745" y="556" width="208" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="849" y="576" font-size="16" font-weight="600" text-anchor="middle" fill="#08796b">版本标签或手动触发</text>
+    <rect x="32" y="590" width="976" height="76" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <path transform="translate(53 614) scale(1)" fill="none" stroke="#08796b" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 8L14 2L25 8V20L14 26L3 20Z M3 8L14 14L25 8 M14 14V26 M8.5 5L19.5 11"/>
+    <text x="100" y="619" font-size="19" font-weight="700" text-anchor="start" fill="#08796b">校验包、手册与标签，拒绝覆盖已有发布</text>
+    <text x="100" y="648" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">发布 3 个安装或便携包、mini-remote-help.html 和 SHA256SUMS</text>
+  </g>
+</svg>

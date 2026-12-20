@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="770" viewBox="0 0 1040 770" role="img" aria-labelledby="title desc">
+  <title id="title">设备列表如何检查服务可达性</title>
+  <desc id="desc">先合并 mDNS 和已保存地址，跳过旧版，分别检查设备会话与被控入口。没有被控公告的直连地址须先收到设备会话回复。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+    <marker id="arr-b" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2257c7"/></marker>
+    <marker id="arr-v" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#6646ad"/></marker>
+    <marker id="arr-n" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#526a83"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="768" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">02</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">设备列表如何检查服务可达性</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">发现流程图</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="inputs">
+    <rect x="32" y="108" width="446" height="80" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <path transform="translate(48.599999999999994 132.6) scale(1.1)" fill="none" stroke="#2257c7" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 4H25V19H3Z M14 19V24 M8 24H20"/>
+    <text x="92" y="143" font-size="20" font-weight="700" text-anchor="start" fill="#122942">同网段 mDNS 公告</text>
+    <text x="92" y="169" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">列表等待 1.8 秒，排除本机地址</text>
+    <rect x="562" y="108" width="446" height="80" rx="12" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <path transform="translate(578.6 132.6) scale(1.1)" fill="none" stroke="#6646ad" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M6 2H17L23 8V26H6Z M17 2V9H23 M10 14H19 M10 19H19"/>
+    <text x="622" y="143" font-size="20" font-weight="700" text-anchor="start" fill="#122942">已保存的直连 IP</text>
+    <text x="622" y="169" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">最多 16 个地址，可独立于组播使用</text>
+    <path d="M255 189V214H434V237" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <path d="M785 189V214H606V237" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-v)"/>
+    <rect x="312" y="239" width="416" height="72" rx="12" fill="#f3f6fa" stroke="#cedbe7" stroke-width="1.5"/>
+    <text x="520" y="270" font-size="20" font-weight="700" text-anchor="middle" fill="#526a83">按 IPv4 合并候选</text>
+    <text x="520" y="296" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">优先检查直连地址，按地址选择查询方式</text>
+  </g>
+  <g id="decisions">
+    <path d="M520 312V340H179V376" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-n)"/>
+    <path d="M520 340V376" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <path d="M520 340H861V376" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-v)"/>
+    <circle cx="520" cy="340" r="4" fill="#526a83" stroke="none" stroke-width="1.5"/>
+    <rect x="32" y="378" width="294" height="86" rx="12" fill="#f3f6fa" stroke="#cedbe7" stroke-width="1.5"/>
+    <text x="179" y="416" font-size="20" font-weight="700" text-anchor="middle" fill="#526a83">有旧版公告</text>
+    <text x="179" y="442" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">未声明 probe=1</text>
+    <rect x="373" y="378" width="294" height="86" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="520" y="416" font-size="20" font-weight="700" text-anchor="middle" fill="#2257c7">有新版被控公告</text>
+    <text x="520" y="442" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">常驻访问</text>
+    <rect x="714" y="378" width="294" height="86" rx="12" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="861" y="416" font-size="20" font-weight="700" text-anchor="middle" fill="#6646ad">没有被控公告</text>
+    <text x="861" y="442" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">新版在线记录或已保存 IP</text>
+    <path d="M179 466 L179 499" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-n)"/>
+    <path d="M520 466 L520 499" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <path d="M861 466 L861 499" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-v)"/>
+    <rect x="32" y="501" width="294" height="90" rx="12" fill="#f3f6fa" stroke="#cedbe7" stroke-width="1.5"/>
+    <text x="179" y="541" font-size="19" font-weight="700" text-anchor="middle" fill="#526a83">保留公告，跳过探测</text>
+    <text x="179" y="567" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">兼容不支持探测的版本</text>
+    <rect x="373" y="501" width="294" height="90" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="520" y="541" font-size="19" font-weight="700" text-anchor="middle" fill="#2257c7">先查 47322，再查 47321</text>
+    <text x="520" y="567" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">两项分别记录响应情况</text>
+    <rect x="714" y="501" width="294" height="90" rx="12" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="861" y="541" font-size="19" font-weight="700" text-anchor="middle" fill="#6646ad">先查 47322</text>
+    <text x="861" y="567" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">已保存且有回复才查 47321</text>
+  </g>
+  <g id="result">
+    <path d="M179 593 L179 622" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-n)"/>
+    <path d="M520 593 L520 622" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <path d="M861 593 L861 622" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-v)"/>
+    <rect x="32" y="624" width="976" height="65" rx="12" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="520" y="664" font-size="19" font-weight="650" text-anchor="middle" fill="#08796b">汇总本轮设备与端口状态    ·    没有公告且查询无回复的地址，本轮不会新增在线记录</text>
+  </g>
+    <rect x="32" y="701" width="976" height="48" rx="10" fill="#f3f6fa" stroke="none" stroke-width="1.5"/>
+    <rect x="32" y="711" width="4" height="28" rx="2" fill="#526a83" stroke="none" stroke-width="1.5"/>
+    <text x="52" y="732" font-size="17" font-weight="600" text-anchor="start" fill="#526a83">每个端口最多等待 600 毫秒，整轮 TCP 查询预算 1.8 秒。未检测的字段省略，不能按超时处理。</text>
+</svg>

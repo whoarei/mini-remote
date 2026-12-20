@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="742" viewBox="0 0 1040 742" role="img" aria-labelledby="title desc">
+  <title id="title">设备资料如何关联历史与图片</title>
+  <desc id="desc">数据库 v3 独立保留旧主机公钥与新的设备身份档案。应用解密历史记录后匹配设备 ID，按历史编号定位加密图片。图中的路径不代表数据库外键。</desc>
+  <defs>
+    <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
+    <marker id="arr-b" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2257c7"/></marker>
+    <marker id="arr-v" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#6646ad"/></marker>
+    <marker id="arr-n" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#526a83"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="740" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7" stroke="none" stroke-width="1.5"/>
+    <text x="54" y="50" font-size="20" font-weight="700" text-anchor="middle" fill="#fff" class="mono">14</text>
+    <text x="92" y="53" font-size="27" font-weight="700" text-anchor="start" fill="#122942">设备资料如何关联历史与图片</text>
+    <text x="1006" y="50" font-size="17" font-weight="600" text-anchor="end" fill="#455e76">SQLite 逻辑结构图</text>
+    <path d="M32 84 L1008 84" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="catalog">
+    <text x="32" y="127" font-size="19" font-weight="700" text-anchor="start" fill="#122942">设备资料  ·  两套主键分别保留</text>
+    <rect x="32" y="147" width="453" height="144" rx="12" fill="white" stroke="#cedbe7" stroke-width="1.5"/>
+    <rect x="33" y="148" width="451" height="45" rx="11" fill="#f3f6fa" stroke="none" stroke-width="1.5"/>
+    <text x="52" y="178" font-size="21" font-weight="700" text-anchor="start" fill="#526a83" class="mono">devices</text>
+    <text x="52" y="223" font-size="18" font-weight="650" text-anchor="start" fill="#122942" class="mono">identity_id</text>
+    <text x="464" y="223" font-size="16" font-weight="500" text-anchor="end" fill="#455e76">旧主机公钥</text>
+    <path d="M50 239 L467 239" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="52" y="269" font-size="17" font-weight="500" text-anchor="start" fill="#455e76" class="mono">alias   /   favorite   /   group_name</text>
+    <rect x="555" y="147" width="453" height="144" rx="12" fill="white" stroke="#bbd3fa" stroke-width="1.5"/>
+    <rect x="556" y="148" width="451" height="45" rx="11" fill="#edf4ff" stroke="none" stroke-width="1.5"/>
+    <text x="575" y="178" font-size="21" font-weight="700" text-anchor="start" fill="#2257c7" class="mono">peer_profiles</text>
+    <text x="575" y="223" font-size="18" font-weight="650" text-anchor="start" fill="#122942" class="mono">peer</text>
+    <text x="987" y="223" font-size="16" font-weight="500" text-anchor="end" fill="#455e76">带 mr1- 前缀的设备 ID</text>
+    <path d="M573 239 L990 239" fill="none" stroke="#dbe4ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="575" y="269" font-size="17" font-weight="500" text-anchor="start" fill="#455e76" class="mono">alias   /   favorite   /   group_name</text>
+    <path d="M256 293V325H400V354" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-n)"/>
+    <path d="M783 293V325H640V354" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <rect x="237" y="356" width="566" height="67" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="520" y="384.5" font-size="19" font-weight="700" text-anchor="middle" fill="#2257c7">合并展示设备资料</text>
+    <text x="520" y="410.5" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">UNION ALL  ·  不将旧公钥改写成新 ID</text>
+  </g>
+  <g id="history">
+    <text x="32" y="470" font-size="19" font-weight="700" text-anchor="start" fill="#122942">历史查询  ·  由应用在本机解密后筛选</text>
+    <rect x="32" y="491" width="338" height="149" rx="12" fill="white" stroke="#9fd9cb" stroke-width="1.5"/>
+    <rect x="33" y="492" width="336" height="45" rx="10" fill="#e7f8f3" stroke="none" stroke-width="1.5"/>
+    <text x="53" y="523" font-size="21" font-weight="700" text-anchor="start" fill="#08796b" class="mono">history</text>
+    <text x="351" y="523" font-size="16" font-weight="650" text-anchor="end" fill="#08796b">主键 id</text>
+    <text x="54" y="572" font-size="17" font-weight="600" text-anchor="start" fill="#455e76" class="mono">kind / stamp / media</text>
+    <text x="54" y="612" font-size="18" font-weight="650" text-anchor="start" fill="#122942" class="mono">sealed</text>
+    <text x="145" y="612" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">加密的记录内容</text>
+    <rect x="648" y="478" width="360" height="81" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="828" y="513.5" font-size="19" font-weight="700" text-anchor="middle" fill="#2257c7">按完整设备 ID 查找</text>
+    <text x="828" y="539.5" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">匹配新版载荷中的 peer</text>
+    <rect x="648" y="577" width="360" height="81" rx="12" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="828" y="612.5" font-size="19" font-weight="700" text-anchor="middle" fill="#6646ad">按记录编号读取图片</text>
+    <text x="828" y="638.5" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">media/images/&lt;id&gt;.enc</text>
+    <path d="M372 531H419V518H645" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-b)"/>
+    <rect x="430" y="476" width="204" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="532" y="496" font-size="16" font-weight="600" text-anchor="middle" fill="#2257c7">解密 sealed 后筛选</text>
+    <path d="M372 602H423V617H645" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-v)"/>
+    <rect x="455.5" y="575" width="153" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
+    <text x="532" y="595" font-size="16" font-weight="600" text-anchor="middle" fill="#6646ad">media = 1</text>
+  </g>
+    <rect x="32" y="675" width="976" height="48" rx="10" fill="#f3f6fa" stroke="none" stroke-width="1.5"/>
+    <rect x="32" y="685" width="4" height="28" rx="2" fill="#526a83" stroke="none" stroke-width="1.5"/>
+    <text x="52" y="706" font-size="17" font-weight="600" text-anchor="start" fill="#526a83">箭头表示查询和读取路径。旧历史保留原会话归属，设备名与 IP 都不能替代完整的设备 ID。</text>
+</svg>
