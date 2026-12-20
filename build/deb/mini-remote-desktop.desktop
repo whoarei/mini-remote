@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=mini-remote desktop agent
+Name[zh_CN]=mini-remote 桌面代理
+Exec=/usr/bin/systemctl --user start mini-remote-desktop.service
+TryExec=/usr/bin/systemctl
+Terminal=false
+NoDisplay=true

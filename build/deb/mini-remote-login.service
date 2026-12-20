@@ -1,5 +1,5 @@
 [Unit]
-Description=mini-remote login screen access (LightDM X11)
+Description=mini-remote remote access broker (LightDM and X11)
 After=systemd-logind.service network.target mini-remote.socket
 Requires=mini-remote.socket
 ConditionPathExists=/etc/mini-remote/login.json
@@ -15,7 +15,7 @@ RestartSec=5
 TimeoutStopSec=3
 KillMode=control-group
 RuntimeDirectory=mini-remote-login
-RuntimeDirectoryMode=0700
+RuntimeDirectoryMode=0711
 Environment=HOME=/run/mini-remote-login XDG_CONFIG_HOME=/run/mini-remote-login XDG_STATE_HOME=/run/mini-remote-login
 UMask=0077
 NoNewPrivileges=yes

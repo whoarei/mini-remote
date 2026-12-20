@@ -2,6 +2,8 @@
 
 [设计目录](design/README.md) · [测试索引](testing/README.md) · [会话超时与恢复](design/07-session.md#暂停恢复与结束)
 
+0.26.0 起，两端通过系统服务提供长期访问。升级前请保留能在本机操作的登录方式，升级后核对[后台权限与来源范围](usage.md#登录前远控)。
+
 0.25.0 统一 Windows 和 Deepin 的主窗口，新增跨网段添加与 Windows 无人值守密码授权。Deepin 需安装 WebKitGTK 4.1。
 
 0.24.0 新增 Windows 无人值守服务，包含设备会话的文件传输协议更新，升级前请先完成传输。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
@@ -29,11 +31,11 @@
 
 运行 `build/verify-interactions.ps1 -WindowsOnly` 和 x64 开发者 PowerShell 下的 `build/test-display.ps1` 检查授权界面、本机通信、输入边界及代理切换。配置更新测试用模拟服务检查账户和版本不一致、停止失败、写入失败及启动失败的处理，不修改本机服务或注册表。以下项目需在有可用显示输出的 Windows 测试机上完成。
 
-1. 在没有任何绑定的机器上保存本机 IP 和长期密码。未勾选整机授权时安装按钮应不可用。仅勾选密码并安装，对照[无人值守说明](usage.md#windows-无人值守)核对 MiniRemoteSession、MiniRemoteAccess、程序目录和防火墙范围。
-2. 退出托盘或重启后保持未登录。从同一子网的 Windows 和 Deepin 分别输入密码接入。检查首帧、键鼠、现场提示、Windows 账户验证、单人限制和用户切换。拒绝错误密码、绑定申请、仅凭 IP 的请求及跨网段来源。确认密码连接不能通过免码重试恢复。
-3. 在已解锁桌面测试「接收新设备绑定申请」。普通密码登录和免码登录不能占用这个入口。确认申请后结束桌面会话，检查普通绑定未取得整机权限。再勾选设备，更新服务配置，验证两种方式均可独立使用。取消管理员确认时应保留原有授权上限。
-4. 密码会话中保存新密码，检查原连接断开、旧密码和未批准的新密码都不能再接入，已授权的可信设备仍能登录。更新配置后仅新密码生效。关闭密码、暂停和恢复设备、更换 IP、撤销全部访问均需复测。没有有效方式时不应监听。
-5. 检查配置更新只重启访问服务，桌面代理服务和防火墙规则保持不变。验证不同账户、版本不一致、写入失败和启动失败的提示。旧安装不能因升级自动接受密码。卸载后确认移除服务、程序目录和防火墙规则，保留普通用户密码、绑定和显示设置。
+1. 分别执行仅启用桌面、仅授权密码、仅选择可信设备及两者同时选择的安装。核对服务身份、授权摘要和防火墙范围。
+2. 重启后从同一子网和有路由的不同私网发起连接，验证来源限制开关。登录前应拒绝未获后台授权的凭据。
+3. 在已解锁桌面发起新绑定申请和本次控制，检查服务持有的 TCP 47321 未交接或释放。并发连接两名控制者，断开其中一人后检查另一人可继续操作。
+4. 密码会话中保存新密码，检查原连接断开、旧密码和未批准的新密码都不能再接入，已授权的可信设备仍能登录。更新配置后仅新密码生效。关闭密码、暂停和恢复设备、更换 IP、撤销全部访问均需复测。没有有效方式时不应接受远程认证。
+5. 检查配置更新只重启访问服务，桌面代理服务保持不变，防火墙规则与新范围一致。验证不同账户、版本不一致、写入失败和启动失败的提示。旧安装不能因升级自动接受密码。卸载后确认移除服务、程序目录和防火墙规则，保留普通用户密码、绑定和显示设置。
 
 ## 0.22.0 重复远控与多人协助
 
@@ -51,7 +53,7 @@
 ## 0.19.0 登录服务验收
 
 - **Deepin**　`sh build/verify-gtk.sh` 检查服务配置、会话类型、管理员确认入口、错误密码、禁止新绑定、监督管道失联和原有桌面授权。GTK 使用模拟授权接口。另在本地临时 systemd 单元中使用普通测试账户、独立网络及临时凭据，验证服务目录、logind 查询和没有 greeter 时的等待状态。解包 ARM64 DEB 后使用模拟 systemctl 检查首次安装、保留开关升级、卸载和清除配置。
-- **登录界面到桌面**　按双桌面测试准备 `LAB_BIN`、`LAB_CLI` 和 `LAB_FRAME`，执行 `LAB_TEXT=1 LAB_LOGIN=1 unshare -Urn sh build/test-dual.sh`。使用 Xvfb 模拟登录界面、合成 H.264 帧和临时密码。两个网络命名空间通过实际 OPAQUE 与 WebRTC 连接，验证首帧、键盘输入、拒绝剪贴板、单人限制和登录切换后终止连接。移除 `LAB_LOGIN` 复测已登录桌面锁屏和解锁。
+- **登录界面到桌面**　按双桌面测试准备 `LAB_BIN` 与 `LAB_FRAME` 后运行 `LAB_TAURI=1 LAB_LOGIN_GROUP=1 unshare -Urn sh build/test-dual.sh`。模拟登录界面应支持多人独立接入和退出。停止本地续期后，代理退出，监听套接字仍属于服务。真实的桌面切换需在 LightDM 上复测。
 - **Windows 历史方案**　检查实际 TermService、默认端口监听及 NLA 设置，测试只能传入同网段私有 IPv4，客户端命令不含口令。界面测试模拟打开系统设置与 mstsc、Remmina。系统登录由 RDP 客户端处理。此项仅记录 0.19.0 的旧路径。当前版本按[Windows 无人值守验收](#windows-无人值守验收)测试。另在临时目录中模拟 HTML 文件被占用，验证手册原子更新重试。
 - **仍需实机验证**　未重启实际 Windows 或 Deepin 电脑。升级前在测试机核对 LightDM 的用户、会话、X11 授权和 RK3588 实际画面，分别验证重启、注销和切换用户。Windows 应在重启后用获授权的系统账户验证远程登录，并检查防火墙、证书和本地屏幕锁定行为。未测试固件、磁盘解密或无人接入网络的情况。
 
@@ -286,7 +288,8 @@ Windows 在 x64 开发环境编译 `build/test-encoder.cpp`，链接库与 `buil
 | --- | --- | --- |
 | Windows 发现列表 | `%LOCALAPPDATA%\mini-remote\logs\discovery.jsonl` | 每轮发现耗时、结果数量、成功标志 |
 | Windows 会话进程 | `%LOCALAPPDATA%\mini-remote\logs\client.jsonl` | `first_frame`、`render_stats`、`rtt_ms`、`fps`、`dxgi`、`discarded` |
-| 被控端普通用户 | `~/.local/state/mini-remote/host.jsonl` | `admitted`、`rtc_connected`、`view`、`video_stats`、`kbps`、`input_paused`、`session_failed`、`session_closed`、`failure`、`closed` |
+| Windows 普通桌面被控端 | `%LOCALAPPDATA%\mini-remote\logs\host.jsonl` | `input_rejected` 表示单次输入被拒绝。核对 `session_failed`、`session_closed` 和后续 `host_ready`，参阅[问题分析报告](../issues/README.md) |
+| Linux 被控端普通用户 | `~/.local/state/mini-remote/host.jsonl` | `admitted`、`rtc_connected`、`view`、`video_stats`、`kbps`、`input_paused`、`session_failed`、`session_closed`、`failure`、`closed` |
 | 采集进程 | `journalctl -u 'mini-remote@*' --since '-10min'` | `capture_stats` 中的进程号、尺寸、帧率、单核 CPU 占用，以及驱动输出 |
 | 本机激活套接字 | `systemctl status mini-remote.socket` | 空闲时应为 listening 且 Connected 为 0，采集进程退出 |
 
@@ -301,7 +304,7 @@ Windows 在 x64 开发环境编译 `build/test-encoder.cpp`，链接库与 `buil
 
 | 现象 | 优先排查 |
 | --- | --- |
-| 找不到设备 | 先核对两端 IP 和路由。同网段检查 mDNS 组播，或手动添加私网地址。跨网段从「设备 → ＋」发起一次添加，核查 TCP 47322 可达性和对方桌面状态。系统服务不使用用户的直连例外 |
+| 找不到设备 | 先核对两端 IP 和路由。同网段检查 mDNS 组播，或手动添加私网地址。跨网段从「设备 → ＋」发起一次添加，核查 TCP 47322 可达性和对方桌面状态。密码远控可直接填私网地址。开启「限制远控连接来源」后请核对配置服务时保存的直连列表 |
 | 「设备」与「连接」状态不同 | 「会话未响应」或「请求服务未响应」检查 47322，「远控未响应」检查所选 IP 的 47321。两页分别刷新，`mrctl devices --json` 只显示本轮结果。直连地址与已有免码绑定各自独立 |
 | 认证后没有画面 | 根据 `rtc_connected` 区分传输与采集故障。确认当前登录用户属于 video 组，seat0 会话处于活动状态，主机与采集服务版本配套。检查 DRM、MPP 和 RGA 日志 |
 | 画面延迟或卡顿 | 比较采集 fps、主机编码 fps、接收和渲染帧数、心跳 RTT。discarded 只表示客户端主动跳过的帧，不代表链路总丢包 |

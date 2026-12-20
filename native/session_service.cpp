@@ -145,10 +145,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     if (!args)
         return 1;
     machine::Local storage(args);
-    if (count == 5 && !wcscmp(args[1], L"--install"))
-        return machine::currentUser() == args[4] ? install(args[2], args[3]) : 9;
-    if (count == 5 && !wcscmp(args[1], L"--configure"))
-        return machine::currentUser() == args[4] ? configure(args[2], args[3]) : 9;
+    if (count == 6 && machine::currentUser() == args[5] && selectSources(args[4]) && !wcscmp(args[1], L"--install"))
+        return install(args[2], args[3]);
+    if (count == 6 && !wcscmp(args[1], L"--configure") && machine::currentUser() == args[5] &&
+        selectSources(args[4]) && SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
+        return configure(args[2], args[3]);
     if (count == 3 && !wcscmp(args[1], L"--remove"))
         return machine::currentUser() == args[2] ? uninstall() : 9;
     if (count == 2 && !wcscmp(args[1], L"--desktop"))

@@ -61,7 +61,14 @@ impl Desktop {
         let p = self.x.query_pointer(self.root)?.reply()?;
         Ok(Some((p.root_x.into(), p.root_y.into())))
     }
-    pub fn mouse(&mut self, id: u32, x: u16, y: u16, btn: u8, down: bool) -> Result<(i32, i32)> {
+    pub fn mouse(
+        &mut self,
+        id: u32,
+        x: u16,
+        y: u16,
+        btn: u8,
+        down: bool,
+    ) -> Result<Option<(i32, i32)>> {
         let d = self
             .list
             .iter()
@@ -87,7 +94,7 @@ impl Desktop {
             }
             _ => {}
         }
-        Ok((rx, ry))
+        Ok(Some((rx, ry)))
     }
     pub fn key(&mut self, scan: u16, down: bool) -> Result<()> {
         // PC set 1 scan codes; extended keys have bit 8 set by the Windows client.

@@ -64,6 +64,7 @@ fn main() {
     );
     for name in [
         "datachannel",
+        "ws2_32",
         "mf",
         "mfplat",
         "mfuuid",

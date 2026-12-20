@@ -14,7 +14,6 @@ constexpr auto Channel = L"\\\\.\\pipe\\MiniRemote.Console.v2";
 constexpr auto Program = L"\\MiniRemoteSession.exe";
 constexpr auto Worker = L"\\MiniRemoteAccess.exe";
 constexpr auto Library = L"\\datachannel.dll";
-constexpr auto Yield = L"Global\\MiniRemoteAccess.RequestLease.v2";
 constexpr DWORD MaxVideo = 4 * 1024 * 1024;
 
 struct Close {
@@ -99,7 +98,9 @@ inline DWORD agentPid() {
                : 0;
 }
 using Request = std::array<int, 10>;
-enum Op : int { Begin, Monitors, Cursor, Input, StartVideo, Frame, EndVideo, Connected };
+enum Op : int { Begin, Monitors, Cursor, Input, StartVideo, Frame, EndVideo, Connected, AddPeer, RemovePeer, PollDisconnect };
+// An Input reply with no payload. The desktop is still authorized and live.
+constexpr int InputRejected = -3;
 inline bool read(HANDLE h, void *out, DWORD bytes) {
     auto p = static_cast<BYTE *>(out);
     while (bytes) {

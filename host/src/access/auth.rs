@@ -15,6 +15,12 @@ use std::{
 
 #[derive(Deserialize, Default)]
 pub(super) struct Policy {
+    #[serde(default)]
+    pub scope: mini_core::signaling::direct::ControlScope,
+    // Exact administrator-approved methods for this login session.
+    pub locked_methods: Option<Vec<String>>,
+    #[serde(skip)]
+    pub(super) legacy: bool,
     pub keys: Option<Keys>,
     pub password: Option<PasswordFile>,
     #[serde(default)]
@@ -28,7 +34,7 @@ pub(super) struct Policy {
     pub retry_ms: Option<u64>,
     // New GUI launches supply permissions. Standalone lab processes may
     // still send the old list of keys.
-    permissions: Option<Permissions>,
+    pub(super) permissions: Option<Permissions>,
 }
 impl Policy {
     #[cfg(windows)]
@@ -49,22 +55,49 @@ impl Policy {
             ..Self::default()
         })
     }
-    // There is no user profile and nobody to approve grants on the greeter.
-    // Never deserialize ordinary desktop permissions in this mode.
+    // Legacy LightDM credentials cannot inherit a user's device grants.
+    // A new service receives only an explicit, administrator-approved subset.
     #[cfg(unix)]
     pub fn greeter() -> Result<Self> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Login {
-            password: PasswordFile,
+            password: Option<PasswordFile>,
+            keys: Option<Keys>,
+            identity: Option<serde_json::Value>,
+            #[serde(default)]
+            permissions: Permissions,
+            scope: Option<mini_core::signaling::direct::ControlScope>,
             login_session: String,
         }
         let login: Login = serde_json::from_str(&super::input()?)
             .map_err(|_| anyhow::anyhow!("invalid login service configuration"))?;
+        login.permissions.validate()?;
+        let allowed = login.permissions.allowed();
+        let legacy = login.keys.is_none();
+        let keys = match (login.keys, login.identity) {
+            (Some(keys), Some(identity)) => {
+                ensure!(valid_key(&keys.public));
+                mini_core::identity::use_service_snapshot(identity)?;
+                keys
+            }
+            (None, None) if allowed.is_empty() => Keys::new()?,
+            _ => bail!("missing service identity"),
+        };
+        let scope = if legacy {
+            mini_core::signaling::direct::ControlScope(Some(Default::default()))
+        } else {
+            login.scope.unwrap_or_default()
+        };
+        scope.validate()?;
+        ensure!(!login.permissions.paused && (login.password.is_some() || !allowed.is_empty()));
         Ok(Self {
-            keys: Some(Keys::new()?),
-            password: Some(login.password),
-            permissions: Some(Permissions::default()),
+            legacy,
+            scope,
+            allowed,
+            keys: Some(keys),
+            password: login.password,
+            permissions: Some(login.permissions),
             locked: true,
             login_session: Some(login.login_session),
             ..Default::default()
@@ -74,6 +107,7 @@ impl Policy {
     pub fn load() -> Result<Self> {
         let mut policy: Self = serde_json::from_str(&super::input()?)
             .map_err(|_| anyhow::anyhow!("invalid access policy"))?;
+        policy.scope.validate()?;
         if let Some(rules) = policy.permissions.as_ref() {
             rules.validate()?;
             ensure!(!rules.paused, "远程访问已暂停");
@@ -89,6 +123,9 @@ impl Policy {
         Ok(policy)
     }
 
+    pub fn legacy_greeter(&self) -> bool {
+        self.legacy
+    }
     pub fn managed_grants(&self) -> bool {
         self.permissions.is_some()
     }
@@ -101,6 +138,10 @@ impl Policy {
 
     pub fn allows_locked_method(&self, method: &str) -> bool {
         self.unattended()
+            && self
+                .locked_methods
+                .as_ref()
+                .is_none_or(|keys| keys.iter().any(|k| k == method))
             && ((method == "password" && self.password.is_some())
                 || self.allowed.iter().any(|key| key == method))
     }
@@ -146,6 +187,8 @@ impl Policy {
         if !self.allowed.iter().any(|k| k == key) {
             // A desktop-only grant may still exist. Never cause a client to
             // forget it merely because it wasn't approved for this machine.
+            #[cfg(unix)]
+            ensure!(!self.locked, "desktop grant unavailable");
             #[cfg(windows)]
             ensure!(!super::system::running(), "machine access unavailable");
             // An old launcher supplies only a filtered list, which cannot
@@ -196,6 +239,10 @@ impl Policy {
         }
         let (link, kind) = match tag {
             tag @ (PASSWORD | PASSWORD_ENROLL) => {
+                ensure!(
+                    !locked || self.allows_locked_method("password"),
+                    "password unavailable"
+                );
                 let file = self.password.as_ref().context("password disabled")?;
                 limits.check(ip)?;
                 if tag == PASSWORD_ENROLL {
@@ -217,6 +264,10 @@ impl Policy {
                     .as_ref()
                     .context("trust disabled")?
                     .accept_device(s, tag == RETRY, identity, |key| {
+                        ensure!(
+                            !locked || self.allows_locked_method(key),
+                            "machine grant unavailable"
+                        );
                         self.trust_decision(key, (tag == RETRY).then_some(retry))
                     })?;
                 (link, key)
@@ -249,6 +300,30 @@ mod tests {
         let tickets =
             HashMap::from([(peer.public.clone(), Instant::now() + Duration::from_secs(5))]);
         assert_eq!(policy.trust_decision(&peer.public, Some(&tickets))?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn lock_allows_only_selected_methods_even_when_desktop_allows_more() -> Result<()> {
+        let a = Keys::new()?.public;
+        let b = Keys::new()?.public;
+        let mut policy = Policy {
+            keys: Some(Keys::new()?),
+            password: Some(PasswordFile::register("demo-test")?),
+            permissions: Some(Permissions::default()),
+            allowed: vec![a.clone(), b.clone()],
+            locked_methods: Some(vec![a.clone()]),
+            ..Default::default()
+        };
+        assert!(policy.allows_locked_method(&a));
+        assert!(!policy.allows_locked_method(&b));
+        assert!(!policy.allows_locked_method("password"));
+        policy.locked_methods = Some(vec!["password".to_string()]);
+        assert!(policy.allows_locked_method("password"));
+        assert!(!policy.allows_locked_method(&a));
+        policy.password = None;
+        assert!(!policy.allows_locked_method("password"));
+        assert!(!policy.allows_locked_method("request"));
         Ok(())
     }
 

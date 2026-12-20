@@ -1,7 +1,9 @@
 // Exercise the same pipe framing used for desktop control with synthetic
 // data only. No SCM changes, capture or input on this machine.
 #define NOMINMAX
+#include <winsock2.h>
 #include <windows.h>
+#pragma comment(lib, "ws2_32.lib")
 #include <cassert>
 #include <cstdio>
 #include <thread>
@@ -9,13 +11,56 @@
 #include <algorithm>
 #include <vector>
 #include "../native/session_client.inc"
+#include "../native/desktop_route.inc"
+
+// Test the production socket handoff on loopback. Only an accepted socket
+// crosses the local pipe. The listening socket is retained across sessions.
+static void handoff() {
+    WSADATA wsa;
+    assert(!WSAStartup(MAKEWORD(2, 2), &wsa));
+    const auto name = std::wstring(DesktopRoute) + L".test." + std::to_wstring(GetCurrentProcessId());
+    router.reset(CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 4096, 100, nullptr));
+    assert(router.get()!=INVALID_HANDLE_VALUE);
+    receiver.reset(CreateFileW(name.c_str(), GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr));
+    assert(receiver.get()!=INVALID_HANDLE_VALUE);
+    routePid=GetCurrentProcessId();
+    SOCKET server=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+    sockaddr_in a{};
+    a.sin_family=AF_INET;
+    a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    int size=sizeof(a);
+    assert(!bind(server,reinterpret_cast<sockaddr*>(&a),size));
+    assert(!getsockname(server,reinterpret_cast<sockaddr*>(&a),&size));
+    assert(!listen(server,4));
+    for(int i=0;i<2;++i){
+        SOCKET c=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+        assert(!connect(c,reinterpret_cast<sockaddr*>(&a),size));
+        SOCKET accepted=accept(server,nullptr,nullptr);
+        assert(accepted!=INVALID_SOCKET && win_route_send(accepted));
+        closesocket(accepted);
+        auto routed=SOCKET(win_route_receive());
+        assert(routed && routed!=INVALID_SOCKET);
+        DWORD limit=1500;
+        setsockopt(routed,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&limit),sizeof(limit));
+        char b;
+        assert(send(c,"A",1,0)==1 && recv(routed,&b,1,0)==1 && b=='A');
+        closesocket(c);
+        closesocket(routed);
+    }
+    closesocket(server);
+    receiver.reset();
+    assert(!win_route_poll(1,false));
+    router.reset();
+    WSACleanup();
+}
 
 // Drive the real admission and transition checks with a simulated Windows
 // station. Do not touch the developer's input desktop or create a service.
 namespace fixture {
 DWORD session = 17;
 PCWSTR desktop = L"Default";
-bool locked = false, signedIn = true;
+bool locked = false, signedIn = true, rejectInput = false;
 int keys = 0;
 HDESK input(DWORD, BOOL, DWORD) { return reinterpret_cast<HDESK>(1); }
 BOOL name(HANDLE, int, LPVOID p, DWORD size, LPDWORD) {
@@ -46,6 +91,8 @@ BOOL info(HANDLE, DWORD id, WTS_INFO_CLASS field, LPWSTR *p, DWORD *size) {
 #define CloseDesktop(d) TRUE
 static bool bindConsoleThread();
 static bool win_inject(int, unsigned short, bool, int, int) {
+    if (fixture::rejectInput)
+        return false;
     ++fixture::keys;
     return true;
 }
@@ -56,7 +103,8 @@ static bool win_available();
 #define win_frame(out, size) -1
 #define win_video_stop() ((void)0)
 #define win_bar_update(i, on) ((void)0)
-#define win_bar(i, address, callback, watch) false
+#define win_bar(i, address, callback, watch) true
+static void selectVideo(int) {}
 #include "../native/console_agent.inc"
 static bool win_available() { return defaultDesktop(); }
 static void transitions() {
@@ -67,10 +115,32 @@ static void transitions() {
     assert(!bindConsoleThread()); // UAC on an unlocked desktop
     fixture::signedIn = false;
     assert(bindConsoleThread()); // pre-login console
+    for (int i = 1; i <= 16; ++i)
+        assert(handleRequest({AddPeer, i, 1}, nullptr, encoding) == 0);
+    assert(handleRequest({AddPeer, 17, 1}, nullptr, encoding) == -1);
+    assert(handleRequest({AddPeer, 2, 1}, nullptr, encoding) == -1);
+    endByUser(4);
+    unsigned id = 0;
+    assert(handleRequest({PollDisconnect}, reinterpret_cast<BYTE*>(&id), encoding) == 4 && id == 4);
+    assert(handleRequest({RemovePeer, 4}, nullptr, encoding) == 0);
+    assert(handleRequest({AddPeer, 17, 1}, nullptr, encoding) == 0);
+    assert(handleRequest({Connected, 3}, nullptr, encoding) == 0);
+    fixture::rejectInput = true;
+    assert(handleRequest({Input, 1, 0xffff, 1}, nullptr, encoding) == -1);
+    assert(handleRequest(input, nullptr, encoding) == InputRejected);
+    assert(!downKeys[28]);
+    assert(handleRequest({Input, 2, 1, 1}, nullptr, encoding) == InputRejected);
+    assert(!downButtons[1]);
+    fixture::rejectInput = false;
     assert(handleRequest(input, nullptr, encoding) == 0);
+    assert(downKeys[28]);
+    fixture::rejectInput = true;
+    assert(handleRequest({Input, 1, 28, 0}, nullptr, encoding) == InputRejected);
+    assert(downKeys[28]); // failed release is still owned
     fixture::signedIn = true;
     fixture::desktop = L"Default";
-    assert(handleRequest(input, nullptr, encoding) < 0);
+    assert(handleRequest(input, nullptr, encoding) == -1);
+    fixture::rejectInput = false;
     releaseInput();
     assert(fixture::keys == 1); // no late input after login
     selected.clear();
@@ -95,10 +165,12 @@ static void pairPipe() {
     std::thread peer([pipe = std::move(server)] {
         assert(ConnectNamedPipe(pipe.get(), nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
         Request request{};
-        for (int op : {Begin, Monitors, Frame, EndVideo}) {
+        for (int op : {Begin, Monitors, Input, Frame, EndVideo}) {
             assert(machine::read(pipe.get(), request.data(), sizeof(request)));
             assert(request[0] == op);
             int n = op == Monitors ? 20 : op == Frame ? 128 * 1024 : op == EndVideo ? -2 : 0;
+            if (op == Input)
+                n = InputRejected;
             assert(machine::write(pipe.get(), &n, sizeof(n)));
             if (n > 0) {
                 std::vector<BYTE> response(n, 0x67);
@@ -114,6 +186,8 @@ static void pairPipe() {
     assert(win_console_live());
     std::vector<BYTE> out(128 * 1024);
     assert(exchangeConsole({Monitors}, out.data(), 20) == 20);
+    assert(exchangeConsole({Input, 2, 1, 1}, nullptr, 0) == InputRejected);
+    assert(win_console_live() && !win_console_stopped());
     assert(exchangeConsole({Frame}, out.data(), DWORD(out.size())) == int(out.size()));
     assert(out.front() == 0x67 && out.back() == 0x67);
     assert(exchangeConsole({EndVideo}, nullptr, 0) < 0);
@@ -171,6 +245,7 @@ bool start(PCWSTR name) {
     events += L"R";
     return started;
 }
+bool firewall(const std::wstring &, bool) {return true;}
 #include "../native/session_configure.inc"
 void test() {
     owner = L"other";
@@ -207,7 +282,8 @@ int main() {
     assert(!validInput({Input, 4, 0, 0}));
     assert(!win_console_open(0x0a000001)); // SCM has not authorized this test process.
     configTest::test();
+    handoff();
     pairPipe();
     transitions();
-    puts("Service reconfiguration, machine input bounds, local-only channel, frame transfer and manual stop passed");
+    puts("Socket handoff, 16-member console, service reconfiguration, machine input bounds, local-only channel, frame transfer and manual stop passed");
 }

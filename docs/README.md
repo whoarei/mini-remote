@@ -10,6 +10,7 @@
 | 快速了解进程与代码分工 | [系统总体架构](design/02-architecture.md) · [源码导读](development/README.md) |
 | 理解关键取舍 | [架构决策记录](adr/README.md) |
 | 验证实现 | [按模块查找测试](testing/README.md) · [运行与验收记录](operations.md) |
+| 排查现场故障 | [问题分析报告](../issues/README.md) |
 | 追查旧版行为或早期选型 | [历史资料](archive/README.md) |
 
 ## 安装与使用

@@ -863,7 +863,7 @@ $('form').onsubmit = async e => {
     password.focus();
     return;
   }
-  if ((selected?.ip !== address || selected.offline) && await offerDirect(address)) return;
+  if (ask && (selected?.ip !== address || selected.offline) && await offerDirect(address)) return;
   const auth = ask ? 'request' : remember.checked ? 'enroll_password' : mode;
   const request = {ip:ip.value.trim(), mode:auth,
     secret:password.value, id:selected?.saved ? selected.id : '', name:selected?.name || ''};

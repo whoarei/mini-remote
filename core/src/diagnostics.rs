@@ -57,6 +57,7 @@ fn describe(event: &str, kind: Option<&str>, role: &str) -> Option<&'static str>
         ("auth_failed", _) => "远程访问验证未通过，请核对凭据",
         ("approval_timeout", _) => "本机确认超时，请重新申请",
         ("grant_failed", _) => "未能保存信任，请检查配置目录权限",
+        ("input_rejected", _) => "系统拒绝了键鼠输入，请在被控端检查当前窗口权限",
         ("session_failed" | "failure", Some("timeout")) => "连接超时，请检查两端网络",
         ("session_failed" | "failure", Some("permission_denied")) => "权限不足，请检查本机访问设置",
         ("session_failed" | "failure", Some("connection_lost")) => "连接中断，请检查对方是否在线",
@@ -238,6 +239,20 @@ pub fn report(state: Health) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn input_rejection_is_distinct_from_a_failed_session() {
+        let message = describe("input_rejected", Some("button"), "host").unwrap();
+        assert!(message.contains("键鼠输入"));
+        assert_eq!(
+            describe("input_rejected", Some("private"), "host"),
+            Some(message)
+        );
+        assert_ne!(
+            describe("session_failed", Some("application"), "host"),
+            Some(message)
+        );
+    }
+
     #[test]
     fn report_never_copies_raw_fields_and_skips_bad_records() -> std::io::Result<()> {
         let root = tempfile::tempdir()?;

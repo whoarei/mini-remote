@@ -46,6 +46,10 @@ def capture():
 
 
 threading.Thread(target=capture, daemon=True).start()
+if os.environ.get('LAB_LOGIN_GROUP') == '1':
+    import runpy
+    runpy.run_path('build/test-login-group.py')
+    sys.exit(0)
 if os.environ.get('LAB_APP') and os.environ.get('LAB_TAURI') == '1':
     import runpy
     runpy.run_path('build/test-tauri-host.py')

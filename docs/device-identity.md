@@ -2,7 +2,7 @@
 
 [设计目录](design/README.md) · [05　设备身份与信任关系](design/05-identity.md) · [06　连接认证与访问控制](design/06-authentication.md)
 
-**本文对应 0.25.0。** 直连添加和主动状态查询见第 4.1 节。Windows 与 Deepin 共用 [Rust 身份模块](../core/src/identity.rs)。保留原访问凭据和授权逻辑，存储结构升级到 v3。下文说明实现、兼容范围及验证方法。实现未经过独立密码学安全审计。
+**本文对应 0.26.0。** 直连添加和主动状态查询见第 4.1 节。Windows 与 Deepin 共用 [Rust 身份模块](../core/src/identity.rs)。保留原访问凭据和授权逻辑，存储结构升级到 v3。下文说明实现、兼容范围及验证方法。实现未经过独立密码学安全审计。
 
 ## 1. 用户能看到什么
 
@@ -50,7 +50,7 @@ Windows 的 A 和 Deepin 的 B 各自在第一次启动新版时生成长期身�
 | 身份私钥与核验记录 | 用户级 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 保护，限制用户目录 ACL | 当前用户拥有的 0700 目录、0600 文件，检查所有者、链接和权限。初版沿用已有无人值守凭据的保护方式 |
 | 入站授权 | `host-access.bin` | `access.json` |
 | 出站授权 | 原有 `trusted\` | 原有 `trusted/` |
-| 登录前 | MiniRemoteAccess 使用管理员批准的密码或入站授权以及只读身份快照，系统账户由 Windows 验证 | LightDM 登录服务使用独立密码记录，进程不能读取桌面用户私钥 |
+| 登录前 | MiniRemoteAccess 使用管理员批准的密码或入站授权以及只读身份快照，系统账户由 Windows 验证 | LightDM 代理通过 systemd 凭据接收管理员授权的入站身份快照与选定方式，无法访问用户主目录 |
 
 Windows [无人值守配置](../client/src/host_access.rs)可单独授权长期密码或可信设备，也可同时启用。管理员安装或更新服务配置时，主机密钥、所选 OPAQUE 注册记录、入站授权及[身份快照](../core/src/identity.rs)受机器级 DPAPI 和注册表访问权限保护。仅使用密码时，保留本机签名身份，不复制任何设备绑定和核验记录。服务只使用仍获准的凭据，改密后需要重新授权新密码，新增桌面绑定也不会自动获得整机权限。服务不依赖 RDP，不读取用户直连列表。
 

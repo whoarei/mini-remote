@@ -1,6 +1,7 @@
 // Validate the Win32 input and clipboard adapter without emitting any live
 // input, reading the system clipboard, or modifying its contents.
 #define NOMINMAX
+#include <winsock2.h>
 #include <windows.h>
 #include <cassert>
 #include <vector>

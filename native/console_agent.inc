@@ -5,6 +5,8 @@ using namespace machine;
 DWORD consoleId;
 std::wstring selected;
 std::atomic<bool> dismissed{false};
+std::array<std::atomic<unsigned>, 16> disconnects{};
+std::array<unsigned, 16> members{};
 bool consoleDesktop(bool bind);
 // Release held keys/buttons on pipe loss, but never replay input onto
 // another desktop. Only the current down state is kept.
@@ -72,7 +74,14 @@ bool consoleDesktop(bool bind) {
     return !bind && ok;
 }
 bool defaultDesktop() { return !dismissed && consoleDesktop(false); }
-void endByUser(uint64_t) { dismissed = true; }
+void endByUser(uint64_t id) {
+    for (auto &entry : disconnects) {
+        unsigned empty = 0;
+        if (entry.compare_exchange_strong(empty, unsigned(id)) || empty == id)
+            return;
+    }
+    dismissed = true;
+}
 
 int handleRequest(const Request &r, BYTE *out, bool &encoding) {
     if (!win_available())
@@ -93,7 +102,7 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
         if (!validInput(r))
             return -1;
         if (!win_inject(r[1], static_cast<unsigned short>(r[2]), r[3] != 0, r[4], r[5]))
-            return -1;
+            return win_available() ? InputRejected : -1;
         if (r[1] == 1)
             downKeys[r[2]] = r[3] != 0;
         if (r[1] == 2)
@@ -110,8 +119,33 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
         win_video_stop();
         encoding = false;
         return 0;
+    case AddPeer: {
+        if (r[1] <= 0 || !r[2] || std::find(members.begin(), members.end(), unsigned(r[1])) != members.end())
+            return -1;
+        auto slot = std::find(members.begin(), members.end(), 0u);
+        if (slot == members.end() || !win_bar(r[1], r[2], endByUser, false))
+            return -1;
+        *slot = r[1];
+        return 0;
+    }
     case Connected:
-        win_bar_update(1, true);
+    case RemovePeer: {
+        auto slot = std::find(members.begin(), members.end(), unsigned(r[1]));
+        if (r[1] <= 0 || slot == members.end())
+            return -1;
+        win_bar_update(r[1], r[0] == Connected);
+        if (r[0] == RemovePeer)
+            *slot = 0;
+        return 0;
+    }
+    case PollDisconnect:
+        for (auto &entry : disconnects) {
+            unsigned id = entry.exchange(0);
+            if (id) {
+                memcpy(out, &id, sizeof(id));
+                return sizeof(id);
+            }
+        }
         return 0;
     default:
         return -1;
@@ -145,19 +179,25 @@ int agent() {
         return 1;
     Request request{};
     if (!machine::read(pipe.get(), request.data(), sizeof(request)) || request[0] != Begin ||
-        !request[1] || !bindConsoleThread() || !win_bar(1, request[1], endByUser, false))
+        !request[1] || !bindConsoleThread())
         return 1;
     int length = 0;
     if (!machine::write(pipe.get(), &length, sizeof(length)))
         return 1;
     std::vector<BYTE> buffer(MaxVideo);
-    bool encoding = false;
+    bool encoding[17]{};
     while (machine::read(pipe.get(), request.data(), sizeof(request))) {
-        length = handleRequest(request, buffer.data(), encoding);
+        int view = request[9];
+        if (view < 0 || view >= int(ARRAYSIZE(encoding)))
+            break;
+        selectVideo(view);
+        length = handleRequest(request, buffer.data(), encoding[view]);
         if (!defaultDesktop())
             length = dismissed ? -2 : -1;
         if (length > int(MaxVideo) || !machine::write(pipe.get(), &length, sizeof(length)))
             break;
+        if (request[0] == Input && length == InputRejected)
+            continue;
         if (length < 0) {
             if (length == -2)
                 FlushFileBuffers(pipe.get());
@@ -167,8 +207,11 @@ int agent() {
             break;
     }
     releaseInput();
-    if (encoding)
-        win_video_stop();
+    for (int view = 0; view < int(ARRAYSIZE(encoding)); ++view)
+        if (encoding[view]) {
+            selectVideo(view);
+            win_video_stop();
+        }
     return 0;
 }
 } // namespace

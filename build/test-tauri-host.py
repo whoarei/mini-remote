@@ -80,6 +80,26 @@ with tempfile.TemporaryDirectory() as tmp:
     with (conf/'access.json').open('x') as f:
         os.fchmod(f.fileno(), 0o600)
         json.dump(policy, f)
+    if os.environ.get('LAB_TAURI'):
+        # Real service accept + descriptor handoff, with an isolated login.
+        import types
+        sys.path.insert(0, os.environ['MINI_REMOTE_LIBEXEC'])
+        import service_router as router
+        router.RUNTIME = router.STATE = root
+        router.active_user = lambda *_:'lab-seat'
+        api = types.SimpleNamespace(address=lambda iface:ip, greeter=lambda *_:None,
+                                    stop=lambda child:None)
+        profile = dict(owner=os.getuid(),interface=name,password=router.password_hint(router.password_version(policy['password'])),
+                       devices=[],restricted=False)
+        (root/'policy.json').write_text(json.dumps(profile))
+        (root/'allowed.json').write_text(json.dumps(profile))
+        env['MINI_REMOTE_TEST_SERVICE_DIR']=tmp
+        threading.Thread(target=router.supervise, args=(api,bus,types.SimpleNamespace(pw_uid=99),profile),
+                         daemon=True).start()
+        for _ in range(100):
+            if (root/'desktop.sock').is_socket():
+                break
+            time.sleep(.01)
     with subprocess.Popen([launcher,'--tray'], env=env, stdout=subprocess.DEVNULL) as process:
         try:
             wait_for(lambda r:r['state']=='standby' and r['ip']==ip)
@@ -87,7 +107,7 @@ with tempfile.TemporaryDirectory() as tmp:
                            check=True, timeout=5)
             print(password if os.environ.get('LAB_TAURI') else 'READY '+password,flush=True)
             wait_for(lambda r:any(p['state']=='connected' for p in r['peers']))
-            wait_for(lambda r:not r['peers'])
+            wait_for(lambda r:not r['peers'] and r['state']=='standby')
             print('Tauri tray, single instance and password session passed',file=sys.stderr)
         finally:
             process.terminate()

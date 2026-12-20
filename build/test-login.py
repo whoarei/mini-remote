@@ -16,6 +16,8 @@ import gi
 gi.require_version('Gtk', '3.0')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
 import login_service as service
+import service_router as router
+import resident
 
 
 def refused(fn, *args):
@@ -137,7 +139,46 @@ def worker():
     print('Real greeter password accepted, wrong password and enrollment rejected, lease expired')
 
 
+def shared_profile():
+    # Exercise the stored upper bound and its writable restriction separately.
+    with tempfile.TemporaryDirectory() as tmp, patch.object(router, 'STATE', Path(tmp)):
+        key = '01'*32
+        other = '02'*32
+        record = {'setup':'test-setup','record':'test-record'}
+        profile = dict(permissions=dict(trust=True,devices={key:'Office'}),
+                       keys={},password=record,scope=None)
+        config = dict(profile=profile,owner=os.getuid())
+        version = router.password_version(record)
+        meta = dict(devices=[resident.fingerprint(key)],password=router.password_hint(version),
+                    interface='test0')
+        user = dict(keys={},devices={key:'Office',other:'Home'},trust=True,
+                    password=record,interface='test0')
+        def check(devices, password):
+            mask = dict(devices=devices,password=password)
+            (Path(tmp)/'allowed.json').write_text(json.dumps(mask))
+            login = router.narrow(config)
+            desktop = resident.desktop_policy(user,meta,mask)
+            assert bool(login) == bool(desktop)
+            if login:
+                assert login['permissions']['devices'] == desktop['permissions']['devices']
+                assert login['password'] == desktop['password']
+                assert other not in login['permissions']['devices']
+            return login
+        assert check([], None) is None
+        assert check([resident.fingerprint(other)],'changed') is None
+        assert check([],version)['password'] == record
+        assert check(meta['devices'],None)['password'] is None
+        assert check(meta['devices'],version)['permissions']['devices'] == {key:'Office'}
+        server,client=socket.socketpair()
+        with server,client:
+            client.sendall(b'\x01'+socket.inet_aton('192.168.88.1'))
+            refused(router.attach,server,os.getuid()+1,'192.168.88.1')
+            assert router.attach(server,os.getuid(),'192.168.88.1') == 1
+        print('Machine grants narrowed independently, desktop restrictions and UID checks passed')
+
+
 policy()
 configuration()
+shared_profile()
 if '--worker' in sys.argv:
     worker()

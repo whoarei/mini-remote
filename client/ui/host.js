@@ -217,8 +217,8 @@ $('#trust-once').onclick = () => reply(true,true);
 $('#deny').onclick = () => reply(false);
 share.onclick = () => setHostPaused(false).catch(e => { info.textContent = String(e); });
 
-async function beginHost(standby=false, watch=null, request=null, enrollment=false) {
-  if (hostPaused || sharing || (!standby && !watch && !request && !enrollment)) return;
+async function beginHost(standby=false, watch=null, request=null) {
+  if (hostPaused || sharing || (!standby && !watch && !request)) return;
   if (!addresses.value || connecting) return;
   sharing = true;
   standbyIdle=false;
@@ -230,7 +230,7 @@ async function beginHost(standby=false, watch=null, request=null, enrollment=fal
   endShare.textContent = '取消连接';
   localStatus.classList.remove('offline');
   $('#in').classList.add('active');
-  hostStatus('正在启动',enrollment?'正在准备桌面绑定…':standby?'正在启动常驻访问…':watch?'正在准备屏幕分享…':'正在准备本次控制…');
+  hostStatus('正在启动',standby?'正在启动常驻访问…':watch?'正在准备屏幕分享…':'正在准备本次控制…');
   $('#host-recovery').hidden=true;
   let done = false, summary = '被控会话已结束';
   const peers = new Map();
@@ -303,15 +303,6 @@ async function beginHost(standby=false, watch=null, request=null, enrollment=fal
       title.textContent='仅观看 · 屏幕 '+watch.screen.id;
       endShare.textContent='停止分享';
       hostStatus('等待观看','等待对方打开画面…');return;
-    }
-    if(enrollment&&(fields[0]==='READY'||fields[0]==='REJECTED')){
-      hostSession.pending=null;
-      approval.hidden=true;
-      title.textContent='普通桌面绑定';
-      value.textContent='等待申请';
-      endShare.textContent='结束等待';
-      hostStatus('等待申请','请对方刷新设备列表，输入长期密码并勾选「申请成为可信设备」。等待期间无人值守暂停，最多等待 5 分钟。');
-      publishState();return;
     }
     if(fields[0]==='READY'||(standby&&fields[0]==='REJECTED'&&!peers.size)){
       window.hostAccess.recovered();
@@ -388,7 +379,7 @@ async function beginHost(standby=false, watch=null, request=null, enrollment=fal
   };
   try {
     sessionTask = runHost({ip:addresses.value,clipboard:clipboardEnabled.checked,
-      access:enrollment?'enrollment':standby?'standby':null,
+      access:standby?'standby':null,
       request:request?{remote:request.ip,expected:request.peer}:null,
       watch:watch?{remote:watch.remote,screen:watch.screen,source:watch.source}:null}, onStatus);
     await sessionTask;
@@ -397,7 +388,7 @@ async function beginHost(standby=false, watch=null, request=null, enrollment=fal
     if (!hostSession.stopping) {
       summary = String(e);
       lastHostError = 'host_failed';
-      if (standby && !peers.size && !hostSession.stopPending) window.hostAccess.failed();
+      if (standby && !peers.size && !hostSession.stopPending) window.hostAccess.failed(String(e));
     }
   }
   finally {
@@ -414,7 +405,6 @@ async function beginHost(standby=false, watch=null, request=null, enrollment=fal
     publishState();
     localStatus.classList.add('offline');
     $('#in').classList.remove('active');
-    if(enrollment&&peers.size&&!lastHostError)summary='普通桌面连接已结束。如需授权整机访问，请在下方更新服务配置。';
     hostStatus('', summary);
     if(lastHostError && info.textContent===summary) troubleshoot.dataset.error=summary;
     value.textContent = '';

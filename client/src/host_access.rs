@@ -130,7 +130,7 @@ impl Store {
         let (machine_password, machine_ip) =
             crate::session_service::provisioned(self.password.as_ref());
         json!({
-            "service": service,
+            "service": service,"restricted":crate::session_service::restricted(),
             "machine_password":machine_password, "machine_ip":machine_ip,
             "ip":self.ip,"password":self.password.is_some(),
             "paused":self.paused,"trust_enabled":self.trust,
@@ -176,15 +176,26 @@ impl Store {
 pub fn machine_profile(
     selected: &[String],
     password: bool,
+    restricted: bool,
 ) -> Result<crate::session_service::Profile> {
     let store = Store::load()?;
     let ip = store.ip.context("请先保存本机 IP")?;
     let local = mini_core::desktop::local();
     ensure!(local.addresses.contains(&ip), "请重新选择本机 IP 并保存");
-    let rules = machine_permissions(&store, selected, password)?;
+    let rules = if selected.is_empty() && !password {
+        ensure!(
+            !store.paused
+                && (store.password.is_some() || !store.permissions().allowed().is_empty()),
+            "请先保存访问方式"
+        );
+        Permissions::default()
+    } else {
+        machine_permissions(&store, selected, password)?
+    };
     let identity = mini_core::identity::service_snapshot(&store.keys.public, &rules.allowed())
         .context("无法准备设备身份，请检查本机身份和所选设备")?;
     Ok(crate::session_service::Profile {
+        scope: mini_core::signaling::direct::ControlScope::snapshot(restricted)?,
         ip,
         name: local.name,
         keys: store.keys,
@@ -200,25 +211,7 @@ fn machine_permissions(store: &Store, selected: &[String], password: bool) -> Re
         !password || store.password.is_some(),
         "请先启用并保存长期密码"
     );
-    let mut rules = store.permissions();
-    let allowed = rules.allowed();
-    ensure!(
-        (password || !selected.is_empty()) && selected.len() <= 64,
-        "请选择长期密码或至少一台可信设备，最多 64 台"
-    );
-    let mut approved = Vec::new();
-    for id in selected {
-        let mut matches = allowed.iter().filter(|key| fingerprint(key) == *id);
-        let key = matches.next().context("请选择已保存且未暂停的可信设备")?;
-        ensure!(
-            matches.next().is_none() && !approved.contains(key),
-            "设备编号无效"
-        );
-        approved.push(key.clone());
-    }
-    rules.devices.retain(|key, _| approved.contains(key));
-    rules.blocked.clear();
-    Ok(rules)
+    store.permissions().machine_subset(selected, password)
 }
 
 #[tauri::command]
@@ -249,6 +242,21 @@ pub async fn access_change(change: Change) -> Result<Value, String> {
     .await
     .map_err(|_| "设置任务失败")?
 }
+pub fn use_service(ip: Ipv4Addr) -> Result<bool> {
+    match crate::session_service::status() {
+        "absent" => Ok(false),
+        "ready" => {
+            let (_, address) = crate::session_service::provisioned(None);
+            ensure!(
+                address.as_deref().and_then(|a| a.parse().ok()) == Some(ip),
+                "请先更新远控服务的 IP"
+            );
+            Ok(true)
+        }
+        _ => anyhow::bail!("请检查远控服务的状态、版本和管理账户"),
+    }
+}
+
 pub fn check_enabled() -> Result<()> {
     ensure!(
         !Store::load().context("无法读取被控配置")?.paused,

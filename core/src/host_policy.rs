@@ -1,7 +1,7 @@
 //! Inbound desktop permissions. The shells store credentials in their own
 //! protected formats and pass this non-secret subset to the same worker.
 use crate::access::{valid_device_name, valid_key, Approval};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,6 +96,30 @@ pub struct DeviceEdit {
 }
 
 impl Permissions {
+    /// Resolve only explicitly checked, enabled grants. UI fingerprints must
+    /// identify exactly one key. A profile cannot grant new trust.
+    pub fn machine_subset(&self, selected: &[String], password: bool) -> Result<Self> {
+        let mut rules = self.clone();
+        ensure!(!self.paused, "请先恢复远程访问");
+        let allowed = rules.allowed();
+        ensure!(
+            (password || !selected.is_empty()) && selected.len() <= 64,
+            "请选择长期密码或至少一台可信设备，最多 64 台"
+        );
+        let mut approved = Vec::new();
+        for id in selected {
+            let mut matches = allowed.iter().filter(|key| fingerprint(key) == *id);
+            let key = matches.next().context("请选择已保存且未暂停的可信设备")?;
+            ensure!(
+                matches.next().is_none() && !approved.contains(key),
+                "设备编号无效"
+            );
+            approved.push(key.clone());
+        }
+        rules.devices.retain(|key, _| approved.contains(key));
+        rules.blocked.clear();
+        Ok(rules)
+    }
     pub fn allowed(&self) -> Vec<String> {
         if self.paused || !self.trust {
             return Vec::new();

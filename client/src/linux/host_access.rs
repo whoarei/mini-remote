@@ -8,6 +8,7 @@ use mini_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
@@ -51,7 +52,86 @@ fn interface(ip: Ipv4Addr) -> Result<String> {
 fn path() -> Result<PathBuf> {
     Ok(desktop::config_dir()?.join("access.json"))
 }
+fn service_file(file: &str) -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("MINI_REMOTE_TEST_SERVICE_DIR") {
+        return PathBuf::from(dir).join(file);
+    }
+    let dir = if file == "desktop.sock" {
+        "/run/mini-remote-login"
+    } else {
+        "/var/lib/mini-remote-access"
+    };
+    Path::new(dir).join(file)
+}
+fn metadata() -> Result<Option<Value>> {
+    match fs::read(service_file("policy.json")) {
+        Ok(raw) => Ok(Some(serde_json::from_slice(&raw)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+fn mine(meta: &Value) -> bool {
+    meta["owner"].as_u64() == Some(unsafe { libc::geteuid() } as u64)
+}
+pub fn service_status() -> &'static str {
+    match metadata() {
+        Ok(Some(meta)) if !mine(&meta) => "other_user",
+        Ok(Some(_)) if service_file("desktop.sock").exists() => "ready",
+        Ok(Some(_)) => "stopped",
+        Ok(None) if Path::new("/run/mini-remote-login").exists() => "legacy",
+        Ok(None) => "absent",
+        Err(_) => "unknown",
+    }
+}
+fn version(password: &PasswordFile) -> String {
+    // Hash the canonical registration, never the plaintext password.
+    let sorted =
+        std::collections::BTreeMap::<String, String>::deserialize(json!(password)).unwrap();
+    format!("{:x}", Sha256::digest(serde_json::to_vec(&sorted).unwrap()))
+}
 impl Store {
+    fn mask(&self, meta: &Value) -> Value {
+        if self.rules.paused || json!(self.interface) != meta["interface"] {
+            return json!({"devices":[],"password":null});
+        }
+        let devices: Vec<_> = self
+            .rules
+            .allowed()
+            .iter()
+            .map(|k| fingerprint(k))
+            .collect();
+        json!({"devices":devices,"password":self.password.as_ref().map(version)})
+    }
+    fn sync_mask(&self) -> Result<()> {
+        if let Some(meta) = metadata()?.filter(mine) {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(service_file("allowed.json"))?;
+            f.write_all(&serde_json::to_vec(&self.mask(&meta))?)?;
+            f.sync_all()?;
+        }
+        Ok(())
+    }
+    fn authorized(&self, meta: &Value) -> (Vec<String>, bool) {
+        let mask = self.mask(meta);
+        let devices = meta["devices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| mask["devices"].as_array().is_some_and(|a| a.contains(v)))
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        (
+            devices,
+            mask["password"]
+                .as_str()
+                .is_some_and(|v| meta["password"] == format!("{:x}", Sha256::digest(v.as_bytes()))),
+        )
+    }
+
     fn read(file: &Path) -> Result<Self> {
         let f = match fs::OpenOptions::new()
             .read(true)
@@ -75,6 +155,9 @@ impl Store {
             .set_permissions(fs::Permissions::from_mode(0o600))?;
         tmp.write_all(&serde_json::to_vec(self)?)?;
         tmp.as_file().sync_all()?;
+        if file == path()? {
+            self.sync_mask()?;
+        }
         tmp.persist(file)?;
         Ok(())
     }
@@ -86,10 +169,13 @@ impl Store {
             .map(|(ip, _)| ip)
     }
     fn snapshot(&self) -> Value {
+        let meta = metadata().ok().flatten().filter(mine).unwrap_or_default();
+        let (_, password) = self.authorized(&meta);
         let devices = self.rules.devices.iter().map(|(key,name)| {
-            json!({"id":fingerprint(key),"name":name,"suspended":self.rules.blocked.contains(key)})
+            json!({"id":fingerprint(key),"name":name,"suspended":self.rules.blocked.contains(key),"machine":meta["devices"].as_array().is_some_and(|a|a.contains(&json!(fingerprint(key))))})
         }).collect::<Vec<_>>();
-        json!({"devices":devices,"ip":self.ip(),"interface":self.interface,"interfaces":addresses(),
+        json!({"devices":devices,"service":service_status(),"restricted":meta["restricted"],"machine_ip":if json!(self.interface)==meta["interface"] {self.ip()} else {None},
+            "machine_password":if password {"current"} else if meta["password"].is_null() {"off"} else {"stale"},"ip":self.ip(),"interface":self.interface,"interfaces":addresses(),
             "trust_enabled":self.rules.trust,"paused":self.rules.paused,"password":self.password.is_some(),
             "enabled":!self.rules.paused && self.interface.is_some() && (self.password.is_some()||!self.rules.allowed().is_empty())})
     }
@@ -160,6 +246,56 @@ pub async fn access_change(change: Change) -> Result<Value, String> {
     .await
     .map_err(|_| "访问设置任务失败")?
 }
+pub fn check_request_source(request: &Value) -> Result<()> {
+    if let Some(meta) = metadata()?.filter(mine) {
+        let scope: mini_core::signaling::direct::ControlScope =
+            serde_json::from_value(meta["scope"].clone())?;
+        ensure!(
+            scope.allows(serde_json::from_value(request["remote"].clone())?),
+            "来源不在远控服务授权范围内"
+        );
+    }
+    Ok(())
+}
+
+pub fn use_service(ip: Ipv4Addr) -> Result<bool> {
+    match service_status() {
+        "absent" | "legacy" => Ok(false),
+        "ready" => {
+            let name = interface(ip)?;
+            ensure!(
+                metadata()?.is_some_and(|m| m["interface"] == name),
+                "请更新服务网卡"
+            );
+            Ok(true)
+        }
+        _ => anyhow::bail!("请检查服务状态和管理账户"),
+    }
+}
+pub fn profile(selected: &[String], password: bool, restricted: bool) -> Result<Value> {
+    let _lock = STORE.lock().unwrap();
+    let s = Store::read(&path()?)?;
+    ensure!(s.ip().is_some_and(|ip| ip.is_private()), "请先选择私网地址");
+    let keys = s.keys.context("请先保存桌面访问设置")?;
+    let permissions = if selected.is_empty() && !password {
+        ensure!(
+            !s.rules.paused && (s.password.is_some() || !s.rules.allowed().is_empty()),
+            "请先保存访问方式"
+        );
+        Permissions::default()
+    } else {
+        s.rules.machine_subset(selected, password)?
+    };
+    ensure!(!password || s.password.is_some(), "请先设置长期密码");
+    let identity = mini_core::identity::service_snapshot(&keys.public, &permissions.allowed())?;
+    let scope = mini_core::signaling::direct::ControlScope::snapshot(restricted)?;
+    Ok(
+        json!({"action":"provision","interface":s.interface,"profile":{
+            "permissions":permissions,"keys":keys,"identity":identity,
+            "password":s.password.filter(|_|password),"scope":scope
+        }}),
+    )
+}
 pub fn check_enabled() -> Result<()> {
     ensure!(!Store::read(&path()?)?.rules.paused, "远控已暂停");
     Ok(())
@@ -173,7 +309,25 @@ pub fn policy(ip: Ipv4Addr) -> Result<Value> {
         s.keys = Some(Keys::new()?);
         s.save(&path)?;
     }
-    Ok(json!({"keys":s.keys,"permissions":s.rules,"password":s.password}))
+    let mut scope = mini_core::signaling::direct::ControlScope::default();
+    let mut locked_methods = Vec::new();
+    if let Some(meta) = metadata()?.filter(mine) {
+        scope = serde_json::from_value(meta["scope"].clone())?;
+        scope.validate()?;
+        let (selected, password) = s.authorized(&meta);
+        if password {
+            locked_methods.push("password".to_owned());
+        }
+        locked_methods.extend(
+            s.rules
+                .allowed()
+                .into_iter()
+                .filter(|key| selected.contains(&fingerprint(key))),
+        );
+    }
+    Ok(
+        json!({"keys":s.keys,"permissions":s.rules,"password":s.password,"scope":scope,"locked_methods":locked_methods}),
+    )
 }
 pub fn pause(key: &str) -> Result<()> {
     modify(|s| {

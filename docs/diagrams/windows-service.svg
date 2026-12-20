@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="716" viewBox="0 0 1040 716" role="img" aria-labelledby="title desc">
   <title id="title">谁能进入 Windows 当前控制台</title>
-  <desc id="desc">同网段控制端与 MiniRemoteAccess 验证后才能使用本机管道。MiniRemoteSession 负责在物理控制台启动桌面代理。仅接受管理员批准且当前仍有效的长期密码和可信设备。</desc>
+  <desc id="desc">获准控制端与 MiniRemoteAccess 验证后才能使用本机管道。MiniRemoteSession 负责在物理控制台启动桌面代理。仅接受管理员批准且当前仍有效的长期密码和可信设备。</desc>
   <defs>
     <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
     <marker id="arr-b" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2257c7"/></marker>
@@ -28,7 +28,7 @@
   <g id="host">
     <rect x="319" y="204" width="689" height="410" rx="16" fill="#f6f9fc" stroke="#dbe4ee" stroke-width="1.5"/>
     <text x="345" y="241" font-size="21" font-weight="700" text-anchor="start" fill="#122942">Windows 被控机</text>
-    <text x="980" y="240" font-size="16" font-weight="500" text-anchor="end" fill="#455e76">应用防火墙规则限定专用或域网络的本地子网</text>
+    <text x="980" y="240" font-size="16" font-weight="500" text-anchor="end" fill="#455e76">域、专用和公用网络均按来源策略检查</text>
     <rect x="341" y="263" width="644" height="122" rx="12" fill="#fff" stroke="#dbe4ee" stroke-width="1.5"/>
     <text x="357" y="289" font-size="16" font-weight="650" text-anchor="start" fill="#455e76">Session 0</text>
     <rect x="356" y="300" width="278" height="71" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
@@ -55,14 +55,14 @@
   <g id="remote">
     <rect x="32" y="270" width="229" height="124" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
     <path transform="translate(48.599999999999994 316.6) scale(1.1)" fill="none" stroke="#2257c7" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 4H25V19H3Z M14 19V24 M8 24H20"/>
-    <text x="92" y="327" font-size="20" font-weight="700" text-anchor="start" fill="#122942">同网段控制端</text>
+    <text x="92" y="327" font-size="20" font-weight="700" text-anchor="start" fill="#122942">获准控制端</text>
     <text x="92" y="353" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">长期密码或可信设备</text>
     <path d="M262 335 L353 335" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arr-b)" marker-end="url(#arr-b)"/>
     <rect x="262.5" y="292" width="87" height="30" rx="6" fill="#fff" stroke="none" stroke-width="1.5"/>
     <text x="306" y="312" font-size="16" font-weight="600" text-anchor="middle" fill="#2257c7">47321</text>
     <text x="36" y="457" font-size="19" font-weight="700" text-anchor="start" fill="#122942">系统模式限制</text>
     <circle cx="42" cy="491" r="4" fill="#6646ad" stroke="none" stroke-width="1.5"/>
-    <text x="57" y="497" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">一次只允许一位控制者</text>
+    <text x="57" y="497" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">最多 16 人共享控制台</text>
     <circle cx="42" cy="529" r="4" fill="#6646ad" stroke="none" stroke-width="1.5"/>
     <text x="57" y="535" font-size="17" font-weight="500" text-anchor="start" fill="#455e76">不接受新增绑定</text>
     <circle cx="42" cy="567" r="4" fill="#6646ad" stroke="none" stroke-width="1.5"/>
@@ -70,5 +70,5 @@
   </g>
     <rect x="32" y="641" width="976" height="48" rx="10" fill="#fff5df" stroke="none" stroke-width="1.5"/>
     <rect x="32" y="651" width="4" height="28" rx="2" fill="#99520e" stroke="none" stroke-width="1.5"/>
-    <text x="52" y="672" font-size="17" font-weight="600" text-anchor="start" fill="#99520e">切换控制台后必须重新认证。普通用户的直连地址不会扩大系统服务的授权范围。</text>
+    <text x="52" y="672" font-size="17" font-weight="600" text-anchor="start" fill="#99520e">切换控制台后必须重新认证。启用来源限制后，直连地址变更需更新服务配置。</text>
 </svg>

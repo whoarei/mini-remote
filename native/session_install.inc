@@ -104,6 +104,34 @@ struct Bstr {
     ~Bstr() { SysFreeString(text); }
     operator BSTR() const { return text; }
 };
+// The network profile may be public. Internet addresses are never added.
+std::wstring permittedSources = L"LocalSubnet";
+bool selectSources(std::wstring spec) {
+    if (spec == L"private") {
+        permittedSources = L"LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16";
+        return true;
+    }
+    if (!spec.starts_with(L"local") || spec.size() > 261)
+        return false;
+    permittedSources = L"LocalSubnet";
+    size_t cursor = 5;
+    for (int i = 0; cursor < spec.size(); ++i) {
+        if (i >= 16 || spec[cursor++] != L',')
+            return false;
+        const auto end = spec.find(L',', cursor);
+        const auto address = spec.substr(cursor, end - cursor);
+        IN_ADDR ip{};
+        if (InetPtonW(AF_INET, address.c_str(), &ip) != 1)
+            return false;
+        const auto bytes = ip.S_un.S_un_b;
+        if (!(bytes.s_b1 == 10 || (bytes.s_b1 == 172 && bytes.s_b2 >= 16 && bytes.s_b2 < 32) ||
+              (bytes.s_b1 == 192 && bytes.s_b2 == 168)))
+            return false;
+        permittedSources += L"," + address;
+        cursor = end;
+    }
+    return true;
+}
 bool firewall(const std::wstring &exe, bool enable) {
     ComPtr<INetFwPolicy2> policy;
     ComPtr<INetFwRules> rules;
@@ -124,8 +152,8 @@ bool firewall(const std::wstring &exe, bool enable) {
             FAILED(rule->put_Direction(NET_FW_RULE_DIR_IN)) ||
             FAILED(rule->put_Protocol(tcp ? NET_FW_IP_PROTOCOL_TCP : NET_FW_IP_PROTOCOL_UDP)) ||
             (tcp && FAILED(rule->put_LocalPorts(Bstr(L"47321")))) ||
-            FAILED(rule->put_RemoteAddresses(Bstr(L"LocalSubnet"))) ||
-            FAILED(rule->put_Profiles(NET_FW_PROFILE2_PRIVATE | NET_FW_PROFILE2_DOMAIN)) ||
+            FAILED(rule->put_RemoteAddresses(Bstr(permittedSources.c_str()))) ||
+            FAILED(rule->put_Profiles(NET_FW_PROFILE2_PRIVATE | NET_FW_PROFILE2_DOMAIN | NET_FW_PROFILE2_PUBLIC)) ||
             FAILED(rule->put_Action(NET_FW_ACTION_ALLOW)) || FAILED(rule->put_Enabled(VARIANT_TRUE)) ||
             FAILED(rules->Add(rule.Get())))
             return false;
@@ -213,7 +241,7 @@ int install(const std::wstring &hash, const std::wstring &profileHash) {
                                   SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
                                   broker.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr));
         if (desk)
-            access.reset(CreateServiceW(manager.get(), Access, L"mini-remote · 无人值守访问", rights,
+            access.reset(CreateServiceW(manager.get(), Access, L"mini-remote · 远程访问", rights,
                                         SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
                                         SERVICE_ERROR_NORMAL, network.c_str(), nullptr, nullptr,
                                         L"MiniRemoteSession\0", L"NT AUTHORITY\\LocalService", nullptr));

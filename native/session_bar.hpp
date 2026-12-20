@@ -235,6 +235,8 @@ LRESULT CALLBACK proc(HWND win, UINT msg, WPARAM wp, LPARAM lp) {
                 i->start = now;
             else
                 d->rows.erase(i);
+            if (d->rows.empty())
+                ShowWindow(win, SW_HIDE);
             d->page(d->first);
             break;
         }

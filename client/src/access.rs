@@ -120,8 +120,8 @@ impl Request {
         }
         let (remote, identity) = self.resolve()?;
         ensure!(
-            direct::allowed(remote),
-            "请在「连接」页点「跨网段添加」，等对方确认后再连接"
+            direct::ControlScope::default().allows(remote),
+            "远控仅支持私网 IPv4 或本地链路地址"
         );
         ensure!(
             !mini_core::desktop::local().addresses.contains(&remote),

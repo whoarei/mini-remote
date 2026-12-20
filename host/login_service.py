@@ -102,13 +102,17 @@ def address(interface):
     return None
 
 
-def launch(target, record, authority):
+def launch(target, record, authority, listener=None):
     session, display, ip = target
     env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority))
+    if listener is not None:
+        env['MINI_REMOTE_LISTENER_FD'] = str(listener.fileno())
     child = subprocess.Popen([HOST, ip, '--greeter'], env=env, stdin=subprocess.PIPE,
+                             pass_fds=(listener.fileno(),) if listener is not None else (),
                              stdout=subprocess.DEVNULL)
     try:
-        child.stdin.write(json.dumps(dict(login_session=session, password=record)).encode() + b'\n')
+        policy = record if listener is not None else dict(password=record)
+        child.stdin.write(json.dumps(dict(policy, login_session=session)).encode() + b'\n')
         child.stdin.flush()
         return child
     except OSError:
@@ -169,12 +173,24 @@ def supervise(bus, account, config):
 
 
 def main():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import service_router
+    api = sys.modules[__name__]
     if sys.argv[1:] == ['configure'] and os.geteuid() == 0:
         os.chdir('/')
+        owner = int(os.environ.get("PKEXEC_UID", "0"))
         os.environ.clear()
         os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL='C', HOME='/root')
         os.umask(0o077)
-        configure(json.loads(sys.stdin.buffer.read(4097)))
+        request = json.loads(sys.stdin.buffer.read(2 * 1024 * 1024 + 1))
+        if request.get('action') == 'provision':
+            service_router.provision(api, request, owner)
+        elif request == {'action':'disable'}:
+            configure(request)
+            for name in ('allowed.json','policy.json'):
+                (service_router.STATE/name).unlink(missing_ok=True)
+        else:
+            raise ValueError()
     elif sys.argv[1:] == ['run'] and os.geteuid() != 0:
         account = pwd.getpwnam('lightdm')
         if account.pw_uid != os.geteuid():
@@ -185,7 +201,10 @@ def main():
         subprocess.run([HOST, '--save-device-name'], input=json.dumps('Deepin 登录界面').encode() + b'\n',
                        stdout=subprocess.DEVNULL, check=True, timeout=5)
         bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
-        supervise(bus, account, config)
+        if "profile" in config:
+            service_router.supervise(api, bus, account, config)
+        else:
+            supervise(bus, account, config)
     else:
         return 2
     return 0

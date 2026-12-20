@@ -38,6 +38,22 @@ fn edit_permissions() -> Result<()> {
 
 pub fn configure(action: &str) -> Result<()> {
     match action {
+        "--validate-service" => {
+            let raw: serde_json::Value = serde_json::from_str(&input()?)?;
+            let keys: Keys = serde_json::from_value(raw["keys"].clone())?;
+            let rules: Permissions = serde_json::from_value(raw["permissions"].clone())?;
+            let _password: Option<PasswordFile> = serde_json::from_value(raw["password"].clone())?;
+            let scope: direct::ControlScope = serde_json::from_value(raw["scope"].clone())?;
+            rules.validate()?;
+            scope.validate()?;
+            anyhow::ensure!(
+                mini_core::access::valid_key(&keys.public)
+                    && !rules.paused
+                    && rules.devices.len() <= 64
+                    && rules.devices.len() == rules.allowed().len()
+            );
+            mini_core::identity::use_service_snapshot(raw["identity"].clone())?;
+        }
         "--storage" => {
             let mut line = String::new();
             io::stdin().read_line(&mut line)?;

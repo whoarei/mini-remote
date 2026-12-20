@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "$1" = purge ]; then
-    rm -f /etc/mini-remote/login.json
+    rm -f /etc/mini-remote/login.json /var/lib/mini-remote-access/policy.json /var/lib/mini-remote-access/allowed.json
     rmdir --ignore-fail-on-non-empty /etc/mini-remote 2>/dev/null || :
 fi
 if [ -d /run/systemd/system ]; then

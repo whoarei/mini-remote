@@ -69,7 +69,6 @@ impl Vault {
     }
 }
 fn local() -> Result<PathBuf> {
-    #[cfg(windows)]
     if SERVICE.get().is_some() {
         return Ok(PathBuf::new());
     }
@@ -78,10 +77,8 @@ fn local() -> Result<PathBuf> {
 // A service cannot open the interactive user's DPAPI vault before login.
 // Only carry inbound identity pins approved at provisioning time. This
 // in-memory snapshot is read-only and never used for outbound operations.
-#[cfg(windows)]
 static SERVICE: std::sync::OnceLock<Vault> = std::sync::OnceLock::new();
 
-#[cfg(windows)]
 pub fn service_snapshot(host: &str, grants: &[String]) -> Result<serde_json::Value> {
     let pins = grants
         .iter()
@@ -104,7 +101,6 @@ pub fn service_snapshot(host: &str, grants: &[String]) -> Result<serde_json::Val
     })
 }
 
-#[cfg(windows)]
 pub fn use_service_snapshot(value: serde_json::Value) -> Result<()> {
     let vault: Vault = serde_json::from_value(value)?;
     vault.signing()?;
@@ -162,7 +158,6 @@ fn with<T>(
     write: bool,
     f: impl FnOnce(&mut Vault) -> Result<T>,
 ) -> Result<T> {
-    #[cfg(windows)]
     if let Some(snapshot) = SERVICE.get() {
         ensure!(!create && !write, "系统身份只读");
         let mut copy = snapshot.clone();
@@ -353,7 +348,6 @@ pub(crate) fn hints(devices: &mut [crate::signaling::Device]) -> Result<()> {
     })
 }
 pub fn pinned(relation: &str) -> Result<Option<String>> {
-    #[cfg(windows)]
     if let Some(v) = SERVICE.get() {
         return Ok(v.links.get(relation).map(|l| l.peer.clone()));
     }

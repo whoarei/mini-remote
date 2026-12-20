@@ -1,0 +1,12 @@
+[Unit]
+Description=mini-remote desktop agent
+PartOf=graphical-session.target
+ConditionPathExists=/var/lib/mini-remote-access/policy.json
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I -u /usr/lib/mini-remote/desktop_bridge.py --resident
+NoNewPrivileges=yes
+UMask=0077
+Restart=on-failure
+RestartSec=3

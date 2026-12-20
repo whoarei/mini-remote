@@ -18,7 +18,6 @@ use std::{
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::Path,
     sync::OnceLock,
-    time::Duration,
 };
 use winreg::{
     enums::{KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY},
@@ -34,9 +33,6 @@ extern "C" {
     fn win_network_dispatch(run: extern "C" fn() -> i32) -> i32;
     fn win_network_live() -> bool;
     fn win_network_ready() -> bool;
-    fn win_request_pending() -> bool;
-    fn win_reserve_request() -> *mut std::ffi::c_void;
-    fn win_release_request(handle: *mut std::ffi::c_void);
 }
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
@@ -63,7 +59,7 @@ pub fn status() -> &'static str {
     }
 }
 #[tauri::command]
-pub async fn windows_service_status() -> Result<&'static str, String> {
+pub async fn remote_service_status() -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(status)
         .await
         .map_err(|_| "无法读取无人值守服务".into())
@@ -139,6 +135,11 @@ fn save_mask(mask: &Mask) -> Result<()> {
         .set_value("Allowed", &serde_json::to_string(mask)?)?;
     Ok(())
 }
+pub fn restricted() -> bool {
+    HKLM.open_subkey_with_flags(RULES, KEY_QUERY_VALUE)
+        .and_then(|key| key.get_value::<u32, _>("Restricted"))
+        .is_ok_and(|n| n != 0)
+}
 pub fn approved() -> BTreeSet<String> {
     let Ok(key) = HKLM.open_subkey_with_flags(RULES, KEY_QUERY_VALUE) else {
         return BTreeSet::new();
@@ -184,6 +185,7 @@ pub fn sync_grants(
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
+    pub scope: mini_core::signaling::direct::ControlScope,
     pub ip: Ipv4Addr,
     pub name: String,
     pub keys: Keys,
@@ -201,9 +203,6 @@ struct Gate {
 impl PolicySource for Gate {
     fn live(&self) -> bool {
         unsafe { win_network_live() }
-    }
-    fn yielding(&self) -> bool {
-        unsafe { win_request_pending() }
     }
     fn permitted(&self) -> Result<MachineAccess> {
         let rules = HKLM.open_subkey_with_flags(RULES, KEY_QUERY_VALUE)?;
@@ -255,6 +254,7 @@ fn serve() -> Result<()> {
         .unwrap_or_default();
     rules.set_value("ApprovedPassword", &hint)?;
     rules.set_value("ApprovedIp", &profile.ip.to_string())?;
+    rules.set_value("Restricted", &(profile.scope.0.is_some() as u32))?;
     mini_core::telemetry::init("service");
     ensure!(unsafe { win_network_ready() });
     mini_host::system::run(
@@ -263,6 +263,7 @@ fn serve() -> Result<()> {
         profile.grants,
         profile.password,
         &gate,
+        profile.scope,
     )
 }
 extern "C" fn network_main() -> i32 {
@@ -273,30 +274,6 @@ extern "C" fn network_main() -> i32 {
 }
 pub fn dispatch() -> i32 {
     unsafe { win_network_dispatch(network_main) }
-}
-
-// Local approval and interactive enrollment can borrow the normal control port. A crash
-// closes the kernel handle, returning ownership to the service automatically.
-pub struct RequestLease(*mut std::ffi::c_void);
-impl Drop for RequestLease {
-    fn drop(&mut self) {
-        unsafe { win_release_request(self.0) }
-    }
-}
-pub fn reserve_request_port(ip: Ipv4Addr) -> Result<Option<RequestLease>> {
-    if !matches!(status(), "ready" | "outdated") {
-        return Ok(None);
-    }
-    let handle = unsafe { win_reserve_request() };
-    ensure!(!handle.is_null(), "无法申请本次控制端口");
-    let lease = RequestLease(handle);
-    for _ in 0..40 {
-        std::thread::sleep(Duration::from_millis(60));
-        if std::net::TcpListener::bind((ip, 47321)).is_ok() {
-            return Ok(Some(lease));
-        }
-    }
-    anyhow::bail!("无人值守连接中，请先断开控制")
 }
 
 fn stage(path: &Path, bytes: &[u8]) -> Result<fs::File> {
@@ -340,7 +317,19 @@ fn setup(action: ServiceAction, profile: Option<&Profile>) -> Result<i32> {
         } else {
             "--configure"
         };
-        format!("{verb} {} {:x}", digest()?, Sha256::digest(&encrypted))
+        let scope = match &profile.scope.0 {
+            None => "private".to_owned(),
+            Some(set) => set.iter().fold("local".to_owned(), |mut s, ip| {
+                s.push(',');
+                s.push_str(&ip.to_string());
+                s
+            }),
+        };
+        format!(
+            "{verb} {} {:x} {scope}",
+            digest()?,
+            Sha256::digest(&encrypted)
+        )
     } else {
         "--remove".into()
     };
@@ -354,10 +343,11 @@ pub fn remove_for_uninstall() -> bool {
     }
 }
 #[tauri::command]
-pub async fn windows_service_manage(
+pub async fn remote_service_manage(
     action: ServiceAction,
     devices: Vec<String>,
     password: bool,
+    restricted: Option<bool>,
 ) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let guard = crate::SESSION.try_lock().map_err(|_| "请稍后重试")?;
@@ -372,7 +362,9 @@ pub async fn windows_service_manage(
             _ => return Err("服务状态或版本已变化，请刷新本机页后重试".into()),
         }
         let profile = (action != ServiceAction::Remove)
-            .then(|| crate::host_access::machine_profile(&devices, password))
+            .then(|| {
+                crate::host_access::machine_profile(&devices, password, restricted.unwrap_or(true))
+            })
             .transpose()
             .map_err(|e| e.to_string())?;
         match setup(action, profile.as_ref()).map_err(|e| e.to_string())? {
@@ -397,7 +389,7 @@ pub async fn windows_service_manage(
             4 => Err("安装文件校验失败，请使用同一安装包中的程序和组件".into()),
             9 => Err("请使用当前 Windows 账户确认管理员授权".into()),
             8 => Err("服务已移除，请检查 Program Files 下的 MiniRemoteSession 目录".into()),
-            10 => Err("未能配置专用网络防火墙规则，已取消安装".into()),
+            10 => Err("无法更新防火墙规则，服务未启动，请重试".into()),
             11 => Err("控制台进程未就绪，已取消安装。请检查本机显示器和 Windows 服务日志".into()),
             code => Err(format!(
                 "无人值守服务操作失败（{code}），请检查管理员权限和系统事件日志"

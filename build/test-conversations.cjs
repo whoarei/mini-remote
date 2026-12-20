@@ -38,8 +38,6 @@ async function run(){
      if(window.__MINI_LINUX__){
       if(cmd==='desktop_state')return {state:'OPEN'};
       if(cmd==='login_setting')return true;
-      if(cmd==='login_screen_status')return '已关闭';
-      if(cmd==='configure_login_screen'){window.loginRequest=args;return args.enable?'已开启':'已关闭'}
       if(cmd==='access_status')return {...config,interfaces:[[local,'eth0']]};
       if(cmd==='diagnostics')return window.report;
       if(cmd==='audio_settings')return [{devices:[{id:'a',name:'HDMI-1'},{id:'b',name:'HDMI-2'}],
@@ -54,12 +52,12 @@ async function run(){
      if(cmd==='needs_direct')return args.ip.startsWith('10.');
      if(cmd==='direct_status')return [{ip,source:local,device:{...rows[0],chat_reachable:true}}];
      if(cmd==='access_status')return config;
-     if(cmd==='windows_service_status')return window.broker||'absent';
-     if(cmd==='windows_service_manage'){
+     if(cmd==='remote_service_status')return window.broker||'absent';
+     if(cmd==='remote_service_manage'){
        if(window.cancelElevation)throw '已取消管理员授权';
        window.serviceRequest=args;
        window.broker=args.action==='remove'?'absent':'ready';
-       config={...config,service:window.broker,machine_password:args.password?'current':'off',
+       config={...config,restricted:args.restricted,service:window.broker,machine_password:args.password?'current':'off',
           machine_ip:config.ip,devices:config.devices.map(d=>({...d,machine:args.devices.includes(d.id)}))};
        return window.broker;
      }
@@ -153,8 +151,8 @@ async function run(){
   await shot('deepin-audio');
   await page.keyboard.press('Escape');
   await click('#in');
-  await get('#linux-login').waitFor();
-  assert.equal(await get('#service-manage').count(),0);
+  await get('#service-manage').waitFor();
+  assert.equal(await get('#login-secret').count(),0);
   await shot('deepin-idle');
   await get('#policy-pass').check();
   await get('#new-password').fill('example-only');
@@ -163,16 +161,15 @@ async function run(){
   await click('#password-eye');
   await get('.machine-access').evaluate(e=>e.scrollIntoView({block:'end'}));
   await shot('deepin-access');
-  await get('#login-secret').fill('independent-demo');
-  await click('#login-apply');
-  assert.match(await get('#login-result').textContent(),/不一致/);
-  await get('#login-repeat').fill('independent-demo');
-  page.once('dialog',d=>d.accept());
-  await click('#login-apply');
-  await page.waitForFunction(()=>window.loginRequest?.enable);
-  assert.equal(await page.evaluate(()=>window.loginRequest.interface),'eth0');
-  assert.equal(await get('#login-secret').inputValue(),'');
   await click('#access-save');
+  await get('#access-policy:enabled').waitFor();
+  assert.equal(await page.evaluate(()=>window.standby),undefined);
+  assert(!await get('#service-restrict').isChecked());
+  await get('#service-restrict').check();
+  await get('#service-password').check();
+  page.once('dialog',d=>d.accept());
+  await click('#service-manage');
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'install',devices:[],password:true,restricted:true});
   await page.waitForFunction(()=>window.standby===true,null,{timeout:8000});
   assert.equal(await page.evaluate(()=>window.lastSave.password),'example-only');
   await page.evaluate(()=>{window.hostEvent('ADMITTED 192.168.2.9 1 password');window.hostEvent('CONNECTED 1')});
@@ -181,7 +178,7 @@ async function run(){
   await page.evaluate(()=>window.desktopTransition('LOCKED'));
   assert.equal(await get('#new-password').count(),0);
   await page.evaluate(()=>window.desktopTransition('OPEN'));
-  await get('#linux-login').waitFor();
+  await get('#service-manage').waitFor();
   assert.equal(await page.evaluate(()=>window.unexpected),undefined);
   assert.deepEqual(errors,[]);
   await page.evaluate(()=>localStorage.clear());
@@ -465,6 +462,11 @@ async function run(){
   await click('#password-eye');
   assert.equal(await get('#new-password').getAttribute('type'),'password');
   await click('#access-save');
+  await get('#access-policy:enabled').waitFor();
+  // No machine grants are inferred by a desktop-only service install.
+  page.once('dialog',d=>d.accept());await click('#service-manage');
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'install',devices:[],password:false,restricted:false});
+  await page.evaluate(()=>{delete window.serviceRequest});
   for(const [i,seconds] of contract.retrySeconds.entries()){
    await get('#host-recovery').waitFor();
    assert.match(await get('#host-recovery').textContent(),new RegExp(seconds+' 秒后'));
@@ -480,6 +482,7 @@ async function run(){
   await click('#settings');await page.evaluate(()=>window.openAccess());
   assert(await get('#host #access-policy').isVisible());
   await get('#new-password').fill('test-failed-save');
+  page.once('dialog',d=>d.accept());
   await click('#access-save');
   assert(await get('#end-share').isEnabled());
   assert(await get('#access-warning').textContent());
@@ -509,7 +512,7 @@ async function run(){
   assert(await get('#access-policy').isVisible());
   assert.equal(await get('#new-password').inputValue(),'');
   assert(await get('#policy-trust').isChecked());
-  assert(await get('#service-manage').isDisabled());
+  assert(await get('#service-manage').isEnabled());
   await get('#grants button').first().click();
   assert.equal(await get('#grants button').first().textContent(),'恢复连接');
   await click('#access-cancel');
@@ -522,14 +525,14 @@ async function run(){
   assert.match(await get('#service-status').textContent(),/取消/);
   await page.evaluate(()=>window.cancelElevation=false);
   page.once('dialog',d=>d.accept());await click('#service-manage');
-  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'install',devices:['12345678abcdef01'],password:false});
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'update',devices:['12345678abcdef01'],password:false,restricted:false});
   await get('#access-policy:enabled').waitFor();
   assert.equal(await get('#service-manage').textContent(),'更新服务配置');
   assert(await get('#service-grants input').isChecked());
   assert(!await get('#service-password').isChecked());
   await get('#service-password').check();
   page.once('dialog',d=>d.accept());await click('#service-manage');
-  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'update',devices:['12345678abcdef01'],password:true});
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'update',devices:['12345678abcdef01'],password:true,restricted:false});
   await get('#access-policy:enabled').waitFor();
   assert(await get('#service-password').isChecked());
   await get('#new-password').fill('changed-password');
@@ -539,13 +542,13 @@ async function run(){
   assert(!await get('#service-password').isChecked());
   assert.match(await get('#service-password-hint').textContent(),/原密码已失效/);
   await get('#service-grants input').uncheck();
-  assert(await get('#service-manage').isDisabled());
+  assert(await get('#service-manage').isEnabled());
   await get('#service-password').check();
   page.once('dialog',d=>d.accept());await click('#service-manage');
-  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'update',devices:[],password:true});
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'update',devices:[],password:true,restricted:false});
   await get('#access-policy:enabled').waitFor();
   page.once('dialog',d=>d.accept());await click('#service-remove');
-  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'remove',devices:[],password:false});
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'remove',devices:[],password:false,restricted:false});
   await get('#access-policy:enabled').waitFor();
   await get('#grants button').first().click();
   await click('#access-save');
@@ -582,7 +585,7 @@ async function run(){
   assert.equal(await get('#service-grants input').count(),0);
   assert(!await get('#policy-trust').isChecked());
   assert(!await get('#service-password').isChecked());
-  assert(await get('#service-manage').isDisabled());
+  assert(await get('#service-manage').isEnabled());
   await get('#service-password').check();
   assert(await get('#service-manage').isEnabled());
   assert(await get('#access-policy').evaluate(el=>el.scrollWidth<=el.clientWidth));
@@ -591,15 +594,14 @@ async function run(){
   if(process.env.MINI_UI_PREVIEW)await get('#toast').waitFor({state:'hidden'});
   await shot('windows-unattended');
   page.once('dialog',d=>d.accept());await click('#service-manage');
-  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'install',devices:[],password:true});
+  assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'install',devices:[],password:true,restricted:false});
   await get('#access-policy:enabled').waitFor();
   assert.match(await get('#access-summary').textContent(),/长期密码/);
   assert(await get('#service-password').isChecked());
-  page.once('dialog',d=>d.accept());await click('#service-enroll');
-  await page.waitForFunction(()=>window.desktopAccess==='enrollment');
-  assert.equal(await get('#end-share').textContent(),'结束等待');
-  await click('#end-share');
-  await get('#end-share').waitFor({state:'hidden'});
+  assert.equal(await get('#service-enroll').count(),0);
+  await page.waitForFunction(()=>window.standby===true,null,{timeout:8000});
+  await page.evaluate(()=>{window.hostEvent('ADMITTED 192.168.2.9 1 password');window.hostEvent('CONNECTED 1');window.hostEvent('LEFT 1');window.hostEvent('READY')});
+  assert.equal(await get('#end-share').textContent(),'暂停访问');
   await get('#policy-pass').uncheck();
   page.once('dialog',d=>d.accept());await click('#access-save');
   await get('#access-policy:enabled').waitFor();

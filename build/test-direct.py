@@ -134,14 +134,34 @@ with ExitStack() as stack:
     assert not select.select([chat.stdout, listener.stdout], [], [], .2)[0]
     send(caller, op='connect', ip=server, identity=True)
     assert json.loads(line(caller))['t'] == json.loads(line(chat))['t'] == 'ready'
+    # Removing chat consent must not hide a service that accepts credentials.
+    assert helper('host','--direct-remove',client)['addresses']==[]
+    result, = helper('client','--direct-status')
+    assert result['device']['control_reachable'] and not result['device']['chat_reachable']
+    assert helper('client','--direct-remove',server)['addresses']==[]
+    assert helper('client','--nearby') == []
+    assert not select.select([chat.stdout], [], [], .2)[0], 'Passive discovery prompted the user'
+    # Password authentication can now start with no saved addresses on either side.
     viewer = start(*prefix['client'], binary, '--view', env=profile('client'))
     send(viewer, mode='password', ip=server, secret=password)
     assert line(listener).strip() == f'ADMITTED {client} 1 password'
-    assert helper('host', '--direct-remove', client)['addresses'] == []
-    assert helper('client', '--direct-status') == [dict(ip=server,local=False,source=client,device=None)]
-    assert helper('client', '--nearby') == []
-    assert not select.select([chat.stdout], [], [], .2)[0], 'Passive discovery prompted the user'
-    print('Routed discovery, opt-in, chat, listener visibility and removal passed')
+    listener.wait(timeout=5)
+    # The explicit scope switch restores local-subnet-only admission.
+    for scope, reachable in [([],False),([client],True)]:
+        restricted = start(binary,server,'--access',env=profile('host'))
+        send(restricted,keys=helper('host','--keys'),password=helper('host','--password',password),scope=scope)
+        assert line(restricted).strip()=='READY'
+        attempt = start(*prefix['client'],binary,'--view',env=profile('client'))
+        send(attempt,mode='password',ip=server,secret=password)
+        if reachable:
+            assert line(restricted).strip()==f'ADMITTED {client} 1 password'
+        else:
+            assert attempt.wait(timeout=4)!=0
+            assert not select.select([restricted.stdout],[],[],.2)[0]
+        restricted.stdin.write('STOP\n')
+        restricted.stdin.flush()
+        restricted.wait(timeout=4)
+    print('Routed discovery, chat consent, private authentication, restricted source and exception passed')
 
     # A live multicast record alone cannot establish chat reachability.
     assert helper('client', '--direct-peers', '')['addresses'] == []

@@ -1,5 +1,4 @@
-// A policy change only restarts the network listener. Leave the console broker,
-// installed binaries, service identities and firewall rules in place.
+// The console broker and installed binaries stay in place.
 int configure(const std::wstring &hash, const std::wstring &profileHash) {
     const auto dir = imageDir(), account = currentUser(), source = self();
     if (dir.empty() || account.empty() || source.empty())
@@ -23,5 +22,7 @@ int configure(const std::wstring &hash, const std::wstring &profileHash) {
             start(access.get());
         return 13;
     }
+    if (!firewall(dir + Worker, false) || !firewall(dir + Worker, true))
+        return 10;
     return start(access.get()) ? 0 : 14;
 }

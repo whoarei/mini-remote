@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" width="1040" height="770" viewBox="0 0 1040 770" role="img" aria-labelledby="title desc">
   <title id="title">设备列表如何检查服务可达性</title>
-  <desc id="desc">先合并 mDNS 和已保存地址，跳过旧版，分别检查设备会话与被控入口。没有被控公告的直连地址须先收到设备会话回复。</desc>
+  <desc id="desc">先合并 mDNS 和已保存地址，跳过旧版，分别检查设备会话与被控入口。已保存的直连地址可以独立检查被控入口。</desc>
   <defs>
     <style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','WenQuanYi Micro Hei',sans-serif}.mono{font-family:Consolas,monospace}</style>
     <marker id="arr-b" markerWidth="10" markerHeight="10" refX="9" refY="5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#2257c7"/></marker>
@@ -55,7 +55,7 @@
     <text x="520" y="567" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">两项分别记录响应情况</text>
     <rect x="714" y="501" width="294" height="90" rx="12" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
     <text x="861" y="541" font-size="19" font-weight="700" text-anchor="middle" fill="#6646ad">先查 47322</text>
-    <text x="861" y="567" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">已保存且有回复才查 47321</text>
+    <text x="861" y="567" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">已保存的地址也查 47321</text>
   </g>
   <g id="result">
     <path d="M179 593 L179 622" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-n)"/>

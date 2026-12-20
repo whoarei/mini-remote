@@ -136,7 +136,6 @@ pub fn show_control_request(app: tauri::AppHandle) -> Result<(), String> {
 #[serde(rename_all = "snake_case")]
 pub enum DesktopMode {
     Standby,
-    Enrollment,
 }
 
 #[tauri::command]
@@ -216,9 +215,12 @@ fn share_worker(
         "请重新选择本机局域网地址"
     );
     let standby = access == Some(DesktopMode::Standby);
-    let enrollment = access == Some(DesktopMode::Enrollment);
     let viewing = watch.is_some();
     let requested = request.is_some();
+    #[cfg(target_os = "linux")]
+    if let Some(request) = request.as_ref() {
+        host_access::check_request_source(request)?;
+    }
     let mut policy = match watch.or(request) {
         Some(v) => {
             host_access::check_enabled()?;
@@ -231,21 +233,8 @@ fn share_worker(
     ensure!(crate::desktop_available(), "请先解锁本机");
     #[cfg(target_os = "linux")]
     crate::linux::prepare_host(&mut policy, standby)?;
-    #[cfg(windows)]
-    if enrollment {
-        ensure!(
-            crate::session_service::status() == "ready" && !policy["password"].is_null(),
-            "请先启用长期密码并确认无人值守服务正在运行"
-        );
-    }
-    #[cfg(target_os = "linux")]
-    ensure!(!enrollment, "不支持此访问方式");
-    #[cfg(windows)]
-    let _lease = if requested || enrollment {
-        crate::session_service::reserve_request_port(ip)?
-    } else {
-        None
-    };
+    let routed = !viewing && host_access::use_service(ip)?;
+    ensure!(!standby || routed, "请先安装并启用远控服务");
     if standby {
         if let Some((key, at)) = ticket {
             let remaining = RETRY_TTL.saturating_sub(at.elapsed()).as_millis() as u64;
@@ -262,18 +251,17 @@ fn share_worker(
     let mut command = Command::new(std::env::current_exe()?);
     #[cfg(target_os = "linux")]
     let mut command = crate::linux::bridge();
+    command.arg("--host").arg(ip.to_string()).arg(if viewing {
+        "--watch"
+    } else if requested {
+        "--request"
+    } else {
+        "--access"
+    });
+    if routed {
+        command.arg("--routed");
+    }
     let mut worker = command
-        .arg("--host")
-        .arg(ip.to_string())
-        .arg(if viewing {
-            "--watch"
-        } else if requested {
-            "--request"
-        } else if enrollment {
-            "--enroll-only"
-        } else {
-            "--access"
-        })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -358,6 +346,13 @@ fn share_worker(
         }
         if line == "CLOSING" {
             continue;
+        }
+        if line == "READY" && standby {
+            if let Some(active) = SESSION.lock().unwrap().host.as_mut() {
+                active.activity = Activity::Listening;
+                active.pending = None;
+            }
+            tray::activity(window.app_handle(), Some(Activity::Listening));
         }
         if line.starts_with("APPROVE ") {
             if let Some(active) = SESSION.lock().unwrap().host.as_mut() {

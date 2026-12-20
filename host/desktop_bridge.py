@@ -256,6 +256,8 @@ def host(policy):
             app.members[fields[1]] = (address, method, time.monotonic())
         elif kind == 'LEFT':
             app.members.pop(fields[1], None)
+            if not app.members:
+                bar.clear()
         if kind in ('ADMITTED', 'CONNECTED', 'LEFT') and app.members:
             bar.update(app.members)
         print(line)
@@ -316,7 +318,13 @@ def rpc(op, value):
             input=json.dumps(value).encode(), stdout=subprocess.DEVNULL, timeout=120)
         if result.returncode:
             return dict(error='未获得管理员授权' if result.returncode in (126,127) else '请检查登录服务和网卡')
-        return rpc('--login-status', None)
+        subprocess.run(['/usr/bin/systemctl','--user','daemon-reload'], timeout=10, stdout=subprocess.DEVNULL)
+        verb = 'stop' if value['action']=='disable' else 'restart'
+        result = subprocess.run(['/usr/bin/systemctl','--user',verb,'mini-remote-desktop.service'],
+                                timeout=15, stdout=subprocess.DEVNULL)
+        if result.returncode and verb != 'stop':
+            return dict(error='已配置服务，后台桌面代理未启动，请重新登录后检查')
+        return True
     if op == '--audio-settings':
         info = json.loads(subprocess.check_output([HOST,op], timeout=8))
         return [dict(config=info['config'],devices=info['devices']),info['displays']]
@@ -356,7 +364,10 @@ def rpc(op, value):
 
 if __name__ == '__main__':
     op = sys.argv[1]
-    if op == '--monitor':
+    if op == '--resident':
+        import resident
+        resident.run()
+    elif op == '--monitor':
         monitor()
     else:
         commands = lines(sys.stdin)

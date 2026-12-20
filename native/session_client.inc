@@ -46,6 +46,8 @@ int exchangeConsole(const Request &request, BYTE *out, DWORD capacity) {
         machine::read(channel.get(), &size, sizeof(size))) {
         if (size == -2)
             manualEnd = true;
+        if (request[0] == Input && size == InputRejected)
+            return InputRejected;
         if (size >= 0 && DWORD(size) <= capacity && machine::read(channel.get(), out, size))
             return size;
     }
@@ -69,18 +71,6 @@ extern "C" bool win_network_ready() {
     status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
     return SetServiceStatus(networkControl, &status) != FALSE;
 }
-extern "C" HANDLE win_reserve_request() {
-    auto sd = security(L"D:P(A;;GA;;;SY)(A;;GA;;;OW)(A;;0x00100000;;;LS)");
-    if (!sd)
-        return nullptr;
-    SECURITY_ATTRIBUTES sa{sizeof(sa), sd.get(), FALSE};
-    return CreateEventW(&sa, TRUE, TRUE, Yield);
-}
-extern "C" bool win_request_pending() {
-    Handle h(OpenEventW(SYNCHRONIZE, FALSE, Yield));
-    return h && WaitForSingleObject(h.get(), 0) == WAIT_OBJECT_0;
-}
-extern "C" void win_release_request(HANDLE h) { CloseHandle(h); }
 extern "C" int win_service_status(const wchar_t *hash) {
     auto broker = machine::open(Service, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS);
     if (!broker)

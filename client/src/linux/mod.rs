@@ -81,6 +81,14 @@ pub fn prepare_host(policy: &mut Value, standby: bool) -> Result<()> {
         "等待本机解锁或确认活动桌面"
     );
     if standby {
+        if state.state == "LOCKED" {
+            ensure!(
+                policy["locked_methods"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty()),
+                "请先解锁本机"
+            );
+        }
         policy["login_session"] = json!(state.session.context("无法确认登录会话")?);
         policy["locked"] = json!(state.state == "LOCKED");
     }
@@ -146,31 +154,27 @@ pub fn shutdown(app: &tauri::AppHandle) {
     let _ = crate::SESSION.lock().unwrap().stop_all(false);
 }
 #[tauri::command]
-pub async fn login_screen_status() -> Result<Value, String> {
-    rpc("--login-status", json!(null)).await
+pub fn remote_service_status() -> &'static str {
+    host_access::service_status()
 }
 #[tauri::command]
-pub async fn configure_login_screen(
-    enable: bool,
-    interface: String,
-    secret: String,
-) -> Result<Value, String> {
+pub async fn remote_service_manage(
+    action: String,
+    devices: Vec<String>,
+    password: bool,
+    restricted: bool,
+) -> Result<String, String> {
     if !desktop_available() || !crate::SESSION.lock().unwrap().idle() {
         return Err("请先解锁本机并结束连接".into());
     }
-    let request = if enable {
-        if !(12..=128).contains(&secret.chars().count())
-            || secret.trim().is_empty()
-            || secret.chars().any(char::is_control)
-            || !host_access::addresses()
-                .iter()
-                .any(|(ip, name)| ip.is_private() && *name == interface)
-        {
-            return Err("请选择局域网网卡并输入 12 至 128 个可见字符".into());
+    let state = host_access::service_status();
+    let request = match (action.as_str(), state) {
+        ("remove", "ready" | "stopped" | "legacy") => json!({"action":"disable"}),
+        ("install", "absent") | ("update", "ready" | "stopped" | "legacy") => {
+            host_access::profile(&devices, password, restricted).map_err(|e| e.to_string())?
         }
-        json!({"action":"enable","interface":interface,"secret":secret})
-    } else {
-        json!({"action":"disable"})
+        _ => return Err("服务状态或管理账户已变化".into()),
     };
-    rpc("--login-configure", request).await
+    rpc("--login-configure", request).await?;
+    Ok(host_access::service_status().to_owned())
 }

@@ -1,5 +1,7 @@
-//! Shared host lifecycle for the Windows and GTK launchers.
+//! Shared admission and session lifecycle for service and desktop agents.
 mod auth;
+mod endpoint;
+use endpoint::Endpoint;
 #[cfg(unix)]
 mod config;
 mod local;
@@ -74,6 +76,7 @@ impl DesktopState {
 
 pub(super) struct Control {
     pub(super) admission: DesktopState,
+    pub(super) lock_allowed: bool,
     pub(super) cancelled: AtomicBool,
     pub(super) connected: AtomicBool,
     pub(super) signaling: Mutex<Option<TcpStream>>,
@@ -150,11 +153,13 @@ impl Session {
         link: Signal,
         list: Vec<mini_core::Display>,
         admission: DesktopState,
+        lock_allowed: bool,
     ) -> Result<Self> {
         let remote = controller.remote;
         let trace = mini_core::telemetry::take_session();
         let control = Arc::new(Control {
             admission,
+            lock_allowed,
             cancelled: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             signaling: Mutex::new(Some(link.interrupt_handle()?)),
@@ -195,37 +200,32 @@ impl Session {
 
 // Only the access advertisement follows the control socket.
 struct Listener {
-    socket: TcpListener,
+    socket: Endpoint,
     announcement: Announcement,
     discovery: Option<Discovery>,
 }
 impl Listener {
-    fn open(
-        ip: Ipv4Addr,
-        policy: &Policy,
-        first: bool,
-        locked: bool,
-        enrollment: bool,
-    ) -> Result<Self> {
+    fn open(ip: Ipv4Addr, policy: &Policy, first: bool, locked: bool) -> Result<Self> {
         let keys = policy.keys.as_ref().context("no host identity")?;
         ensure!(policy.password.is_some() || !policy.allowed.is_empty());
         let announcement = Announcement::access(
             &keys.public,
-            policy.password.is_some(),
-            !policy.allowed.is_empty(),
-            !locked,
+            if locked {
+                policy.allows_locked_method("password")
+            } else {
+                policy.password.is_some()
+            },
+            policy
+                .allowed
+                .iter()
+                .any(|k| !locked || policy.allows_locked_method(k)),
+            !locked && !std::env::args().any(|v| v == "--background"),
         );
-        let announcement = if enrollment {
-            announcement.without_trust_status()
-        } else {
-            announcement
-        };
         Self::bind(ip, announcement, first)
     }
 
     fn bind(ip: Ipv4Addr, announcement: Announcement, first: bool) -> Result<Self> {
-        let socket = TcpListener::bind((ip, 47321))?;
-        socket.set_nonblocking(true)?;
+        let socket = Endpoint::open(ip)?;
         if first {
             log("host_ready", json!({}));
             println!("READY");
@@ -242,7 +242,7 @@ impl Listener {
         })
     }
 
-    fn accept(&self, desktop: bool) -> Result<Option<(TcpStream, Ipv4Addr, u8)>> {
+    fn accept(&self, scope: &direct::ControlScope) -> Result<Option<(TcpStream, Ipv4Addr, u8)>> {
         let (s, addr) = match self.socket.accept() {
             Ok(a) => a,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
@@ -251,12 +251,7 @@ impl Listener {
         let IpAddr::V4(remote) = addr.ip() else {
             return Ok(None);
         };
-        let allowed = if desktop {
-            direct::allowed(remote)
-        } else {
-            local_peer(remote)
-        };
-        if !allowed {
+        if !scope.allows(remote) {
             return Ok(None);
         }
         #[cfg(windows)]
@@ -309,6 +304,7 @@ fn publish_screen(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()>
                     link,
                     displays,
                     desktop_state(),
+                    false,
                 )?;
                 return session
                     .worker
@@ -330,12 +326,11 @@ struct ApprovedRequest {
     expected: String,
 }
 
-fn receive_request(ip: Ipv4Addr, request: ApprovedRequest) -> Result<(Signal, Ipv4Addr)> {
+fn receive_request(ip: Ipv4Addr, request: ApprovedRequest) -> Result<(Signal, Ipv4Addr, Endpoint)> {
     let ApprovedRequest { remote, expected } = request;
     ensure!(direct::allowed(remote) && !mini_core::desktop::local().addresses.contains(&remote));
     ensure!(mini_core::identity::valid(&expected));
-    let listener = TcpListener::bind((ip, 47321))?;
-    listener.set_nonblocking(true)?;
+    let listener = Endpoint::open(ip)?;
     let ticket = mini_core::watch::token();
     println!("REQUEST_READY {ticket}");
     let start = Instant::now();
@@ -347,9 +342,8 @@ fn receive_request(ip: Ipv4Addr, request: ApprovedRequest) -> Result<(Signal, Ip
                 if direct::take_query(&s).unwrap_or(true) {
                     continue;
                 }
-                drop(listener);
                 let link = mini_core::chat::request::accept(s, &ticket, &expected)?;
-                return Ok((link, remote));
+                return Ok((link, remote, listener));
             }
             Err(e) if e.kind() != io::ErrorKind::WouldBlock => return Err(e.into()),
             _ => thread::sleep(Duration::from_millis(40)),
@@ -367,21 +361,12 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
         .then(|| -> Result<ApprovedRequest> { Ok(serde_json::from_str(&input()?)?) })
         .transpose()?;
     let greeter = cfg!(unix) && mode.as_deref() == Some("--greeter");
-    // A local, unlocked console may temporarily borrow the service port
-    // for one interactive binding. Never accept ordinary logins on this path.
-    let enrollment = cfg!(windows) && mode.as_deref() == Some("--enroll-only");
     let standby = greeter || mode.as_deref() == Some("--access");
+    let persistent = greeter || (standby && std::env::args().any(|v| v == "--routed"));
     let mut policy = match mode.as_deref() {
         #[cfg(unix)]
         Some("--greeter") => Policy::greeter()?,
         Some("--access") => Policy::load()?,
-        #[cfg(windows)]
-        Some("--enroll-only") => {
-            let mut policy = Policy::load()?;
-            ensure!(policy.managed_grants() && policy.password.is_some());
-            policy.allowed.clear();
-            policy
-        }
         Some("--request") => Policy::default(),
         _ => anyhow::bail!("unknown host mode"),
     };
@@ -414,13 +399,16 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     let mut limits = Limits::default();
     let mut next_id = 0;
     let mut listener: Option<Listener> = None;
-    let started = Instant::now();
-    let mut last_network_check = started;
+    let mut last_network_check = Instant::now();
     let result = (|| -> Result<()> {
+        let mut exclusive = None;
         if let Some(request) = request {
             let desktop = desktop_state();
             ensure!(!desktop.locked);
-            let (link, remote) = receive_request(ip, request)?;
+            let (link, remote, endpoint) = receive_request(ip, request)?;
+            // Keep the desktop route for the entire one-use session. Otherwise
+            // a background login could enter before this controller leaves.
+            exclusive = Some(endpoint);
             ensure!(active() && desktop == desktop_state());
             next_id += 1;
             sessions.push(Session::start(
@@ -430,6 +418,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 link,
                 displays.clone(),
                 desktop,
+                false,
             )?);
         }
         while active() {
@@ -465,19 +454,24 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                         retries.remove(&method);
                     }
                     AfterSession::AllowRetry => {
-                        if sessions.is_empty() && policy.managed_grants() {
+                        if !persistent && sessions.is_empty() && policy.managed_grants() {
                             println!("RETRY_ALLOWED {method}");
                         }
                         retries.insert(method, Instant::now() + RETRY_TTL);
                     }
                     AfterSession::Finish => {}
                 }
-                if sessions.is_empty() {
+                if sessions.is_empty()
+                    && (!persistent || (policy.allowed.is_empty() && policy.password.is_none()))
+                {
                     return result;
                 }
                 println!("LEFT {}", s.id);
                 #[cfg(windows)]
                 super::windows::remove_peer(s.id);
+                if sessions.is_empty() {
+                    println!("READY");
+                }
             }
             let desktop = desktop_state();
             if local.admission != desktop {
@@ -487,26 +481,42 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     retries.clear();
                 }
             }
-            if desktop.transitioning || (desktop.locked && !(standby && policy.unattended())) {
+            if desktop.transitioning
+                || (desktop.locked
+                    && !(standby
+                        && (policy.allows_locked_method("password")
+                            || policy
+                                .allowed
+                                .iter()
+                                .any(|k| policy.allows_locked_method(k)))))
+            {
                 // No new sessions while a lock is pending or a local approval
                 // would be required. Existing controllers keep their transport.
                 thread::sleep(Duration::from_millis(40));
                 continue;
             }
-            if enrollment && sessions.is_empty() && started.elapsed() >= Duration::from_secs(300) {
-                return Ok(());
+            if let Some(ref endpoint) = exclusive {
+                endpoint.refuse_pending()?;
+                thread::sleep(Duration::from_millis(40));
+                continue;
             }
-            let room = sessions.len() < if greeter || enrollment { 1 } else { MAX_PEERS };
-            if !room
-                || !(standby || enrollment)
-                || (policy.allowed.is_empty() && policy.password.is_none())
-            {
+            let room = sessions.len() < MAX_PEERS;
+            if !room {
+                // Refuse excess arrivals rather than keeping queued handshakes
+                // across authorization changes. Also detect a dead broker.
+                if let Some(ref l) = listener {
+                    l.socket.refuse_pending()?;
+                }
+                thread::sleep(Duration::from_millis(40));
+                continue;
+            }
+            if !standby || (policy.allowed.is_empty() && policy.password.is_none()) {
                 listener = None;
                 thread::sleep(Duration::from_millis(40));
                 continue;
             }
             if listener.is_none() {
-                match Listener::open(ip, &policy, sessions.is_empty(), desktop.locked, enrollment) {
+                match Listener::open(ip, &policy, sessions.is_empty(), desktop.locked) {
                     Ok(socket) => listener = Some(socket),
                     Err(e) if !sessions.is_empty() => {
                         // Port contention must not disconnect an existing controller.
@@ -521,9 +531,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 }
             }
             let incoming = listener.as_mut().unwrap();
-            let Some((s, remote, first)) =
-                incoming.accept(!greeter && !enrollment && !desktop.locked)?
-            else {
+            let Some((s, remote, first)) = incoming.accept(&policy.scope)? else {
                 thread::sleep(Duration::from_millis(40));
                 continue;
             };
@@ -535,7 +543,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 }
             }
             let identity = first == b'I';
-            if identity && greeter {
+            if identity && greeter && policy.legacy_greeter() {
                 continue;
             }
             let tag = if identity {
@@ -543,7 +551,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             } else {
                 first
             };
-            if enrollment && tag != PASSWORD_ENROLL {
+            if tag == PASSWORD_ENROLL && std::env::args().any(|v| v == "--background") {
                 continue;
             }
             let auth = policy.authenticate(
@@ -601,7 +609,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     }
                     match reviewed {
                         Ok(link) => link,
-                        Err(_) if standby || enrollment || !sessions.is_empty() => {
+                        Err(_) if standby || !sessions.is_empty() => {
                             // A transport failure after local consent must also
                             // release the pending UI without dropping other peers.
                             if kind != "bind_password" {
@@ -638,6 +646,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             next_id += 1;
             let id = next_id;
             retries.remove(kind);
+            let lock_allowed = policy.allows_locked_method(kind);
             sessions.push(Session::start(
                 id,
                 controller,
@@ -645,6 +654,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 link,
                 displays.clone(),
                 desktop,
+                lock_allowed,
             )?);
         }
         Ok(())

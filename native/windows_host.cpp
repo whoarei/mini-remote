@@ -1,5 +1,9 @@
 // Windows desktop backend. The worker creates an encoder only after consent.
 #define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
 #include <windows.h>
 #include <wtsapi32.h>
 #pragma comment(lib, "Wtsapi32.lib")
@@ -19,6 +23,7 @@
 #include "session_bar.hpp"
 #ifndef MR_DESKTOP_AGENT
 #include "session_client.inc"
+#include "desktop_route.inc"
 #endif
 using Microsoft::WRL::ComPtr;
 namespace {
@@ -336,7 +341,16 @@ struct Encoder {
         return true;
     }
 };
+// The console agent serializes requests for all subscribers on one pipe.
+// Keep one encoder per active view. Desktop worker threads only use slot 0.
+#ifdef MR_DESKTOP_AGENT
+thread_local std::unique_ptr<Encoder> encoders[17];
+thread_local int videoSlot = 0;
+static void selectVideo(int slot) { videoSlot = slot; }
+#define video encoders[videoSlot]
+#else
 thread_local std::unique_ptr<Encoder> video;
+#endif
 } // namespace
 extern "C" bool win_video_start(const int *rect, unsigned fps, unsigned mbps) {
     video = std::make_unique<Encoder>();
@@ -355,3 +369,6 @@ extern "C" int win_frame(BYTE *dest, int capacity) {
     return v.encode(dest, capacity, len) ? len : -1;
 }
 extern "C" void win_video_stop() { video.reset(); }
+#ifdef MR_DESKTOP_AGENT
+#undef video
+#endif

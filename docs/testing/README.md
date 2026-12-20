@@ -9,6 +9,7 @@
 | [发现](../design/04-discovery.md) | [地址与探测单测](../../core/src/signaling/direct.rs) · [直连联调](../../build/test-direct.py) | 旧版探测跳过、取消添加、回执丢失后重试 |
 | [身份与授权](../design/06-authentication.md) | [身份测试](../../core/src/identity/tests.rs) · [权限测试](../../build/test-access.py) | 换地址、身份冲突、暂停和撤销 |
 | [会话与输入](../design/07-session.md) | [持键测试](../../host/src/input.rs) · [会话测试](../../build/test-session.py) · [文本测试](../../build/test-text.py) | 切屏、丢失首帧、共享按键释放 |
+| [Windows 键鼠输入](../design/10-input.md) | [输入拒绝测试](../../host/src/windows/input/tests.rs) · [代理管道测试](../../build/test-session-service.cpp) | 定位失败、清理按键、继续传帧、桌面切换 |
 | [视频](../design/08-video.md)与[声音](../design/09-audio.md) | [帧率策略](../../host/src/shared.rs) · [播放缓冲](../../core/src/audio/player.rs) · [声音界面](../../build/test-audio-ui.py) | 慢订阅者、音源切换和授权撤销 |
 | [文件](../design/11-transfer.md)与[存储](../design/12-storage.md) | [文件流测试](../../core/src/chat/tests/stream.rs) · [存储测试](../../core/src/storage/tests.rs) | 窗口推进、异常中止、历史迁移与恢复 |
 | 双平台主窗口 | [页面交互](../../build/test-conversations.cjs) · [Linux WebKitGTK](../../build/test-tauri-linux.sh) · [原生会话](../../build/test-tauri-viewer.py) | 访问配置、锁屏、长期密码、首帧和退出 |
@@ -30,3 +31,13 @@ LAB_TAURI=1 unshare -Urn sh build/test-dual.sh
 ```
 
 测试使用两个隔离的网络和显示器。测试总线提供模拟登录会话，主程序以托盘模式启动，从临时用户目录读取长期访问策略。查看器收到合成画面后核对分辨率、查询状态并结束连接。真实 DDE 托盘、锁屏和 RK3588 硬件采集需另在目标板验收。
+
+### 验证服务端口和登录前多人控制
+
+先用本机架构的调试版 `mini-host` 设置上面的 `LAB_BIN`。托盘测试通过真实的 Unix 套接字转交连接。加入以下环境变量后，测试改用隔离的模拟登录界面，验证两名独立控制者通过认证、收到首帧、单人退出后另一人继续接收画面、第三人接入，以及停止续期后的代理退出。
+
+```sh
+LAB_TAURI=1 LAB_LOGIN_GROUP=1 unshare -Urn sh build/test-dual.sh
+```
+
+`build/test-access.sh` 还验证跨网段来源未保存时使用密码认证、开启限制后拒绝、加入例外后恢复，以及设备会话审批不受影响。Windows 在 Visual Studio 开发者 PowerShell 中运行 `./build/test-display.ps1`，通过本机回环和模拟控制台验证连接交接、16 名成员上限及按编号断开。上述测试未安装服务。正式部署前还需测试真实管理员授权、冷启动、锁屏、切换用户、退出托盘和卸载。

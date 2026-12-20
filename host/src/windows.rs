@@ -1,6 +1,8 @@
 //! Windows desktop capture and input for a single host worker.
-use super::{active, input::Held};
+mod input;
+use super::active;
 use anyhow::{ensure, Result};
+use input::{Event, Failure, Input};
 use mini_core::{Display, Quality, MAX_VIDEO};
 use std::{
     net::Ipv4Addr,
@@ -65,7 +67,12 @@ pub fn available() -> bool {
 }
 pub fn add_peer(id: u64, ip: Ipv4Addr, view_only: bool) -> Result<()> {
     if super::unattended() {
-        ensure!(!view_only && available());
+        ensure!(
+            !view_only
+                && available()
+                && call(&[8, i32::try_from(id)?, u32::from(ip) as i32], &mut []) == 0,
+            "console indicator unavailable"
+        );
         return Ok(());
     }
     ensure!(
@@ -76,23 +83,31 @@ pub fn add_peer(id: u64, ip: Ipv4Addr, view_only: bool) -> Result<()> {
 }
 pub fn connected(id: u64) {
     if super::unattended() {
-        call(&[7], &mut []);
+        call(&[7, id as i32], &mut []);
         return;
     }
     unsafe { win_bar_update(id, true) }
 }
+pub fn poll_disconnect() -> Option<u64> {
+    let mut id = [0; 4];
+    (call(&[10], &mut id) == 4).then(|| u32::from_le_bytes(id) as u64)
+}
 pub fn remove_peer(id: u64) {
+    if super::unattended() {
+        call(&[9, id as i32], &mut []);
+        return;
+    }
     unsafe { win_bar_update(id, false) }
 }
 pub struct Desktop {
     pub list: Vec<Display>,
-    held: Held,
+    input: Input,
 }
 impl Desktop {
     pub fn open() -> Result<Self> {
         let mut d = Self {
             list: vec![],
-            held: Held::default(),
+            input: Input::new(inject),
         };
         d.list = d.monitors()?;
         Ok(d)
@@ -142,32 +157,25 @@ impl Desktop {
         let (mut x, mut y) = (0, 0);
         Ok(unsafe { win_cursor(&mut x, &mut y) }.then_some((x, y)))
     }
-    fn toggle(&mut self, kind: i32, code: u16, down: bool) -> Result<()> {
-        self.held.toggle((kind == 1, code), down, || {
-            ensure!(inject(kind, code, down, 0, 0), "input unavailable");
-            Ok(())
-        })
-    }
     pub fn key(&mut self, scan: u16, down: bool) -> Result<()> {
         if matches!(scan,1..=83|86..=88|0x11c|0x11d|0x135|0x137|0x138|0x147..=0x153|0x15b..=0x15d) {
-            self.toggle(1, scan, down)?;
+            self.input.dispatch(Event::Key(scan, down))?;
         }
         Ok(())
     }
-    pub fn mouse(&mut self, id: u32, x: u16, y: u16, button: u8, down: bool) -> Result<(i32, i32)> {
-        let (x, y) = self.list[(id - 1) as usize].map(x, y);
-        ensure!(inject(0, 0, false, x, y), "pointer unavailable");
-        match button {
-            1..=3 => self.toggle(2, button.into(), down)?,
-            4..=7 => ensure!(inject(3, button.into(), true, 0, 0), "wheel unavailable"),
-            _ => {}
-        }
-        Ok((x, y))
+    pub fn mouse(
+        &mut self,
+        id: u32,
+        x: u16,
+        y: u16,
+        button: u8,
+        down: bool,
+    ) -> Result<Option<(i32, i32)>> {
+        let target = self.list[(id - 1) as usize].map(x, y);
+        self.input.mouse(target, button, down)
     }
     pub fn release(&mut self) {
-        for (key, code) in self.held.controls() {
-            let _ = self.toggle(if key { 1 } else { 2 }, code, false);
-        }
+        let _ = self.input.release();
     }
 }
 impl Drop for Desktop {
@@ -175,11 +183,26 @@ impl Drop for Desktop {
         self.release()
     }
 }
-fn inject(kind: i32, code: u16, down: bool, x: i32, y: i32) -> bool {
+fn inject(event: Event) -> Result<(), Failure> {
+    let (kind, code, down, x, y) = match event {
+        Event::Move(x, y) => (0, 0, false, x, y),
+        Event::Key(scan, down) => (1, scan, down, 0, 0),
+        Event::Button(button, down) => (2, button, down, 0, 0),
+        Event::Wheel(button) => (3, button, true, 0, 0),
+    };
     if super::unattended() {
-        call(&[3, kind, code as i32, down as i32, x, y], &mut []) == 0
+        // InputRejected is the only recoverable error in the console protocol.
+        match call(&[3, kind, code as i32, down as i32, x, y], &mut []) {
+            0 => Ok(()),
+            -3 => Err(Failure::Rejected),
+            _ => Err(Failure::Unavailable),
+        }
+    } else if unsafe { win_inject(kind, code, down, x, y) } {
+        Ok(())
+    } else if available() {
+        Err(Failure::Rejected)
     } else {
-        unsafe { win_inject(kind, code, down, x, y) }
+        Err(Failure::Unavailable)
     }
 }
 pub struct Video {
@@ -246,7 +269,8 @@ impl VideoBackend for Backend {
             let machine = super::unattended();
             let fps = rate.load(Ordering::Acquire);
             let started = if machine {
-                let mut command = [4; 9];
+                let mut command = [4; 10];
+                command[9] = id as i32;
                 command[1..7].copy_from_slice(&rect);
                 command[7] = fps as i32;
                 command[8] = quality.mbps() as i32;
@@ -262,7 +286,7 @@ impl VideoBackend for Backend {
                 let interval = Duration::from_secs_f64(1. / rate.load(Ordering::Acquire) as f64);
                 let now = Instant::now();
                 let n = if machine {
-                    call(&[5], &mut buf)
+                    call(&[5, 0, 0, 0, 0, 0, 0, 0, 0, id as i32], &mut buf)
                 } else {
                     unsafe { win_frame(buf.as_mut_ptr(), buf.len() as i32) }
                 };
@@ -287,7 +311,7 @@ impl VideoBackend for Backend {
                 thread::sleep(interval.saturating_sub(now.elapsed()));
             }
             if machine {
-                call(&[6], &mut []);
+                call(&[6, 0, 0, 0, 0, 0, 0, 0, 0, id as i32], &mut []);
             } else {
                 unsafe { win_video_stop() }
             }

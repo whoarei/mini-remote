@@ -74,12 +74,12 @@ impl CursorFeedback {
 #[derive(Default)]
 pub struct Held(BTreeSet<Control>);
 impl Held {
-    pub fn toggle(
+    pub fn toggle<E>(
         &mut self,
         control: Control,
         down: bool,
-        inject: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
+        inject: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
         if self.0.contains(&control) == down {
             return Ok(());
         }
@@ -91,18 +91,30 @@ impl Held {
             *owners.entry(control).or_default() += 1;
             self.0.insert(control);
         } else {
-            self.0.remove(&control);
             let count = owners.get_mut(&control).unwrap();
-            *count -= 1;
-            if *count == 0 {
-                owners.remove(&control);
+            if *count == 1 {
+                // Keep the last owner until the system accepts the release.
                 inject()?;
+                owners.remove(&control);
+            } else {
+                *count -= 1;
             }
+            self.0.remove(&control);
         }
         Ok(())
     }
     pub fn controls(&self) -> BTreeSet<Control> {
         self.0.clone()
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // Desktop::drop has already attempted the physical releases. A dead
+        // backend must not leave references that suppress the next press.
+        for control in self.controls() {
+            let _ = self.toggle(control, false, || Ok::<(), ()>(()));
+        }
     }
 }
 
@@ -165,7 +177,7 @@ mod tests {
                 let held = if owner == 0 { &mut a } else { &mut b };
                 held.toggle(key, down, || {
                     events.push((owner, down));
-                    Ok(())
+                    Ok::<(), anyhow::Error>(())
                 })?;
             }
             assert_eq!(events, [(0, true), (1, false)]);

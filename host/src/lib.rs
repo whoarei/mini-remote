@@ -140,16 +140,17 @@ fn session(
     #[cfg(windows)]
     windows::connected(id);
     println!("CONNECTED {id}");
-    stream(&peer, d, id, modern, &control.cancelled, screen)
+    stream(&peer, d, id, modern, control, screen)
 }
 fn stream(
     peer: &Peer,
     mut d: Desktop,
     user: u64,
     modern: bool,
-    cancelled: &AtomicBool,
+    control: &access::Control,
     screen: Option<mini_core::Display>,
 ) -> Result<()> {
+    let cancelled = &control.cancelled;
     let dual = screen.is_none() && d.dual();
     let visible = match &screen {
         Some(m) => vec![mini_core::watch::project(&d.list, m)?],
@@ -188,6 +189,9 @@ fn stream(
     while active() && !cancelled.load(Ordering::Acquire) {
         peer.pump()?;
         let current = access::desktop_state();
+        if !control.lock_allowed && (current.locked || current != control.admission) {
+            break;
+        }
         if current != desktop || *input::PAUSED.lock().unwrap() {
             d.release();
             desktop = current;
@@ -354,8 +358,9 @@ fn stream(
                     seq = seq.max(s);
                     let paused = input::PAUSED.lock().unwrap();
                     if !*paused && !desktop.transitioning {
-                        let target = d.mouse(id, x, y, button, down)?;
-                        cursor.injected(Instant::now(), target);
+                        if let Some(target) = d.mouse(id, x, y, button, down)? {
+                            cursor.injected(Instant::now(), target);
+                        }
                     }
                 }
                 Msg::Key {
@@ -485,7 +490,8 @@ pub extern "C" fn mini_host() -> i32 {
         Some("--conversation") => "conversation",
         Some("--nearby" | "--presence") => "discovery",
         Some(
-            "--storage"
+            "--validate-service"
+            | "--storage"
             | "--diagnostics"
             | "--direct-peers"
             | "--direct-status"

@@ -115,7 +115,7 @@ h2{font-size:14px}
 #service-grants:not(:empty){border-top:1px solid var(--border);margin-top:10px;padding-top:10px}
 #service-grants:not(:empty)::before{content:"允许以下可信设备免码连接";font-size:13px;color:var(--sub)}
 #service-options{margin:10px 0}
-#service-enroll,#service-pause{color:var(--accent)}
+#service-pause{color:var(--accent)}
 #service-manage{border:1px solid var(--accent);color:var(--accent);padding:7px 12px;border-radius:7px}
 #service-remove{color:var(--red);margin-right:auto;order:-1}
 #service-manage:disabled,#access-save:disabled{opacity:.52}
@@ -402,9 +402,3 @@ input,select{background:var(--paper);color:inherit;accent-color:var(--accent)}
 #records img{max-width:100%;max-height:280px;object-fit:contain;display:block}
 #clear-records{margin-left:auto}
 #chat-storage small{max-width:145px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-
-#linux-login{border:none;padding:0;min-width:0;margin:12px 0}
-#linux-login #login-interface{max-width:100%;width:auto;margin:0}
-#linux-login input{display:block;width:100%;padding:9px 10px;margin:8px 0;border:none;border-radius:8px;background:var(--bg);font:inherit;color:inherit}
-#login-disable{color:var(--red);margin-right:auto}
-#linux-login:disabled{opacity:.6}

@@ -127,8 +127,12 @@ fn connect() -> Result<()> {
     }
     let remote = r.ip.parse::<Ipv4Addr>().context("请填写设备 IPv4 地址")?;
     ensure!(
-        direct::allowed(remote),
-        "请在「连接」页点「跨网段添加」，等对方确认后再连接"
+        if matches!(r.mode.as_str(), "request" | "watch") {
+            direct::allowed(remote)
+        } else {
+            direct::ControlScope::default().allows(remote)
+        },
+        "请检查私网地址或先完成跨网段添加"
     );
     ensure!(
         !mini_core::desktop::local().addresses.contains(&remote),

@@ -580,13 +580,13 @@ fn main() {
             diagnostics,
             help::open_help,
             #[cfg(windows)]
-            session_service::windows_service_status,
+            session_service::remote_service_status,
             #[cfg(windows)]
-            session_service::windows_service_manage,
+            session_service::remote_service_manage,
             #[cfg(target_os = "linux")]
-            linux::login_screen_status,
+            linux::remote_service_status,
             #[cfg(target_os = "linux")]
-            linux::configure_login_screen,
+            linux::remote_service_manage,
             #[cfg(target_os = "linux")]
             linux::desktop_state,
             cli::cli_register,

@@ -126,6 +126,38 @@ pub fn allowed(ip: Ipv4Addr) -> bool {
     local_peer(ip) || (ip.is_private() && configured().is_ok_and(|set| set.contains(&ip)))
 }
 
+/// Password and existing-grant control have their own authentication. This
+/// scope never authorizes chat, an IP-only request, or a screen invitation.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct ControlScope(pub Option<BTreeSet<Ipv4Addr>>);
+
+impl ControlScope {
+    pub fn snapshot(restricted: bool) -> Result<Self> {
+        Ok(Self(if restricted {
+            Some(configured()?)
+        } else {
+            None
+        }))
+    }
+    pub fn validate(&self) -> Result<()> {
+        if let Some(set) = &self.0 {
+            ensure!(set.len() <= 16 && set.iter().all(Ipv4Addr::is_private));
+        }
+        Ok(())
+    }
+    pub fn allows(&self, ip: Ipv4Addr) -> bool {
+        if ip.is_link_local() {
+            return local_peer(ip);
+        }
+        ip.is_private()
+            && self
+                .0
+                .as_ref()
+                .is_none_or(|peers| peers.contains(&ip) || local_peer(ip))
+    }
+}
+
 pub fn needs_setup(ip: Ipv4Addr) -> bool {
     ip.is_private() && !allowed(ip)
 }
@@ -257,13 +289,14 @@ fn decode(ip: Ipv4Addr, port: u16, bytes: &[u8]) -> Result<Device> {
 }
 
 fn check(ip: Ipv4Addr, mut rows: Vec<Device>, explicit: bool, end: Instant) -> Vec<Device> {
-    // For an unadvertised address require a new chat responder first.
+    // A service-only host has no chat responder. Only poll an explicit
+    // address or a modern control announcement.
     if !rows.is_empty() && !rows.iter().all(|d| d.probe) {
         return rows;
     }
     let chat = query(ip, CHAT, end).ok();
     let active = rows.iter().any(|d| !d.idle);
-    if (active || (explicit && chat.is_some())) && Instant::now() < end {
+    if (active || explicit) && Instant::now() < end {
         if let Ok(mut d) = query(ip, CONTROL, end) {
             d.control_reachable = Some(true);
             d.chat_reachable = Some(chat.is_some());
@@ -412,5 +445,24 @@ mod tests {
         assert!(reply.password);
         TcpStream::connect((Ipv4Addr::LOCALHOST, port))?.write_all(b"\0\0MRQ")?;
         worker.join().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod control_scope_tests {
+    use super::*;
+    #[test]
+    fn private_scope_never_includes_internet_loopback_or_multicast() {
+        let scope = ControlScope::default();
+        for ip in ["10.10.1.20", "172.30.10.9", "192.168.50.1"] {
+            assert!(scope.allows(ip.parse().unwrap()));
+        }
+        for ip in ["8.8.8.8", "127.0.0.1", "0.0.0.0", "224.0.0.1", "172.32.0.1"] {
+            let ip = ip.parse().unwrap();
+            assert!(!scope.allows(ip));
+            let bad = ControlScope(Some([ip].into()));
+            assert!(bad.validate().is_err());
+            assert!(!bad.allows(ip));
+        }
     }
 }
