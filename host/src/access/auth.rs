@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 pub(super) struct Policy {
     #[serde(default)]
     pub scope: mini_core::signaling::direct::ControlScope,
@@ -21,6 +21,9 @@ pub(super) struct Policy {
     pub locked_methods: Option<Vec<String>>,
     #[serde(skip)]
     pub(super) legacy: bool,
+    #[cfg(windows)]
+    #[serde(skip)]
+    pub(super) interactive: bool,
     pub keys: Option<Keys>,
     pub password: Option<PasswordFile>,
     #[serde(default)]
@@ -190,7 +193,10 @@ impl Policy {
             #[cfg(unix)]
             ensure!(!self.locked, "desktop grant unavailable");
             #[cfg(windows)]
-            ensure!(!super::system::running(), "machine access unavailable");
+            ensure!(
+                self.interactive || !super::system::running(),
+                "machine access unavailable"
+            );
             // An old launcher supplies only a filtered list, which cannot
             // distinguish a suspended device from one that was removed.
             let rules = self.permissions.as_ref().context("trust unavailable")?;

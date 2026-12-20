@@ -1,4 +1,4 @@
-//! One service port. Interactive agents only consume accepted sockets.
+//! Windows keeps the listener in the service. Unix also supports routed descriptors.
 use super::*;
 #[cfg(unix)]
 use std::os::unix::{
@@ -8,46 +8,34 @@ use std::os::unix::{
 
 pub(super) enum Endpoint {
     Bound(TcpListener),
-    #[cfg(windows)]
-    Routed,
     #[cfg(unix)]
     Routed(UnixStream),
 }
 impl Endpoint {
     pub fn open(ip: Ipv4Addr) -> Result<Self> {
+        #[cfg(unix)]
         if std::env::args().any(|a| a == "--routed") {
-            #[cfg(windows)]
-            {
-                extern "C" {
-                    fn win_route_attach(ip: u32) -> bool;
-                }
-                ensure!(unsafe { win_route_attach(ip.into()) }, "远控服务暂不可用");
-                return Ok(Self::Routed);
-            }
-            #[cfg(unix)]
-            {
-                use std::io::{Read, Write};
-                let path = "/run/mini-remote-login/desktop.sock";
-                #[cfg(debug_assertions)]
-                let path = std::env::var_os("MINI_REMOTE_TEST_SERVICE_DIR")
-                    .map(|p| std::path::PathBuf::from(p).join("desktop.sock"))
-                    .unwrap_or_else(|| path.into());
-                let mut socket = UnixStream::connect(path)?;
-                socket.set_read_timeout(Some(Duration::from_secs(3)))?;
-                let role = if std::env::args().any(|a| a == "--background") {
-                    2
-                } else {
-                    1
-                };
-                let mut hello = vec![role];
-                hello.extend(ip.octets());
-                socket.write_all(&hello)?;
-                let mut ready = [0u8; 1];
-                socket.read_exact(&mut ready)?;
-                ensure!(ready == [1], "桌面未获得服务授权");
-                socket.set_nonblocking(true)?;
-                return Ok(Self::Routed(socket));
-            }
+            use std::io::{Read, Write};
+            let path = "/run/mini-remote-login/desktop.sock";
+            #[cfg(debug_assertions)]
+            let path = std::env::var_os("MINI_REMOTE_TEST_SERVICE_DIR")
+                .map(|p| std::path::PathBuf::from(p).join("desktop.sock"))
+                .unwrap_or_else(|| path.into());
+            let mut socket = UnixStream::connect(path)?;
+            socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let role = if std::env::args().any(|a| a == "--background") {
+                2
+            } else {
+                1
+            };
+            let mut hello = vec![role];
+            hello.extend(ip.octets());
+            socket.write_all(&hello)?;
+            let mut ready = [0u8; 1];
+            socket.read_exact(&mut ready)?;
+            ensure!(ready == [1], "桌面未获得服务授权");
+            socket.set_nonblocking(true)?;
+            return Ok(Self::Routed(socket));
         }
         #[cfg(unix)]
         if std::env::args().any(|a| a == "--greeter") {
@@ -77,25 +65,15 @@ impl Endpoint {
     }
 
     pub fn accept(&self) -> io::Result<(TcpStream, std::net::SocketAddr)> {
-        let s = match self {
-            Self::Bound(s) => return s.accept(),
-            #[cfg(windows)]
-            Self::Routed => {
-                use std::os::windows::io::FromRawSocket;
-                extern "C" {
-                    fn win_route_receive() -> isize;
-                }
-                match unsafe { win_route_receive() } {
-                    -1 => return Err(io::ErrorKind::BrokenPipe.into()),
-                    0 => return Err(io::ErrorKind::WouldBlock.into()),
-                    n => unsafe { TcpStream::from_raw_socket(n as _) },
-                }
-            }
+        match self {
+            Self::Bound(s) => s.accept(),
             #[cfg(unix)]
-            Self::Routed(socket) => receive(socket)?,
-        };
-        let addr = s.peer_addr()?;
-        Ok((s, addr))
+            Self::Routed(socket) => {
+                let s = receive(socket)?;
+                let addr = s.peer_addr()?;
+                Ok((s, addr))
+            }
+        }
     }
 }
 

@@ -152,7 +152,7 @@ impl Peer {
     pub fn video_drops(&self) -> u32 {
         unsafe { mini_video_drops() }
     }
-    pub(crate) fn send_audio(&self, data: &[u8]) {
+    pub fn send_audio(&self, data: &[u8]) {
         // A late or congested packet is expendable.
         unsafe { mini_send(4, data.as_ptr(), data.len() as i32, 0) };
     }

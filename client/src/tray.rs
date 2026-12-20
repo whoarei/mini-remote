@@ -157,7 +157,7 @@ fn exit(app: &AppHandle) {
     };
     if busy
         && !message(
-            "退出将停止远程访问和屏幕分享，并断开当前连接。确定退出 mini-remote 吗？",
+            "退出将结束桌面专用访问、远控窗口和屏幕分享。已获后台授权的远控连接可继续。确定退出 mini-remote 吗？",
             true,
         )
     {

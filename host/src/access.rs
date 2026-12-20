@@ -75,6 +75,8 @@ impl DesktopState {
 }
 
 pub(super) struct Control {
+    #[cfg(windows)]
+    pub(super) ui: Option<Arc<system::Ui>>,
     pub(super) admission: DesktopState,
     pub(super) lock_allowed: bool,
     pub(super) cancelled: AtomicBool,
@@ -110,6 +112,10 @@ pub(super) extern "C" fn disconnect(id: u64) {
 }
 
 struct Controller {
+    #[cfg(windows)]
+    trace: Option<String>,
+    #[cfg(windows)]
+    ui: Option<Arc<system::Ui>>,
     remote: Ipv4Addr,
     device: Option<String>,
     method: String,
@@ -119,6 +125,10 @@ impl Controller {
     fn new(remote: Ipv4Addr, link: &Signal, method: String) -> Self {
         Self {
             remote,
+            #[cfg(windows)]
+            trace: None,
+            #[cfg(windows)]
+            ui: None,
             device: link.identity().map(|(id, _)| id),
             method,
         }
@@ -157,7 +167,11 @@ impl Session {
     ) -> Result<Self> {
         let remote = controller.remote;
         let trace = mini_core::telemetry::take_session();
+        #[cfg(windows)]
+        let trace = controller.trace.clone().or(trace);
         let control = Arc::new(Control {
+            #[cfg(windows)]
+            ui: controller.ui.clone(),
             admission,
             lock_allowed,
             cancelled: AtomicBool::new(false),
@@ -242,7 +256,7 @@ impl Listener {
         })
     }
 
-    fn accept(&self, scope: &direct::ControlScope) -> Result<Option<(TcpStream, Ipv4Addr, u8)>> {
+    fn incoming(&self, scope: &direct::ControlScope) -> Result<Option<(TcpStream, Ipv4Addr)>> {
         let (s, addr) = match self.socket.accept() {
             Ok(a) => a,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
@@ -260,6 +274,12 @@ impl Listener {
         }
         // Winsock inherits nonblocking mode. Authentication uses timed blocking I/O.
         s.set_nonblocking(false)?;
+        Ok(Some((s, remote)))
+    }
+    fn accept(&self, scope: &direct::ControlScope) -> Result<Option<(TcpStream, Ipv4Addr, u8)>> {
+        let Some((s, remote)) = self.incoming(scope)? else {
+            return Ok(None);
+        };
         let first = method(&s).unwrap_or_default();
         if first == direct::QUERY {
             let _ = self.announcement.answer(&s);
@@ -677,6 +697,10 @@ mod tests {
     #[test]
     fn one_control_per_device_across_credentials_and_addresses() {
         let controller = |ip, device: Option<&str>, method: &str| Controller {
+            #[cfg(windows)]
+            trace: None,
+            #[cfg(windows)]
+            ui: None,
             remote: Ipv4Addr::new(192, 168, 1, ip),
             device: device.map(str::to_owned),
             method: method.into(),

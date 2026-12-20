@@ -1,0 +1,245 @@
+use super::*;
+use bridge::{Command, Intro, Mode, Notice};
+use std::io::{Read, Write};
+
+const OWNER: &str = "test-owner";
+const IP: Ipv4Addr = Ipv4Addr::new(192, 168, 5, 7);
+
+struct Gate(bool);
+impl PolicySource for Gate {
+    fn live(&self) -> bool {
+        true
+    }
+    fn permitted(&self) -> Result<MachineAccess> {
+        Ok(MachineAccess {
+            password: self.0,
+            ..Default::default()
+        })
+    }
+    fn suspend(&self, _: &str) -> Result<()> {
+        unreachable!()
+    }
+}
+
+fn machine() -> Result<Arc<Policy>> {
+    Ok(Arc::new(Policy::machine(
+        Keys::new()?,
+        Permissions::default(),
+        Some(PasswordFile::register("machine-only")?),
+    )?))
+}
+fn intro(policy: &Policy, password: Option<PasswordFile>) -> Intro {
+    Intro {
+        ip: IP,
+        owner: OWNER.into(),
+        name: "Office".into(),
+        mode: Mode::Standby {
+            host: policy.keys.as_ref().unwrap().public.clone(),
+            permissions: Permissions::default(),
+            password,
+        },
+    }
+}
+fn service(machine: Arc<Policy>) -> Service {
+    Service::new(IP, Default::default(), machine, OWNER.into())
+}
+fn attach(service: &mut Service, password: Option<PasswordFile>) -> Result<Arc<Ui>> {
+    let m = &service.machine;
+    let d = DesktopLink::new(intro(m, password), IP, 3, m, OWNER)?;
+    let ui = d.ui.clone();
+    service.bridge.link = Some(d);
+    Ok(ui)
+}
+
+#[test]
+fn desktop_grants_are_scoped_to_owner_host_interface_and_connection() -> Result<()> {
+    let m = machine()?;
+    let hello = || intro(&m, m.password.clone());
+    let mut wrong = hello();
+    wrong.owner = "other-account".into();
+    assert!(DesktopLink::new(wrong, IP, 3, &m, OWNER).is_err());
+    assert!(DesktopLink::new(hello(), IP, 0, &m, OWNER).is_err());
+    assert!(DesktopLink::new(hello(), Ipv4Addr::LOCALHOST, 3, &m, OWNER).is_err());
+    let mut wrong = hello();
+    if let Mode::Standby { host, .. } = &mut wrong.mode {
+        *host = Keys::new()?.public;
+    }
+    assert!(DesktopLink::new(wrong, IP, 3, &m, OWNER).is_err());
+    let mut service = service(m.clone());
+    let ui = attach(&mut service, m.password.clone())?;
+    let none = MachineAccess::default();
+    assert!(capabilities(&m, &none, service.bridge.link.as_ref()).is_some());
+    let auth = service.auth();
+    service.bridge.link = None;
+    assert!(!ui.active());
+    assert!(capabilities(&m, &none, None).is_none());
+    let other = attach(&mut service, m.password.clone())?;
+    assert!(!Arc::ptr_eq(auth.ui.as_ref().unwrap(), &other));
+    let (c, s) = pair()?;
+    assert!(auth.verify(&Gate(true), s, IP).is_err());
+    drop(c);
+    assert!(other.active());
+    Ok(())
+}
+
+fn pair() -> Result<(TcpStream, TcpStream)> {
+    let bound = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let client = TcpStream::connect(bound.local_addr()?)?;
+    Ok((client, bound.accept()?.0))
+}
+fn login(service: &Service, pass: &str, permit: bool) -> Result<Verified> {
+    let (c, s) = pair()?;
+    let auth = service.auth();
+    thread::scope(|scope| {
+        let worker = scope.spawn(move || auth.verify(&Gate(permit), s, IP));
+        let result = password_login(c, pass);
+        let answer = worker.join().unwrap();
+        assert_eq!(result.is_ok(), answer.is_ok());
+        answer
+    })
+}
+
+#[test]
+fn same_password_requires_matching_machine_registration_and_live_permission() -> Result<()> {
+    let m = machine()?;
+    let mut active = service(m.clone());
+    attach(&mut active, m.password.clone())?;
+    assert!(login(&active, "machine-only", true)?.machine);
+    let mut narrowed = service(m.clone());
+    attach(&mut narrowed, m.password.clone())?;
+    assert!(!login(&narrowed, "machine-only", false)?.machine);
+    let mut changed = service(m.clone());
+    attach(&mut changed, Some(PasswordFile::register("machine-only")?))?;
+    assert!(!login(&changed, "machine-only", true)?.machine);
+    let background = service(m);
+    assert!(login(&background, "machine-only", true)?.machine);
+    Ok(())
+}
+
+#[test]
+fn queries_stay_on_same_service_listener_during_approval_and_tray_restarts() -> Result<()> {
+    let m = machine()?;
+    let mut srv = service(m.clone());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let address = listener.local_addr()?;
+    let host = &m.keys.as_ref().unwrap().public;
+    srv.listener = Some(Listener {
+        socket: Endpoint::Bound(listener),
+        announcement: Announcement::access(host, true, false, false),
+        discovery: None,
+    });
+    let mut last = None;
+    for i in 0..16 {
+        if i % 2 == 0 {
+            last = Some(attach(&mut srv, m.password.clone())?);
+        } else {
+            srv.bridge.link = None;
+            assert!(!last.as_ref().unwrap().active());
+        }
+        srv.advertised = capabilities(&m, &Gate(true).permitted()?, srv.bridge.link.as_ref());
+        let mut c = TcpStream::connect(address)?;
+        c.set_read_timeout(Some(Duration::from_secs(1)))?;
+        c.write_all(&[direct::QUERY])?;
+        c.shutdown(std::net::Shutdown::Write)?;
+        let (socket, _) = srv.listener.as_ref().unwrap().socket.accept()?;
+        srv.queue.push((socket, IP, Instant::now()));
+        assert!(srv.consume(false).is_none());
+        let mut reply = Vec::new();
+        c.read_to_end(&mut reply)?;
+        assert_eq!(&reply[..4], b"MRP1");
+        let fields: serde_json::Value = serde_json::from_slice(&reply[6..])?;
+        assert_eq!(fields["password"], "1");
+        assert!(srv
+            .bridge
+            .link
+            .as_ref()
+            .is_none_or(|d| d.events.try_recv().is_err()));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_exact_approval_and_persistence_acknowledgements_can_grant_trust() -> Result<()> {
+    let m = machine()?;
+    let mut srv = service(m.clone());
+    let ui = attach(&mut srv, m.password.clone())?;
+    let key = Keys::new()?.public;
+    let desktop = srv.bridge.link.as_mut().unwrap();
+    thread::scope(|threads| -> Result<()> {
+        let worker = threads.spawn(|| ui.approve(IP, &key, "Office"));
+        let Notice::Status(prompt) = desktop.events.recv_timeout(Duration::from_secs(2))? else {
+            anyhow::bail!("expected desktop request")
+        };
+        assert!(prompt.starts_with("APPROVE bind_password "));
+        let id = prompt.split_whitespace().last().unwrap();
+        desktop.command(Command::Action("TRUST 999999999999999".into()))?;
+        desktop.command(Command::Action(format!("TRUST {id}")))?;
+        let Notice::Status(persist) = desktop.events.recv_timeout(Duration::from_secs(2))? else {
+            anyhow::bail!("expected desktop request")
+        };
+        assert_eq!(persist, format!("PERSIST {id} {key} Office"));
+        assert!(!worker.is_finished());
+        desktop.command(Command::Action(format!("SAVED {id}")))?;
+        assert_eq!(worker.join().unwrap()?, Approval::Trust);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn tray_detach_does_not_upgrade_or_revoke_machine_sessions() -> Result<()> {
+    let m = machine()?;
+    let mut srv = service(m.clone());
+    let grant = Gate(true).permitted()?;
+    let ui = attach(&mut srv, m.password.clone())?;
+    assert!(srv.retains(&grant, "password", false, Some(&ui)));
+    assert!(srv.retains(&grant, "password", true, Some(&ui)));
+    assert!(!srv.retains(&MachineAccess::default(), "password", true, Some(&ui)));
+    srv.bridge.close();
+    assert!(!srv.retains(&grant, "password", false, Some(&ui)));
+    assert!(srv.retains(&grant, "password", true, Some(&ui)));
+    assert!(srv.retains(&grant, "password", true, None));
+    let new_ui = attach(&mut srv, m.password.clone())?;
+    assert!(!srv.retains(&grant, "password", false, Some(&ui)));
+    assert!(srv.retains(&grant, "password", false, Some(&new_ui)));
+    assert!(!srv.retains(&grant, "request", false, Some(&new_ui)));
+    assert!(!srv.retains(&grant, "request", true, Some(&new_ui)));
+    Ok(())
+}
+
+#[test]
+fn enrollment_uses_service_auth_and_can_only_approve_once_without_persistence() -> Result<()> {
+    let m = machine()?;
+    let mut srv = service(m.clone());
+    attach(&mut srv, m.password.clone())?;
+    let auth = srv.auth();
+    let d = srv.bridge.link.as_mut().unwrap();
+    let (c, s) = pair()?;
+    let client = Keys::new()?;
+    thread::scope(|scope| -> Result<()> {
+        let worker = scope.spawn(move || auth.verify(&Gate(true), s, IP));
+        let caller = scope.spawn(move || client.request_trust(c, "machine-only", "Office"));
+        let Notice::Pin {
+            serial,
+            commit: None,
+            ..
+        } = d.events.recv_timeout(Duration::from_secs(6))?
+        else {
+            anyhow::bail!("missing pin check")
+        };
+        d.command(Command::Action(format!("PINNED {serial}")))?;
+        let Notice::Status(prompt) = d.events.recv_timeout(Duration::from_secs(2))? else {
+            anyhow::bail!("missing approval")
+        };
+        assert!(prompt.starts_with("APPROVE bind_password"));
+        d.command(Command::Action(format!(
+            "YES {}",
+            prompt.split_whitespace().last().unwrap()
+        )))?;
+        let verified = worker.join().unwrap()?;
+        assert!(!verified.machine && verified.grant.is_none());
+        assert_eq!(verified.controller.method, "password");
+        assert!(caller.join().unwrap()?.1.is_none());
+        Ok(())
+    })
+}

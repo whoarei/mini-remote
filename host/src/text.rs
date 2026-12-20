@@ -26,6 +26,15 @@ extern "C" {
     fn win_clip_write(text: *const u16, len: usize) -> bool;
 }
 #[cfg(windows)]
+pub(super) fn type_text(value: &str) -> bool {
+    if !valid_text(value) {
+        return false;
+    }
+    let wide: Vec<_> = value.encode_utf16().collect();
+    unsafe { win_unicode(wide.as_ptr(), wide.len()) }
+}
+
+#[cfg(windows)]
 pub fn clipboard_read() -> Option<String> {
     let mut buf = [0u16; 1537];
     let n = unsafe { win_clip_read(buf.as_mut_ptr(), buf.len()) };
@@ -110,8 +119,7 @@ impl Transfer {
         }
         #[cfg(windows)]
         if op == TextOp::Input {
-            let wide: Vec<_> = value.encode_utf16().collect();
-            let ok = unsafe { win_unicode(wide.as_ptr(), wide.len()) };
+            let ok = type_text(&value);
             return result(
                 peer,
                 request,

@@ -108,6 +108,11 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
     if (!win_available())
         return dismissed ? -2 : -1;
     switch (r[0]) {
+    case InteractiveSession:
+        if (_wcsicmp(selected.c_str(), L"Default") || lockedOrSigningIn(consoleId))
+            return 0;
+        memcpy(out, &consoleId, sizeof(consoleId));
+        return sizeof(consoleId);
     case Monitors: {
         int count = win_monitors(reinterpret_cast<int(*)[5]>(out), 16);
         return count > 0 && count <= 16 ? count * 20 : -1;

@@ -99,6 +99,9 @@ pub fn desktop_available() -> bool {
 #[cfg(windows)]
 pub fn windows_host(ip: Ipv4Addr) -> Result<()> {
     init("host");
+    if std::env::args().any(|a| a == "--service-ui") {
+        return system::desktop(ip);
+    }
     serve(ip)
 }
 fn serve(ip: Ipv4Addr) -> Result<()> {
@@ -134,8 +137,13 @@ fn session(
         "signaling stopped or display list changed"
     );
     control.connected()?;
-    let _history = (!unattended())
-        .then(|| mini_core::storage::history::ConnectionLog::start(remote, false, identity));
+    let _history = (!unattended()).then(|| {
+        mini_core::storage::history::ConnectionLog::start(remote, false, identity.clone())
+    });
+    #[cfg(windows)]
+    if let Some(ui) = &control.ui {
+        ui.history(id, remote, identity);
+    }
     log("session_connected", json!({}));
     #[cfg(windows)]
     windows::connected(id);
@@ -184,6 +192,11 @@ fn stream(
     let mut last_switch = None;
     let mut stalled = false;
     let mut audio = (peer.audio && !unattended()).then(mini_core::audio::Sender::default);
+    #[cfg(windows)]
+    let mut interactive = control
+        .ui
+        .as_ref()
+        .map(|ui| system::Media::new(ui.clone(), user, peer.audio));
     let mut text = text::Transfer::default();
     let mut desktop = access::desktop_state();
     while active() && !cancelled.load(Ordering::Acquire) {
@@ -228,6 +241,10 @@ fn stream(
         if screen.is_none() {
             text.poll(peer, &mut d, epoch, selected, can_input && !desktop.locked)?;
         }
+        #[cfg(windows)]
+        if let Some(media) = interactive.as_mut() {
+            media.pump(peer, epoch, selected, can_input)?;
+        }
         for _ in 0..32 {
             if cancelled.load(Ordering::Acquire) {
                 break;
@@ -244,7 +261,7 @@ fn stream(
                     op,
                     value,
                 } if peer.text => {
-                    if desktop.locked || unattended() {
+                    if desktop.locked {
                         text::result(peer, request, "disabled", String::new())?;
                     } else if !can_input
                         || !enabled
@@ -254,10 +271,24 @@ fn stream(
                     {
                         text::result(peer, request, "not_ready", String::new())?;
                     } else {
+                        #[cfg(windows)]
+                        if unattended() {
+                            if let Some(media) = interactive.as_mut() {
+                                media.text(peer, e, id, request, op, value)?;
+                            } else {
+                                text::result(peer, request, "disabled", String::new())?;
+                            }
+                            continue;
+                        }
                         text.start(peer, user, e, id, request, op, value)?;
                     }
                 }
                 Msg::AudioSelect { mode, volume } => {
+                    #[cfg(windows)]
+                    if let Some(media) = interactive.as_mut() {
+                        media.select(mode, volume);
+                        continue;
+                    }
                     if let Some(sender) = audio.as_mut() {
                         sender.select(mode, volume);
                     }
@@ -454,10 +485,15 @@ fn stream(
             let fps = (count as f64 / s).round() as u32;
             let kbps = (bytes as f64 * 0.008 / s).round() as u32;
             let age = ping.elapsed().as_millis();
-            println!(
+            let line = format!(
                 "STATS {user} {view} {fps} {kbps} {age} {}",
                 if hevc_active { "h265" } else { "h264" }
             );
+            #[cfg(windows)]
+            if let Some(ui) = &control.ui {
+                ui.status(line.clone());
+            }
+            println!("{line}");
             log(
                 "video_stats",
                 json!({"epoch":epoch,"frames":total,"fps":count as f64/s,"kbps":bytes as f64*0.008/s,"heartbeat_age_ms":ping.elapsed().as_millis()}),

@@ -365,16 +365,27 @@ pub fn pinned(relation: &str) -> Result<Option<String>> {
     })
 }
 pub(crate) fn link(peer: &Peer, relation: &str, commit: bool) -> Result<()> {
+    record_link(&peer.owner, &peer.id, relation, commit)
+}
+
+// Only the interactive profile can persist the two stages of a reviewed inbound binding.
+#[cfg(windows)]
+pub fn link_inbound(owner: &str, peer: &str, host: &str, client: &str, commit: bool) -> Result<()> {
+    ensure!(valid(peer) && peer != owner);
+    record_link(owner, peer, &relation(host, client, true)?, commit)
+}
+
+fn record_link(owner: &str, peer: &str, relation: &str, commit: bool) -> Result<()> {
     with(&local()?, false, true, |v| {
-        ensure!(v.owner == peer.owner && !v.suspended.contains(&peer.id));
+        ensure!(v.owner == owner && !v.suspended.contains(peer));
         let row = v.links.entry(relation.into()).or_insert_with(|| Link {
-            peer: peer.id.clone(),
+            peer: peer.to_owned(),
             committed: false,
         });
-        ensure!(row.peer == peer.id, "绑定的设备身份已变化");
+        ensure!(row.peer == peer, "绑定的设备身份已变化");
         if commit {
             row.committed = true;
-            v.mark(&peer.id, "binding")?;
+            v.mark(peer, "binding")?;
         }
         Ok(())
     })

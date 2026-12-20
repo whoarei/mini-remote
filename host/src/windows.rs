@@ -88,6 +88,10 @@ pub fn connected(id: u64) {
     }
     unsafe { win_bar_update(id, true) }
 }
+pub fn interactive_session() -> Option<u32> {
+    let mut session = [0; 4];
+    (call(&[11], &mut session) == 4).then(|| u32::from_le_bytes(session))
+}
 pub fn poll_disconnect() -> Option<u64> {
     let mut id = [0; 4];
     (call(&[10], &mut id) == 4).then(|| u32::from_le_bytes(id) as u64)

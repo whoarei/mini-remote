@@ -200,6 +200,20 @@ impl Sender {
         }
     }
     pub fn pump(&mut self, peer: &Peer, selected: u32) {
+        self.emit(
+            selected,
+            |msg| peer.send(&msg).is_ok(),
+            |packet| peer.send_audio(&packet),
+        )
+    }
+
+    // Capture and device selection always run under the interactive account.
+    pub fn emit(
+        &mut self,
+        selected: u32,
+        mut state: impl FnMut(Msg) -> bool,
+        mut send: impl FnMut(Vec<u8>),
+    ) {
         let settings = self.catalog.lock().unwrap().clone();
         if self.selected != selected || !Arc::ptr_eq(&settings, &self.settings) {
             self.settings = settings;
@@ -233,7 +247,7 @@ impl Sender {
                 current: current.to_owned(),
                 epoch: self.epoch,
             };
-            self.dirty = peer.send(&msg).is_err();
+            self.dirty = !state(msg);
             if self.dirty {
                 return;
             }
@@ -260,7 +274,7 @@ impl Sender {
             }
         }
         for packet in packets {
-            peer.send_audio(&packet)
+            send(packet)
         }
     }
 }

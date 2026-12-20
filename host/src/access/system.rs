@@ -1,7 +1,14 @@
-//! The Windows service owns the TCP port for its lifetime. It routes accepted
-//! sockets to an active owner desktop, or authenticates machine grants here.
+//! The Windows service owns discovery, authentication and every remote session.
+//! The optional user process supplies short-lived desktop consent and user I/O.
+mod bridge;
+mod desktop;
+mod media;
 use super::*;
 use crate::{windows, Desktop};
+pub(crate) use bridge::Ui;
+use bridge::{Bridge, DesktopLink, Once};
+pub use desktop::desktop;
+pub(crate) use media::Media;
 use mini_core::host_policy::Permissions;
 use std::collections::BTreeSet;
 
@@ -35,7 +42,7 @@ impl MachineAccess {
     }
 }
 
-pub trait PolicySource {
+pub trait PolicySource: Sync {
     fn live(&self) -> bool;
     fn permitted(&self) -> Result<MachineAccess>;
     fn suspend(&self, key: &str) -> Result<()>;
@@ -91,198 +98,583 @@ pub fn run(
     } else {
         Policy::machine(keys, grants, password)?
     };
-    let mut retries = HashMap::<String, Instant>::new();
-    let mut limits = Limits::default();
-    use std::os::windows::io::AsRawSocket;
-    extern "C" {
-        fn win_route_poll(ip: u32, busy: bool) -> i32;
-        fn win_route_send(socket: usize) -> bool;
-    }
     scope.validate()?;
-    let mut listener: Option<Listener> = None;
-    let mut advertised = None;
-    let mut sessions = Vec::<Session>::new();
-    let mut console = None;
-    let mut serial = 0u64;
-    let mut last_check = None::<Instant>;
-    let mut available = false;
-    while source.live() {
-        if last_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-            available = mini_core::desktop::local().addresses.contains(&ip) && local_peer(ip);
-            last_check = Some(Instant::now());
+    let owner = mini_core::identity::current()?;
+    let policy = Arc::new(policy);
+    thread::scope(|threads| {
+        let mut service = Service::new(ip, scope, policy, owner);
+        let mut pending: Option<Pending<'_>> = None;
+        while source.live() {
+            service.refresh(source)?;
+            if let Some(task) = &pending {
+                if task.worker.is_finished() {
+                    let task = pending.take().unwrap();
+                    let admitted = match task.worker.join() {
+                        Ok(Ok(verified)) => service
+                            .admit(verified, source)
+                            .map_err(|e| {
+                                mini_core::telemetry::failure("service_admission_failed", &e)
+                            })
+                            .is_ok(),
+                        _ => {
+                            log("service_auth_refused", json!({}));
+                            false
+                        }
+                    };
+                    if let Some(ui) = task.ui {
+                        if ui.reviewing.swap(false, Ordering::AcqRel) && !admitted {
+                            ui.status("REJECTED".into());
+                        }
+                    }
+                } else if !service.available || task.ui.as_ref().is_some_and(|ui| !ui.active()) {
+                    let _ = task.interrupt.shutdown(std::net::Shutdown::Both);
+                }
+            }
+            if let Some(incoming) = service.next(pending.is_none()) {
+                let (socket, remote) = incoming;
+                let auth = service.auth();
+                let ui = auth.ui.clone();
+                if let Ok(interrupt) = socket.try_clone() {
+                    let worker = threads.spawn(move || {
+                        let mut result = auth.verify(source, socket, remote)?;
+                        result.controller.trace = mini_core::telemetry::take_session();
+                        Ok(result)
+                    });
+                    pending = Some(Pending {
+                        worker,
+                        interrupt,
+                        ui,
+                    });
+                }
+            }
+            thread::sleep(Duration::from_millis(if service.bridge.link.is_some() {
+                10
+            } else {
+                35
+            }));
+        }
+        if let Some(pending) = pending {
+            let _ = pending.interrupt.shutdown(std::net::Shutdown::Both);
+        }
+        Ok(())
+    })
+}
+
+struct Pending<'a> {
+    worker: thread::ScopedJoinHandle<'a, Result<Verified>>,
+    interrupt: TcpStream,
+    ui: Option<Arc<Ui>>,
+}
+struct Verified {
+    link: Signal,
+    controller: Controller,
+    grant: Option<(String, String)>,
+    machine: bool,
+}
+struct Authentication {
+    machine: Arc<Policy>,
+    desktop: Option<Arc<Policy>>,
+    once: Option<Once>,
+    ui: Option<Arc<Ui>>,
+    limits: Arc<Mutex<Limits>>,
+    retries: HashMap<String, Instant>,
+    occupied: BTreeSet<String>,
+}
+impl Authentication {
+    fn verify(
+        self,
+        source: &impl PolicySource,
+        socket: TcpStream,
+        remote: Ipv4Addr,
+    ) -> Result<Verified> {
+        let Some(ui) = self.ui else {
+            let first = method(&socket)?;
+            let (link, key) = authenticate(
+                &self.machine,
+                source,
+                &mut self.limits.lock().unwrap(),
+                &self.retries,
+                (socket, remote, first),
+            )?;
+            let controller = Controller::new(remote, &link, key);
+            return Ok(Verified {
+                link,
+                controller,
+                grant: None,
+                machine: true,
+            });
+        };
+        ensure!(ui.active());
+        if let Some(request) = self.once {
+            ensure!(request.remote == remote && Instant::now() < request.until);
+            let link =
+                mini_core::chat::request::accept(socket, &request.ticket, &request.expected)?;
+            ensure!(ui.active() && Instant::now() < request.until);
+            let mut controller = Controller::new(remote, &link, "request".into());
+            controller.ui = Some(ui);
+            return Ok(Verified {
+                link,
+                controller,
+                grant: None,
+                machine: false,
+            });
+        }
+        let policy = self.desktop.context("desktop policy absent")?;
+        let first = method(&socket)?;
+        let identity = first == b'I';
+        let tag = if identity { method(&socket)? } else { first };
+        let (mut link, mut key) = policy.authenticate(
+            socket,
+            remote,
+            &mut self.limits.lock().unwrap(),
+            &self.retries,
+            false,
+            (identity, tag),
+        )?;
+        let mut grant = None;
+        if key == "bind_password" {
+            let peer = link.identity().map(|p| p.0);
+            let keys = policy.keys.as_ref().context("missing host")?;
+            link = keys.review(link, |device, name| {
+                ensure!(ui.active() && !self.occupied.contains(device));
+                ui.pin(device, peer.clone(), None)?;
+                let decision = ui.approve(remote, device, name)?;
+                key = match decision {
+                    Approval::Once => "password".into(),
+                    Approval::Trust => {
+                        grant = Some((device.into(), name.into()));
+                        device.into()
+                    }
+                };
+                Ok(decision)
+            })?;
+        }
+        if valid_key(&key) {
+            ensure!(!self.occupied.contains(&key));
+            let host = &policy.keys.as_ref().context("missing host")?.public;
+            ui.pin(&key, link.identity().map(|p| p.0), None)?;
+            if tag == RETRY {
+                link.bind_identity(host, &key, false)?;
+            } else {
+                link.bind_desktop_identity(host, &key, |id, commit| {
+                    ui.pin(&key, Some(id.into()), Some(commit))
+                })?;
+            }
+        }
+        ensure!(ui.active());
+        // A temporary approval or a changed password can never turn into a
+        // machine session just because the desktop disconnects later.
+        let machine = tag != PASSWORD_ENROLL
+            && machine_method(&self.machine, &policy, &key)
+            && source.permitted().is_ok_and(|allowed| allowed.allows(&key));
+        let mut controller = Controller::new(remote, &link, key);
+        controller.ui = Some(ui);
+        Ok(Verified {
+            link,
+            controller,
+            grant,
+            machine,
+        })
+    }
+}
+
+fn machine_method(machine: &Policy, desktop: &Policy, key: &str) -> bool {
+    if key == "password" {
+        machine.password.is_some() && machine.password == desktop.password
+    } else {
+        valid_key(key) && machine.allowed.iter().any(|d| d == key)
+    }
+}
+
+struct Service {
+    ip: Ipv4Addr,
+    scope: direct::ControlScope,
+    machine: Arc<Policy>,
+    owner: String,
+    listener: Option<Listener>,
+    advertised: Option<(bool, bool, bool, String)>,
+    queue: Vec<(TcpStream, Ipv4Addr, Instant)>,
+    bridge: Bridge,
+    sessions: Vec<Session>,
+    serial: u64,
+    console: Option<windows::Console>,
+    limits: Arc<Mutex<Limits>>,
+    retries: HashMap<String, Instant>,
+    available: bool,
+    last_check: Option<Instant>,
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.bridge.close();
+        for s in &self.sessions {
+            s.control.interrupt(true);
+        }
+        windows::cancel_console();
+        for s in self.sessions.drain(..) {
+            let _ = s.worker.join();
+            CONTROLS.lock().unwrap().remove(&s.id);
+        }
+    }
+}
+
+impl Service {
+    fn new(ip: Ipv4Addr, scope: direct::ControlScope, machine: Arc<Policy>, owner: String) -> Self {
+        Self {
+            ip,
+            scope,
+            machine,
+            owner,
+            listener: None,
+            advertised: None,
+            queue: vec![],
+            bridge: Bridge::default(),
+            sessions: vec![],
+            serial: 0,
+            console: None,
+            limits: Arc::default(),
+            retries: HashMap::new(),
+            available: false,
+            last_check: None,
+        }
+    }
+    fn auth(&self) -> Authentication {
+        let desktop = self.bridge.link.as_ref();
+        Authentication {
+            machine: self.machine.clone(),
+            desktop: desktop.and_then(|d| d.policy.clone()),
+            ui: desktop.map(|d| d.ui.clone()),
+            once: desktop.and_then(|d| d.once.clone()),
+            retries: self.retries.clone(),
+            occupied: self
+                .sessions
+                .iter()
+                .map(|s| s.controller.method.clone())
+                .collect(),
+            limits: self.limits.clone(),
+        }
+    }
+    fn refresh(&mut self, source: &impl PolicySource) -> Result<()> {
+        let ip = self.ip;
+        if self
+            .last_check
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            self.available = mini_core::desktop::local().addresses.contains(&ip) && local_peer(ip);
+            self.last_check = Some(Instant::now());
+        }
+        if self.available && self.listener.is_none() {
+            if let Ok(socket) = Endpoint::open(ip) {
+                self.listener = Some(Listener {
+                    socket,
+                    announcement: Announcement::access(
+                        &self.machine.keys.as_ref().unwrap().public,
+                        false,
+                        false,
+                        false,
+                    )
+                    .without_trust_status(),
+                    discovery: None,
+                });
+                log("host_ready", json!({}));
+            }
+        }
+        if !self.available || self.listener.is_none() {
+            self.bridge.close();
+            self.listener = None;
+            self.queue.clear();
+            self.advertised = None;
+        } else {
+            self.bridge
+                .poll(ip, &self.machine, &self.owner, &self.sessions);
         }
         let allowed = source.permitted().unwrap_or_default();
-        let caps = allowed.capabilities(&policy);
-        retries.retain(|key, until| allowed.devices.contains(key) && *until > Instant::now());
+        self.reap(source, &allowed)?;
+        if let Some(d) = self.bridge.link.as_mut() {
+            d.present(&self.sessions);
+        }
+        let desktop = self.bridge.link.as_ref();
+        self.retries.retain(|k, until| {
+            *until > Instant::now()
+                && (allowed.devices.contains(k)
+                    || desktop
+                        .and_then(|d| d.policy.as_ref())
+                        .is_some_and(|p| p.allowed.contains(k)))
+        });
+        let Some(listener) = &mut self.listener else {
+            return Ok(());
+        };
+        let publish = capabilities(&self.machine, &allowed, desktop);
+        if publish != self.advertised {
+            listener.discovery = None;
+            if let Some((password, trust, interactive, name)) = &publish {
+                let host = &self.machine.keys.as_ref().unwrap().public;
+                let mut ad = Announcement::access(host, *password, *trust, *interactive);
+                if *interactive {
+                    ad.rename(name);
+                } else {
+                    ad = ad.without_trust_status();
+                }
+                listener.announcement = ad;
+                listener.discovery = listener.announcement.publish(&[IpAddr::V4(ip)], 47321).ok();
+            }
+            self.advertised = publish;
+        }
+        Ok(())
+    }
 
-        if console.is_some() {
+    // Peek without blocking the accept loop. Queries never consume a ticket,
+    // depend on a tray round-trip or wait behind an approval dialog.
+    fn next(&mut self, free: bool) -> Option<(TcpStream, Ipv4Addr)> {
+        let listener = self.listener.as_ref()?;
+        for _ in 0..8 {
+            let Ok(Some((s, ip))) = listener.incoming(&self.scope) else {
+                break;
+            };
+            if self.queue.len() < 32 && s.set_nonblocking(true).is_ok() {
+                self.queue.push((s, ip, Instant::now()));
+            }
+        }
+        self.consume(free)
+    }
+
+    fn consume(&mut self, free: bool) -> Option<(TcpStream, Ipv4Addr)> {
+        let listener = self.listener.as_ref()?;
+        let mut login = None;
+        let mut i = 0;
+        while i < self.queue.len() {
+            let (s, _, started) = &self.queue[i];
+            let mut byte = [0];
+            let peek = s.peek(&mut byte);
+            if matches!(&peek, Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+                && started.elapsed() < Duration::from_secs(2)
+            {
+                i += 1;
+                continue;
+            }
+            let (s, ip, _) = self.queue.swap_remove(i);
+            if !matches!(peek, Ok(1)) || s.set_nonblocking(false).is_err() {
+                continue;
+            }
+            if byte[0] == direct::QUERY {
+                if self.advertised.is_some() && direct::take_query(&s).unwrap_or(false) {
+                    let _ = listener.announcement.answer(&s);
+                }
+                continue;
+            }
+            let acceptable = if let Some(request) =
+                self.bridge.link.as_ref().and_then(|d| d.once.as_ref())
+            {
+                request.remote == ip && self.sessions.is_empty() && Instant::now() < request.until
+            } else {
+                self.advertised.is_some()
+            };
+            if acceptable && free && login.is_none() && self.sessions.len() < MAX_PEERS {
+                login = Some((s, ip));
+            }
+        }
+        login
+    }
+    fn admit(&mut self, verified: Verified, source: &impl PolicySource) -> Result<()> {
+        let Verified {
+            link,
+            controller,
+            grant,
+            machine,
+        } = verified;
+        let key = &controller.method;
+        let remote = controller.remote;
+        ensure!(
+            source.live()
+                && self.available
+                && mini_core::desktop::local().addresses.contains(&self.ip)
+        );
+        ensure!(
+            self.sessions.len() < MAX_PEERS
+                && !self
+                    .sessions
+                    .iter()
+                    .any(|s| s.controller.matches(&controller))
+        );
+        if let Some(ui) = &controller.ui {
+            let desktop = self.bridge.link.as_mut().context("desktop closed")?;
+            ensure!(Arc::ptr_eq(ui, &desktop.ui) && ui.active());
+            if let Some((k, name)) = grant {
+                Arc::make_mut(desktop.policy.as_mut().context("no desktop policy")?)
+                    .granted(&k, &name)?;
+            }
+            ensure!(desktop.allows(key));
+        } else {
+            ensure!(machine && self.bridge.link.as_ref().is_none_or(|d| d.once.is_none()));
+        }
+        if machine {
+            ensure!(source.permitted()?.allows(key));
+        }
+        if self.console.is_none() {
+            self.console = windows::Console::open(remote);
+            ensure!(self.console.is_some(), "console unavailable");
+        }
+        let d = Desktop::open()?;
+        if let Some(ui) = &controller.ui {
+            // A local user cannot authorize access to Winlogon, a secure
+            // desktop, or another interactive session through the UI pipe.
+            ensure!(
+                windows::interactive_session() == Some(ui.session) && self.bridge.connected(ui)
+            );
+        }
+        ensure!(source.live());
+        if machine {
+            ensure!(source.permitted()?.allows(key));
+        }
+        self.serial += 1;
+        let id = self.serial;
+        let method = key.clone();
+        match Session::start(
+            id,
+            controller,
+            self.ip,
+            link,
+            d.list.clone(),
+            desktop_state(),
+            machine,
+        ) {
+            Ok(session) => {
+                self.retries.remove(&method);
+                self.sessions.push(session);
+                if let Some(d) = self.bridge.link.as_mut() {
+                    d.present(&self.sessions);
+                }
+            }
+            Err(e) => {
+                CONTROLS.lock().unwrap().remove(&id);
+                windows::remove_peer(id);
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    // Never change the authorization class of an existing connection.
+    fn retains(
+        &self,
+        allowed: &MachineAccess,
+        key: &str,
+        machine: bool,
+        original: Option<&Arc<Ui>>,
+    ) -> bool {
+        if machine {
+            return allowed.allows(key);
+        }
+        original.is_some_and(|ui| {
+            ui.active()
+                && self
+                    .bridge
+                    .link
+                    .as_ref()
+                    .is_some_and(|d| Arc::ptr_eq(&d.ui, ui) && d.allows(key))
+        })
+    }
+
+    fn reap(&mut self, source: &impl PolicySource, allowed: &MachineAccess) -> Result<()> {
+        if self.console.is_some() {
             while let Some(id) = windows::poll_disconnect() {
                 disconnect(id);
             }
         }
         let mut i = 0;
-        while i < sessions.len() {
-            let session = &sessions[i];
-            let revoked = !available || !allowed.allows(&session.controller.method);
-            if !session.worker.is_finished() && !revoked && windows::available() {
+        while i < self.sessions.len() {
+            let s = &self.sessions[i];
+            let key = &s.controller.method;
+            let permitted =
+                self.retains(allowed, key, s.control.lock_allowed, s.control.ui.as_ref());
+            let revoked = self.bridge.stopped.remove(&s.id) || !self.available || !permitted;
+            if !s.worker.is_finished() && !revoked && windows::available() {
                 i += 1;
                 continue;
             }
-            let session = sessions.swap_remove(i);
-            let user_stop =
-                windows::locally_stopped() || session.control.cancelled.load(Ordering::Acquire);
-            if revoked || user_stop {
-                session.control.interrupt(true);
-            } else if !session.worker.is_finished() {
-                session.control.interrupt(false);
+            let s = self.sessions.swap_remove(i);
+            let manual = windows::locally_stopped() || s.control.cancelled.load(Ordering::Acquire);
+            if revoked || manual {
+                s.control.interrupt(true);
+            } else if !s.worker.is_finished() {
+                s.control.interrupt(false);
             }
-            let failed = !matches!(session.worker.join(), Ok(Ok(())));
-            CONTROLS.lock().unwrap().remove(&session.id);
-            windows::remove_peer(session.id);
-            let key = session.controller.method;
-            if !revoked {
+            let failed = !matches!(s.worker.join(), Ok(Ok(())));
+            CONTROLS.lock().unwrap().remove(&s.id);
+            windows::remove_peer(s.id);
+            let key = s.controller.method;
+            let active = self.bridge.link.as_mut();
+            let methods = active
+                .as_ref()
+                .and_then(|d| d.policy.as_ref())
+                .map_or(&self.machine.allowed, |p| &p.allowed);
+            if !revoked || manual {
                 match after_session(
                     &key,
-                    &policy.allowed,
-                    user_stop,
-                    session.control.connected.load(Ordering::Acquire),
+                    methods,
+                    manual,
+                    s.control.connected.load(Ordering::Acquire),
                     failed,
                 ) {
                     AfterSession::Suspend => {
                         source.suspend(&key)?;
-                        retries.remove(&key);
+                        self.retries.remove(&key);
+                        if let Some(d) = self.bridge.link.as_mut() {
+                            if let Some(p) = &mut d.policy {
+                                Arc::make_mut(p).allowed.retain(|k| *k != key);
+                            }
+                            d.ui.status(format!("SUSPEND {key}"));
+                        }
                     }
                     AfterSession::AllowRetry => {
-                        retries.insert(key, Instant::now() + RETRY_TTL);
+                        self.retries.insert(key, Instant::now() + RETRY_TTL);
                     }
                     AfterSession::Finish => {}
                 }
             }
-        }
-        if sessions.is_empty() {
-            console.take();
-        }
-        if !available {
-            listener = None;
-            advertised = None;
-            thread::sleep(Duration::from_millis(200));
-            continue;
-        }
-        if listener.is_none() {
-            let a = Announcement::access(
-                &policy.keys.as_ref().context("no host identity")?.public,
-                caps.0,
-                caps.1,
-                false,
-            )
-            .without_trust_status();
-            let Ok(socket) = Endpoint::open(ip) else {
-                thread::sleep(Duration::from_millis(450));
-                continue;
-            };
-            listener = Some(Listener {
-                socket,
-                announcement: a,
-                discovery: None,
-            });
-            log("host_ready", json!({}));
-        }
-        let bound = listener.as_mut().unwrap();
-        let route = unsafe { win_route_poll(ip.into(), !sessions.is_empty()) };
-        let publish = (route != 1 && caps != (false, false)).then_some(caps);
-        if publish != advertised {
-            bound.discovery = None;
-            if let Some((password, trust)) = publish {
-                bound.announcement = Announcement::access(
-                    &policy.keys.as_ref().unwrap().public,
-                    password,
-                    trust,
-                    false,
-                )
-                .without_trust_status();
-                bound.discovery = bound.announcement.publish(&[IpAddr::V4(ip)], 47321).ok();
-            }
-            advertised = publish;
-        }
-        if route == 1 || publish.is_none() || sessions.len() >= MAX_PEERS {
-            // The worker authenticates the original connected socket. Its
-            // actual source is checked here AND in the desktop process.
-            if let Ok((s, addr)) = bound.socket.accept() {
-                if let IpAddr::V4(remote) = addr.ip() {
-                    if route == 1 && scope.allows(remote) {
-                        unsafe { win_route_send(s.as_raw_socket() as usize) };
-                    }
-                }
-            } else {
-                thread::sleep(Duration::from_millis(35));
-            }
-            continue;
-        }
-        let incoming = match bound.accept(&scope) {
-            Ok(Some(pair)) => pair,
-            Ok(None) => {
-                thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-            Err(_) => {
-                listener = None;
-                advertised = None;
-                continue;
-            }
-        };
-        let remote = incoming.1;
-        let Ok((link, key)) = authenticate(&policy, source, &mut limits, &retries, incoming) else {
-            log("service_auth_refused", json!({}));
-            continue;
-        };
-        let controller = Controller::new(remote, &link, key.clone());
-        if !source.live()
-            || sessions.iter().any(|s| s.controller.matches(&controller))
-            || !source.permitted().is_ok_and(|set| set.allows(&key))
-            || !mini_core::desktop::local().addresses.contains(&ip)
-        {
-            continue;
-        }
-        if console.is_none() {
-            console = windows::Console::open(remote);
-            if console.is_none() {
-                log("console_unavailable", json!({}));
-                continue;
+            if let Some(d) = self.bridge.link.as_mut() {
+                d.left(s.id);
             }
         }
-        if !source.live() || !source.permitted().is_ok_and(|set| set.allows(&key)) {
-            continue;
+        if self.sessions.is_empty() {
+            self.console.take();
         }
-        let Ok(d) = Desktop::open() else { continue };
-        serial += 1;
-        match Session::start(
-            serial,
-            controller,
-            ip,
-            link,
-            d.list.clone(),
-            desktop_state(),
-            true,
-        ) {
-            Ok(session) => {
-                retries.remove(&key);
-                sessions.push(session);
-            }
-            Err(_) => {
-                CONTROLS.lock().unwrap().remove(&serial);
-                windows::remove_peer(serial);
-            }
-        }
+        Ok(())
     }
-    for s in &sessions {
-        s.control.interrupt(true);
-    }
-    windows::cancel_console();
-    for s in sessions {
-        let _ = s.worker.join();
-    }
-    Ok(())
 }
+
+impl DesktopLink {
+    fn allows(&self, key: &str) -> bool {
+        match &self.policy {
+            Some(p) if key == "password" => p.password.is_some(),
+            Some(p) => p.allowed.iter().any(|k| k == key),
+            None => self.once.is_some() && key == "request",
+        }
+    }
+}
+
+fn capabilities(
+    machine: &Policy,
+    allowed: &MachineAccess,
+    desktop: Option<&DesktopLink>,
+) -> Option<(bool, bool, bool, String)> {
+    let caps = if let Some(d) = desktop {
+        let p = d.policy.as_ref()?;
+        (
+            p.password.is_some(),
+            !p.allowed.is_empty(),
+            true,
+            d.name.clone(),
+        )
+    } else {
+        let (password, trust) = allowed.capabilities(machine);
+        (password, trust, false, String::new())
+    };
+    (caps.0 || caps.1).then_some(caps)
+}
+
+#[cfg(test)]
+mod bridge_tests;
 
 #[cfg(test)]
 mod tests {

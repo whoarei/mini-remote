@@ -23,7 +23,7 @@
 #include "session_bar.hpp"
 #ifndef MR_DESKTOP_AGENT
 #include "session_client.inc"
-#include "desktop_route.inc"
+#include "desktop_bridge.inc"
 #endif
 using Microsoft::WRL::ComPtr;
 namespace {

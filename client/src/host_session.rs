@@ -73,6 +73,14 @@ impl Session {
     pub fn stop(&mut self, disconnect: bool) -> std::io::Result<()> {
         if let Input::Running(pipe) = &mut self.input {
             let command = if disconnect { "DISCONNECT_ALL" } else { "STOP" };
+            #[cfg(windows)]
+            let command = if EXITING.load(Ordering::SeqCst)
+                || (!disconnect && self.activity == Activity::Listening && self.pending.is_none())
+            {
+                "DETACH"
+            } else {
+                command
+            };
             writeln!(pipe, "{command}")?;
         }
         self.pending = None;
@@ -259,6 +267,9 @@ fn share_worker(
         "--access"
     });
     if routed {
+        #[cfg(windows)]
+        command.arg("--service-ui");
+        #[cfg(unix)]
         command.arg("--routed");
     }
     let mut worker = command

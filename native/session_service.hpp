@@ -98,7 +98,7 @@ inline DWORD agentPid() {
                : 0;
 }
 using Request = std::array<int, 10>;
-enum Op : int { Begin, Monitors, Cursor, Input, StartVideo, Frame, EndVideo, Connected, AddPeer, RemovePeer, PollDisconnect };
+enum Op : int { Begin, Monitors, Cursor, Input, StartVideo, Frame, EndVideo, Connected, AddPeer, RemovePeer, PollDisconnect, InteractiveSession };
 // An Input reply with no payload. The desktop is still authorized and live.
 constexpr int InputRejected = -3;
 inline bool read(HANDLE h, void *out, DWORD bytes) {

@@ -1,9 +1,7 @@
 // Exercise the same pipe framing used for desktop control with synthetic
 // data only. No SCM changes, capture or input on this machine.
 #define NOMINMAX
-#include <winsock2.h>
 #include <windows.h>
-#pragma comment(lib, "ws2_32.lib")
 #include <cassert>
 #include <cstdio>
 #include <thread>
@@ -11,48 +9,70 @@
 #include <algorithm>
 #include <vector>
 #include "../native/session_client.inc"
-#include "../native/desktop_route.inc"
+#include "../native/desktop_bridge.inc"
 
-// Test the production socket handoff on loopback. Only an accepted socket
-// crosses the local pipe. The listening socket is retained across sessions.
-static void handoff() {
-    WSADATA wsa;
-    assert(!WSAStartup(MAKEWORD(2, 2), &wsa));
-    const auto name = std::wstring(DesktopRoute) + L".test." + std::to_wstring(GetCurrentProcessId());
-    router.reset(CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 4096, 100, nullptr));
-    assert(router.get()!=INVALID_HANDLE_VALUE);
-    receiver.reset(CreateFileW(name.c_str(), GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr));
-    assert(receiver.get()!=INVALID_HANDLE_VALUE);
-    routePid=GetCurrentProcessId();
-    SOCKET server=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
-    sockaddr_in a{};
-    a.sin_family=AF_INET;
-    a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-    int size=sizeof(a);
-    assert(!bind(server,reinterpret_cast<sockaddr*>(&a),size));
-    assert(!getsockname(server,reinterpret_cast<sockaddr*>(&a),&size));
-    assert(!listen(server,4));
-    for(int i=0;i<2;++i){
-        SOCKET c=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
-        assert(!connect(c,reinterpret_cast<sockaddr*>(&a),size));
-        SOCKET accepted=accept(server,nullptr,nullptr);
-        assert(accepted!=INVALID_SOCKET && win_route_send(accepted));
-        closesocket(accepted);
-        auto routed=SOCKET(win_route_receive());
-        assert(routed && routed!=INVALID_SOCKET);
-        DWORD limit=1500;
-        setsockopt(routed,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&limit),sizeof(limit));
-        char b;
-        assert(send(c,"A",1,0)==1 && recv(routed,&b,1,0)==1 && b=='A');
-        closesocket(c);
-        closesocket(routed);
+// Run the ordinary user side in a second process. Neither endpoint can
+// rely on handles or globals from the other process.
+static int waitMessage(std::vector<BYTE> &buf) {
+    for (int tries = 0; tries < 500; ++tries) {
+        const int n = win_bridge_read(buf.data(), DWORD(buf.size()));
+        if (n)
+            return n;
+        Sleep(10);
     }
-    closesocket(server);
-    receiver.reset();
-    assert(!win_route_poll(1,false));
-    router.reset();
-    WSACleanup();
+    return 0;
+}
+static std::wstring testPipe(DWORD pid) {
+    return std::wstring(DesktopBridge) + L".test." + std::to_wstring(pid);
+}
+static int desktopClient(DWORD server) {
+    bridge = bridgeClient(testPipe(server).c_str(), server);
+    assert(bridge);
+    std::vector<BYTE> payload(MaxMessage, 17), result(MaxMessage);
+    assert(win_bridge_write(payload.data(), MaxMessage));
+    assert(win_bridge_write(payload.data(), 7));
+    assert(waitMessage(result) == int(MaxMessage) && result == payload);
+    win_bridge_close();
+    return 0;
+}
+static void desktopBridge() {
+    const auto pid = GetCurrentProcessId();
+    const auto name = testPipe(pid);
+    const auto owner = currentUser();
+    assert(!createBridge(name.c_str(), L"invalid", owner));
+    wchar_t exe[32768]{};
+    assert(GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe)));
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        bridge = createBridge(name.c_str(), owner, L"S-1-5-19");
+        assert(bridge && !createBridge(name.c_str(), owner, L"S-1-5-19"));
+        auto args = L"\"" + std::wstring(exe) + L"\" --desktop-test " + std::to_wstring(pid);
+        STARTUPINFOW start{};
+        start.cb = sizeof(start);
+        PROCESS_INFORMATION child{};
+        assert(CreateProcessW(exe, args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                              &start, &child));
+        Handle process(child.hProcess), thread(child.hThread);
+        for (int tries = 0; tries < 500; ++tries) {
+            if (ConnectNamedPipe(bridge.get(), nullptr) || GetLastError() == ERROR_PIPE_CONNECTED)
+                break;
+            Sleep(10);
+        }
+        DWORD peer = 0;
+        assert(GetNamedPipeClientProcessId(bridge.get(), &peer) && peer == child.dwProcessId);
+        std::vector<BYTE> payload(MaxMessage, 17), result(MaxMessage);
+        assert(waitMessage(result) == int(MaxMessage) && result == payload);
+        assert(waitMessage(result) == 7);
+        assert(!win_bridge_write(payload.data(), MaxMessage + 1));
+        assert(win_bridge_write(payload.data(), MaxMessage));
+        assert(WaitForSingleObject(process.get(), 6000) == WAIT_OBJECT_0);
+        DWORD code;
+        assert(GetExitCodeProcess(process.get(), &code) && !code);
+        assert(win_bridge_read(result.data(), MaxMessage) < 0);
+        win_bridge_close();
+    }
+    bridge = createBridge(name.c_str(), owner, L"S-1-5-19");
+    assert(bridge && !bridgeClient(name.c_str(), pid + 1));
+    win_bridge_close();
 }
 
 // Drive the real admission and transition checks with a simulated Windows
@@ -138,6 +158,8 @@ static void transitions() {
     assert(!bindConsoleThread()); // UAC on an unlocked desktop
     fixture::signedIn = false;
     assert(bindConsoleThread()); // pre-login console
+    BYTE session[4]{};
+    assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     for (int i = 1; i <= 16; ++i)
         assert(handleRequest({AddPeer, i, 1}, nullptr, encoding) == 0);
     assert(handleRequest({AddPeer, 17, 1}, nullptr, encoding) == -1);
@@ -168,7 +190,12 @@ static void transitions() {
     assert(fixture::keys == 1); // no late input after login
     selected.clear();
     assert(bindConsoleThread());
+    assert(handleRequest({InteractiveSession}, session, encoding) == 4);
+    DWORD actual = 0;
+    memcpy(&actual, session, 4);
+    assert(actual == consoleId);
     fixture::locked = true;
+    assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     fixture::desktop = L"Winlogon";
     assert(!defaultDesktop());
     selected.clear();
@@ -289,8 +316,10 @@ void test() {
 }
 } // namespace configTest
 
-int main() {
+int main(int argc, char **argv) {
     _set_error_mode(_OUT_TO_STDERR);
+    if (argc == 3 && std::string(argv[1]) == "--desktop-test")
+        return desktopClient(std::stoul(argv[2]));
     if (!agentToken())
         return 1;
     Request stream = {StartVideo, -1920, 0, 3840, 1080, 3840, 1080, 30, 16};
@@ -307,8 +336,8 @@ int main() {
     assert(!validInput({Input, 4, 0, 0}));
     assert(!win_console_open(0x0a000001)); // SCM has not authorized this test process.
     configTest::test();
-    handoff();
+    desktopBridge();
     pairPipe();
     transitions();
-    puts("Socket handoff, 16-member console, service reconfiguration, machine input bounds, local-only channel, frame transfer and manual stop passed");
+    puts("Local IPC, 16-member console, service reconfiguration, machine input bounds, local-only channel, frame transfer and manual stop passed");
 }

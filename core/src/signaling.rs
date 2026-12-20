@@ -496,6 +496,29 @@ impl Signal {
     /// Called after desktop approval and successful binding persistence.
     /// No writes during locked sessions or short-lived retry authentication.
     pub fn bind_identity(&mut self, host: &str, client: &str, may_link: bool) -> Result<()> {
+        self.bind_identity_using(host, client, may_link, crate::identity::link)
+    }
+
+    #[cfg(windows)]
+    pub fn bind_desktop_identity(
+        &mut self,
+        host: &str,
+        client: &str,
+        mut persist: impl FnMut(&str, bool) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(self.server);
+        self.bind_identity_using(host, client, true, |peer, _, commit| {
+            persist(&peer.id, commit)
+        })
+    }
+
+    fn bind_identity_using(
+        &mut self,
+        host: &str,
+        client: &str,
+        may_link: bool,
+        mut persist: impl FnMut(&crate::identity::Peer, &str, bool) -> Result<()>,
+    ) -> Result<()> {
         let Some(peer) = self.peer.clone() else {
             return Ok(());
         };
@@ -507,7 +530,7 @@ impl Signal {
                 self.send("transient")?;
                 return Ok(());
             }
-            crate::identity::link(&peer, &relation, false)?;
+            persist(&peer, &relation, false)?;
             self.send(&ready)?;
             ensure!(self.receive(4096)? == ready);
         } else {
@@ -516,10 +539,10 @@ impl Signal {
                 return Ok(());
             }
             ensure!(status == ready && may_link);
-            crate::identity::link(&peer, &relation, false)?;
+            persist(&peer, &relation, false)?;
             self.send(&ready)?;
         }
-        crate::identity::link(&peer, &relation, true)?;
+        persist(&peer, &relation, true)?;
         if !self.server {
             let _ = crate::storage::inherit_profile(host, &peer.id);
         }

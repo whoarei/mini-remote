@@ -43,7 +43,7 @@ impl CipherSuite for Suite {
     type KeyExchange = opaque_ke::TripleDh<opaque_ke::Ristretto255, sha2::Sha512>;
     type Ksf = Argon2<'static>;
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasswordFile {
     setup: String,
     record: String,
@@ -185,7 +185,7 @@ pub fn valid_key(s: &str) -> bool {
         && s.bytes().any(|b| b != b'0')
 }
 pub use crate::device_name::valid_peer as valid_device_name;
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Keys {
     pub public: String,
     private: String,
