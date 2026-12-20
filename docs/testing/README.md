@@ -24,6 +24,8 @@
 
 运行 `./build/verify-interactions.ps1 -WindowsOnly` 可检查界面。[页面测试](../../build/test-conversations.cjs)模拟仅授权长期密码并安装成功，切到其他页面再返回「本机」，检查「服务运行中」「更新服务配置」和密码授权勾选状态。两项测试都不安装服务，真实控制台就绪和远控连接仍需[实机验收](../operations.md#windows-无人值守验收)。
 
+运行 `./build/verify.ps1` 时，[Windows 服务测试](../../host/src/access/system/bridge_tests.rs)使用回环连接验证托盘反复接入与退出、审批期间探测、授权有效期、密码注册版本和审批回执。实机验收时请分别勾选和取消后台授权。退出托盘后，已获后台授权的连接应保持，桌面专用连接应结束，重新打开托盘应能断开仍在运行的成员。
+
 ## Linux 主窗口和原生会话回归
 
 先按[构建说明](../linux-arm64-build.md)安装开发依赖并生成离线手册。运行 `bash build/test-tauri-linux.sh` 在独立网络、Xvfb 和会话总线上加载真实 WebKitGTK，检查旧设置、访问页面和 mrctl。安装 xdotool 后还会点击标题栏的最小化按钮，并通过本机命令恢复窗口。工作目录需允许创建非特权用户和网络命名空间。
@@ -46,4 +48,4 @@ LAB_TAURI=1 unshare -Urn sh build/test-dual.sh
 LAB_TAURI=1 LAB_LOGIN_GROUP=1 unshare -Urn sh build/test-dual.sh
 ```
 
-`build/test-access.sh` 还验证跨网段来源未保存时使用密码认证、开启限制后拒绝、加入例外后恢复，以及设备会话审批不受影响。Windows 在 Visual Studio 开发者 PowerShell 中运行 `./build/test-display.ps1`，通过本机回环和模拟控制台验证连接交接、16 名成员上限及按编号断开。上述测试未安装服务。正式部署前还需测试真实管理员授权、冷启动、锁屏、切换用户、退出托盘和卸载。
+`build/test-access.sh` 还验证跨网段来源未保存时使用密码认证、开启限制后拒绝、加入例外后恢复，以及设备会话审批不受影响。Windows 在 Visual Studio 开发者 PowerShell 中运行 `./build/test-display.ps1`，通过本机消息管道和模拟控制台验证消息边界、桌面会话检查、16 名成员上限及按编号断开。上述测试未安装服务。正式部署前还需测试真实管理员授权、冷启动、锁屏、切换用户、退出托盘和卸载。

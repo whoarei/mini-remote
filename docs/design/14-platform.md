@@ -37,9 +37,11 @@ Deepin 从 /usr/lib/mini-remote/mini-remote 启动。旧自启项的 mini-remote
 
 ![后台凭据验证和控制台代理的权限边界](../diagrams/windows-service.svg)
 
-[MiniRemoteAccess](../../host/src/access/system.rs) 维护监听、并发成员、撤销和重连。管理账户在活动控制台运行时，[本机命名管道](../../native/desktop_route.inc)限定客户端账户与会话，用户代理核对 SCM 的服务进程号。服务把每个已经接受的连接交给该代理处理，监听套接字始终保留在服务端。
+[MiniRemoteAccess](../../host/src/access/system.rs) 持有监听端口和所有已接入的远控连接，核对实际来源、验证凭据、协商 WebRTC 并管理并发成员。服务在独立线程处理认证和审批，等待期间仍可响应状态查询。托盘启动、退出或重启都不转移套接字。
 
-没有可用交互代理时，由网络服务核对管理员批准的[授权快照](../../client/src/session_service.rs)与当前有效权限。首个认证通过的成员接入时打开 [MiniRemoteSession 控制台代理](../../native/console_agent.inc)。每位成员独立加入、退出或被现场断开。桌面改变时结束旧代理，重新验证后才能访问新桌面。控制台访问不使用 RDP。
+管理账户在活动控制台解锁时，托盘启动[用户进程](../../host/src/access/system/desktop.rs)，通过[本机命名管道](../../native/desktop_bridge.inc)临时提供桌面授权和审批结果。服务核对管理账户、当前会话和已安装的主机身份，用户进程核对 SCM 的服务进程号。剪贴板、文本、声音及用户配置的读写留在登录账户下。管道断开或心跳过期后，桌面专用权限立即失效。恢复托盘后重新显示仍在运行的后台会话，不自动向旧会话开放剪贴板和声音。
+
+服务检查管理员批准的[授权快照](../../client/src/session_service.rs)与当前有效权限的交集。首个通过认证的成员接入时打开 [MiniRemoteSession 控制台代理](../../native/console_agent.inc)。桌面专用连接还要求代理确认当前为同一会话的默认输入桌面。每位成员独立加入、退出或被现场断开。桌面切换后旧代理退出，重新验证后才能访问新桌面。控制台访问不使用 RDP。
 
 ## Deepin 登录界面与锁屏
 
