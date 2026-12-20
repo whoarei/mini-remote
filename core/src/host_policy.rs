@@ -7,6 +7,18 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+/// Refresh only the desktop credentials. Never replace the host identity,
+/// listener address or administrator-approved network scope over this channel.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopUpdate {
+    pub serial: u64,
+    pub host: String,
+    pub permissions: Permissions,
+    pub password: Option<crate::access::PasswordFile>,
+    pub locked_methods: Option<Vec<String>>,
+}
+
 pub const MAX_PEERS: usize = 16;
 pub const APPROVAL_TTL: Duration = Duration::from_secs(45);
 pub const COMMIT_TTL: Duration = Duration::from_secs(5);

@@ -344,6 +344,7 @@ pub fn remove_for_uninstall() -> bool {
 }
 #[tauri::command]
 pub async fn remote_service_manage(
+    edit_id: Option<u64>,
     action: ServiceAction,
     devices: Vec<String>,
     password: bool,
@@ -351,8 +352,9 @@ pub async fn remote_service_manage(
 ) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let guard = crate::SESSION.try_lock().map_err(|_| "请稍后重试")?;
-        if !guard.idle() || !mini_host::desktop_available() {
-            return Err("请先解锁本机并结束远控会话".to_owned());
+        crate::policy_edit::check(edit_id)?;
+        if guard.host.is_some() {
+            return Err("请先结束被控或分享会话".to_owned());
         }
         let state = status();
         match (action, state) {

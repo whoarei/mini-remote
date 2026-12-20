@@ -78,7 +78,7 @@ pub(super) struct Control {
     #[cfg(windows)]
     pub(super) ui: Option<Arc<system::Ui>>,
     pub(super) admission: DesktopState,
-    pub(super) lock_allowed: bool,
+    pub(super) lock_allowed: AtomicBool,
     pub(super) cancelled: AtomicBool,
     pub(super) connected: AtomicBool,
     pub(super) signaling: Mutex<Option<TcpStream>>,
@@ -152,6 +152,7 @@ struct Session {
     id: u64,
     controller: Controller,
     control: Arc<Control>,
+    revoked: bool,
     worker: thread::JoinHandle<Result<()>>,
 }
 
@@ -173,7 +174,7 @@ impl Session {
             #[cfg(windows)]
             ui: controller.ui.clone(),
             admission,
-            lock_allowed,
+            lock_allowed: AtomicBool::new(lock_allowed),
             cancelled: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             signaling: Mutex::new(Some(link.interrupt_handle()?)),
@@ -207,6 +208,7 @@ impl Session {
             id,
             controller,
             control,
+            revoked: false,
             worker,
         })
     }
@@ -220,6 +222,9 @@ struct Listener {
 }
 impl Listener {
     fn open(ip: Ipv4Addr, policy: &Policy, first: bool, locked: bool) -> Result<Self> {
+        Self::bind(ip, Self::announce(policy, locked)?, first)
+    }
+    fn announce(policy: &Policy, locked: bool) -> Result<Announcement> {
         let keys = policy.keys.as_ref().context("no host identity")?;
         ensure!(policy.password.is_some() || !policy.allowed.is_empty());
         let announcement = Announcement::access(
@@ -235,7 +240,7 @@ impl Listener {
                 .any(|k| !locked || policy.allows_locked_method(k)),
             !locked && !std::env::args().any(|v| v == "--background"),
         );
-        Self::bind(ip, announcement, first)
+        Ok(announcement)
     }
 
     fn bind(ip: Ipv4Addr, announcement: Announcement, first: bool) -> Result<Self> {
@@ -441,7 +446,37 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 false,
             )?);
         }
+        let mut refresh = None;
         while active() {
+            if let Some(raw) = refresh.take().or_else(|| local.updates.try_recv().ok()) {
+                let update: mini_core::host_policy::DesktopUpdate = serde_json::from_str(&raw)?;
+                let serial = update.serial;
+                policy.refresh(update)?;
+                retries.retain(|key, _| policy.allowed.contains(key));
+                if !policy.unattended() {
+                    listener = None;
+                } else if let Some(l) = listener.as_mut() {
+                    // Keep the routed socket (and its exclusive desktop lease).
+                    l.announcement = Listener::announce(&policy, desktop_state().locked)?;
+                    l.discovery = None;
+                    l.discovery = l.announcement.publish(&[IpAddr::V4(ip)], 47321).ok();
+                }
+                for s in &mut sessions {
+                    let method = &s.controller.method;
+                    if valid_key(method) && !policy.allowed.contains(method) {
+                        s.revoked = true;
+                        s.control.interrupt(true);
+                    }
+                    // A changed password cannot keep its old lock-screen privilege.
+                    if !policy.allows_locked_method(method) {
+                        s.control.lock_allowed.store(false, Ordering::Release);
+                    }
+                }
+                println!("POLICY_APPLIED {serial}");
+                if sessions.is_empty() && !policy.unattended() {
+                    return Ok(());
+                }
+            }
             if last_network_check.elapsed() >= Duration::from_secs(2) {
                 let desktop = mini_core::desktop::local();
                 ensure!(desktop.addresses.contains(&ip), "interface changed");
@@ -464,7 +499,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 match after_session(
                     &method,
                     &policy.allowed,
-                    s.control.cancelled.load(Ordering::Acquire),
+                    s.control.cancelled.load(Ordering::Acquire) && !s.revoked,
                     s.control.connected.load(Ordering::Acquire),
                     result.is_err(),
                 ) {
@@ -583,6 +618,10 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 (identity, tag),
             );
 
+            if let Ok(raw) = local.updates.try_recv() {
+                refresh = Some(raw);
+                continue;
+            }
             let Ok((link, kind)) = auth else {
                 log("auth_failed", json!({}));
                 thread::sleep(Duration::from_millis(350));
@@ -663,6 +702,10 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     continue;
                 }
             }
+            if let Ok(raw) = local.updates.try_recv() {
+                refresh = Some(raw);
+                continue;
+            }
             next_id += 1;
             let id = next_id;
             retries.remove(kind);
@@ -682,7 +725,10 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     super::STOP.store(true, Ordering::Release);
     drop(listener);
     for s in sessions {
-        if valid_key(&s.controller.method) && s.control.cancelled.load(Ordering::Acquire) {
+        if !s.revoked
+            && valid_key(&s.controller.method)
+            && s.control.cancelled.load(Ordering::Acquire)
+        {
             println!("SUSPEND {}", s.controller.method);
         }
         let _ = s.worker.join();

@@ -221,12 +221,10 @@ pub fn access_status() -> Result<Value, String> {
         .map_err(|_| "无法读取本机访问设置，已停用长期访问".into())
 }
 #[tauri::command]
-pub async fn access_change(change: Change) -> Result<Value, String> {
+pub async fn access_change(change: Change, edit_id: Option<u64>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let guard = super::SESSION.try_lock().map_err(|_| "会话繁忙")?;
-        if !guard.idle() {
-            return Err("请先结束远控会话".to_owned());
-        }
+        let live = crate::host_session::check_edit(&guard, &change, edit_id)?;
         let s = if matches!(change, Change::Reset) {
             Store::new().map_err(|_| "无法重置访问配置")?
         } else {
@@ -236,7 +234,7 @@ pub async fn access_change(change: Change) -> Result<Value, String> {
             s
         };
         s.save().map_err(|_| "无法保存本机访问设置")?;
-        crate::host_session::clear_retry();
+        crate::host_session::refresh(guard, live)?;
         Ok(s.snapshot())
     })
     .await
@@ -265,6 +263,17 @@ pub fn check_enabled() -> Result<()> {
     Ok(())
 }
 
+pub fn desktop_update(ip: Ipv4Addr, serial: u64) -> Result<mini_core::host_policy::DesktopUpdate> {
+    let s = Store::load()?;
+    ensure!(s.ip == Some(ip) && !s.paused);
+    Ok(mini_core::host_policy::DesktopUpdate {
+        serial,
+        permissions: s.permissions(),
+        host: s.keys.public,
+        password: s.password,
+        locked_methods: None,
+    })
+}
 pub fn policy(ip: Ipv4Addr) -> Result<Value> {
     let s = Store::load().context("无法读取被控配置")?;
     ensure!(s.ip == Some(ip), "网卡不匹配");
@@ -314,7 +323,8 @@ pub fn save_pause(paused: bool) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn set_access_paused(paused: bool) -> Result<(), String> {
+pub fn set_access_paused(paused: bool, edit_id: Option<u64>) -> Result<(), String> {
+    crate::policy_edit::check(edit_id)?;
     let guard = super::SESSION.try_lock().map_err(|_| "会话繁忙")?;
     if guard.host.is_some() {
         return Err("请先结束当前被控会话".into());

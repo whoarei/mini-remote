@@ -29,7 +29,7 @@ impl Worker {
         Ok(())
     }
     fn text(&self, op: TextOp, value: String) -> Option<String> {
-        if !active() {
+        if !active() || crate::input::editing() {
             return None;
         }
         match op {
@@ -118,6 +118,11 @@ impl Worker {
                 let cmd = line.trim();
                 if let Some(arg) = cmd.strip_prefix("CLIPBOARD ") {
                     self.clipboard = arg == "ON";
+                    continue;
+                }
+                if let Some(raw) = cmd.strip_prefix("POLICY ") {
+                    self.pipe
+                        .write(&Command::Refresh(serde_json::from_str(raw)?))?;
                     continue;
                 }
                 self.pipe.write(&Command::Action(cmd.to_owned()))?;

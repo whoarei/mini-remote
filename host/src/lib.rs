@@ -136,6 +136,10 @@ fn session(
         running() && d.list == list,
         "signaling stopped or display list changed"
     );
+    let _controller = screen
+        .is_none()
+        .then(|| mini_core::local_edit::Signal::Controller.hold())
+        .transpose()?;
     control.connected()?;
     let _history = (!unattended()).then(|| {
         mini_core::storage::history::ConnectionLog::start(remote, false, identity.clone())
@@ -202,10 +206,12 @@ fn stream(
     while active() && !cancelled.load(Ordering::Acquire) {
         peer.pump()?;
         let current = access::desktop_state();
-        if !control.lock_allowed && (current.locked || current != control.admission) {
+        if !control.lock_allowed.load(Ordering::Acquire)
+            && (current.locked || current != control.admission)
+        {
             break;
         }
-        if current != desktop || *input::PAUSED.lock().unwrap() {
+        if current != desktop || input::editing() || *input::PAUSED.lock().unwrap() {
             d.release();
             desktop = current;
         }
@@ -236,8 +242,11 @@ fn stream(
             );
             layout = Instant::now();
         }
-        let can_input =
-            enabled && !stalled && !format_pending && last_frame.elapsed() < Duration::from_secs(1);
+        let can_input = enabled
+            && !stalled
+            && !input::editing()
+            && !format_pending
+            && last_frame.elapsed() < Duration::from_secs(1);
         if screen.is_none() {
             text.poll(peer, &mut d, epoch, selected, can_input && !desktop.locked)?;
         }
@@ -388,7 +397,7 @@ fn stream(
                 {
                     seq = seq.max(s);
                     let paused = input::PAUSED.lock().unwrap();
-                    if !*paused && !desktop.transitioning {
+                    if !*paused && !input::editing() && !desktop.transitioning {
                         if let Some(target) = d.mouse(id, x, y, button, down)? {
                             cursor.injected(Instant::now(), target);
                         }
@@ -401,7 +410,7 @@ fn stream(
                     down,
                 } if enabled && !stalled && e == epoch && selected == id => {
                     let paused = input::PAUSED.lock().unwrap();
-                    if !*paused && !desktop.transitioning {
+                    if !*paused && !input::editing() && !desktop.transitioning {
                         d.key(scan, down)?;
                     }
                 }

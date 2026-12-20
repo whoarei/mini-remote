@@ -3,20 +3,74 @@ window.hostAccess=(()=>{
   const box=$('#access-policy'),summary=$('#access-summary');
   let next=0, revision=0, failures=0, checkingAddress=false, scrollRequested=false, rendered='';
   const host=$('#host'), note=$('#access-note');
+  let controller=false, editId, starting=false, timer, generation=0;
+  const guarded=()=>controller||!!(hostSession&&!hostSession.watch&&hostSession.peers.size);
+  const protectedArgs=()=>editId===undefined?{}:{editId};
+  const active=()=>controller||sharing&&!standbyIdle;
   function updateAvailability(){
     const pending=hostSession?.pending||hostSession?.stopPending||hostSession?.stopping;
-    box.disabled=!!(accessBusy||connecting||pending);
-    note.textContent=connecting?'正在控制其他设备，结束远控后可修改设置。':
-      pending?'请先处理当前请求或等待会话结束。':'';
+    const editing=editId!==undefined,locked=guarded()&&!editing;
+    box.disabled=!!(accessBusy||pending||starting||locked);
+    $('#access-local').hidden=!locked&&!editing&&!starting;
+    $('#local-edit').hidden=editing;
+    $('#local-edit').disabled=!!(starting||pending||accessBusy);
+    $('#local-finish').hidden=!editing;
+    $('#local-finish').disabled=accessBusy;
+    note.textContent=pending?'请先处理当前请求或等待会话结束。':
+      starting?'正在暂停远程输入…':
+      editing?'远端仍能看到画面，键鼠和文本输入已暂停。保存、离开或约两分钟后恢复。':
+      locked?'仅本机可修改访问设置。修改期间会暂停远程输入，连接保持。':'';
     note.hidden=!note.textContent;
     const generate=$('#random-password');
-    if(generate)generate.disabled=sharing&&!standbyIdle;
+    if(generate)generate.disabled=active();
     updateEye();
   }
+  async function checkController(){
+    const remote=await invoke('remote_input_active').catch(()=>true);
+    if(controller===!!remote)return;
+    controller=!!remote;
+    if(controller&&editId===undefined)clearSecrets();
+    updateAvailability();
+  }
+  function finishEdit(){
+    generation++;
+    starting=false;
+    clearTimeout(timer);
+    if(editId===undefined)return;
+    const id=editId;
+    editId=undefined;
+    void invoke('end_local_edit',{id}).catch(()=>{});
+    rendered='';
+    clearSecrets();
+    updateAvailability();
+  }
+  $('#local-finish').onclick=()=>{finishEdit();void reload()};
+  $('#local-edit').onclick=async()=>{
+    if(starting||accessBusy||!guarded())return;
+    const ticket=++generation;
+    starting=true;
+    updateAvailability();
+    try{
+      const id=await invoke('begin_local_edit');
+      if(!Number.isSafeInteger(id))throw Error('无法确认远程输入已暂停');
+      if(ticket!==generation||host.hidden||document.hidden){
+        await invoke('end_local_edit',{id});return;
+      }
+      editId=id;
+      // Always start with a clean form after remote input has stopped.
+      clearSecrets();
+      box.replaceChildren();
+      rendered='';
+      timer=setTimeout(()=>{finishEdit();void reload()},115000);
+      await reload();
+    }catch(e){showToast(String(e))}
+    finally{if(ticket===generation){starting=false;updateAvailability()}}
+  };
+  setInterval(()=>{if(!host.hidden&&!document.hidden)void checkController()},500);
   function updateEye(visible){
     const field=$('#new-password'),eye=$('#password-eye');
     if(!field||!eye)return;
-    const live=sharing&&!standbyIdle;
+    const live=active();
     const show=!live&&!!field.value&&(visible??(field.type==='text'));
     field.type=show?'text':'password';
     eye.disabled=live||!field.value;
@@ -30,6 +84,7 @@ window.hostAccess=(()=>{
     if(field){field.value='';updateEye(false);box.oninput?.()}
   }
   function leave(){
+    finishEdit();
     clearSecrets();
     rendered='';
     scrollRequested=false;
@@ -40,24 +95,27 @@ window.hostAccess=(()=>{
     scrollRequested=true;
     selectTab($('#in'));
   }
-  // Reserve the local host only for writes. An idle listener must still
-  // accept requests while the settings are visible or being edited.
-  async function write(action, confirmation=''){
-    if(accessBusy||connecting||hostSession?.pending||hostSession?.stopPending||hostSession?.stopping)return false;
+  // Only disruptive writes stop the inbound worker. Outbound viewers
+  // never use these credentials.
+  async function write(action, confirmation='',restart=true){
+    if(accessBusy||starting||(guarded()&&editId===undefined)||
+      hostSession?.pending||hostSession?.stopPending||hostSession?.stopping)return false;
     const current=hostSession;
-    const disconnect=sharing&&!standbyIdle;
+    const disconnect=restart&&sharing&&!standbyIdle;
     const prompt=[confirmation,disconnect?'此操作会断开当前被控连接或屏幕分享。':''].filter(Boolean).join('\n');
     if(prompt&&!confirm(prompt+'\n确定继续吗？'))return false;
     accessBusy=true;
     updateAvailability();
     try{
+      const id=editId;
       if(disconnect){
         const task=sessionTask;
-        await stopHost();
+        await stopHost({forSettings:true,editId:id});
         await task.catch(()=>{});
-      }else if(current)await stopIdle();
-      if(sharing||connecting)throw Error('会话状态已变化，请重新确认。');
+      }else if(restart&&current)await stopIdle();
+      if(id!==editId||restart&&sharing)throw Error('会话状态已变化，请重新确认。');
       await action();
+      finishEdit();
       rendered='';
       await reload(true);
       return true;
@@ -92,6 +150,7 @@ window.hostAccess=(()=>{
     if(accessBusy&&!force)return;
     const ticket=++revision;
     try {
+      await checkController();
       const settings=await invoke('access_status');
       if(ticket!==revision||!settings?.devices)return;
       accessPolicy=settings;
@@ -132,12 +191,13 @@ window.hostAccess=(()=>{
       box.textContent='无法读取本机地址，请刷新重试。';
     }
   }
-  function change(change,confirmation=''){
+  function change(change,confirmation='',disconnect=false){
+    const restart=disconnect||change.kind==='reset'||!!(hostSession?.standby&&change.ip&&change.ip!==hostSession.ip);
     return write(async()=>{
-      accessPolicy=await invoke('access_change',{change});
+      accessPolicy=await invoke('access_change',{change,...protectedArgs()});
       recovered();
       if(change.kind==='reset')hostPaused=false;
-    },confirmation);
+    },confirmation,restart);
   }
   function render(local){
     box.innerHTML=`<div class="desktop-access">
@@ -159,6 +219,7 @@ window.hostAccess=(()=>{
       <label><input type="checkbox" id="policy-trust">允许可信设备免码连接</label>
       <small id="access-risk">验证通过后可直接操作所有屏幕。仅凭 IP 请求控制和新增绑定需要你确认。</small>
       <h3>可信设备</h3><div id="grants"></div>
+      <label id="disconnect-option" hidden><input type="checkbox" id="disconnect-existing">同时断开当前所有被控连接</label>
       <p role="alert" id="access-warning"></p>
       <div class="row access-actions"><button id="revoke-all">撤销桌面访问</button><button id="access-cancel">放弃修改</button><button class="main-action" id="access-save">保存桌面设置</button></div>
     </div>
@@ -215,9 +276,12 @@ window.hostAccess=(()=>{
       }
       const message=request.kind==='reset'?'清除当前用户的可信设备和长期密码，同时撤销已授权的登录前和锁屏访问。':
         invalidates?'旧密码将立即停用，相关无人值守连接会断开。新密码需在下方更新服务配置后才能用于无人值守。':
-        saved.service==='ready'?'保存设置可能中断受影响的无人值守连接。':'';
+        saved.trust_enabled&&!request.trust?'关闭免码访问会断开通过可信设备授权建立的连接。':
+        request.edits.some(e=>e.action==='pause'||e.action==='remove')?'通过所选设备授权建立的连接会断开。':
+        saved.service==='ready'?'新连接将使用保存后的设置。已失效的后台授权不能继续使用。':'';
       try{
-        if(!await change(request,message))return;
+        const disconnect=!$('#disconnect-option').hidden&&$('#disconnect-existing').checked;
+        if(!await change(request,message,disconnect))return;
         showToast(request.kind==='reset'?'已撤销桌面访问':'桌面设置已保存');
         if(!sharing)void localInfo();
       }catch(e){warning.textContent=String(e)}
@@ -252,7 +316,7 @@ window.hostAccess=(()=>{
       secret.value!==''||address.value!==initialAddress;
     const dirty=()=>edited()||!!saved.ip&&address.value!==saved.ip;
     $('#revoke-all').onclick=()=>apply({kind:'reset'});
-    $('#access-cancel').onclick=()=>{clearSecrets();render(local);updateAvailability()};
+    $('#access-cancel').onclick=()=>{finishEdit();clearSecrets();render(local);updateAvailability()};
     $('#access-save').onclick=()=>apply({kind:'save',ip:address.value,trust:trust.checked,
       enabled:use.checked,password:secret.value,edits:Array.from(edits,([id,action])=>({id,action}))});
     let state='unknown';
@@ -275,6 +339,7 @@ window.hostAccess=(()=>{
       Array.from(choices.querySelectorAll('input')).some(c=>c.checked!==c.defaultChecked);
     function showService(value){
       if(!secret.isConnected)return;
+      $('#disconnect-option').hidden=!hostSession?.peers.size||hostSession.watch||!saved.password||use.checked&&!secret.value;
       $('#access-save').disabled=saved.readable===false||!dirty();
       $('#access-cancel').hidden=!edited()&&!serviceEdited();
       $('#revoke-all').hidden=saved.readable!==false&&!saved.password&&!saved.devices.length;
@@ -313,7 +378,7 @@ window.hostAccess=(()=>{
     showService(saved.service||'unknown');
     invoke('remote_service_status').then(showService,()=>showService('unknown'));
     pause.onclick=async()=>{
-      try{await write(()=>setHostPaused(!hostPaused),hostPaused?'':'暂停远程访问并断开当前无人值守连接。')}
+      try{await write(()=>setHostPaused(!hostPaused,protectedArgs()),hostPaused?'':'暂停远程访问并断开当前无人值守连接。')}
       catch(e){hint.textContent=String(e)}
     };
     async function configure(action){
@@ -329,7 +394,7 @@ window.hostAccess=(()=>{
       try{
         let result;
         if(await write(async()=>{
-          result=await invoke('remote_service_manage',{action,devices,password,restricted:restrict.checked});
+          result=await invoke('remote_service_manage',{action,devices,password,restricted:restrict.checked,...protectedArgs()});
         },message))showToast(result==='ready'?(install?'远控服务已启用':'服务配置已更新'):result==='absent'?'已卸载远控服务':'请检查服务状态');
       }catch(e){hint.textContent=String(e)}
     }
@@ -378,5 +443,5 @@ window.hostAccess=(()=>{
     return maintain();
   });
   setInterval(maintain,1000);
-  return {open,reload,leave,clearSecrets,updateAvailability,change,retrySeconds,failed,recovered};
+  return {localOnly:()=>guarded()||starting||editId!==undefined,open,reload,leave,clearSecrets,updateAvailability,change,retrySeconds,failed,recovered};
 })();

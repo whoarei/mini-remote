@@ -227,11 +227,16 @@ fn disconnect(
     idle_only: Option<bool>,
     suspend: Option<bool>,
     pause: Option<bool>,
+    edit_id: Option<u64>,
+    for_settings: Option<bool>,
 ) -> Result<(), String> {
     let mut session = SESSION.try_lock().map_err(|_| "正在启动或更新")?;
     if let Some(id) = client_id {
         let viewer = session.viewers.get_mut(&id).ok_or("远控会话已结束")?;
         return viewer.stop().map_err(|_| "无法通知远控窗口".into());
+    }
+    if pause == Some(true) || for_settings == Some(true) {
+        crate::policy_edit::check(edit_id)?;
     }
     if idle_only == Some(true) && !session.host.as_ref().is_some_and(|h| h.listening()) {
         return Err("已有新的连接或审批请求，请先确认会话状态".into());
@@ -600,6 +605,9 @@ fn main() {
             audio::save_audio,
             host_session::share,
             host_session::approve_share,
+            policy_edit::remote_input_active,
+            policy_edit::begin_local_edit,
+            policy_edit::end_local_edit,
             host_access::access_status,
             host_access::access_change,
             host_access::set_access_paused,

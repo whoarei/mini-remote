@@ -114,9 +114,9 @@ async function cliCommand(q) {
       break;
     case 'host.trust.suspend':
     case 'host.trust.revoke':
-      if(accessBusy||connecting||sharing&&!standbyIdle)return busy;
+      if(accessBusy||sharing&&!standbyIdle||window.hostAccess.localOnly())return busy;
       if(!accessPolicy.devices.some(d=>d.id===q.id))return missing;
-      await window.hostAccess.change({kind:'device',id:q.id,action:cmd.endsWith('revoke')?'remove':'pause'});
+      if(!await window.hostAccess.change({kind:'device',id:q.id,action:cmd.endsWith('revoke')?'remove':'pause'}))return busy;
       break;
     case 'client.connect': {
       if(standbyIdle)await stopIdle();

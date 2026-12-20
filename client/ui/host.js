@@ -14,7 +14,7 @@ function runHost(args, receive) {
   });
 }
 
-async function stopHost({pause = false, idleOnly = false, suspend = false, temporary = false} = {}) {
+async function stopHost({pause = false, idleOnly = false, suspend = false, temporary = false, forSettings = false, editId} = {}) {
   const current = hostSession;
   if (!current || current.stopPending || current.stopping) throw Error('会话已结束或正在停止');
   current.stopPending = true;
@@ -22,7 +22,7 @@ async function stopHost({pause = false, idleOnly = false, suspend = false, tempo
   try {
     // Keep processing events until the backend accepts the request. A failed
     // write must not erase an approval or a new peer.
-    await invoke('disconnect', {idleOnly, suspend, pause});
+    await invoke('disconnect', {idleOnly, suspend, pause,...(forSettings?{forSettings,editId}:{})});
   } catch (error) {
     if (current === hostSession) {
       current.stopPending = false;
@@ -180,8 +180,8 @@ function hostStatus(label, message) {
   info.textContent = $('#host').hidden ? message : '';
 }
 endShare.onclick = () => stopHost({pause:standbyIdle, suspend:!standbyIdle}).catch(e => { info.textContent = String(e); });
-async function setHostPaused(paused) {
-  await invoke('set_access_paused', {paused});
+async function setHostPaused(paused,local={}) {
+  await invoke('set_access_paused', {paused,...local});
   hostPaused = paused;
   window.hostAccess.recovered();
   await window.hostAccess.reload();

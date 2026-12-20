@@ -51,7 +51,12 @@ if os.environ.get('LAB_CLI'):
     assert cli('status')['management']
 assert not app.target_ip.get_text()
 app.target_ip.set_text(os.environ['LAB_IP'])
-password = next(sys.stdin).strip()
+if os.getenv('LAB_LOCAL_EDIT'):
+    password = next(line.split()[1] for line in sys.stdin if line.startswith('LAB_ACCESS '))
+    assert len(password)==32
+    app.remote_identity=True
+else:
+    password = next(sys.stdin).strip()
 app.secret.set_text(password)
 app.start_remote.clicked()
 first_id = app.selected_client
@@ -103,6 +108,9 @@ try:
         app.start_viewer(dict(mode='password',ip=os.environ['LAB_IP'],secret=password))
         wait(lambda: len(app.viewers)==1)
         present.assert_called_once()
+    if os.getenv('LAB_LOCAL_EDIT'):
+        start = time.monotonic()
+        wait(lambda: time.monotonic() - start > 1.1)
     second = join(password, 'second-controller')
     if os.environ.get('LAB_CLI'):
         # Mount the independent viewer in the routing fixture to exercise
@@ -140,6 +148,25 @@ try:
             viewer.event(dict(t='cursor', epoch=viewer.epoch, id=viewer.target, x=1, y=1))
             assert viewer.pointer is None and not viewer.cursor.get_visible()
 
+        if os.getenv('LAB_LOCAL_EDIT'):
+            import fcntl
+            root = Path.home()
+            (root/'rotate-password').touch()
+            wait(lambda: (root/'rotated').exists())
+            password = (root/'new-login').read_text()
+            assert second.enabled and v.enabled
+            with (root/'mini-remote/.local-edit.lock').open('w') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                start = time.monotonic()
+                wait(lambda: time.monotonic() - start > .15)
+                for viewer in (v, second):
+                    for down in (True, False):
+                        viewer.key(None,SimpleNamespace(keyval=gdk.KEY_z,hardware_keycode=52,state=0),down)
+                wait(lambda: time.monotonic() - start > .65)
+                assert 'keycode 52 ' not in Path(os.environ['EVENTS']).read_text()
+            start = time.monotonic()
+            wait(lambda: time.monotonic() - start > .1)
+            print('Live policy replaced and both remote keyboards paused', flush=True)
         move(v, .25)
         wait(lambda: second.pointer and 15500 < second.pointer[1] < 17000)
         assert second.cursor.get_visible() and v.pointer is None

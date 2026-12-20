@@ -107,10 +107,20 @@ pub fn run(
         while source.live() {
             service.refresh(source)?;
             if let Some(task) = &pending {
+                // Reject even a completed login if its credentials were replaced
+                // while the handshake was in flight.
+                let current = task.policy.as_ref().is_none_or(|old| {
+                    service
+                        .bridge
+                        .link
+                        .as_ref()
+                        .and_then(|d| d.policy.as_ref())
+                        .is_some_and(|p| Arc::ptr_eq(p, old))
+                });
                 if task.worker.is_finished() {
                     let task = pending.take().unwrap();
                     let admitted = match task.worker.join() {
-                        Ok(Ok(verified)) => service
+                        Ok(Ok(verified)) if current => service
                             .admit(verified, source)
                             .map_err(|e| {
                                 mini_core::telemetry::failure("service_admission_failed", &e)
@@ -126,7 +136,10 @@ pub fn run(
                             ui.status("REJECTED".into());
                         }
                     }
-                } else if !service.available || task.ui.as_ref().is_some_and(|ui| !ui.active()) {
+                } else if !current
+                    || !service.available
+                    || task.ui.as_ref().is_some_and(|ui| !ui.active())
+                {
                     let _ = task.interrupt.shutdown(std::net::Shutdown::Both);
                 }
             }
@@ -134,6 +147,7 @@ pub fn run(
                 let (socket, remote) = incoming;
                 let auth = service.auth();
                 let ui = auth.ui.clone();
+                let policy = auth.desktop.clone();
                 if let Ok(interrupt) = socket.try_clone() {
                     let worker = threads.spawn(move || {
                         let mut result = auth.verify(source, socket, remote)?;
@@ -141,6 +155,7 @@ pub fn run(
                         Ok(result)
                     });
                     pending = Some(Pending {
+                        policy,
                         worker,
                         interrupt,
                         ui,
@@ -161,6 +176,7 @@ pub fn run(
 }
 
 struct Pending<'a> {
+    policy: Option<Arc<Policy>>,
     worker: thread::ScopedJoinHandle<'a, Result<Verified>>,
     interrupt: TcpStream,
     ui: Option<Arc<Ui>>,
@@ -567,11 +583,10 @@ impl Service {
         }
         original.is_some_and(|ui| {
             ui.active()
-                && self
-                    .bridge
-                    .link
-                    .as_ref()
-                    .is_some_and(|d| Arc::ptr_eq(&d.ui, ui) && d.allows(key))
+                && self.bridge.link.as_ref().is_some_and(|d| {
+                    Arc::ptr_eq(&d.ui, ui)
+                        && ((key == "password" && d.policy.is_some()) || d.allows(key))
+                })
         })
     }
 
@@ -585,8 +600,12 @@ impl Service {
         while i < self.sessions.len() {
             let s = &self.sessions[i];
             let key = &s.controller.method;
-            let permitted =
-                self.retains(allowed, key, s.control.lock_allowed, s.control.ui.as_ref());
+            let permitted = self.retains(
+                allowed,
+                key,
+                s.control.lock_allowed.load(Ordering::Acquire),
+                s.control.ui.as_ref(),
+            );
             let revoked = self.bridge.stopped.remove(&s.id) || !self.available || !permitted;
             if !s.worker.is_finished() && !revoked && windows::available() {
                 i += 1;
@@ -637,6 +656,11 @@ impl Service {
             }
         }
         if self.sessions.is_empty() {
+            if let Some(d) = &self.bridge.link {
+                if d.policy.as_ref().is_some_and(|p| !p.unattended()) {
+                    let _ = d.ui.send(bridge::Notice::End);
+                }
+            }
             self.console.take();
         }
         Ok(())

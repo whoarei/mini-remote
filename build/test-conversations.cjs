@@ -61,7 +61,12 @@ async function run(){
           machine_ip:config.ip,devices:config.devices.map(d=>({...d,machine:args.devices.includes(d.id)}))};
        return window.broker;
      }
+     if(cmd==='remote_input_active')return !!window.backgroundController;
+     if(cmd==='begin_local_edit')return window.editor=91;
+     if(cmd==='end_local_edit'){if(args.id===window.editor)window.editor=null;return}
      if(cmd==='access_change'){
+      if(window.failSave)throw '保存失败';
+      window.editedWith=args.editId;
       const c=args.change;
       window.lastSave=c;
       if(config.machine_password==='current'&&(!c.enabled||c.password))config.machine_password='stale';
@@ -478,7 +483,7 @@ async function run(){
   await page.waitForFunction(()=>document.querySelector('#end-share').textContent==='暂停访问');
   assert(await get('#host-recovery').isHidden());
   await page.waitForFunction(()=>window.standby===true,null,{timeout:8000});
-  await page.evaluate(()=>{window.failStop=true});
+  await page.evaluate(()=>{window.failSave=true;window.failStop=true});
   await click('#settings');await page.evaluate(()=>window.openAccess());
   assert(await get('#host #access-policy').isVisible());
   await get('#new-password').fill('test-failed-save');
@@ -487,7 +492,7 @@ async function run(){
   assert(await get('#end-share').isEnabled());
   assert(await get('#access-warning').textContent());
   await click('#access-cancel');
-  await page.evaluate(()=>{window.failStop=false});
+  await page.evaluate(()=>{window.failSave=false});
   await page.evaluate(()=>window.hostEvent('APPROVE bind_password 192.168.2.9 12345678 OFFICE 3'));
   assert(await get('#allow').isVisible()&&await get('#trust-once').isVisible());
   await page.evaluate(()=>{window.rejectReply=true});
@@ -500,7 +505,11 @@ async function run(){
   assert(await get('#host #access-policy').isVisible());
   assert(await get('#peers').isVisible());
   assert(await get('#peers').evaluate(el=>el.offsetTop<document.querySelector('#access-policy').offsetTop));
+  assert(await get('#new-password').isDisabled());
+  await click('#local-edit');
   await get('#new-password').fill('pending-changes');
+  assert(await get('#disconnect-existing').isVisible());
+  assert(!await get('#disconnect-existing').isChecked());
   assert(await get('#password-eye').isDisabled());
   page.once('dialog',d=>d.dismiss());
   await click('#access-save');
@@ -508,7 +517,33 @@ async function run(){
   assert.equal(await get('#new-password').inputValue(),'pending-changes');
   page.once('dialog',d=>d.accept());
   await click('#access-save');
+  await page.waitForFunction(()=>window.editor===null);
+  assert.equal(await page.evaluate(()=>window.editedWith),91);
+  assert(await get('#peers').isVisible());
+  assert(await get('#new-password').isDisabled());
+  await click('#local-edit');
+  await get('#new-password').fill('discard-me');
+  await click('#access-cancel');
+  assert(await get('#new-password').isDisabled());
+  await page.evaluate(()=>{window.failStop=false});
+  await click('#local-edit');
+  await get('#new-password').fill('rotate-disconnect');
+  await get('#disconnect-existing').check();
+  page.once('dialog',d=>d.accept());
+  await click('#access-save');
   await get('#peers').waitFor({state:'hidden'});
+  await get('#access-policy:enabled').waitFor();
+  // A Windows background controller is guarded even without a visible peer.
+  await page.evaluate(()=>window.backgroundController=true);
+  await get('#local-edit').waitFor();
+  assert(await get('#new-password').isDisabled());
+  await click('#local-edit');
+  await get('#new-password').fill('unsaved');
+  await click('#out');
+  await page.waitForFunction(()=>window.editor===null);
+  await page.evaluate(()=>window.backgroundController=false);
+  await click('#in');
+  await get('#new-password:enabled').waitFor();
   assert(await get('#access-policy').isVisible());
   assert.equal(await get('#new-password').inputValue(),'');
   assert(await get('#policy-trust').isChecked());
@@ -551,7 +586,7 @@ async function run(){
   assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'remove',devices:[],password:false,restricted:false});
   await get('#access-policy:enabled').waitFor();
   await get('#grants button').first().click();
-  await click('#access-save');
+  page.once('dialog',d=>d.accept());await click('#access-save');
   assert.deepEqual(await page.evaluate(()=>window.lastSave.edits),[{id:'12345678abcdef01',action:'pause'}]);
   // A clean install has no device grants. Saving a password must not opt in.
   await page.goto(pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href+'?password');

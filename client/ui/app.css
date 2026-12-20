@@ -119,6 +119,7 @@ h2{font-size:14px}
 #service-manage{border:1px solid var(--accent);color:var(--accent);padding:7px 12px;border-radius:7px}
 #service-remove{color:var(--red);margin-right:auto;order:-1}
 #service-manage:disabled,#access-save:disabled{opacity:.52}
+#access-local{margin-bottom:12px}
 #access-note{margin:0 0 12px;color:var(--orange)}
 #preferences{padding-block:22px 12px}
 .settings-heading{margin-bottom:12px}

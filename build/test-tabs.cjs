@@ -85,6 +85,8 @@ async function run() {
             if (cmd === 'cli_reply') return window.resolveCli(args.response);
             if (cmd === 'cli_show') return;
             if (cmd === 'set_access_paused') {window.savedPause=args.paused;return}
+            if (cmd === 'remote_input_active') return false;
+            if (cmd === 'access_change') {window.savedAccess=args.change;return {devices:[]}}
             if (cmd === 'access_status') return {devices:[],confirm:true,paused:!!window.savedPause};
             if (cmd === 'audio_settings') return [{
               devices:[{id:'a',name:'HDMI-1'},{id:'b',name:'HDMI-2'}],
@@ -804,6 +806,13 @@ async function run() {
     const route=(target,operation)=>cli('client.route',{target,operation});
     assert.equal((await cli('client.sessions')).length,2);
     assert.equal((await cli('status')).client.state,'multiple');
+    await click('#in');
+    await get('#policy-pass').check();
+    await get('#new-password').fill('local-only');
+    await click('#access-save');
+    await page.waitForFunction(()=>window.savedAccess?.password==='local-only');
+    assert.equal((await cli('client.sessions')).length,2);
+    await click('#out');
     assert.equal((await cli('client.snapshot')).error,'ambiguous_session');
     assert.equal((await cli('client.disconnect')).error,'ambiguous_session');
     assert.equal((await route('192.168.1.52','client.stats')).session,one);

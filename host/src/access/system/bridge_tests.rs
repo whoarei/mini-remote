@@ -117,6 +117,53 @@ fn same_password_requires_matching_machine_registration_and_live_permission() ->
 }
 
 #[test]
+fn refresh_replaces_logins_and_revokes_only_affected_desktop_grants() -> Result<()> {
+    let m = machine()?;
+    let mut srv = service(m.clone());
+    let ui = attach(&mut srv, m.password.clone())?;
+    let old = srv.auth().desktop.unwrap();
+    let a = Keys::new()?.public;
+    let b = Keys::new()?.public;
+    let mut permissions = Permissions::default();
+    permissions.grant(&a, "A")?;
+    permissions.grant(&b, "B")?;
+    let refresh = |serial, permissions, password| {
+        Command::Refresh(mini_core::host_policy::DesktopUpdate {
+            serial,
+            permissions,
+            password,
+            host: m.keys.as_ref().unwrap().public.clone(),
+            locked_methods: None,
+        })
+    };
+    let d = srv.bridge.link.as_mut().unwrap();
+    d.command(refresh(
+        83,
+        permissions.clone(),
+        Some(PasswordFile::register("replacement")?),
+    ))?;
+    assert!(matches!(d.events.try_recv()?, Notice::Status(s) if s=="POLICY_APPLIED 83"));
+    assert!(!Arc::ptr_eq(&old, d.policy.as_ref().unwrap()));
+    assert!(!login(&srv, "replacement", false)?.machine);
+    // Test the old login after the per-source throttle window.
+    thread::sleep(Duration::from_secs(1));
+    assert!(login(&srv, "machine-only", false).is_err());
+    let none = MachineAccess::default();
+    assert!(srv.retains(&none, &a, false, Some(&ui)));
+    permissions.suspend(&a);
+    srv.bridge
+        .link
+        .as_mut()
+        .unwrap()
+        .command(refresh(84, permissions, None))?;
+    assert!(!srv.retains(&none, &a, false, Some(&ui)));
+    assert!(srv.retains(&none, &b, false, Some(&ui)));
+    assert!(srv.retains(&none, "password", false, Some(&ui)));
+    assert!(!srv.bridge.link.as_ref().unwrap().allows("password"));
+    Ok(())
+}
+
+#[test]
 fn queries_stay_on_same_service_listener_during_approval_and_tray_restarts() -> Result<()> {
     let m = machine()?;
     let mut srv = service(m.clone());

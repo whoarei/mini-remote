@@ -103,6 +103,7 @@ pub(super) enum Notice {
 pub(super) enum Command {
     Alive,
     Action(String),
+    Refresh(mini_core::host_policy::DesktopUpdate),
     Text(u64, u64, Option<String>),
     Sound(u64, Msg),
     Packet(u64, Vec<u8>),
@@ -274,6 +275,12 @@ impl DesktopLink {
     pub(super) fn command(&mut self, c: Command) -> Result<bool> {
         match c {
             Command::Alive => self.heartbeat = Instant::now(),
+            Command::Refresh(update) => {
+                let serial = update.serial;
+                let policy = self.policy.as_mut().context("no desktop policy")?;
+                Arc::make_mut(policy).refresh(update)?;
+                self.ui.status(format!("POLICY_APPLIED {serial}"));
+            }
             Command::Action(line) => {
                 ensure!(line.len() <= 100);
                 match line.as_str() {

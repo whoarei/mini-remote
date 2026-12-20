@@ -6,6 +6,7 @@ pub mod device_name;
 pub mod diagnostics;
 pub mod host_policy;
 pub mod identity;
+pub mod local_edit;
 pub mod rtc;
 pub mod signaling;
 pub mod storage;

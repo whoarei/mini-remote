@@ -40,6 +40,7 @@ pub(super) fn watch_greeter() {
 }
 
 pub(super) struct Local {
+    pub updates: Receiver<String>,
     commands: Receiver<(DesktopState, String)>,
     pub admission: DesktopState,
     request: u64,
@@ -49,6 +50,7 @@ pub(super) struct Local {
 impl Local {
     pub fn watch(managed: bool, standby: bool, managed_grants: bool) -> Self {
         let (tx, commands) = mpsc::channel();
+        let (refresh, updates) = mpsc::channel();
         let admission = desktop_state();
         if managed {
             thread::spawn(move || {
@@ -75,6 +77,12 @@ impl Local {
                             drop(controls);
                             println!("CLOSING");
                             return;
+                        }
+                        continue;
+                    }
+                    if let Some(raw) = cmd.strip_prefix("POLICY ") {
+                        if standby && managed_grants {
+                            let _ = refresh.send(raw.to_owned());
                         }
                         continue;
                     }
@@ -110,6 +118,7 @@ impl Local {
         }
         Self {
             commands,
+            updates,
             admission,
             request: if managed_grants {
                 mini_core::host_policy::request_seed()

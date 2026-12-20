@@ -1,4 +1,4 @@
-//! Authentication and the permitted credentials for this worker's lifetime.
+//! Authentication and the active desktop or service credentials.
 use anyhow::{bail, ensure, Context, Result};
 use mini_core::{
     access::*,
@@ -40,6 +40,21 @@ pub(super) struct Policy {
     pub(super) permissions: Option<Permissions>,
 }
 impl Policy {
+    pub fn refresh(&mut self, update: mini_core::host_policy::DesktopUpdate) -> Result<()> {
+        ensure!(
+            self.managed_grants() && self.keys.as_ref().is_some_and(|k| k.public == update.host)
+        );
+        update.permissions.validate()?;
+        ensure!(!update.permissions.paused);
+        self.allowed = update.permissions.allowed();
+        self.permissions = Some(update.permissions);
+        self.password = update.password;
+        self.locked_methods = update.locked_methods;
+        self.retry = None;
+        self.retry_ms = None;
+        Ok(())
+    }
+
     #[cfg(windows)]
     pub fn machine(
         keys: Keys,

@@ -13,6 +13,23 @@ static OWNERS: Mutex<BTreeMap<Control, usize>> = Mutex::new(BTreeMap::new());
 // Block remote clicks/keystrokes while the local user decides on a request.
 pub static PAUSED: Mutex<bool> = Mutex::new(false);
 
+// The editor waits for the input loops to drain before enabling any controls.
+pub fn editing() -> bool {
+    thread_local! {
+        static CACHE: std::cell::Cell<Option<(Instant, bool)>> = const { std::cell::Cell::new(None) };
+    }
+    CACHE.with(|state| {
+        if let Some((at, value)) = state.get() {
+            if at.elapsed() < Duration::from_millis(20) {
+                return value;
+            }
+        }
+        let value = mini_core::local_edit::Signal::Editing.present();
+        state.set(Some((Instant::now(), value)));
+        value
+    })
+}
+
 // Each connection has its own baseline. Other viewers still sample the shared
 // desktop while this connection drives the mouse.
 pub struct CursorFeedback {

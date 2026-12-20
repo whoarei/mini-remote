@@ -117,6 +117,10 @@
     <div id="peers" hidden><h2>当前连接</h2><div id="peer-list"></div></div>
     <div class="row access-line"><h2>远程访问设置</h2><span id="access-summary">长期访问默认关闭</span></div>
     <div id="access-note" role="status" hidden></div>
+    <div class="row" id="access-local" hidden>
+      <button id="local-edit">在本机修改</button>
+      <button id="local-finish" hidden>结束修改并恢复远程输入</button>
+    </div>
     <fieldset id="access-policy" aria-label="远程访问设置"></fieldset>
     <div id="instructions">临时协助只需告知对方本机 IP，核对请求后允许本次控制。同一桌面最多支持 16 人共同操作。</div>
   </section>

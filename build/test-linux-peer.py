@@ -68,6 +68,8 @@ password = secrets.token_urlsafe(24)
 def helper(flag, value=None):
     return json.loads(subprocess.check_output([binary,flag],input=json.dumps(value)+'\n',text=True))
 policy = dict(keys=helper('--keys'),password=helper('--password',password))
+if os.getenv('LAB_LOCAL_EDIT'):
+    policy.update(permissions={})
 command = [binary]
 if os.environ.get('LAB_TAURI') == '1':
     command = [sys.executable, '-I', '-u', os.environ['BRIDGE'], '--host']
@@ -80,6 +82,14 @@ with subprocess.Popen([*command, os.environ['LAB_IP'], '--access'],
             p.stdin.write('DESKTOP OPEN\nCLIPBOARD ON\n')
         def disconnect_first():
             while p.poll() is None:
+                trigger = Path.home() / 'rotate-password'
+                if os.getenv('LAB_LOCAL_EDIT') and trigger.exists():
+                    trigger.unlink()
+                    new = secrets.token_urlsafe(24)
+                    update = dict(host=policy['keys']['public'], serial=73, permissions={},
+                                  password=helper('--password', new), locked_methods=[])
+                    (Path.home() / 'new-login').write_text(new)
+                    p.stdin.write('POLICY ' + json.dumps(update)+'\n')
                 if (Path.home() / 'disconnect-first').exists():
                     p.stdin.write('DISCONNECT 1\n')
                     return
@@ -87,8 +97,10 @@ with subprocess.Popen([*command, os.environ['LAB_IP'], '--access'],
         threading.Thread(target=disconnect_first, daemon=True).start()
         for line in p.stdout:
             fields = line.split()
-            if fields[0] == 'READY':
-                print(password, flush=True)
+            if fields == ['POLICY_APPLIED', '73']:
+                (Path.home() / 'rotated').touch()
+            elif fields[0] == 'READY':
+                print(('LAB_ACCESS ' if os.getenv('LAB_LOCAL_EDIT') else '') + password, flush=True)
             elif fields[0] == 'LEFT' and os.environ.get('LAB_TAURI') == '1':
                 p.stdin.write('STOP\n')
             elif fields[0] == 'APPROVE':

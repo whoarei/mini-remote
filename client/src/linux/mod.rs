@@ -159,13 +159,15 @@ pub fn remote_service_status() -> &'static str {
 }
 #[tauri::command]
 pub async fn remote_service_manage(
+    edit_id: Option<u64>,
     action: String,
     devices: Vec<String>,
     password: bool,
     restricted: bool,
 ) -> Result<String, String> {
-    if !desktop_available() || !crate::SESSION.lock().unwrap().idle() {
-        return Err("请先解锁本机并结束连接".into());
+    crate::policy_edit::check(edit_id)?;
+    if !desktop_available() || crate::SESSION.lock().unwrap().host.is_some() {
+        return Err("请先解锁本机并结束被控或分享会话".into());
     }
     let state = host_access::service_status();
     let request = match (action.as_str(), state) {

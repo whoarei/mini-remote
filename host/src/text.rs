@@ -114,7 +114,7 @@ impl Transfer {
             return result(peer, request, "invalid_text", String::new());
         }
         let paused = input::PAUSED.lock().unwrap();
-        if *paused {
+        if *paused || input::editing() {
             return result(peer, request, "not_ready", String::new());
         }
         #[cfg(windows)]

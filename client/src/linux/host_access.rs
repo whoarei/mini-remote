@@ -225,12 +225,10 @@ pub fn access_status() -> Result<Value, String> {
         .map_err(|_| "无法读取访问配置".into())
 }
 #[tauri::command]
-pub async fn access_change(change: Change) -> Result<Value, String> {
+pub async fn access_change(change: Change, edit_id: Option<u64>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let guard = SESSION.try_lock().map_err(|_| "会话繁忙")?;
-        if !guard.idle() || !super::chat_available() {
-            return Err("请先解锁本机并结束远控会话".into());
-        }
+        let live = crate::host_session::check_edit(&guard, &change, edit_id)?;
         let _lock = STORE.lock().unwrap();
         let path = path().map_err(|_| "找不到配置目录")?;
         let mut s = if matches!(change, Change::Reset) {
@@ -240,7 +238,8 @@ pub async fn access_change(change: Change) -> Result<Value, String> {
         };
         s.update(change).map_err(|e| e.to_string())?;
         s.save(&path).map_err(|_| "无法保存权限设置")?;
-        crate::host_session::clear_retry();
+        drop(_lock);
+        crate::host_session::refresh(guard, live)?;
         Ok(s.snapshot())
     })
     .await
@@ -309,6 +308,27 @@ pub fn policy(ip: Ipv4Addr) -> Result<Value> {
         s.keys = Some(Keys::new()?);
         s.save(&path)?;
     }
+    let (scope, locked_methods) = effective_methods(&s)?;
+    Ok(
+        json!({"keys":s.keys,"permissions":s.rules,"password":s.password,"scope":scope,"locked_methods":locked_methods}),
+    )
+}
+pub fn desktop_update(ip: Ipv4Addr, serial: u64) -> Result<mini_core::host_policy::DesktopUpdate> {
+    let _lock = STORE.lock().unwrap();
+    let s = Store::read(&path()?)?;
+    ensure!(s.ip() == Some(ip) && !s.rules.paused);
+    let (_, locked_methods) = effective_methods(&s)?;
+    Ok(mini_core::host_policy::DesktopUpdate {
+        serial,
+        permissions: s.rules,
+        host: s.keys.context("缺少本机密钥")?.public,
+        password: s.password,
+        locked_methods: Some(locked_methods),
+    })
+}
+fn effective_methods(
+    s: &Store,
+) -> Result<(mini_core::signaling::direct::ControlScope, Vec<String>)> {
     let mut scope = mini_core::signaling::direct::ControlScope::default();
     let mut locked_methods = Vec::new();
     if let Some(meta) = metadata()?.filter(mine) {
@@ -325,9 +345,7 @@ pub fn policy(ip: Ipv4Addr) -> Result<Value> {
                 .filter(|key| selected.contains(&fingerprint(key))),
         );
     }
-    Ok(
-        json!({"keys":s.keys,"permissions":s.rules,"password":s.password,"scope":scope,"locked_methods":locked_methods}),
-    )
+    Ok((scope, locked_methods))
 }
 pub fn pause(key: &str) -> Result<()> {
     modify(|s| {
@@ -350,7 +368,8 @@ pub fn save_pause(paused: bool) -> Result<()> {
     })
 }
 #[tauri::command]
-pub fn set_access_paused(paused: bool) -> Result<(), String> {
+pub fn set_access_paused(paused: bool, edit_id: Option<u64>) -> Result<(), String> {
+    crate::policy_edit::check(edit_id)?;
     let sessions = SESSION.try_lock().map_err(|_| "会话繁忙")?;
     if sessions.host.is_some() {
         return Err("请先结束被控会话".into());

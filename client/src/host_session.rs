@@ -41,6 +41,8 @@ pub struct Session {
     clipboard_disabled: bool,
     pending: Option<Review>,
     closing: bool,
+    standby_ip: Option<std::net::Ipv4Addr>,
+    applying: Option<(u64, std::sync::mpsc::Sender<()>)>,
 }
 
 impl Session {
@@ -52,6 +54,8 @@ impl Session {
             clipboard_disabled: false,
             pending: None,
             closing: false,
+            standby_ip: None,
+            applying: None,
         }
     }
 
@@ -115,6 +119,71 @@ impl Session {
     }
 }
 
+// Only a running, persistent listener needs an in-place policy update.
+// A one-shot control or watch ticket never consults desktop credentials.
+pub fn check_edit(
+    sessions: &crate::Sessions,
+    change: &crate::policy_edit::Change,
+    edit_id: Option<u64>,
+) -> Result<Option<std::net::Ipv4Addr>, String> {
+    crate::policy_edit::check(edit_id)?;
+    let Some(host) = sessions.host.as_ref() else {
+        return Ok(None);
+    };
+    if host.activity == Activity::Hosting && edit_id.is_none() {
+        return Err("请在本机修改远程访问设置".into());
+    }
+    if host.pending.is_some()
+        || host.closing
+        || host.applying.is_some()
+        || !matches!(host.input, Input::Running(_))
+    {
+        return Err("请先处理当前请求或等待会话就绪".into());
+    }
+    match change {
+        crate::policy_edit::Change::Reset => return Err("撤销全部授权前请先断开被控或分享".into()),
+        crate::policy_edit::Change::Save { ip, .. }
+            if host.standby_ip.is_some_and(|old| old != *ip) =>
+        {
+            return Err("切换监听地址前请先停止被控".into())
+        }
+        _ => {}
+    }
+    Ok(host.standby_ip)
+}
+
+pub fn refresh(
+    mut sessions: std::sync::MutexGuard<'_, crate::Sessions>,
+    ip: Option<std::net::Ipv4Addr>,
+) -> Result<(), String> {
+    clear_retry();
+    let Some(ip) = ip else { return Ok(()) };
+    let serial = mini_core::host_policy::request_seed();
+    let host = sessions.host.as_mut().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut send = || -> Result<()> {
+        let update = host_access::desktop_update(ip, serial)?;
+        let payload = serde_json::to_string(&update)?;
+        writeln!(host.pipe().map_err(anyhow::Error::msg)?, "POLICY {payload}")?;
+        Ok(())
+    };
+    if send().is_err() {
+        let _ = host.stop(false);
+        return Err("配置已保存，更新监听失败，正在停止被控".into());
+    }
+    host.applying = Some((serial, tx));
+    drop(sessions);
+    if rx.recv_timeout(std::time::Duration::from_secs(5)).is_err() {
+        if let Some(host) = SESSION.lock().unwrap().host.as_mut() {
+            if host.applying.as_ref().is_some_and(|(n, _)| *n == serial) {
+                let _ = host.stop(false);
+            }
+        }
+        return Err("配置已保存，监听未确认更新，已请求停止原监听".into());
+    }
+    Ok(())
+}
+
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
@@ -171,7 +240,9 @@ pub fn share(
         if !sessions.idle() || EXITING.load(Ordering::SeqCst) {
             return Err("请先结束当前会话或等待退出".into());
         }
-        sessions.host = Some(Session::new(activity));
+        let mut host = Session::new(activity);
+        host.standby_ip = access.map(|_| ip);
+        sessions.host = Some(host);
         GENERATION.fetch_add(1, Ordering::Release);
     }
     let clear = ClearSession(window.app_handle().clone(), None);
@@ -314,6 +385,18 @@ fn share_worker(
         .lines()
         .map_while(Result::ok)
     {
+        if let Some(serial) = line.strip_prefix("POLICY_APPLIED ") {
+            if let Some(host) = SESSION.lock().unwrap().host.as_mut() {
+                if host
+                    .applying
+                    .as_ref()
+                    .is_some_and(|(n, _)| serial.parse().ok() == Some(*n))
+                {
+                    let _ = host.applying.take().unwrap().1.send(());
+                }
+            }
+            continue;
+        }
         if let Some(key) = line.strip_prefix("RETRY_ALLOWED ") {
             if standby && mini_core::access::valid_key(key) && crate::desktop_available() {
                 *RETRY.lock().unwrap() = Some((key.to_owned(), Instant::now()));
@@ -348,7 +431,11 @@ fn share_worker(
             continue;
         }
         if let Some(key) = line.strip_prefix("SUSPEND ") {
-            if host_access::pause(key).is_err() {
+            let saved = {
+                let _guard = SESSION.lock().unwrap();
+                host_access::pause(key)
+            };
+            if saved.is_err() {
                 let _ = status.send("ACCESS_ERROR".to_owned());
             } else {
                 let _ = status.send("ACCESS_CHANGED".to_owned());

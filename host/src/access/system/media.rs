@@ -102,7 +102,7 @@ impl Media {
         if self.next.is_some() {
             return reject("busy");
         }
-        if *crate::input::PAUSED.lock().unwrap() {
+        if crate::input::editing() || *crate::input::PAUSED.lock().unwrap() {
             return reject("not_ready");
         }
         if (op == TextOp::Pull && !value.is_empty()) || (op != TextOp::Pull && !valid_text(&value))
