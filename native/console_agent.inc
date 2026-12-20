@@ -26,6 +26,27 @@ bool activeSession() {
     return consoleId && consoleId != 0xffffffff && consoleId == WTSGetActiveConsoleSessionId();
 }
 
+// Duplicate only the broker's own token. Only the restricted copy leaves this function.
+DWORD createAgentToken(DWORD session, Handle &limited) {
+    HANDLE raw;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &raw))
+        return GetLastError();
+    Handle original(raw);
+    // Setting TokenSessionId on the duplicate requires both adjustment rights.
+    constexpr DWORD rights = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY |
+                             TOKEN_ADJUST_SESSIONID | TOKEN_ADJUST_DEFAULT;
+    if (!DuplicateTokenEx(original.get(), rights, nullptr, SecurityImpersonation, TokenPrimary, &raw))
+        return GetLastError();
+    Handle scoped(raw);
+    if (!SetTokenInformation(scoped.get(), TokenSessionId, &session, sizeof(session)))
+        return GetLastError();
+    if (!CreateRestrictedToken(scoped.get(), DISABLE_MAX_PRIVILEGE, 0, nullptr, 0, nullptr, 0, nullptr,
+                               &raw))
+        return GetLastError();
+    limited.reset(raw);
+    return ERROR_SUCCESS;
+}
+
 bool lockedOrSigningIn(DWORD session) {
     LPWSTR data = nullptr;
     DWORD size = 0;

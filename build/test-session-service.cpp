@@ -107,6 +107,29 @@ static bool win_available();
 static void selectVideo(int) {}
 #include "../native/console_agent.inc"
 static bool win_available() { return defaultDesktop(); }
+
+// Exercise the real Windows access check on a private copy of this process's
+// token. Missing TOKEN_ADJUST_DEFAULT fails with ERROR_ACCESS_DENIED (5)
+// before Windows checks whether the caller holds the system service privilege.
+static bool agentToken() {
+    DWORD session;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session))
+        return false;
+    Handle token;
+    const DWORD error = createAgentToken(session, token);
+    if (error == ERROR_PRIVILEGE_NOT_HELD) {
+        puts("Agent token handle passed access checks (ordinary account, no SeTcbPrivilege)");
+        return !token;
+    }
+    if (error != ERROR_SUCCESS) {
+        fprintf(stderr, "Console agent token creation failed: Win32 error %lu\n", error);
+        return false;
+    }
+    DWORD actual, size;
+    return token && GetTokenInformation(token.get(), TokenSessionId, &actual, sizeof(actual), &size) &&
+           actual == session;
+}
+
 static void transitions() {
     consoleId = fixture::session;
     bool encoding = false;
@@ -268,6 +291,8 @@ void test() {
 
 int main() {
     _set_error_mode(_OUT_TO_STDERR);
+    if (!agentToken())
+        return 1;
     Request stream = {StartVideo, -1920, 0, 3840, 1080, 3840, 1080, 30, 16};
     assert(validVideo(stream));
     for (auto bad : {-1, 1, 3841, 65536, INT_MAX}) {

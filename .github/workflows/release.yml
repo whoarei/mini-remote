@@ -59,6 +59,11 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --target aarch64-unknown-linux-gnu
+      - name: Test Windows console service
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -SkipAutomaticLocation
+          ./build/test-display.ps1 -SessionOnly
       - name: Build Windows x64 installer and ZIP
         run: ./build/release.ps1 -Target client
       - name: Test Windows installation, repair and removal

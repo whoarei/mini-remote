@@ -49,28 +49,15 @@ bool advertiseAgent(DWORD value) {
            ERROR_SUCCESS;
 }
 
-// Use only our service's own primary token, never a session user's token.
 // The agent has no enabled admin privileges and is confined to a kill-on-close job.
 Handle launchAgent(DWORD session, HANDLE job) {
     const auto dir = imageDir();
     if (dir.empty() || !session || session == 0xffffffff || session != WTSGetActiveConsoleSessionId())
         return {};
     const auto exe = dir + Program;
-    HANDLE raw;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &raw))
+    Handle limited;
+    if (createAgentToken(session, limited) != ERROR_SUCCESS)
         return {};
-    Handle original(raw);
-    if (!DuplicateTokenEx(original.get(),
-                          TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_SESSIONID,
-                          nullptr, SecurityImpersonation, TokenPrimary, &raw))
-        return {};
-    Handle scoped(raw);
-    if (!SetTokenInformation(raw, TokenSessionId, &session, sizeof(session)))
-        return {};
-    if (!CreateRestrictedToken(scoped.get(), DISABLE_MAX_PRIVILEGE, 0, nullptr, 0, nullptr, 0, nullptr,
-                               &raw))
-        return {};
-    Handle limited(raw);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     // Default may not exist at boot. The agent independently verifies the

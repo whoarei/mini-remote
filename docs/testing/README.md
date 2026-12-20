@@ -18,6 +18,12 @@
 
 [持续集成工作流](../../.github/workflows/release.yml)列出了构建前后的检查顺序与依赖。[运行与验收](../operations.md)另列实际测试环境、操作步骤和已知限制。记录实测结果时注明两端构建、角色、桌面状态及观测日志，便于区分协议不兼容和平台问题。
 
+## Windows 远控服务安装回归
+
+在 Visual Studio x64 开发者 PowerShell 中运行 `./build/test-display.ps1 -SessionOnly`。[控制台测试](../../build/test-session-service.cpp)调用服务实际使用的 `createAgentToken`，在当前进程的令牌副本上设置会话 ID。缺少 `TOKEN_ADJUST_DEFAULT` 时，Windows 返回错误 5，测试失败。普通账户通过句柄权限检查后会因缺少 `SeTcbPrivilege` 返回 1314，测试允许这一结果。若令牌创建成功，测试还会核对会话 ID。
+
+运行 `./build/verify-interactions.ps1 -WindowsOnly` 可检查界面。[页面测试](../../build/test-conversations.cjs)模拟仅授权长期密码并安装成功，切到其他页面再返回「本机」，检查「服务运行中」「更新服务配置」和密码授权勾选状态。两项测试都不安装服务，真实控制台就绪和远控连接仍需[实机验收](../operations.md#windows-无人值守验收)。
+
 ## Linux 主窗口和原生会话回归
 
 先按[构建说明](../linux-arm64-build.md)安装开发依赖并生成离线手册。运行 `bash build/test-tauri-linux.sh` 在独立网络、Xvfb 和会话总线上加载真实 WebKitGTK，检查旧设置、访问页面和 mrctl。安装 xdotool 后还会点击标题栏的最小化按钮，并通过本机命令恢复窗口。工作目录需允许创建非特权用户和网络命名空间。

@@ -599,6 +599,12 @@ async function run(){
   assert.match(await get('#access-summary').textContent(),/长期密码/);
   assert(await get('#service-password').isChecked());
   assert.equal(await get('#service-enroll').count(),0);
+  // Rebuild the local page from saved service state after a password-only install.
+  await click('#out');await click('#in');
+  await get('#service-remove').waitFor();
+  assert.equal(await get('#service-manage').textContent(),'更新服务配置');
+  assert.match(await get('#service-status').textContent(),/服务运行中/);
+  assert(await get('#service-password').isChecked());
   await page.waitForFunction(()=>window.standby===true,null,{timeout:8000});
   await page.evaluate(()=>{window.hostEvent('ADMITTED 192.168.2.9 1 password');window.hostEvent('CONNECTED 1');window.hostEvent('LEFT 1');window.hostEvent('READY')});
   assert.equal(await get('#end-share').textContent(),'暂停访问');
