@@ -21,7 +21,7 @@
     <rect x="32" y="107" width="332" height="74" rx="12" fill="#f3f6fa" stroke="#cedbe7" stroke-width="1.5"/>
     <path transform="translate(48.599999999999994 128.6) scale(1.1)" fill="none" stroke="#526a83" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" d="M3 14A11 11 0 1 1 25 14A11 11 0 1 1 3 14 M14 7V14L19 17"/>
     <text x="92" y="139" font-size="20" font-weight="700" text-anchor="start" fill="#122942">自动检查</text>
-    <text x="92" y="165" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">首次启动及之后每 7 天</text>
+    <text x="92" y="165" font-size="16" font-weight="500" text-anchor="start" fill="#455e76">默认每天一次，可调整或关闭</text>
     <path d="M366 144 L443 144" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-n)"/>
     <rect x="445" y="107" width="222" height="74" rx="12" fill="#f3f6fa" stroke="#cedbe7" stroke-width="1.5"/>
     <text x="556" y="139" font-size="20" font-weight="700" text-anchor="middle" fill="#526a83">有新版时提示</text>

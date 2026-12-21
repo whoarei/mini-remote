@@ -204,7 +204,8 @@ async function stopForUpdate() {
 }
 
 const versionButton = $('#version');
-const week = 7 * 24 * 60 * 60 * 1000;
+const updateFrequency = $('#update-frequency');
+const dayMs = 24 * 60 * 60 * 1000;
 let updateRequest, currentVersion, lastCheck = 0, newerVersion = '';
 
 function showVersion() {
@@ -220,17 +221,18 @@ function showVersion() {
 
 function saveCheck() {
   try {
-    userStore.save('updateCheck', JSON.stringify({currentVersion, lastCheck, newerVersion}));
+    const intervalDays = Number(updateFrequency.value);
+    userStore.save('updateCheck', JSON.stringify({currentVersion, lastCheck, newerVersion, intervalDays}));
   } catch { /* Keep the in-memory schedule if storage is unavailable. */ }
 }
 
 // A manual check can join a background request without blocking session controls.
-function queryUpdate() {
+function queryUpdate(startedAt = Date.now()) {
   if (!updateRequest) {
     updateRequest = invoke('check_update').then(result => {
       currentVersion = result.current;
       newerVersion = result.available ? result.latest : '';
-      lastCheck = Date.now();
+      lastCheck = startedAt;
       saveCheck();
       showVersion();
       return result;
@@ -240,24 +242,34 @@ function queryUpdate() {
 }
 
 function checkIfDue() {
+  const interval = Number(updateFrequency.value) * dayMs;
+  if (!interval || updateRequest || updateDialog.open) return;
   const now = Date.now();
-  if (updateRequest || updateDialog.open || (lastCheck <= now && now - lastCheck < week)) return;
+  if (lastCheck <= now && now - lastCheck < interval) return;
   // Count failed automatic attempts too, so offline launches stay quiet.
   lastCheck = now;
   saveCheck();
-  queryUpdate().catch(() => {});
+  queryUpdate(now).catch(() => {});
 }
 
-window.__TAURI__.app.getVersion().then(version => {
+Promise.all([window.__TAURI__.app.getVersion(), userStore.ready]).then(([version]) => {
   currentVersion = version;
   try {
     const cached = JSON.parse(localStorage.getItem('updateCheck'));
+    // The frequency survives upgrades, while the last result is version-specific.
+    if ([0, 1, 7, 30].includes(cached?.intervalDays))
+      updateFrequency.value = String(cached.intervalDays);
     if (cached?.currentVersion === version && Number.isSafeInteger(cached.lastCheck)) {
       lastCheck = cached.lastCheck;
       if (typeof cached.newerVersion === 'string' && /^\d+\.\d+\.\d+$/.test(cached.newerVersion))
         newerVersion = cached.newerVersion;
     }
   } catch { /* Ignore a missing or damaged local cache. */ }
+  updateFrequency.disabled = false;
+  updateFrequency.onchange = () => {
+    saveCheck();
+    checkIfDue();
+  };
   showVersion();
   checkIfDue();
   setInterval(checkIfDue, 3600000);

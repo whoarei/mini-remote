@@ -15,8 +15,8 @@ async function run() {
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.addInitScript(({version,contract}) => {
-      if (location.search === '?weekly') {
-        const start = Date.now() - 7 * 86400000;
+      if (location.search === '?schedule') {
+        const start = Date.now();
         Date.now = () => start;
       }
       Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text => { window.copied = text; }}});
@@ -95,7 +95,7 @@ async function run() {
             if (cmd === 'save_audio') {window.audioConfig = args.config; return;}
             if (cmd === 'check_update') {
               window.checks++;
-              if (location.search === '?weekly') {
+              if (location.search === '?schedule') {
                 if (window.checks > 1) throw '离线';
                 return {current:version, latest:'99.0.0', available:true, package:'setup'};
               }
@@ -214,7 +214,7 @@ async function run() {
       };
     }, {version:require('../client/tauri.conf.json').version,contract});
     const url = pathToFileURL(path.resolve(__dirname, '../client/ui/index.html')).href;
-    await page.goto(url + '?weekly');
+    await page.goto(url + '?schedule');
     const get = s => page.locator(s);
     const click = s => get(s).click();
     const latest = () => page.evaluate(() => window.requests.at(-1));
@@ -239,22 +239,47 @@ async function run() {
     await get('#version i').waitFor();
     assert.equal(await get('#version span').textContent(), 'v'+require('../client/tauri.conf.json').version);
     assert.match(await get('#version').getAttribute('title'), /99\.0\.0/);
-    assert.equal(await page.evaluate(() => window.checks), 1);
-    await page.evaluate(() => {
-      const start = JSON.parse(localStorage.updateCheck).lastCheck;
-      const day = 86400000;
-      Date.now = () => start + 7 * day - 1;
-      window.dispatchEvent(new Event('focus'));
-    });
-    assert.equal(await page.evaluate(() => window.checks), 1);
-    await page.evaluate(() => {
-      const now = Date.now() + 1;
+    await click('#settings');
+    const frequency = get('#update-frequency');
+    assert.equal(await frequency.inputValue(), '1');
+    const advance = ms => page.evaluate(delta => {
+      const now = Date.now() + delta;
       Date.now = () => now;
       window.dispatchEvent(new Event('focus'));
-    });
-    assert.equal(await page.evaluate(() => window.checks), 2);
+      return window.checks;
+    }, ms);
+    let count = 1;
+    for (const days of [1, 7, 30]) {
+      if (days !== 1) await frequency.selectOption(String(days));
+      assert.equal(await advance(days * 86400000 - 1), count);
+      assert.equal(await advance(1), ++count);
+    }
     assert(await get('#update').isHidden() && await get('#version i').isVisible());
     assert.deepEqual(await page.evaluate(() => window.downloads), []);
+    await frequency.selectOption('0');
+    assert.equal(await advance(365 * 86400000), count);
+    await page.setViewportSize({width:main.minWidth,height:main.minHeight});
+    await frequency.scrollIntoViewIfNeeded();
+    await shot('narrow-update-frequency');
+    assert(await get('.update-settings').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.setViewportSize({width:main.width,height:main.height});
+    // An upgrade invalidates the old result but must not re-enable automatic checks.
+    await page.evaluate(() => {
+      const cached = JSON.parse(localStorage.updateCheck);
+      localStorage.updateCheck = JSON.stringify({...cached, currentVersion:'0.0.1'});
+    });
+    await page.reload();
+    await get('#version').waitFor();
+    assert.equal(await frequency.inputValue(), '0');
+    assert.equal(await advance(0), 0);
+    assert(await get('#version i').isHidden());
+    await click('#check-update');
+    await get('#version i').waitFor();
+    await click('#dismiss-update');
+    assert.equal(await frequency.inputValue(), '0');
+    await frequency.selectOption('1');
+    assert.equal(await advance(0), 1);
+    await click('#chats');
     await click('#palette');
     await click('#modes input[value=light]');
     await click('#swatches input[aria-label="珊瑚橙"]');

@@ -41,7 +41,7 @@ button:disabled{opacity:.65;cursor:default}
 #version{margin-left:-5px;color:var(--sub);font:12px "Segoe UI"}
 #version:hover{color:var(--accent)}
 #version i{width:7px;height:7px;border-radius:50%;background:#ef404e}
-#check-update{margin-left:auto;font-weight:400;white-space:nowrap}
+#check-update{font-weight:400;white-space:nowrap}
 dialog.box{width:370px;color:inherit;box-shadow:0 12px 40px #192e4b30}
 dialog::backdrop{background:#192e4b50}
 #update-message{color:var(--sub);overflow-wrap:anywhere;white-space:pre-line;line-height:1.8}
@@ -270,6 +270,8 @@ footer button{flex:none}
 .preference>svg{color:var(--sub);stroke-width:1.65}
 .preference span{font-size:14px;font-weight:500;margin-right:auto}
 .preference small{display:block;margin-top:2px;font-weight:400;font-size:12px;line-height:17px}
+.update-settings label{display:flex;align-items:center;gap:8px;color:var(--sub);font-size:13px}
+#update-frequency{min-height:32px;padding:4px 8px;border:1px solid var(--edge);border-radius:6px;color:var(--ink);font:inherit;cursor:pointer}
 #audio{width:490px}
 #audio h3{font-size:14px;margin:18px 0 8px}
 #audio label{display:flex;align-items:center;gap:9px;overflow-wrap:anywhere;padding:5px 0}
@@ -329,6 +331,8 @@ input,select{background:var(--paper);color:inherit;accent-color:var(--accent)}
  #hostname{max-width:calc(100% - 40px)}
  .machine .address{margin-left:auto}
  .preference{gap:8px}
+ .update-settings{flex-wrap:wrap}
+ .update-settings label{order:1;flex-basis:100%;justify-content:space-between;flex-wrap:wrap}
  .preference>button,.settings-heading button{min-width:92px}
  .more{padding:4px}
  .host-status{padding:16px}
