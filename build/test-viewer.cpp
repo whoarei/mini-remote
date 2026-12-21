@@ -195,6 +195,17 @@ int main() {
     GetClientRect(canvas, &client);
     assert(client.right < 3840 && client.bottom < 2160);
     checkMonitorMoves();
+    // The same window stays open, with its old surface and input hidden
+    // until the new desktop has sent a frame and confirmed the target.
+    proc(window, UpdateDesktop, 0, 0);
+    assert(switchingDesktop && !allow && !viewReady);
+    assert(!(GetWindowLongW(canvas, GWL_STYLE) & WS_VISIBLE));
+    proc(window, UpdateDesktop, 1, 0);
+    assert(count == 1 && !dual && !allow);
+    proc(window, ChangeView, MAKEWPARAM(1280, 720), MAKELPARAM(1, 2));
+    assert(!allow && switchingDesktop);
+    proc(window, UpdateStatus, MAKEWPARAM(1, 30), MAKELPARAM(9, 0));
+    assert(allow && !switchingDesktop && GetWindowLongW(canvas, GWL_STYLE) & WS_VISIBLE);
     DestroyWindow(window);
     assert(!themeIcon);
     Gdiplus::GdiplusShutdown(token);

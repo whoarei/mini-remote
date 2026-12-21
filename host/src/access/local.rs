@@ -23,7 +23,28 @@ pub(super) fn watch_greeter() {
     // at most a second, EOF and all other messages revoke it immediately.
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
-        while input().as_deref().is_ok_and(|line| line == "ACTIVE\n") {
+        while let Ok(line) = input() {
+            if line == "HANDOFF\n" && super::handoff::detach() {
+                for control in CONTROLS.lock().unwrap().values() {
+                    control.interrupt(false);
+                }
+            } else if let Some(key) = line
+                .strip_prefix("DROP ")
+                .filter(|_| super::handoff::leaving())
+            {
+                for control in CONTROLS.lock().unwrap().values() {
+                    if control
+                        .origin
+                        .as_ref()
+                        .is_some_and(|o| o.method == key.trim_end())
+                    {
+                        control.interrupt(true);
+                    }
+                }
+                continue;
+            } else if line != "ACTIVE\n" {
+                break;
+            }
             if tx.send(Instant::now()).is_err() {
                 return;
             }
@@ -32,6 +53,7 @@ pub(super) fn watch_greeter() {
     thread::spawn(move || {
         let ttl = Duration::from_secs(1);
         while rx.recv_timeout(ttl).is_ok_and(|sent| sent.elapsed() < ttl) {}
+        super::handoff::revoke();
         crate::STOP.store(true, Ordering::Release);
         for control in CONTROLS.lock().unwrap().values() {
             control.interrupt(false);

@@ -81,6 +81,7 @@ namespace fixture {
 DWORD session = 17;
 PCWSTR desktop = L"Default";
 bool locked = false, signedIn = true, rejectInput = false;
+bool owner = true;
 int keys = 0;
 HDESK input(DWORD, BOOL, DWORD) { return reinterpret_cast<HDESK>(1); }
 BOOL name(HANDLE, int, LPVOID p, DWORD size, LPDWORD) {
@@ -88,8 +89,8 @@ BOOL name(HANDLE, int, LPVOID p, DWORD size, LPDWORD) {
 }
 BOOL info(HANDLE, DWORD id, WTS_INFO_CLASS field, LPWSTR *p, DWORD *size) {
     assert(id == session);
-    if (field == WTSUserName) {
-        *p = const_cast<LPWSTR>(signedIn ? L"test" : L"");
+    if (field == WTSUserName || field == WTSDomainName) {
+        *p = const_cast<LPWSTR>(field == WTSDomainName ? L"LAB" : signedIn ? L"test" : L"");
         *size = 2;
         return TRUE;
     }
@@ -101,12 +102,20 @@ BOOL info(HANDLE, DWORD id, WTS_INFO_CLASS field, LPWSTR *p, DWORD *size) {
     *size = sizeof(flags);
     return TRUE;
 }
+BOOL lookup(PCWSTR, PCWSTR account, PSID value, DWORD *size, PWSTR, DWORD *, SID_NAME_USE *type) {
+    assert(!wcscmp(account, L"LAB\\test"));
+    *type = SidTypeUser;
+    return CreateWellKnownSid(WinLocalSystemSid, nullptr, value, size);
+}
+bool installed(const std::wstring &sid) { return owner && sid == L"S-1-5-18"; }
 } // namespace fixture
 #define OpenInputDesktop fixture::input
 #define GetUserObjectInformationW fixture::name
 #define WTSGetActiveConsoleSessionId() fixture::session
 #define WTSQuerySessionInformationW fixture::info
 #define WTSFreeMemory(p) ((void)(p))
+#define LookupAccountNameW fixture::lookup
+#define installedOwner fixture::installed
 #define SetThreadDesktop(d) TRUE
 #define CloseDesktop(d) TRUE
 static bool bindConsoleThread();
@@ -124,8 +133,12 @@ static bool win_available();
 #define win_video_stop() ((void)0)
 #define win_bar_update(i, on) ((void)0)
 #define win_bar(i, address, callback, watch) true
+static unsigned layoutGeneration;
+static unsigned win_layout_generation() { return layoutGeneration; }
 static void selectVideo(int) {}
 #include "../native/console_agent.inc"
+#undef installedOwner
+#undef LookupAccountNameW
 static bool win_available() { return defaultDesktop(); }
 
 // Exercise the real Windows access check on a private copy of this process's
@@ -158,15 +171,25 @@ static void transitions() {
     assert(!bindConsoleThread()); // UAC on an unlocked desktop
     fixture::signedIn = false;
     assert(bindConsoleThread()); // pre-login console
+    DWORD station[2]{};
+    auto checkStation = [&](DWORD expected) {
+        assert(handleRequest({InteractiveSession,1}, reinterpret_cast<BYTE*>(station), encoding)==8);
+        assert(station[0]==consoleId && station[1]==expected);
+    };
+    checkStation(1);
     BYTE session[4]{};
     assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     for (int i = 1; i <= 16; ++i)
         assert(handleRequest({AddPeer, i, 1}, nullptr, encoding) == 0);
     assert(handleRequest({AddPeer, 17, 1}, nullptr, encoding) == -1);
     assert(handleRequest({AddPeer, 2, 1}, nullptr, encoding) == -1);
+    layoutGeneration += 2;
+    assert(handleRequest({PollDisconnect}, nullptr, encoding) == 0);
     endByUser(4);
     unsigned id = 0;
-    assert(handleRequest({PollDisconnect}, reinterpret_cast<BYTE*>(&id), encoding) == 4 && id == 4);
+    assert(handleRequest({PollDisconnect, 1}, reinterpret_cast<BYTE*>(&id), encoding) == 4 && id == 4);
+    assert(handleRequest({PollDisconnect, 1}, reinterpret_cast<BYTE*>(&id), encoding) == 4 && id == 0);
+    assert(handleRequest({PollDisconnect, 1}, nullptr, encoding) == 0);
     assert(handleRequest({RemovePeer, 4}, nullptr, encoding) == 0);
     assert(handleRequest({AddPeer, 17, 1}, nullptr, encoding) == 0);
     assert(handleRequest({Connected, 3}, nullptr, encoding) == 0);
@@ -194,12 +217,18 @@ static void transitions() {
     DWORD actual = 0;
     memcpy(&actual, session, 4);
     assert(actual == consoleId);
+    checkStation(2);
+    fixture::owner = false;
+    checkStation(3);
+    fixture::owner = true;
     fixture::locked = true;
+    checkStation(0);
     assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     fixture::desktop = L"Winlogon";
     assert(!defaultDesktop());
     selected.clear();
     assert(bindConsoleThread());
+    checkStation(1);
     ++fixture::session;
     assert(!defaultDesktop() && !bindConsoleThread());
     assert(handleRequest(input, nullptr, encoding) < 0 && fixture::keys == 1);

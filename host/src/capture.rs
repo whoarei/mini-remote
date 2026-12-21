@@ -13,6 +13,9 @@ use std::{
 // One worker belongs to one login. Only a managed, unattended listener sets
 // this from its local launcher; no network message can supply a session ID.
 static LOGIN_SESSION: OnceLock<String> = OnceLock::new();
+pub fn login_session() -> Option<&'static str> {
+    LOGIN_SESSION.get().map(String::as_str)
+}
 
 pub fn set_login_session(id: String) -> Result<()> {
     ensure!(

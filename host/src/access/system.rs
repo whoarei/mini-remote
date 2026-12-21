@@ -4,13 +4,40 @@ mod bridge;
 mod desktop;
 mod media;
 use super::*;
-use crate::{windows, Desktop};
+use crate::windows;
 pub(crate) use bridge::Ui;
 use bridge::{Bridge, DesktopLink, Once};
 pub use desktop::desktop;
 pub(crate) use media::Media;
 use mini_core::host_policy::Permissions;
 use std::collections::BTreeSet;
+
+pub(crate) fn resume(
+    peer: &crate::Peer,
+    id: u64,
+    control: &Control,
+    mut timeline: crate::Timeline,
+) -> Result<()> {
+    // stream() has dropped the old subscription, held inputs and desktop.
+    // Only the service loop may bind a new agent, after every member drains.
+    timeline.pause(peer)?;
+    control.waiting.store(true, Ordering::Release);
+    let start = Instant::now();
+    let mut ping = start;
+    while control.waiting.load(Ordering::Acquire) {
+        if control.cancelled.load(Ordering::Acquire) || !crate::wait_desktop(peer, &mut ping)? {
+            return Ok(());
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(40),
+            "desktop handoff timed out"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    ensure!(!control.cancelled.load(Ordering::Acquire) && windows::available());
+    let desktop = crate::open_desktop()?;
+    crate::stream(peer, desktop, id, true, control, None, &mut timeline)
+}
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 pub(crate) fn running() -> bool {
@@ -503,6 +530,10 @@ impl Service {
         ensure!(
             source.live()
                 && self.available
+                && !self
+                    .sessions
+                    .iter()
+                    .any(|s| s.control.waiting.load(Ordering::Acquire))
                 && mini_core::desktop::local().addresses.contains(&self.ip)
         );
         ensure!(
@@ -530,7 +561,7 @@ impl Service {
             self.console = windows::Console::open(remote);
             ensure!(self.console.is_some(), "console unavailable");
         }
-        let d = Desktop::open()?;
+        let displays = admission_layout()?;
         if let Some(ui) = &controller.ui {
             // A local user cannot authorize access to Winlogon, a secure
             // desktop, or another interactive session through the UI pipe.
@@ -550,7 +581,7 @@ impl Service {
             controller,
             self.ip,
             link,
-            d.list.clone(),
+            displays,
             desktop_state(),
             machine,
         ) {
@@ -607,12 +638,16 @@ impl Service {
                 s.control.ui.as_ref(),
             );
             let revoked = self.bridge.stopped.remove(&s.id) || !self.available || !permitted;
-            if !s.worker.is_finished() && !revoked && windows::available() {
+            let manual = windows::locally_stopped() || s.control.cancelled.load(Ordering::Acquire);
+            if !s.worker.is_finished()
+                && !revoked
+                && !manual
+                && (windows::available() || s.control.login.is_some())
+            {
                 i += 1;
                 continue;
             }
             let s = self.sessions.swap_remove(i);
-            let manual = windows::locally_stopped() || s.control.cancelled.load(Ordering::Acquire);
             if revoked || manual {
                 s.control.interrupt(true);
             } else if !s.worker.is_finished() {
@@ -620,7 +655,9 @@ impl Service {
             }
             let failed = !matches!(s.worker.join(), Ok(Ok(())));
             CONTROLS.lock().unwrap().remove(&s.id);
-            windows::remove_peer(s.id);
+            if !s.control.waiting.load(Ordering::Acquire) {
+                windows::remove_peer(s.id);
+            }
             let key = s.controller.method;
             let active = self.bridge.link.as_mut();
             let methods = active
@@ -662,8 +699,75 @@ impl Service {
                 }
             }
             self.console.take();
+        } else if self
+            .sessions
+            .iter()
+            .all(|s| s.control.waiting.load(Ordering::Acquire))
+        {
+            self.rebind(source);
         }
         Ok(())
+    }
+
+    fn rebind(&mut self, source: &impl PolicySource) {
+        let first = &self.sessions[0];
+        if !windows::available() {
+            self.console.take();
+            self.console = windows::Console::retry(first.controller.remote);
+        }
+        let Some((id, station)) = windows::console_state() else {
+            return;
+        };
+        if station == windows::Station::Other
+            || self.sessions.iter().any(|s| s.control.login != Some(id))
+        {
+            self.bridge
+                .stopped
+                .extend(self.sessions.iter().map(|s| s.id));
+            log("handoff_refused", json!({"reason":"console_changed"}));
+            return;
+        }
+        if station != windows::Station::Owner {
+            return;
+        }
+        let Ok(grants) = source.permitted() else {
+            return;
+        };
+        if !source.live()
+            || !self.available
+            || self.sessions.iter().any(|s| {
+                s.control.login != Some(id)
+                    || !grants.allows(&s.controller.method)
+                    || s.control.cancelled.load(Ordering::Acquire)
+            })
+        {
+            return;
+        }
+        if admission_layout().is_err() {
+            return;
+        }
+        for s in &self.sessions {
+            if windows::add_peer(s.id, s.controller.remote, false).is_err() {
+                self.console.take();
+                return;
+            }
+            windows::connected(s.id);
+        }
+        if windows::console_state() != Some((id, windows::Station::Owner))
+            || !source.live()
+            || !source.permitted().is_ok_and(|allowed| {
+                self.sessions.iter().all(|s| {
+                    allowed.allows(&s.controller.method)
+                        && !s.control.cancelled.load(Ordering::Acquire)
+                })
+            })
+        {
+            self.console.take();
+            return;
+        }
+        for s in &self.sessions {
+            s.control.waiting.store(false, Ordering::Release);
+        }
     }
 }
 

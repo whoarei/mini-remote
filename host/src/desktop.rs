@@ -6,7 +6,7 @@ use x11rb::{
     protocol::{
         randr,
         xproto::{self, ConnectionExt},
-        xtest,
+        xtest, Event,
     },
     rust_connection::RustConnection,
 };
@@ -21,6 +21,14 @@ impl Desktop {
     pub fn open() -> Result<Self> {
         let (x, n) = x11rb::connect(None)?;
         let root = x.setup().roots[n].root;
+        // Subscribe before taking the snapshot. A denied subscription still
+        // leaves the periodic layout check in the session loop.
+        use randr::NotifyMask as Mask;
+        let mask =
+            Mask::SCREEN_CHANGE | Mask::CRTC_CHANGE | Mask::OUTPUT_CHANGE | Mask::RESOURCE_CHANGE;
+        if randr::select_input(&x, root, mask)?.check().is_err() {
+            mini_core::telemetry::log("layout_events_unavailable", serde_json::json!({}));
+        }
         let mut d = Self {
             x,
             root,
@@ -30,6 +38,20 @@ impl Desktop {
         d.list = d.monitors()?;
         ensure!(!d.list.is_empty(), "no display");
         Ok(d)
+    }
+    pub fn layout_event(&mut self) -> Result<bool> {
+        let mut changed = false;
+        // Coalesce a burst of notifications, but never starve the media loop.
+        for _ in 0..32 {
+            let Some(event) = self.x.poll_for_event()? else {
+                break;
+            };
+            changed |= matches!(
+                event,
+                Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_)
+            );
+        }
+        Ok(changed)
     }
     pub fn monitors(&self) -> Result<Vec<Display>> {
         let mut r = randr::get_monitors(&self.x, self.root, true)?
@@ -136,6 +158,12 @@ impl Desktop {
         })
     }
     pub fn release(&mut self) {
+        // LightDM can leave the same X server running for the new account.
+        // Drop local ownership without sending releases into that desktop.
+        if crate::access::handoff::leaving() {
+            self.held = Held::default();
+            return;
+        }
         for (key, n) in self.held.controls() {
             let _ = self.inject(key, n as u8, false);
         }

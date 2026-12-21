@@ -4,6 +4,8 @@ mod endpoint;
 use endpoint::Endpoint;
 #[cfg(unix)]
 mod config;
+#[cfg(unix)]
+pub(super) mod handoff;
 mod local;
 #[cfg(windows)]
 pub mod system;
@@ -75,6 +77,12 @@ impl DesktopState {
 }
 
 pub(super) struct Control {
+    #[cfg(unix)]
+    pub(super) origin: Option<handoff::Origin>,
+    #[cfg(windows)]
+    pub(super) login: Option<u32>,
+    #[cfg(windows)]
+    pub(super) waiting: AtomicBool,
     #[cfg(windows)]
     pub(super) ui: Option<Arc<system::Ui>>,
     pub(super) admission: DesktopState,
@@ -112,6 +120,8 @@ pub(super) extern "C" fn disconnect(id: u64) {
 }
 
 struct Controller {
+    #[cfg(unix)]
+    origin: Option<handoff::Origin>,
     #[cfg(windows)]
     trace: Option<String>,
     #[cfg(windows)]
@@ -125,6 +135,8 @@ impl Controller {
     fn new(remote: Ipv4Addr, link: &Signal, method: String) -> Self {
         Self {
             remote,
+            #[cfg(unix)]
+            origin: None,
             #[cfg(windows)]
             trace: None,
             #[cfg(windows)]
@@ -156,28 +168,57 @@ struct Session {
     worker: thread::JoinHandle<Result<()>>,
 }
 
+enum Connection {
+    Network(Signal),
+    #[cfg(unix)]
+    Desktop(handoff::Attached),
+}
+impl From<Signal> for Connection {
+    fn from(link: Signal) -> Self {
+        Self::Network(link)
+    }
+}
+
 impl Session {
     fn start(
         id: u64,
         controller: Controller,
         ip: Ipv4Addr,
-        link: Signal,
+        link: impl Into<Connection>,
         list: Vec<mini_core::Display>,
         admission: DesktopState,
         lock_allowed: bool,
     ) -> Result<Self> {
+        let link = link.into();
         let remote = controller.remote;
+        let signaling = match &link {
+            Connection::Network(s) => Some(s.interrupt_handle()?),
+            #[cfg(unix)]
+            Connection::Desktop(_) => None,
+        };
         let trace = mini_core::telemetry::take_session();
         #[cfg(windows)]
         let trace = controller.trace.clone().or(trace);
         let control = Arc::new(Control {
+            #[cfg(unix)]
+            origin: controller.origin.clone(),
+            #[cfg(windows)]
+            login: if super::unattended() && lock_allowed && controller.ui.is_none() {
+                super::windows::console_state().and_then(|(id, station)| {
+                    (station == super::windows::Station::Login).then_some(id)
+                })
+            } else {
+                None
+            },
+            #[cfg(windows)]
+            waiting: AtomicBool::new(false),
             #[cfg(windows)]
             ui: controller.ui.clone(),
             admission,
             lock_allowed: AtomicBool::new(lock_allowed),
             cancelled: AtomicBool::new(false),
             connected: AtomicBool::new(false),
-            signaling: Mutex::new(Some(link.interrupt_handle()?)),
+            signaling: Mutex::new(signaling),
         });
         {
             let mut controls = CONTROLS.lock().unwrap();
@@ -185,14 +226,22 @@ impl Session {
             controls.insert(id, control.clone());
         }
         #[cfg(windows)]
-        super::windows::add_peer(id, remote, link.screen.is_some())?;
+        super::windows::add_peer(
+            id,
+            remote,
+            matches!(&link, Connection::Network(s) if s.screen.is_some()),
+        )?;
         println!("ADMITTED {remote} {id} {}", controller.method);
         let live = control.clone();
         let worker = thread::spawn(move || {
             if let Some(trace) = trace {
                 mini_core::telemetry::session(trace);
             }
-            let result = super::session(ip, remote, link, list, id, &live);
+            let result = match link {
+                Connection::Network(s) => super::session(ip, remote, s, list, id, &live),
+                #[cfg(unix)]
+                Connection::Desktop(attach) => attach.run(id, &live, list),
+            };
             if live.cancelled.load(Ordering::Acquire) {
                 log("session_disconnected", json!({}));
                 return Ok(());
@@ -377,10 +426,17 @@ fn receive_request(ip: Ipv4Addr, request: ApprovedRequest) -> Result<(Signal, Ip
     anyhow::bail!("本次控制请求已过期")
 }
 
-pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
+// A listener may outlive any number of hotplugs and login-screen changes.
+// Pin a layout for one handshake, never for the lifetime of the listener.
+fn admission_layout() -> Result<Vec<mini_core::Display>> {
+    Ok(super::open_desktop()?.list.clone())
+}
+
+pub fn serve(ip: Ipv4Addr) -> Result<()> {
     let mode = std::env::args().nth(if cfg!(windows) { 3 } else { 2 });
     if mode.as_deref() == Some("--watch") {
-        return publish_screen(ip, displays);
+        // Read-only invitations must stay bound to the original selection.
+        return publish_screen(ip, admission_layout()?);
     }
     let request = (mode.as_deref() == Some("--request"))
         .then(|| -> Result<ApprovedRequest> { Ok(serde_json::from_str(&input()?)?) })
@@ -410,6 +466,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
     // cannot send DESKTOP OPEN or clipboard commands to this worker.
     #[cfg(unix)]
     if greeter {
+        handoff::init(&policy)?;
         local::watch_greeter();
     }
     let mut local = Local::watch(!greeter, standby, policy.managed_grants());
@@ -434,6 +491,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             // Keep the desktop route for the entire one-use session. Otherwise
             // a background login could enter before this controller leaves.
             exclusive = Some(endpoint);
+            let displays = admission_layout()?;
             ensure!(active() && desktop == desktop_state());
             next_id += 1;
             sessions.push(Session::start(
@@ -441,7 +499,7 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 Controller::new(remote, &link, "request".into()),
                 ip,
                 link,
-                displays.clone(),
+                displays,
                 desktop,
                 false,
             )?);
@@ -586,6 +644,15 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                 }
             }
             let incoming = listener.as_mut().unwrap();
+            #[cfg(unix)]
+            if let Some(pipe) = incoming.socket.take_handoff() {
+                if let Err(e) =
+                    handoff::admit(pipe, ip, &policy, &mut sessions, &mut next_id, desktop)
+                {
+                    mini_core::telemetry::failure("handoff_refused", &e);
+                }
+                continue;
+            }
             let Some((s, remote, first)) = incoming.accept(&policy.scope)? else {
                 thread::sleep(Duration::from_millis(40));
                 continue;
@@ -702,6 +769,19 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
                     continue;
                 }
             }
+            // A transient enumeration error must not kill the routed worker
+            // or discard an otherwise valid retry ticket.
+            let displays = match admission_layout() {
+                Ok(displays) => displays,
+                Err(_) if persistent || !sessions.is_empty() => {
+                    println!("REJECTED");
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            if !active() || desktop_state() != desktop {
+                continue;
+            }
             if let Ok(raw) = local.updates.try_recv() {
                 refresh = Some(raw);
                 continue;
@@ -710,12 +790,16 @@ pub fn serve(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()> {
             let id = next_id;
             retries.remove(kind);
             let lock_allowed = policy.allows_locked_method(kind);
+            #[cfg(unix)]
+            if greeter && !policy.legacy_greeter() && lock_allowed && link.modern {
+                controller.origin = handoff::origin(&controller, &policy)?;
+            }
             sessions.push(Session::start(
                 id,
                 controller,
                 ip,
                 link,
-                displays.clone(),
+                displays,
                 desktop,
                 lock_allowed,
             )?);
@@ -743,6 +827,8 @@ mod tests {
     #[test]
     fn one_control_per_device_across_credentials_and_addresses() {
         let controller = |ip, device: Option<&str>, method: &str| Controller {
+            #[cfg(unix)]
+            origin: None,
             #[cfg(windows)]
             trace: None,
             #[cfg(windows)]

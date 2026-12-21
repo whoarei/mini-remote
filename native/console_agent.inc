@@ -95,6 +95,44 @@ bool consoleDesktop(bool bind) {
     return !bind && ok;
 }
 bool defaultDesktop() { return !dismissed && consoleDesktop(false); }
+// Resolve the active account locally. The network service never supplies a
+// session, account name or SID, and no interactive user's token is opened.
+enum class ConsoleUser { Unknown, SignedOut, Owner, Other };
+ConsoleUser consoleUser() {
+    auto field = [](WTS_INFO_CLASS info) {
+        LPWSTR text = nullptr;
+        DWORD size = 0;
+        std::wstring result;
+        if (WTSQuerySessionInformationW(nullptr, consoleId, info, &text, &size)) {
+            if (text && size >= sizeof(wchar_t))
+                result = text;
+            WTSFreeMemory(text);
+        }
+        return result;
+    };
+    LPWSTR text = nullptr;
+    DWORD bytes = 0;
+    if (!WTSQuerySessionInformationW(nullptr, consoleId, WTSUserName, &text, &bytes))
+        return ConsoleUser::Unknown;
+    const bool valid = text && bytes >= sizeof(wchar_t);
+    const std::wstring user = valid ? text : L"";
+    WTSFreeMemory(text);
+    if (!valid)
+        return ConsoleUser::Unknown;
+    if (user.empty())
+        return ConsoleUser::SignedOut;
+    const auto domain = field(WTSDomainName);
+    if (domain.empty())
+        return ConsoleUser::Unknown;
+    alignas(DWORD) BYTE value[SECURITY_MAX_SID_SIZE]{};
+    wchar_t name[256]{};
+    DWORD size = sizeof(value), length = ARRAYSIZE(name);
+    SID_NAME_USE use;
+    if (!LookupAccountNameW(nullptr, (domain + L"\\" + user).c_str(), value, &size,
+                            name, &length, &use) || use != SidTypeUser)
+        return ConsoleUser::Unknown;
+    return installedOwner(sid(value)) ? ConsoleUser::Owner : ConsoleUser::Other;
+}
 void endByUser(uint64_t id) {
     for (auto &entry : disconnects) {
         unsigned empty = 0;
@@ -109,6 +147,22 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
         return dismissed ? -2 : -1;
     switch (r[0]) {
     case InteractiveSession:
+        if (r[1] == 1) {
+            // Extended response, never confuse an older agent's four-byte
+            // desktop answer with a Winlogon admission.
+            const bool locked = lockedOrSigningIn(consoleId);
+            const auto user = consoleUser();
+            DWORD state[2] = {consoleId, 0};
+            if (user == ConsoleUser::Other)
+                state[1] = 3;
+            else if (!_wcsicmp(selected.c_str(), L"Winlogon") && locked &&
+                     (user == ConsoleUser::SignedOut || user == ConsoleUser::Owner))
+                state[1] = 1;
+            else if (!_wcsicmp(selected.c_str(), L"Default") && !locked && user == ConsoleUser::Owner)
+                state[1] = 2;
+            memcpy(out, state, sizeof(state));
+            return sizeof(state);
+        }
         if (_wcsicmp(selected.c_str(), L"Default") || lockedOrSigningIn(consoleId))
             return 0;
         memcpy(out, &consoleId, sizeof(consoleId));
@@ -170,6 +224,18 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
             if (id) {
                 memcpy(out, &id, sizeof(id));
                 return sizeof(id);
+            }
+        }
+        // Only new callers opt in. Peer IDs are positive, so zero is a
+        // layout hint, never a manual disconnect. Coalesce broadcasts.
+        if (r[1] == 1) {
+            static unsigned reported = 0;
+            const unsigned current = win_layout_generation();
+            if (current != reported) {
+                reported = current;
+                const unsigned hint = 0;
+                memcpy(out, &hint, sizeof(hint));
+                return sizeof(hint);
             }
         }
         return 0;

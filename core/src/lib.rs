@@ -118,6 +118,14 @@ pub enum Msg {
         list: Vec<Display>,
         dual: bool,
     },
+    // Negotiated by both peers in SDP. The barrier drops in-flight commands
+    // from the previous desktop before accepting a new view selection.
+    DesktopPending {
+        epoch: u32,
+    },
+    DesktopAck {
+        epoch: u32,
+    },
     View {
         id: u32,
         #[serde(default)]

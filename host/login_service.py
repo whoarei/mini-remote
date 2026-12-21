@@ -102,13 +102,18 @@ def address(interface):
     return None
 
 
-def launch(target, record, authority, listener=None):
+def launch(target, record, authority, listener=None, handoff=None):
     session, display, ip = target
     env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority))
+    inherited = ()
     if listener is not None:
         env['MINI_REMOTE_LISTENER_FD'] = str(listener.fileno())
+        inherited = (listener.fileno(),)
+    if handoff is not None:
+        env['MINI_REMOTE_HANDOFF_FD'] = str(handoff.fileno())
+        inherited += (handoff.fileno(),)
     child = subprocess.Popen([HOST, ip, '--greeter'], env=env, stdin=subprocess.PIPE,
-                             pass_fds=(listener.fileno(),) if listener is not None else (),
+                             pass_fds=inherited,
                              stdout=subprocess.DEVNULL)
     try:
         policy = record if listener is not None else dict(password=record)

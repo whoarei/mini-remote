@@ -43,6 +43,7 @@ std::thread uiThread;
 std::atomic<bool> running{true};
 constexpr UINT ChangeView = WM_APP + 1, UpdateStatus = WM_APP + 2, Finish = WM_APP + 3;
 constexpr UINT UpdateAudio = WM_APP + 4, UpdateTheme = WM_APP + 5;
+constexpr UINT UpdateDesktop = WM_APP + 6;
 struct SoundMenu {
     int generation = 0, selected = -2;
     std::wstring current = L"远端未提供声音";
@@ -393,6 +394,20 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
             return 0;
         }
     }
+    if (m == UpdateDesktop) {
+        allow = viewReady = false;
+        switchingDesktop = true;
+        menu = 0;
+        cursorX = -1;
+        if (wp) {
+            chrome::count = int(wp);
+            chrome::dual = lp != 0;
+            positionDock();
+        }
+        ShowWindow(canvas, SW_HIDE);
+        redrawTitle();
+        return 0;
+    }
     if (m == ChangeView) {
         layoutWidth = std::clamp(int(LOWORD(wp)), 1, 3840);
         layoutHeight = std::clamp(int(HIWORD(wp)), 1, 1080);
@@ -430,6 +445,10 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         themeIcon = nullptr;
     }
     if (m == UpdateStatus) {
+        if (switchingDesktop && LOWORD(wp) && viewReady) {
+            switchingDesktop = false;
+            ShowWindow(canvas, SW_SHOWNOACTIVATE);
+        }
         updateStatus(wp, lp);
         return 0;
     }
@@ -708,6 +727,9 @@ extern "C" int viewer_init(int count, int dual, int headless, const desktop::Pre
     return hr;
 }
 extern "C" bool viewer_hevc() { return hevcDecoder() != nullptr; }
+extern "C" void viewer_desktop(int count, bool dual) {
+    PostMessageW(window, UpdateDesktop, count, dual);
+}
 extern "C" void viewer_audio(int generation, int selected, const wchar_t *current,
                              const wchar_t *const *names, size_t n) {
     std::lock_guard guard(soundLock);

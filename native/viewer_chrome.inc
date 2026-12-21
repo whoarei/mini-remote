@@ -55,7 +55,7 @@ uint32_t bitrate = 0;
 bool dual = false, pinned = false, collapsed = false, busy = false;
 int sharpness = 2, zoomPermille = 0, wheelCarry = 0;
 ULONGLONG lastPan = 0, lastZoom = 0;
-bool viewReady = false;
+bool viewReady = false, switchingDesktop = false;
 bool localKeys[256]{};
 int ctrlScan = 0;
 bool ctrlSent = false, ctrlLocal = false;
@@ -253,7 +253,7 @@ void title(Graphics &g, int width) {
     label(g, L"mini-remote", 44, 0, 115, 40, Light, 15, true);
     SolidBrush dot{Color(allow ? Green : Muted)};
     g.FillEllipse(&dot, 158, 17, 7, 7);
-    std::wstring target = allow ? L"已连接" : L"连接中";
+    std::wstring target = switchingDesktop ? L"切换桌面中" : allow ? L"已连接" : L"连接中";
     if (allow && count > 1)
         target = L"显示器 " + std::to_wstring(selected);
     if (!clientId.empty())

@@ -1,6 +1,8 @@
 use crate::{signaling::Signal, telemetry::log, Msg};
 use anyhow::{ensure, Context, Result};
 use serde_json::json;
+#[cfg(unix)]
+pub mod relay;
 use std::{
     ffi::{c_char, CStr, CString},
     net::Ipv4Addr,
@@ -49,6 +51,9 @@ pub struct Peer {
     host: bool,
     pub text: bool,
     pub audio: bool,
+    pub handoff: bool,
+    #[cfg(unix)]
+    relay: Option<relay::Channel>,
     // The native adapter keeps one peer on its owning thread.
     _private: std::marker::PhantomData<std::rc::Rc<()>>,
 }
@@ -74,6 +79,9 @@ impl Peer {
             view_only: signal.view_only,
             text: false,
             audio: false,
+            handoff: false,
+            #[cfg(unix)]
+            relay: None,
             _private: std::marker::PhantomData,
         };
         let begin = Instant::now();
@@ -96,6 +104,7 @@ impl Peer {
             let mut sdp = clean_sdp(text, ip)?;
             // Older senders ignore this optional attribute. Never extend their strict JSON messages.
             if let Some(at) = sdp.find("\r\nm=").filter(|_| !s.view_only) {
+                sdp.insert_str(at + 2, "a=x-mini-handoff:1\r\n");
                 sdp.insert_str(at + 2, "a=x-mini-text:1\r\n");
                 if !host {
                     sdp.insert_str(at + 2, "a=x-mini-opus:1\r\n");
@@ -106,6 +115,7 @@ impl Peer {
         let mut remote = |s: &mut Signal| -> Result<()> {
             let sdp = clean_sdp(&s.recv()?, other)?;
             p.text = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-text:1");
+            p.handoff = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-handoff:1");
             p.audio = !s.view_only && host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
             let text = CString::new(sdp)?;
             check(unsafe { mini_remote(host as i32, text.as_ptr()) })?;
@@ -138,6 +148,10 @@ impl Peer {
         Ok(p)
     }
     pub fn pump(&self) -> Result<()> {
+        #[cfg(unix)]
+        if self.relay.is_some() {
+            return Ok(());
+        }
         match unsafe { mini_ready() } {
             1 => Ok(()),
             0 => anyhow::bail!("远端通道已关闭"),
@@ -161,6 +175,10 @@ impl Peer {
         unsafe { mini_next(4, data.as_mut_ptr(), 1100, &mut ts).max(0) as usize }
     }
     pub fn send(&self, m: &Msg) -> Result<()> {
+        #[cfg(unix)]
+        if let Some(link) = &self.relay {
+            return link.control(m);
+        }
         if self.view_only && !self.host && !crate::watch::allowed(m) {
             return Ok(());
         }
@@ -170,6 +188,10 @@ impl Peer {
         Ok(())
     }
     pub fn receive(&self) -> Result<Option<Msg>> {
+        #[cfg(unix)]
+        if let Some(link) = &self.relay {
+            return link.receive();
+        }
         let mut b = [0; 8192];
         let mut ts = 0;
         for ch in [0, 1] {
@@ -189,6 +211,10 @@ impl Peer {
     }
     pub fn video(&self, b: &[u8], ts: u32, hevc: bool) -> Result<()> {
         ensure!(b.len() <= crate::MAX_VIDEO);
+        #[cfg(unix)]
+        if let Some(link) = &self.relay {
+            return link.write(2 + hevc as u8, ts, b);
+        }
         check(unsafe { mini_send(2 + hevc as i32, b.as_ptr(), b.len() as i32, ts) })?;
         Ok(())
     }
@@ -207,6 +233,10 @@ impl Peer {
 }
 impl Drop for Peer {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        if self.relay.is_some() {
+            return;
+        }
         unsafe { mini_stop() }
         USED.set(false);
     }

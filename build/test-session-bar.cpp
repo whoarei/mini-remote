@@ -20,6 +20,10 @@ int main() {
         HWND win = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE, wc.lpszClassName, L"", WS_POPUP, 0,
                                    0, 1, 1, nullptr, nullptr, wc.hInstance, &d);
         assert(win);
+        const unsigned generation = win_layout_generation();
+        SendMessageW(win, WM_DISPLAYCHANGE, 32, MAKELPARAM(1920, 1080));
+        SendMessageW(win, WM_SETTINGCHANGE, 0, 0);
+        assert(win_layout_generation() == generation + 2 && !stopped && !disconnected);
         for (int i = 1; i <= 7; ++i) {
             d.rows.push_back({uint64_t(i), L"192.168.100.200"});
             for (bool right : {false, true}) {

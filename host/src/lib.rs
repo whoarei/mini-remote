@@ -50,6 +50,10 @@ extern "C" fn stop(_: i32) {
     STOP.store(true, Ordering::Relaxed);
 }
 fn active() -> bool {
+    #[cfg(unix)]
+    if access::handoff::leaving() {
+        return false;
+    }
     #[cfg(windows)]
     if !windows::available() {
         return false;
@@ -109,9 +113,28 @@ fn serve(ip: Ipv4Addr) -> Result<()> {
         local_peer(ip) && active(),
         "LAN interface or desktop unavailable"
     );
-    let list = Desktop::open()?.list.clone();
-    access::serve(ip, list)
+    access::serve(ip)
 }
+
+fn open_desktop() -> Result<Desktop> {
+    Desktop::open().inspect_err(|e| mini_core::telemetry::failure("layout_unavailable", e))
+}
+
+fn check_layout(
+    expected: &[mini_core::Display],
+    actual: &[mini_core::Display],
+    phase: &str,
+) -> Result<()> {
+    if actual != expected {
+        log(
+            "layout_changed",
+            json!({"phase":phase, "before":expected, "after":actual}),
+        );
+        anyhow::bail!("layout changed; reconnect to authorize");
+    }
+    Ok(())
+}
+
 fn session(
     ip: Ipv4Addr,
     remote: Ipv4Addr,
@@ -131,11 +154,9 @@ fn session(
     let identity = link.identity();
     let peer = Peer::connect_while(link, true, ip, remote, running)?;
     control.signaling.lock().unwrap().take();
-    let d = Desktop::open()?;
-    ensure!(
-        running() && d.list == list,
-        "signaling stopped or display list changed"
-    );
+    let d = open_desktop()?;
+    ensure!(running(), "signaling stopped");
+    check_layout(&list, &d.list, "handshake")?;
     let _controller = screen
         .is_none()
         .then(|| mini_core::local_edit::Signal::Controller.hold())
@@ -152,8 +173,75 @@ fn session(
     #[cfg(windows)]
     windows::connected(id);
     println!("CONNECTED {id}");
-    stream(&peer, d, id, modern, control, screen)
+    let mut timeline = Timeline::default();
+    let result = stream(&peer, d, id, modern, control, screen, &mut timeline);
+    if result.is_err()
+        && peer.handoff
+        && modern
+        && timeline.epoch != 0
+        && control.lock_allowed.load(Ordering::Acquire)
+        && !control.cancelled.load(Ordering::Acquire)
+    {
+        #[cfg(unix)]
+        if let Some(origin) = &control.origin {
+            return access::handoff::resume(&peer, origin, control, timeline, result);
+        }
+        #[cfg(windows)]
+        if control.login.is_some() && !windows::locally_stopped() {
+            // A mode change can stop the encoder before the WTS notification
+            // tears down Winlogon. Never rebind on a layout change alone.
+            let start = Instant::now();
+            let mut ping = start;
+            while windows::available() && start.elapsed() < Duration::from_millis(1500) {
+                if control.cancelled.load(Ordering::Acquire) || !wait_desktop(&peer, &mut ping)? {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            if !windows::available() && !windows::locally_stopped() {
+                return system::resume(&peer, id, control, timeline);
+            }
+        }
+    }
+    result
 }
+
+// Both the control epoch and RTP clock survive a desktop replacement.
+#[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct Timeline {
+    epoch: u32,
+    timestamp: u32,
+}
+impl Timeline {
+    fn pause(&mut self, peer: &Peer) -> Result<()> {
+        self.epoch = self
+            .epoch
+            .checked_add(1)
+            .filter(|e| *e < u32::MAX)
+            .ok_or_else(|| anyhow::anyhow!("view epochs exhausted"))?;
+        self.timestamp = self.timestamp.wrapping_add(9000);
+        log("desktop_pending", json!({"epoch":self.epoch}));
+        peer.send(&Msg::DesktopPending { epoch: self.epoch })
+    }
+}
+
+fn wait_desktop(peer: &Peer, ping: &mut Instant) -> Result<bool> {
+    peer.pump()?;
+    ensure!(ping.elapsed() < Duration::from_secs(5), "heartbeat timeout");
+    for _ in 0..32 {
+        match peer.receive()? {
+            Some(Msg::Ping { ms }) => {
+                *ping = Instant::now();
+                peer.send(&Msg::Pong { ms })?;
+            }
+            Some(Msg::Stop) => return Ok(false),
+            None => break,
+            _ => {}
+        }
+    }
+    Ok(true)
+}
+
 fn stream(
     peer: &Peer,
     mut d: Desktop,
@@ -161,6 +249,7 @@ fn stream(
     modern: bool,
     control: &access::Control,
     screen: Option<mini_core::Display>,
+    timeline: &mut Timeline,
 ) -> Result<()> {
     let cancelled = &control.cancelled;
     let dual = screen.is_none() && d.dual();
@@ -185,7 +274,9 @@ fn stream(
     let mut hevc_active = false;
     let mut ack_start = None::<Instant>;
     let mut view = u32::MAX;
-    let mut epoch = 0u32;
+    let mut epoch = timeline.epoch;
+    let offset = timeline.timestamp;
+    let mut waiting = epoch != 0;
     let mut selected = 0;
     let mut seq = 0;
     let mut enabled = false;
@@ -235,11 +326,12 @@ fn stream(
         {
             stalled = false;
         }
-        if layout.elapsed() > Duration::from_millis(500) {
-            ensure!(
-                d.monitors()? == d.list,
-                "layout changed; reconnect to authorize"
-            );
+        let notified = d.layout_event()?;
+        if notified || layout.elapsed() >= Duration::from_millis(500) {
+            let current = d
+                .monitors()
+                .inspect_err(|e| mini_core::telemetry::failure("layout_unavailable", e))?;
+            check_layout(&d.list, &current, if notified { "event" } else { "poll" })?;
             layout = Instant::now();
         }
         let can_input = enabled
@@ -259,6 +351,17 @@ fn stream(
                 break;
             }
             let Some(m) = peer.receive()? else { break };
+            if waiting {
+                match m {
+                    Msg::DesktopAck { epoch: e } if e == epoch => {
+                        waiting = false;
+                        log("desktop_resumed", json!({"epoch":epoch}));
+                        continue;
+                    }
+                    Msg::Stop | Msg::Ping { .. } => {}
+                    _ => continue,
+                }
+            }
             if screen.is_some() && !mini_core::watch::allowed(&m) {
                 continue;
             }
@@ -377,7 +480,10 @@ fn stream(
                     if enabled && e == epoch && view == 0 && d.list.iter().any(|m| m.id == id) =>
                 {
                     d.release();
-                    epoch += 1;
+                    epoch = epoch
+                        .checked_add(1)
+                        .ok_or_else(|| anyhow::anyhow!("view epochs exhausted"))?;
+                    timeline.epoch = epoch;
                     selected = id;
                     peer.send(&Msg::Selected { epoch, id })?;
                 }
@@ -397,7 +503,7 @@ fn stream(
                 {
                     seq = seq.max(s);
                     let paused = input::PAUSED.lock().unwrap();
-                    if !*paused && !input::editing() && !desktop.transitioning {
+                    if !*paused && !input::editing() && !desktop.transitioning && active() {
                         if let Some(target) = d.mouse(id, x, y, button, down)? {
                             cursor.injected(Instant::now(), target);
                         }
@@ -410,7 +516,7 @@ fn stream(
                     down,
                 } if enabled && !stalled && e == epoch && selected == id => {
                     let paused = input::PAUSED.lock().unwrap();
-                    if !*paused && !input::editing() && !desktop.transitioning {
+                    if !*paused && !input::editing() && !desktop.transitioning && active() {
                         d.key(scan, down)?;
                     }
                 }
@@ -447,8 +553,12 @@ fn stream(
                     enabled = false;
                     format_pending = false;
                     hevc_active = hevc;
-                    epoch += 1;
-                    let ts = ((start.elapsed().as_micros() * 9) / 100) as u32;
+                    epoch = epoch
+                        .checked_add(1)
+                        .ok_or_else(|| anyhow::anyhow!("view epochs exhausted"))?;
+                    timeline.epoch = epoch;
+                    let ts = offset.wrapping_add(((start.elapsed().as_micros() * 9) / 100) as u32);
+                    timeline.timestamp = ts;
                     first = Some(ts);
                     last_frame = Instant::now();
                     ack_start = Some(last_frame);
@@ -472,9 +582,10 @@ fn stream(
                     })?;
                 }
                 Update::Frame(b, hevc) => {
-                    let ts = first
-                        .take()
-                        .unwrap_or_else(|| ((start.elapsed().as_micros() * 9) / 100) as u32);
+                    let ts = first.take().unwrap_or_else(|| {
+                        offset.wrapping_add(((start.elapsed().as_micros() * 9) / 100) as u32)
+                    });
+                    timeline.timestamp = ts;
                     peer.video(&b, ts, hevc)?;
                     last_frame = Instant::now();
                     count += 1;
@@ -515,6 +626,10 @@ fn stream(
     }
     d.release();
     drop(video);
+    #[cfg(unix)]
+    if access::handoff::leaving() && peer.handoff {
+        anyhow::bail!("greeter released");
+    }
     if unattended() && !cancelled.load(Ordering::Acquire) {
         anyhow::bail!("console changed");
     }
@@ -558,6 +673,41 @@ pub extern "C" fn mini_host() -> i32 {
         Err(e) => {
             mini_core::telemetry::failure("failure", &e);
             1
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn layout_is_pinned_only_for_the_current_connection() {
+    use mini_core::Display;
+    let left = Display {
+        id: 1,
+        primary: false,
+        x: -1920,
+        y: 0,
+        w: 1920,
+        h: 1080,
+    };
+    let right = Display {
+        id: 2,
+        primary: true,
+        x: 0,
+        ..left.clone()
+    };
+    let initial = [left, right];
+    let mut moved = initial.clone();
+    moved[0].x = 0;
+    moved[1].x = 1920;
+    let mut primary = initial.clone();
+    primary[0].primary = true;
+    primary[1].primary = false;
+    let mut resized = initial.clone();
+    resized[1].w = 1600;
+    for changed in [&initial[..1], &moved, &primary, &resized] {
+        for phase in ["handshake", "event", "poll"] {
+            assert!(check_layout(&initial, changed, phase).is_err());
+            assert!(check_layout(changed, changed, phase).is_ok());
         }
     }
 }

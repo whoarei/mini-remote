@@ -17,6 +17,7 @@ use std::{
 
 extern "C" {
     fn win_console_open(peer: u32) -> bool;
+    fn win_console_retry(peer: u32) -> bool;
     fn win_console_live() -> bool;
     fn win_console_stopped() -> bool;
     fn win_console_close();
@@ -24,6 +25,7 @@ extern "C" {
     fn win_available() -> bool;
     fn win_bar(id: u64, ip: u32, disconnect: extern "C" fn(u64), view_only: bool) -> bool;
     fn win_bar_update(id: u64, connected: bool);
+    fn win_layout_generation() -> u32;
     fn win_monitors(out: *mut [i32; 5], count: i32) -> i32;
     fn win_cursor(x: *mut i32, y: *mut i32) -> bool;
     fn win_inject(kind: i32, code: u16, down: bool, x: i32, y: i32) -> bool;
@@ -34,6 +36,9 @@ extern "C" {
 
 pub struct Console;
 impl Console {
+    pub fn retry(ip: Ipv4Addr) -> Option<Self> {
+        unsafe { win_console_retry(ip.into()) }.then(|| Self)
+    }
     pub fn open(ip: Ipv4Addr) -> Option<Self> {
         if unsafe { win_console_open(ip.into()) } {
             Some(Self)
@@ -92,9 +97,48 @@ pub fn interactive_session() -> Option<u32> {
     let mut session = [0; 4];
     (call(&[11], &mut session) == 4).then(|| u32::from_le_bytes(session))
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Station {
+    Pending,
+    Login,
+    Owner,
+    Other,
+}
+pub fn console_state() -> Option<(u32, Station)> {
+    let mut state = [0; 8];
+    if call(&[11, 1], &mut state) != 8 {
+        return None;
+    }
+    let station = match u32::from_le_bytes(state[4..].try_into().ok()?) {
+        0 => Station::Pending,
+        1 => Station::Login,
+        2 => Station::Owner,
+        _ => Station::Other,
+    };
+    Some((u32::from_le_bytes(state[..4].try_into().ok()?), station))
+}
+// The service's indicator runs in the console agent. Fan its notifications
+// out to all sessions without a separate pipe round-trip per frame.
+static CONSOLE_LAYOUT: AtomicU32 = AtomicU32::new(0);
+fn layout_generation() -> u32 {
+    if super::unattended() {
+        CONSOLE_LAYOUT.load(Ordering::Relaxed)
+    } else {
+        unsafe { win_layout_generation() }
+    }
+}
 pub fn poll_disconnect() -> Option<u64> {
     let mut id = [0; 4];
-    (call(&[10], &mut id) == 4).then(|| u32::from_le_bytes(id) as u64)
+    if call(&[10, 1], &mut id) != 4 {
+        return None;
+    }
+    match u32::from_le_bytes(id) {
+        0 => {
+            CONSOLE_LAYOUT.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+        peer => Some(peer.into()),
+    }
 }
 pub fn remove_peer(id: u64) {
     if super::unattended() {
@@ -106,15 +150,21 @@ pub fn remove_peer(id: u64) {
 pub struct Desktop {
     pub list: Vec<Display>,
     input: Input,
+    layout_generation: u32,
 }
 impl Desktop {
     pub fn open() -> Result<Self> {
         let mut d = Self {
             list: vec![],
             input: Input::new(inject),
+            layout_generation: layout_generation(),
         };
         d.list = d.monitors()?;
         Ok(d)
+    }
+    pub fn layout_event(&mut self) -> Result<bool> {
+        let generation = layout_generation();
+        Ok(std::mem::replace(&mut self.layout_generation, generation) != generation)
     }
     pub fn monitors(&self) -> Result<Vec<Display>> {
         let mut raw = [[0i32; 5]; 16];

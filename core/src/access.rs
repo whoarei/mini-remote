@@ -54,6 +54,12 @@ pub fn valid_password(password: &str) -> bool {
         && !password.chars().any(char::is_control)
 }
 impl PasswordFile {
+    /// Compare installed and desktop registrations without sending either
+    /// registration record to a different account.
+    pub fn registration_id(&self) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+    }
     pub fn register(password: &str) -> Result<Self> {
         ensure!(valid_password(password), "密码需要 6 至 128 个字符");
         let pass = password.as_bytes();

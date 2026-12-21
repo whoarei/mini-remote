@@ -15,6 +15,7 @@ using Disconnect = void (*)(uint64_t);
 constexpr UINT Add = WM_APP + 1, Connected = WM_APP + 2, Remove = WM_APP + 3;
 constexpr auto Prefs = L"Software\\mini-remote";
 std::atomic<bool> stopped{false};
+std::atomic<unsigned> layoutGeneration{0};
 HWND window;
 struct Row {
     uint64_t id;
@@ -309,6 +310,7 @@ LRESULT CALLBACK proc(HWND win, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
+        ++layoutGeneration;
         break;
     case WM_CLOSE:
         stopped = true;
@@ -326,6 +328,10 @@ LRESULT CALLBACK proc(HWND win, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
 }
 } // namespace session_bar
+
+extern "C" unsigned win_layout_generation() {
+    return session_bar::layoutGeneration.load();
+}
 
 extern "C" bool win_bar(uint64_t id, uint32_t ip, session_bar::Disconnect disconnect, bool viewOnly) {
     using namespace session_bar;

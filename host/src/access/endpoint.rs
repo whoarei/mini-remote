@@ -2,14 +2,14 @@
 use super::*;
 #[cfg(unix)]
 use std::os::unix::{
-    io::{AsRawFd, FromRawFd},
+    io::{AsRawFd, FromRawFd, OwnedFd},
     net::UnixStream,
 };
 
 pub(super) enum Endpoint {
     Bound(TcpListener),
     #[cfg(unix)]
-    Routed(UnixStream),
+    Routed(UnixStream, std::cell::RefCell<Option<UnixStream>>),
 }
 impl Endpoint {
     pub fn open(ip: Ipv4Addr) -> Result<Self> {
@@ -35,7 +35,7 @@ impl Endpoint {
             socket.read_exact(&mut ready)?;
             ensure!(ready == [1], "桌面未获得服务授权");
             socket.set_nonblocking(true)?;
-            return Ok(Self::Routed(socket));
+            return Ok(Self::Routed(socket, Default::default()));
         }
         #[cfg(unix)]
         if std::env::args().any(|a| a == "--greeter") {
@@ -57,10 +57,19 @@ impl Endpoint {
         Ok(Self::Bound(socket))
     }
     pub fn refuse_pending(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        self.take_handoff();
         match self.accept() {
             Ok(_) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
             Err(e) => Err(e),
+        }
+    }
+    #[cfg(unix)]
+    pub fn take_handoff(&self) -> Option<UnixStream> {
+        match self {
+            Self::Routed(_, pending) => pending.take(),
+            Self::Bound(_) => None,
         }
     }
 
@@ -68,8 +77,31 @@ impl Endpoint {
         match self {
             Self::Bound(s) => s.accept(),
             #[cfg(unix)]
-            Self::Routed(socket) => {
-                let s = receive(socket)?;
+            Self::Routed(socket, pending) => {
+                let (marker, fd) = receive(socket)?;
+                if marker == b'H' {
+                    // A local descriptor from the authenticated service route.
+                    // Never parse a network prefix as a handoff.
+                    use std::io::Read;
+                    let mut session = [0u8; 64];
+                    (&*socket).read_exact(&mut session)?;
+                    let target = std::str::from_utf8(&session)
+                        .map_err(|_| io::ErrorKind::InvalidData)?
+                        .trim_end_matches('\0');
+                    if target.is_empty() || Some(target) != crate::capture::login_session() {
+                        return Err(io::ErrorKind::WouldBlock.into());
+                    }
+                    let local = UnixStream::from(fd);
+                    if peer_uid(&local)? != peer_uid(socket)? {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    pending.replace(Some(local));
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                if marker != b'C' {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let s = TcpStream::from(fd);
                 let addr = s.peer_addr()?;
                 Ok((s, addr))
             }
@@ -78,7 +110,31 @@ impl Endpoint {
 }
 
 #[cfg(unix)]
-fn receive(socket: &UnixStream) -> io::Result<TcpStream> {
+fn peer_uid(socket: &UnixStream) -> io::Result<libc::uid_t> {
+    let mut cred = std::mem::MaybeUninit::<libc::ucred>::uninit();
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // Both endpoints must originate from the same service account. Linux
+    // records the creator credentials at socketpair/connect time.
+    unsafe {
+        if libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            cred.as_mut_ptr().cast(),
+            &mut len,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if len as usize != std::mem::size_of::<libc::ucred>() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(cred.assume_init().uid)
+    }
+}
+
+#[cfg(unix)]
+fn receive(socket: &UnixStream) -> io::Result<(u8, OwnedFd)> {
     // The server is in a systemd-owned directory, never a per-user path.
     let mut marker = 0u8;
     let mut iov = libc::iovec {
@@ -91,7 +147,7 @@ fn receive(socket: &UnixStream) -> io::Result<TcpStream> {
         msg.msg_iov = &mut iov;
         msg.msg_iovlen = 1;
         msg.msg_control = control.as_mut_ptr().cast();
-        msg.msg_controllen = libc::CMSG_SPACE(4) as _;
+        msg.msg_controllen = libc::CMSG_LEN(4) as _;
         let n = libc::recvmsg(socket.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
         if n < 0 {
             return Err(io::Error::last_os_error());
@@ -107,8 +163,10 @@ fn receive(socket: &UnixStream) -> io::Result<TcpStream> {
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(TcpStream::from_raw_fd(
-            libc::CMSG_DATA(c).cast::<i32>().read_unaligned(),
-        ))
+        let fd = OwnedFd::from_raw_fd(libc::CMSG_DATA(c).cast::<i32>().read_unaligned());
+        if msg.msg_flags & libc::MSG_CTRUNC != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok((marker, fd))
     }
 }

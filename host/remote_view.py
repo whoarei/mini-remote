@@ -138,6 +138,7 @@ class Viewer:
         self.rtt = None
         self.received = False
         self.connected = False
+        self.switching = False
         self.text_supported = False
         self.text_pending = None
         self.generation = time.monotonic_ns()
@@ -378,6 +379,26 @@ class Viewer:
             clipboard_text.finish(self, m['request'], m['status'], m['value'])
         elif kind == 'audio_state':
             self.audio.update(m)
+        elif kind == 'desktop_pending':
+            if self.switching or m['epoch'] <= self.epoch:
+                raise ValueError()
+            self.epoch = m['epoch']
+            self.enabled = self.received = self.hevc = False
+            self.busy = self.switching = True
+            self.last = time.monotonic()
+            self.generation = time.monotonic_ns()
+            self.screens.set_sensitive(False)
+            self.quality.set_sensitive(False)
+            self.screens.remove_all()
+            self.hide_cursor()
+            self.frame = self.layout = None
+            self.image.clear()
+            if self.pipeline:
+                self.pipeline.set_state(self.gst.State.NULL)
+                self.pipeline = None
+            if self.text_pending:
+                clipboard_text.finish(self, self.text_pending[0], 'failed')
+            self.label.set_text('正在切换到用户桌面…')
         elif kind == 'displays':
             self.displays, self.dual = m['list'], m['dual']
             if self.screens.get_active_id() is not None:
@@ -388,6 +409,7 @@ class Viewer:
             if m['dual'] and len(m['list']) == 2:
                 self.screens.append('0', '双屏并排')
             primary = next((d for d in m['list'] if d['primary']),m['list'][0])
+            self.busy = self.switching = False
             self.screens.set_active_id(str(primary['id']))
         elif kind == 'ready':
             if self.view != m['id'] or m['epoch'] <= self.epoch:
@@ -519,7 +541,7 @@ class Viewer:
                         self.send('ack',epoch=self.epoch)
                 if time.monotonic()-self.last > (2 if self.hevc else 5):
                     raise RuntimeError()
-            elif time.monotonic()-self.last > (8 if self.busy else 90):
+            elif time.monotonic()-self.last > (45 if self.switching else 8 if self.busy else 90):
                 raise TimeoutError()
             now = time.monotonic()
             elapsed = now - self.sample_start

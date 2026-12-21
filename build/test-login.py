@@ -60,6 +60,44 @@ def policy():
     print('Greeter session, display and local network checks passed')
 
 
+def handoff():
+    ip = '192.168.88.1'
+    profile = dict(permissions=dict(devices={'01'*32:'lab'}), password=True)
+    def start():
+        child = Mock()
+        child.poll.return_value = None
+        return router.Handoff(child, Mock(), ip, profile)
+    assert not start().renew(ip, False, profile, None, 0)
+    assert not start().renew('192.168.88.2', 'c2', profile, None, 0)
+    assert not start().renew(ip, 'c2', None, None, 0)
+    old = start()
+    old.deadline = time.monotonic() - 1
+    assert not old.renew(ip, None, profile, None, 0)
+    link = start()
+    assert link.renew(ip, None, profile, None, 0)
+    assert link.renew(ip, 'c2', dict(profile, password=None), None, 0)
+    link.child.stdin.write.assert_any_call(b'DROP password\n')
+    assert link.renew(ip, 'c2', profile, None, 0)
+    assert 'password' not in link.allowed
+    assert not link.renew(ip, 'c3', profile, None, 0)
+    assert not link.renew(ip, None, profile, None, 0)
+    bus = Mock()
+    sessions = [('c2', 1000, 'owner', 'seat0', '/session')]
+    props = dict(Id='c2', Active=True, Class='user', User=(1000,'/u'), Seat=('seat0','/s'),
+                 State='active', Type='x11', Remote=False)
+    def call(_name, _path, _iface, method, *args):
+        return SimpleNamespace(unpack=lambda: (sessions if method=='ListSessions' else props,))
+    bus.call_sync.side_effect = call
+    with patch.object(router.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=104)):
+        assert router.active_user(service,bus,1000)=='c2'
+        assert router.active_user(service,bus,1234) is False
+        for key, bad in dict(Active=False, Class='greeter', User=(1001,'/other'), State='closing',
+                             Seat=('seat1','/s'), Remote=True, Type='wayland').items():
+            with patch.dict(props,{key:bad}):
+                assert not router.active_user(service,bus,1000)
+    print('Handoff scope, seat, account, deadline, revocation and user-switch checks passed')
+
+
 def configuration():
     with tempfile.TemporaryDirectory() as tmp, \
             patch.object(service, 'CONFIG', Path(tmp)/'etc/login.json'), \
@@ -178,6 +216,7 @@ def shared_profile():
 
 
 policy()
+handoff()
 configuration()
 shared_profile()
 if '--worker' in sys.argv:

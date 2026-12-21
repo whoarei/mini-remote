@@ -46,6 +46,10 @@ def capture():
 
 
 threading.Thread(target=capture, daemon=True).start()
+if os.environ.get('LAB_HANDOFF') == '1':
+    import runpy
+    runpy.run_path('build/test-handoff.py')
+    sys.exit(0)
 if os.environ.get('LAB_LOGIN_GROUP') == '1':
     import runpy
     runpy.run_path('build/test-login-group.py')

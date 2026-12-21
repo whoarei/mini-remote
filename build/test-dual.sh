@@ -26,7 +26,7 @@ if [ "${LAB_TAURI:-}" = 1 ]; then
     ln -s "$LAB_BIN" "$dir/mini-host"
     export MINI_REMOTE_LIBEXEC=$dir
     awk '/^Version:/ {print $2}' build/deb/control >"$dir/VERSION"
-    timeout 35 dbus-run-session -- xvfb-run -a -s '-screen 0 640x480x24' sh -c 'exec /usr/bin/python3 build/test-linux-peer.py >"$ACCESS_FIFO"' &
+    timeout 35 dbus-run-session -- xvfb-run -a -s '-noreset -screen 0 640x480x24' sh -c 'exec /usr/bin/python3 build/test-linux-peer.py >"$ACCESS_FIFO"' &
     lab=$!
     nsenter -t "$ns" -n dbus-run-session -- xvfb-run -a sh -c 'exec /usr/bin/python3 build/test-tauri-viewer.py <"$ACCESS_FIFO"'
     wait "$lab"

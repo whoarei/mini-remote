@@ -48,4 +48,16 @@ LAB_TAURI=1 unshare -Urn sh build/test-dual.sh
 LAB_TAURI=1 LAB_LOGIN_GROUP=1 unshare -Urn sh build/test-dual.sh
 ```
 
+该测试需要 `xrandr`。在隔离的 Xvfb 上，[登录代理测试](../../build/test-login-group.py)等到服务报告 `host_ready` 后再指定主屏，模拟开机设置显示器的顺序。两名控制者同时在线时取消主屏标志，检查两条 `layout_changed` 记录和旧会话退出，再用同一控制端身份连接原进程，验证首帧和输入就绪。Windows 的 `./build/test-display.ps1` 通过隐藏窗口和模拟控制台检查显示通知、旧调用兼容和现场断开优先级。
+
+实机上分别验证空闲期间与远控期间的双屏主屏切换、插拔和分辨率变化。布局稳定后重新接入，核对屏幕列表、首帧和鼠标位置。Deepin 还需验证冷启动后停在登录界面，Windows 需覆盖普通桌面和锁屏。整个过程无需重启远控服务。
+
+### 验证登录后保留原连接
+
+使用同一套调试版和合成视频，运行 `LAB_TAURI=1 LAB_HANDOFF=1 unshare -Urn sh build/test-dual.sh`。[模拟登录服务](../../build/test-handoff.py)运行真实的路由、认证、WebRTC、Unix 描述符交接和查看器，使用模拟的 seat0 状态。三名控制者接入后，桌面代理延迟 9 秒启动。一人在等待时关闭窗口，剩下的长期密码和可信设备连接必须沿用原会话标识、新的首帧版本及原查看器进程。撤销密码后，可信设备应能继续接收画面。随后撤销全部后台授权，确认剩余会话退出。
+
+Windows 运行 `./build/test-display.ps1` 检查模拟控制台的登录、账户不匹配、锁定、UAC、控制台变化和原窗口隐藏旧画面的行为。实机测试需同时更新两端和被控服务。在登录界面接入后登录管理账户，检查原窗口恢复、旧坐标失效、心跳连续和新首帧确认。另测登录其他账户、等待时取消、后台撤权与旧版本组合。
+
+在 Windows 上可用 `python build/test-handoff-windows.py` 验证原生查看器。先编译 Windows 调试版并准备配套的 `datachannel.dll`，将 `LAB_BIN` 和 `LAB_FRAME` 设为 WSL 内调试程序和测试帧的绝对路径。测试使用 WSL 的私网地址、临时配置和 Xvfb，不访问真实桌面。核对切换前后的会话标识一致且第二次首帧的视图版本更高。
+
 `build/test-access.sh` 还验证跨网段来源未保存时使用密码认证、开启限制后拒绝、加入例外后恢复，以及设备会话审批不受影响。Windows 在 Visual Studio 开发者 PowerShell 中运行 `./build/test-display.ps1`，通过本机消息管道和模拟控制台验证消息边界、桌面会话检查、16 名成员上限及按编号断开。上述测试未安装服务。正式部署前还需测试真实管理员授权、冷启动、锁屏、切换用户、退出托盘和卸载。

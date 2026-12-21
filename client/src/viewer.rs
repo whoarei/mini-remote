@@ -64,6 +64,7 @@ extern "C" {
     fn viewer_poll(e: *mut i32) -> i32;
     fn viewer_frame(b: *const u8, n: i32) -> i32;
     fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32);
+    fn viewer_desktop(count: i32, dual: bool);
     fn viewer_cursor(x: i32, y: i32);
     fn viewer_stop(prefs: *mut Preferences);
 }
@@ -97,7 +98,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let _history =
         (!smoke).then(|| mini_core::storage::history::ConnectionLog::start(remote, true, identity));
     let t = Instant::now();
-    let (list, dual) = loop {
+    let (mut list, mut dual) = loop {
         if let Some(Msg::Displays { list, dual }) = peer.receive()? {
             break (list, dual);
         }
@@ -168,6 +169,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let mut epoch = 0;
     let mut enabled = false;
     let mut pending = true;
+    let mut switching = false;
     let mut need_ack = false;
     let mut first = 0;
     let mut key_focus = true;
@@ -235,7 +237,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             enabled = false;
             pending = true;
         }
-        if last.elapsed() >= Duration::from_secs(5) {
+        if last.elapsed() >= Duration::from_secs(if switching { 45 } else { 5 }) {
             return Err(anyhow::anyhow!("设备画面超时").context(Lost));
         }
         if ping.elapsed() > Duration::from_millis(750) {
@@ -247,6 +249,51 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         automation.expire();
         while let Some(msg) = peer.receive()? {
             match msg {
+                Msg::DesktopPending { epoch: barrier } if peer.handoff => {
+                    ensure!(!switching && barrier > epoch);
+                    epoch = barrier;
+                    switching = true;
+                    enabled = false;
+                    recovering = false;
+                    pending = true;
+                    need_ack = false;
+                    suppress = false;
+                    last_cursor = None;
+                    last = Instant::now();
+                    automation.size = (0, 0);
+                    unsafe { viewer_desktop(0, false) };
+                    log("desktop_pending", json!({"epoch":epoch}));
+                }
+                Msg::Displays {
+                    list: updated,
+                    dual: both,
+                } if switching => {
+                    ensure!(
+                        !updated.is_empty()
+                            && updated.len() <= 16
+                            && (!both || updated.len() == 2)
+                            && updated
+                                .iter()
+                                .enumerate()
+                                .all(|(i, d)| d.id as usize == i + 1)
+                    );
+                    list = updated;
+                    dual = both;
+                    current = list.iter().find(|d| d.primary).unwrap_or(&list[0]).id;
+                    selected = current;
+                    key_focus = true;
+                    unsafe { viewer_desktop(list.len() as i32, dual) };
+                    peer.send(&Msg::DesktopAck { epoch })?;
+                    peer.send(&Msg::Capabilities { hevc: supported })?;
+                    peer.send(&Msg::View {
+                        id: current,
+                        quality,
+                    })?;
+                    switching = false;
+                    last_switch = Instant::now();
+                    last = last_switch;
+                    log("desktop_resumed", json!({"epoch":epoch,"display":current}));
+                }
                 Msg::TextResult {
                     request,
                     status,
@@ -268,7 +315,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     quality: actual,
                     hevc: codec,
                 } => {
-                    if id != current || e <= epoch {
+                    if switching || id != current || e <= epoch {
                         continue;
                     }
                     ensure!(!codec || supported, "unsupported codec");
@@ -335,7 +382,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         .saturating_sub(ms)
                         .min(10000) as i32;
                 }
-                Msg::Cursor { epoch: e, id, x, y } if e == epoch => {
+                Msg::Cursor { epoch: e, id, x, y } if e == epoch && !pending => {
                     last_cursor = Some((id, x, y));
                     if Instant::now() < cursor_after {
                         continue;

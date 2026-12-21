@@ -103,13 +103,13 @@ extern "C" int win_service_setup(const wchar_t *path, const wchar_t *args) {
         return -1;
     return int(code);
 }
-extern "C" bool win_console_open(unsigned peer) {
+static bool openConsole(unsigned peer, int attempts) {
     std::lock_guard guard(channelLock);
     manualEnd = false;
     auto network = machine::open(Access, SERVICE_QUERY_STATUS);
     if (pid(network.get()) != GetCurrentProcessId())
         return false;
-    for (int i = 0; i < 90 && !networkStop; ++i) {
+    for (int i = 0; i < attempts && !networkStop; ++i) {
         const DWORD expected = agentPid();
         if (expected && WaitNamedPipeW(Channel, 50)) {
             Handle h(CreateFileW(Channel, FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE, 0, nullptr,
@@ -123,10 +123,13 @@ extern "C" bool win_console_open(unsigned peer) {
                     return true;
             }
         }
-        Sleep(40);
+        if (i + 1 < attempts)
+            Sleep(40);
     }
     return false;
 }
+extern "C" bool win_console_open(unsigned peer) { return openConsole(peer, 90); }
+extern "C" bool win_console_retry(unsigned peer) { return openConsole(peer, 1); }
 extern "C" int win_console_call(const int *fields, BYTE *out, DWORD capacity) {
     std::lock_guard guard(channelLock);
     Request command;

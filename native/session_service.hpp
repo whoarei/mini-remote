@@ -90,6 +90,11 @@ inline std::wstring command(SC_HANDLE service) {
         return {};
     return config->lpBinaryPathName;
 }
+inline bool installedOwner(const std::wstring &account) {
+    auto service = open(Service, SERVICE_QUERY_CONFIG);
+    return service && !account.empty() &&
+           command(service.get()).find(L" --service " + account + L" ") != std::wstring::npos;
+}
 inline DWORD agentPid() {
     DWORD value = 0, n = sizeof(value);
     return RegGetValueW(HKEY_LOCAL_MACHINE, Root, L"DesktopPid", RRF_RT_REG_DWORD, nullptr, &value, &n) ==

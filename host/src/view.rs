@@ -183,13 +183,15 @@ fn connect() -> Result<()> {
     let mut buffer = vec![0; MAX_VIDEO];
     let mut first = None;
     let mut waiting = true;
+    let mut switching = None;
     let mut hevc = false;
     let mut audio = mini_core::audio::Player::default();
     loop {
         peer.pump().context("远端连接已关闭")?;
         audio.pump(&peer);
         ensure!(
-            pong.elapsed() < Duration::from_secs(6) && last.elapsed() < Duration::from_secs(8),
+            pong.elapsed() < Duration::from_secs(6)
+                && last.elapsed() < Duration::from_secs(if switching.is_some() { 45 } else { 8 }),
             "未收到心跳或画面"
         );
         if ping.elapsed() > Duration::from_millis(700) {
@@ -257,12 +259,27 @@ fn connect() -> Result<()> {
                     pong = Instant::now();
                     continue;
                 }
-                Msg::Displays { list, .. } => ensure!(
-                    !list.is_empty()
-                        && list.len() <= 16
-                        && list.iter().enumerate().all(|(i, d)| d.id as usize == i + 1),
-                    "显示器列表无效"
-                ),
+                Msg::DesktopPending { epoch } if peer.handoff => {
+                    ensure!(switching.is_none());
+                    switching = Some(*epoch);
+                    first = None;
+                    waiting = true;
+                    last = Instant::now();
+                }
+                Msg::Displays { list, dual } => {
+                    ensure!(
+                        !list.is_empty()
+                            && list.len() <= 16
+                            && (!dual || list.len() == 2)
+                            && list.iter().enumerate().all(|(i, d)| d.id as usize == i + 1),
+                        "显示器列表无效"
+                    );
+                    if let Some(epoch) = switching.take() {
+                        peer.send(&Msg::DesktopAck { epoch })?;
+                        peer.send(&Msg::Capabilities { hevc: r.hevc })?;
+                        last = Instant::now();
+                    }
+                }
                 Msg::Ready {
                     w,
                     h,
