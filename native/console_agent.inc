@@ -7,12 +7,13 @@ std::wstring selected;
 std::atomic<bool> dismissed{false};
 std::array<std::atomic<unsigned>, 16> disconnects{};
 std::array<unsigned, 16> members{};
-bool consoleDesktop(bool bind);
+enum class DesktopUse { Probe, Control, Indicator };
+bool consoleDesktop(DesktopUse use);
 // Release held keys/buttons on pipe loss, but never replay input onto
 // another desktop. Only the current down state is kept.
 bool downKeys[512]{}, downButtons[4]{};
 void releaseInput() {
-    if (!consoleDesktop(false))
+    if (!consoleDesktop(DesktopUse::Probe))
         return;
     for (unsigned short i = 1; i < ARRAYSIZE(downKeys); ++i)
         if (downKeys[i])
@@ -65,14 +66,18 @@ bool lockedOrSigningIn(DWORD session) {
     return locked;
 }
 
-bool consoleDesktop(bool bind) {
+bool consoleDesktop(DesktopUse use) {
     if (!activeSession())
         return false;
-    HDESK desktop =
-        OpenInputDesktop(0, FALSE,
-                         bind ? (DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS |
-                                 DESKTOP_CREATEMENU | DESKTOP_ENUMERATE)
-                              : DESKTOP_READOBJECTS);
+    const bool bind = use != DesktopUse::Probe;
+    DWORD access = DESKTOP_READOBJECTS;
+    if (bind)
+        access |= DESKTOP_CREATEWINDOW | DESKTOP_WRITEOBJECTS | DESKTOP_CREATEMENU | DESKTOP_ENUMERATE;
+    // On Winlogon, SetCursorPos can work while SendInput silently drops
+    // buttons and keys without playback access on the calling thread's desktop.
+    if (use == DesktopUse::Control)
+        access |= DESKTOP_JOURNALPLAYBACK;
+    HDESK desktop = OpenInputDesktop(0, FALSE, access);
     if (!desktop)
         return false;
     wchar_t name[128]{};
@@ -94,7 +99,8 @@ bool consoleDesktop(bool bind) {
     CloseDesktop(desktop);
     return !bind && ok;
 }
-bool defaultDesktop() { return !dismissed && consoleDesktop(false); }
+bool bindConsoleThread() { return consoleDesktop(DesktopUse::Control); }
+bool defaultDesktop() { return !dismissed && consoleDesktop(DesktopUse::Probe); }
 // Resolve the active account locally. The network service never supplies a
 // session, account name or SID, and no interactive user's token is opened.
 enum class ConsoleUser { Unknown, SignedOut, Owner, Other };
@@ -307,4 +313,4 @@ int agent() {
     return 0;
 }
 } // namespace
-static bool bindConsoleThread() { return consoleDesktop(true); }
+static bool bindIndicatorThread() { return consoleDesktop(DesktopUse::Indicator); }

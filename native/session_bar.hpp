@@ -341,7 +341,7 @@ extern "C" bool win_bar(uint64_t id, uint32_t ip, session_bar::Disconnect discon
             return false;
         std::thread([ready, disconnect, viewOnly] {
 #ifdef MR_DESKTOP_AGENT
-            if (!bindConsoleThread()) {
+            if (!bindIndicatorThread()) {
                 SetEvent(ready);
                 return;
             }

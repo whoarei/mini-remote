@@ -83,7 +83,14 @@ PCWSTR desktop = L"Default";
 bool locked = false, signedIn = true, rejectInput = false;
 bool owner = true;
 int keys = 0;
-HDESK input(DWORD, BOOL, DWORD) { return reinterpret_cast<HDESK>(1); }
+DWORD desktopAccess = 0;
+bool allowPlayback = true;
+HDESK input(DWORD, BOOL, DWORD access) {
+    desktopAccess = access;
+    if (!allowPlayback && (access & DESKTOP_JOURNALPLAYBACK))
+        return nullptr;
+    return reinterpret_cast<HDESK>(1);
+}
 BOOL name(HANDLE, int, LPVOID p, DWORD size, LPDWORD) {
     return wcscpy_s(static_cast<wchar_t *>(p), size / 2, desktop) == 0;
 }
@@ -118,7 +125,6 @@ bool installed(const std::wstring &sid) { return owner && sid == L"S-1-5-18"; }
 #define installedOwner fixture::installed
 #define SetThreadDesktop(d) TRUE
 #define CloseDesktop(d) TRUE
-static bool bindConsoleThread();
 static bool win_inject(int, unsigned short, bool, int, int) {
     if (fixture::rejectInput)
         return false;
@@ -170,7 +176,13 @@ static void transitions() {
     fixture::desktop = L"Winlogon";
     assert(!bindConsoleThread()); // UAC on an unlocked desktop
     fixture::signedIn = false;
+    fixture::allowPlayback = false;
+    assert(!bindConsoleThread() && selected.empty()); // no unusable control session
+    fixture::allowPlayback = true;
     assert(bindConsoleThread()); // pre-login console
+    assert(fixture::desktopAccess & DESKTOP_JOURNALPLAYBACK);
+    assert(bindIndicatorThread() && !(fixture::desktopAccess & DESKTOP_JOURNALPLAYBACK));
+    assert(defaultDesktop() && fixture::desktopAccess == DESKTOP_READOBJECTS);
     DWORD station[2]{};
     auto checkStation = [&](DWORD expected) {
         assert(handleRequest({InteractiveSession,1}, reinterpret_cast<BYTE*>(station), encoding)==8);
@@ -228,6 +240,7 @@ static void transitions() {
     assert(!defaultDesktop());
     selected.clear();
     assert(bindConsoleThread());
+    assert(fixture::desktopAccess & DESKTOP_JOURNALPLAYBACK);
     checkStation(1);
     ++fixture::session;
     assert(!defaultDesktop() && !bindConsoleThread());

@@ -1,7 +1,7 @@
 // Machine broker and one-shot console agent. This binary has no network or
 // WebView dependencies. It never accepts a path, session ID or token via IPC.
 #define MR_DESKTOP_AGENT
-static bool bindConsoleThread();
+static bool bindIndicatorThread();
 #include "windows_host.cpp"
 #include "session_service.hpp"
 #include <shellapi.h>
