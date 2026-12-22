@@ -81,6 +81,8 @@ namespace fixture {
 DWORD session = 17;
 PCWSTR desktop = L"Default";
 bool locked = false, signedIn = true, rejectInput = false;
+bool unreadable = false, truncated = false, unknown = false;
+WTS_CONNECTSTATE_CLASS connection = WTSActive;
 bool owner = true;
 int keys = 0;
 DWORD desktopAccess = 0;
@@ -108,7 +110,14 @@ BOOL name(HANDLE, int, LPVOID p, DWORD size, LPDWORD) {
     return wcscpy_s(static_cast<wchar_t *>(p), size / 2, desktop) == 0;
 }
 BOOL info(HANDLE, DWORD id, WTS_INFO_CLASS field, LPWSTR *p, DWORD *size) {
-    assert(id == session);
+    assert(id == session || id == WTS_CURRENT_SESSION);
+    if (unreadable)
+        return FALSE;
+    if (field == WTSConnectState) {
+        *p = reinterpret_cast<LPWSTR>(&connection);
+        *size = sizeof(connection);
+        return TRUE;
+    }
     if (field == WTSUserName || field == WTSDomainName) {
         *p = const_cast<LPWSTR>(field == WTSDomainName ? L"LAB" : signedIn ? L"test" : L"");
         *size = 2;
@@ -117,9 +126,12 @@ BOOL info(HANDLE, DWORD id, WTS_INFO_CLASS field, LPWSTR *p, DWORD *size) {
     assert(field == WTSSessionInfoEx);
     static WTSINFOEXW flags{};
     flags.Level = 1;
-    flags.Data.WTSInfoExLevel1.SessionFlags = locked ? WTS_SESSIONSTATE_LOCK : WTS_SESSIONSTATE_UNLOCK;
+    auto &state = flags.Data.WTSInfoExLevel1;
+    state.SessionId = session;
+    state.SessionState = connection;
+    state.SessionFlags = unknown ? -1 : locked ? WTS_SESSIONSTATE_LOCK : WTS_SESSIONSTATE_UNLOCK;
     *p = reinterpret_cast<LPWSTR>(&flags);
-    *size = sizeof(flags);
+    *size = truncated ? sizeof(DWORD) : sizeof(flags);
     return TRUE;
 }
 BOOL lookup(PCWSTR, PCWSTR account, PSID value, DWORD *size, PWSTR, DWORD *, SID_NAME_USE *type) {
@@ -138,6 +150,33 @@ bool installed(const std::wstring &sid) { return owner && sid == L"S-1-5-18"; }
 #define installedOwner fixture::installed
 #define SetThreadDesktop(d) TRUE
 #define CloseDesktop(d) TRUE
+namespace trayTest {
+#include "../native/interactive_desktop.inc"
+void test() {
+    assert(win_desktop_unlocked());
+    // LockApp can leave WTSActive and Default visible to a restarting tray.
+    fixture::locked = true;
+    assert(defaultDesktop() && !activeSession() && !win_desktop_unlocked());
+    fixture::locked = false;
+    fixture::unknown = true;
+    assert(!win_desktop_unlocked());
+    fixture::unknown = false;
+    fixture::unreadable = true;
+    assert(!win_desktop_unlocked());
+    fixture::unreadable = false;
+    fixture::truncated = true;
+    assert(!win_desktop_unlocked());
+    fixture::truncated = false;
+    fixture::connection = WTSDisconnected;
+    assert(!win_desktop_unlocked());
+    fixture::connection = WTSActive;
+    fixture::desktop = L"Winlogon";
+    assert(!win_desktop_unlocked());
+    fixture::desktop = L"Default";
+    assert(win_desktop_unlocked());
+    puts("Locked Default, unreadable flags, disconnect, secure desktop and tray recovery passed");
+}
+} // namespace trayTest
 #define RegisterEventSourceW fixture::registerLog
 #define ReportEventW fixture::writeLog
 #define DeregisterEventSource(source) ((void)0)
@@ -496,6 +535,7 @@ int main(int argc, char **argv) {
     configTest::test();
     desktopBridge();
     pairPipe();
+    trayTest::test();
     transitions();
     launchTest::test();
     puts("Local IPC, 16-member console, service reconfiguration, machine input bounds, local-only channel, frame transfer and manual stop passed");

@@ -352,13 +352,21 @@ pub(super) struct Bridge {
     pub stopped: BTreeSet<u64>,
 }
 impl Bridge {
-    pub fn connected(&self, ui: &Ui) -> bool {
-        ui.active()
-            && self
-                .link
-                .as_ref()
-                .is_some_and(|d| std::ptr::eq(ui, d.ui.as_ref()))
-            && unsafe { win_bridge_poll() } == ui.session as i32
+    pub fn validate_desktop(&mut self, ui: &Arc<Ui>, session: Option<u32>) -> Result<()> {
+        // The console may have locked during authentication. Retire only the
+        // registration used by this handshake. Never retry its credentials
+        // under a different policy or tear down a newer registration.
+        ensure!(self.link.as_ref().is_some_and(|d| Arc::ptr_eq(&d.ui, ui)));
+        if session != Some(ui.session) || !self.connected(ui) {
+            self.close();
+            log("desktop_registration_expired", json!({}));
+            anyhow::bail!("interactive desktop changed");
+        }
+        Ok(())
+    }
+
+    fn connected(&self, ui: &Ui) -> bool {
+        ui.active() && unsafe { win_bridge_poll() } == ui.session as i32
     }
     pub fn close(&mut self) {
         self.link = None;

@@ -583,9 +583,8 @@ impl Service {
         if let Some(ui) = &controller.ui {
             // A local user cannot authorize access to Winlogon, a secure
             // desktop, or another interactive session through the UI pipe.
-            ensure!(
-                windows::interactive_session() == Some(ui.session) && self.bridge.connected(ui)
-            );
+            self.bridge
+                .validate_desktop(ui, windows::interactive_session())?;
         }
         ensure!(source.live());
         if machine {

@@ -100,6 +100,32 @@ fn login(service: &Service, pass: &str, permit: bool) -> Result<Verified> {
 }
 
 #[test]
+fn locking_expires_tray_but_next_login_uses_only_machine_grants() -> Result<()> {
+    let m = machine()?;
+    let mut srv = service(m.clone());
+    let ui = attach(&mut srv, Some(PasswordFile::register("desktop-only")?))?;
+    let old = login(&srv, "desktop-only", true)?;
+    assert!(!old.machine && old.controller.ui.is_some());
+    assert!(srv.bridge.validate_desktop(&ui, None).is_err());
+    assert!(!ui.active() && srv.bridge.link.is_none());
+    assert!(!srv.retains(&Gate(true).permitted()?, "password", false, Some(&ui)));
+    assert!(login(&srv, "desktop-only", true).is_err());
+    assert!(login(&srv, "machine-only", false).is_err());
+    let verified = login(&srv, "machine-only", true)?;
+    assert!(verified.machine && verified.controller.ui.is_none());
+
+    // A delayed failure for the old UI must not remove the unlocked tray.
+    let fresh = attach(&mut srv, m.password.clone())?;
+    assert!(srv.bridge.validate_desktop(&ui, None).is_err());
+    assert!(fresh.active());
+    let current = login(&srv, "machine-only", true)?;
+    assert!(current.machine && current.controller.ui.is_some());
+    assert!(srv.bridge.validate_desktop(&fresh, Some(4)).is_err());
+    assert!(!fresh.active());
+    Ok(())
+}
+
+#[test]
 fn same_password_requires_matching_machine_registration_and_live_permission() -> Result<()> {
     let m = machine()?;
     let mut active = service(m.clone());
