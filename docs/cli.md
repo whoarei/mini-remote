@@ -1,4 +1,4 @@
-# mrctl 命令行指南 · 0.29.1
+# mrctl 命令行指南 · 0.29.2
 
 [返回首页](../README.md) · [使用指南](usage.md) · [权限说明](security-design.md)
 
