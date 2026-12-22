@@ -12,6 +12,13 @@ import time
 from unittest.mock import Mock, patch
 
 contract = json.loads(Path(__file__).with_name('ui-contract.json').read_text(encoding='utf-8'))
+# This test launches the frozen GTK fixture, not the shipped Tauri settings
+# page. Keep its complete list and help order independent of new UI features.
+GTK_SETTINGS = [
+    ('主界面外观', 'tray'), ('设备名称', 'host'), ('开机自启动', 'tray'),
+    ('命令行管理', 'cli-setup'), ('共享文本剪贴板', 'share'),
+    ('远程访问设置', 'trust'), ('远程声音', 'allow-sound'), ('软件更新', 'update'),
+]
 
 
 def wait(predicate):
@@ -398,7 +405,7 @@ with TemporaryDirectory() as config:
         app.settings_tab.clicked()
         assert app.pages.get_visible_child_name() == 'settings'
         settings = app.preferences.get_children()
-        assert [r.get_children()[-1].get_accessible().get_name() for r in settings] == [name for name,_ in contract['settings']]
+        assert [r.get_children()[-1].get_accessible().get_name() for r in settings] == [name for name,_ in GTK_SETTINGS]
         assert [r.get_children()[-1].get_label() for r in settings
                 if isinstance(r.get_children()[-1], module['Gtk'].Button)
                 and r.get_children()[-1] is not app.theme] == contract['actions']
@@ -507,7 +514,7 @@ with TemporaryDirectory() as config:
             opened.assert_called_with('settings')
             for row in app.preferences.get_children():
                 row.get_children()[1].get_children()[0].get_children()[1].clicked()
-            assert [c.args[0] for c in opened.call_args_list[1:]] == [topic for _,topic in contract['settings']]
+            assert [c.args[0] for c in opened.call_args_list[1:]] == [topic for _,topic in GTK_SETTINGS]
             assert not app.clipboard_enabled.get_active() and app.cli_enabled.get_active()
         app.autostart.set_active(False)
         assert not app.auto_menu.get_active() and not module['autostart'].enabled()
