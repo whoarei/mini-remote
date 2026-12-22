@@ -34,6 +34,16 @@ extern "C" {
     fn win_video_stop();
 }
 
+pub fn active_console() -> Option<u32> {
+    extern "system" {
+        fn WTSGetActiveConsoleSessionId() -> u32;
+    }
+    match unsafe { WTSGetActiveConsoleSessionId() } {
+        0 | u32::MAX => None,
+        id => Some(id),
+    }
+}
+
 pub struct Console;
 impl Console {
     pub fn retry(ip: Ipv4Addr) -> Option<Self> {

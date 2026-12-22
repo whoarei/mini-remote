@@ -485,7 +485,11 @@ fn run_worker(
     if cancelled.load(Ordering::SeqCst) {
         return Ok("closed".into());
     }
-    match status.code() {
+    worker_result(status.code(), request, message)
+}
+
+fn worker_result(code: Option<i32>, request: &Request, message: String) -> Result<String> {
+    match code {
         Some(0) => Ok("closed".into()),
         Some(2) if request.mode == "trusted" => Ok("lost".into()),
         Some(3) if request.retry_ms > 0 => Ok("offline".into()),
@@ -498,6 +502,27 @@ fn run_worker(
                 &message
             }
         ),
+    }
+}
+#[cfg(test)]
+#[test]
+fn lost_desktop_only_automatically_reauthenticates_trusted_devices() {
+    let mut request = Request {
+        mode: "trusted".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        worker_result(Some(2), &request, String::new()).unwrap(),
+        "lost"
+    );
+    assert_eq!(
+        worker_result(Some(0), &request, String::new()).unwrap(),
+        "closed"
+    );
+    for mode in ["password", "enroll_password", "request", "watch"] {
+        request.mode = mode.into();
+        let error = worker_result(Some(2), &request, "请重新验证身份".into()).unwrap_err();
+        assert_eq!(error.to_string(), "请重新验证身份");
     }
 }
 #[tauri::command]

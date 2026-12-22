@@ -408,21 +408,34 @@ window.hostAccess=(()=>{
   window.addEventListener('focus',()=>{
     if(!host.hidden&&!document.hidden&&!box.childElementCount)void reload();
   });
-  function eligible(){
+  function canMaintain(){
     return (!linuxDesktop||['OPEN','LOCKED'].includes(desktopState))&&
       !accessBusy&&!sharing&&!connecting&&!hostPaused&&accessPolicy.enabled&&
-      accessPolicy.service==='ready'&&
       !document.querySelector('dialog[open]')&&!checking;
   }
+  const eligible=()=>canMaintain()&&accessPolicy.service==='ready';
+  let nextServiceCheck=0;
   const localAddressPresent=ip=>Array.from(addresses.options).some(o=>o.value===ip);
   async function maintain(){
     if(failures && !recovery.hidden)showRetry();
     retry.disabled=!!(checkingAddress||!eligible());
-    if(checkingAddress||!eligible()||performance.now()<next)return;
+    if(checkingAddress||!canMaintain()||performance.now()<next)return;
     checkingAddress=true;
     retry.disabled=true;
-    const ticket=revision;
     try{
+      // A worker may exit while SCM is restarting the two Windows services.
+      // Its final reload then caches "stopped" even after the broker is back.
+      if(!eligible()){
+        if(linuxDesktop||!['stopped','unknown'].includes(accessPolicy.service)||
+           performance.now()<nextServiceCheck)return;
+        nextServiceCheck=performance.now()+3000;
+        const before=revision;
+        const state=await invoke('remote_service_status').catch(()=>null);
+        if(state!=='ready'||before!==revision||!canMaintain())return;
+        await reload();
+        if(!eligible())return;
+      }
+      const ticket=revision;
       const available=await localInfo();
       if(!eligible()||ticket!==revision)return;
       if(available===undefined)return;

@@ -78,8 +78,11 @@ bool consoleDesktop(DesktopUse use) {
     if (use == DesktopUse::Control)
         access |= DESKTOP_JOURNALPLAYBACK;
     HDESK desktop = OpenInputDesktop(0, FALSE, access);
-    if (!desktop)
+    if (!desktop) {
+        if (bind)
+            reportAgentFailure(L"open_desktop", GetLastError(), consoleId);
         return false;
+    }
     wchar_t name[128]{};
     DWORD bytes;
     bool ok = GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), &bytes) &&
@@ -91,10 +94,11 @@ bool consoleDesktop(DesktopUse use) {
             selected = name;
     }
     ok = ok && !_wcsicmp(name, selected.c_str());
-    if (bind && ok && SetThreadDesktop(desktop)) {
-        // Desktop ownership lasts for this one-shot process. CloseDesktop
-        // cannot close a handle currently in use by a thread.
-        return true;
+    if (bind && ok) {
+        // Desktop ownership lasts for this one-shot process.
+        if (SetThreadDesktop(desktop))
+            return true;
+        reportAgentFailure(L"bind_desktop", GetLastError(), consoleId);
     }
     CloseDesktop(desktop);
     return !bind && ok;
@@ -266,11 +270,20 @@ int agent() {
                          PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
                          65536, 4096, 100, &sa));
     const DWORD ready = GetCurrentProcessId();
-    if (pipe.get() == INVALID_HANDLE_VALUE ||
-        RegSetKeyValueW(HKEY_LOCAL_MACHINE, Root, L"ReadyPid", REG_DWORD, &ready, sizeof(ready)) !=
-            ERROR_SUCCESS ||
-        (!ConnectNamedPipe(pipe.get(), nullptr) && GetLastError() != ERROR_PIPE_CONNECTED))
+    if (pipe.get() == INVALID_HANDLE_VALUE) {
+        reportAgentFailure(L"create_pipe", GetLastError(), consoleId);
         return 1;
+    }
+    const auto published =
+        RegSetKeyValueW(HKEY_LOCAL_MACHINE, Root, L"ReadyPid", REG_DWORD, &ready, sizeof(ready));
+    if (published != ERROR_SUCCESS) {
+        reportAgentFailure(L"publish_ready", published, consoleId);
+        return 1;
+    }
+    if (!ConnectNamedPipe(pipe.get(), nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) {
+        reportAgentFailure(L"connect_pipe", GetLastError(), consoleId);
+        return 1;
+    }
     DWORD peer = 0;
     auto network = machine::open(Access, SERVICE_QUERY_STATUS);
     if (!GetNamedPipeClientProcessId(pipe.get(), &peer) || !peer || peer != pid(network.get()))

@@ -84,11 +84,24 @@ bool locked = false, signedIn = true, rejectInput = false;
 bool owner = true;
 int keys = 0;
 DWORD desktopAccess = 0;
+std::vector<std::wstring> failures;
+HANDLE registerLog(PCWSTR server, PCWSTR source) {
+    assert(!server && !wcscmp(source, machine::Service));
+    return reinterpret_cast<HANDLE>(1);
+}
+BOOL writeLog(HANDLE source, WORD type, WORD, DWORD id, PSID, WORD count, DWORD bytes,
+              PCWSTR *lines, void *) {
+    assert(source && type == EVENTLOG_ERROR_TYPE && id == 1001 && count == 1 && !bytes);
+    failures.emplace_back(lines[0]);
+    return TRUE;
+}
 bool allowPlayback = true;
 HDESK input(DWORD, BOOL, DWORD access) {
     desktopAccess = access;
-    if (!allowPlayback && (access & DESKTOP_JOURNALPLAYBACK))
+    if (!allowPlayback && (access & DESKTOP_JOURNALPLAYBACK)) {
+        SetLastError(ERROR_ACCESS_DENIED);
         return nullptr;
+    }
     return reinterpret_cast<HDESK>(1);
 }
 BOOL name(HANDLE, int, LPVOID p, DWORD size, LPDWORD) {
@@ -125,6 +138,13 @@ bool installed(const std::wstring &sid) { return owner && sid == L"S-1-5-18"; }
 #define installedOwner fixture::installed
 #define SetThreadDesktop(d) TRUE
 #define CloseDesktop(d) TRUE
+#define RegisterEventSourceW fixture::registerLog
+#define ReportEventW fixture::writeLog
+#define DeregisterEventSource(source) ((void)0)
+#include "../native/agent_diagnostics.inc"
+#undef RegisterEventSourceW
+#undef ReportEventW
+#undef DeregisterEventSource
 static bool win_inject(int, unsigned short, bool, int, int) {
     if (fixture::rejectInput)
         return false;
@@ -146,6 +166,101 @@ static void selectVideo(int) {}
 #undef installedOwner
 #undef LookupAccountNameW
 static bool win_available() { return defaultDesktop(); }
+
+// Run the real launch sequence with private kernel jobs and inert events
+// instead of agent processes. No service, registry or session is modified.
+namespace launchTest {
+DWORD published = 0;
+int terminated = 0, resumed = 0;
+enum class Fail { None, Token, Create, Assign, Publish, Resume };
+Fail fail = Fail::None;
+std::wstring imageDir() { return L"C:\\fixture"; }
+DWORD createAgentToken(DWORD session, Handle &) {
+    assert(session == fixture::session);
+    return fail == Fail::Token ? ERROR_PRIVILEGE_NOT_HELD : ERROR_SUCCESS;
+}
+bool lockedOrSigningIn(DWORD session) { return session == 2; }
+BOOL create(HANDLE, PCWSTR, PWSTR, void *, void *, BOOL inherit, DWORD flags, void *, PCWSTR,
+            STARTUPINFOW *si, PROCESS_INFORMATION *pi) {
+    assert(!inherit && (flags & CREATE_SUSPENDED));
+    assert(!wcscmp(si->lpDesktop, fixture::session == 2 ? L"WinSta0\\Winlogon" : L"WinSta0\\Default"));
+    if (fail == Fail::Create) {
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return FALSE;
+    }
+    pi->hProcess = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    pi->hThread = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    pi->dwProcessId = 101;
+    return TRUE;
+}
+BOOL assign(HANDLE job, HANDLE) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+    assert(QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info), nullptr));
+    const auto &limits = info.BasicLimitInformation;
+    assert(limits.ActiveProcessLimit == 1);
+    assert(limits.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS);
+    assert(limits.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+    if (fail == Fail::Assign) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    return TRUE;
+}
+LSTATUS advertiseAgent(DWORD value) {
+    SetLastError(ERROR_GEN_FAILURE); // must not overwrite a saved failure
+    if (value && fail == Fail::Publish)
+        return ERROR_WRITE_FAULT;
+    published = value;
+    return ERROR_SUCCESS;
+}
+DWORD resume(HANDLE) {
+    assert(published == 101);
+    if (fail == Fail::Resume) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return DWORD(-1);
+    }
+    ++resumed;
+    return 1;
+}
+#define CreateProcessAsUserW create
+#define AssignProcessToJobObject assign
+#define ResumeThread resume
+#define TerminateProcess(process, code) (++terminated)
+#include "../native/session_launch.inc"
+#undef TerminateProcess
+#undef ResumeThread
+#undef AssignProcessToJobObject
+#undef CreateProcessAsUserW
+void test() {
+    fixture::session = 2;
+    auto login = launchAgent(2);
+    assert(login.process && login.job && published == 101);
+    fixture::session = 1;
+    assert(!launchAgent(2).process);
+    auto user = launchAgent(1);
+    assert(user.process && user.job && user.job.get() != login.job.get());
+    auto next = launchAgent(1);
+    assert(next.process && next.job && next.job.get() != user.job.get());
+    published = 0;
+    auto check = [](Fail which, PCWSTR stage, DWORD error, int kills) {
+        fail = which;
+        const auto before = fixture::failures.size();
+        auto child = launchAgent(1);
+        assert(!child.process && !child.job && !published && resumed == 3 && terminated == kills);
+        assert(fixture::failures.size() == before + 1);
+        assert(fixture::failures.back() == std::wstring(L"agent_start_failed stage=") + stage +
+            L" win32=" + std::to_wstring(error) + L" session=1");
+    };
+    check(Fail::Token, L"agent_token", ERROR_PRIVILEGE_NOT_HELD, 0);
+    check(Fail::Create, L"create_process", ERROR_FILE_NOT_FOUND, 0);
+    check(Fail::Assign, L"assign_job", ERROR_ACCESS_DENIED, 1);
+    check(Fail::Publish, L"publish_pid", ERROR_WRITE_FAULT, 2);
+    check(Fail::Resume, L"resume_thread", ERROR_INVALID_HANDLE, 3);
+    const auto reports = fixture::failures.size();
+    assert(!launchAgent(1).process && terminated == 4 && fixture::failures.size() == reports);
+    puts("Fresh jobs across console 2 -> 1, job limits, launch cleanup and error reporting passed");
+}
+} // namespace launchTest
 
 // Exercise the real Windows access check on a private copy of this process's
 // token. Missing TOKEN_ADJUST_DEFAULT fails with ERROR_ACCESS_DENIED (5)
@@ -178,6 +293,7 @@ static void transitions() {
     fixture::signedIn = false;
     fixture::allowPlayback = false;
     assert(!bindConsoleThread() && selected.empty()); // no unusable control session
+    assert(fixture::failures.back() == L"agent_start_failed stage=open_desktop win32=5 session=17");
     fixture::allowPlayback = true;
     assert(bindConsoleThread()); // pre-login console
     assert(fixture::desktopAccess & DESKTOP_JOURNALPLAYBACK);
@@ -381,5 +497,6 @@ int main(int argc, char **argv) {
     desktopBridge();
     pairPipe();
     transitions();
+    launchTest::test();
     puts("Local IPC, 16-member console, service reconfiguration, machine input bounds, local-only channel, frame transfer and manual stop passed");
 }

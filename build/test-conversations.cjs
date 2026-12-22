@@ -26,6 +26,14 @@ async function run(){
      window.setTimeout=(f,ms,...args)=>ms===15000?(window.retryListen=f):schedule(f,ms,...args);
     }
    let config={ip:local,password:false,confirm:true,enabled:false,devices:[]};
+   if(location.search==='?paused-restart'){
+     config={...config,password:true,enabled:true,service:'stopped'};
+     window.broker='stopped';
+     window.recoverPaused=()=>{
+       config={...config,paused:true,enabled:false};
+       window.broker='ready';
+     };
+   }
    window.__TAURI__={
     event:{listen:async(name,handler)=>{
       if(name==='open-access')window.openAccess=handler;
@@ -51,8 +59,11 @@ async function run(){
      if(cmd==='direct_peers')return window.savedDirect||[];
      if(cmd==='needs_direct')return args.ip.startsWith('10.');
      if(cmd==='direct_status')return [{ip,source:local,device:{...rows[0],chat_reachable:true}}];
-     if(cmd==='access_status')return config;
-     if(cmd==='remote_service_status')return window.broker||'absent';
+     if(cmd==='access_status')return window.broker?{...config,service:window.broker}:config;
+     if(cmd==='remote_service_status'){
+       window.serviceChecks=(window.serviceChecks||0)+1;
+       return window.broker||'absent';
+     }
      if(cmd==='remote_service_manage'){
        if(window.cancelElevation)throw '已取消管理员授权';
        window.serviceRequest=args;
@@ -81,6 +92,7 @@ async function run(){
      if(cmd==='choose_chat_files'){window.images=args.images;return ['C:\\设计\\项目 1.png']}
      if(cmd==='audio_settings')return [{},[{id:1,w:1920,h:1080,x:0,y:0,primary:true},{id:2,w:1280,h:720,x:1920,y:0,primary:false}]];
      if(cmd==='share'){
+      if(args.access==='standby')window.standbyStarts=(window.standbyStarts||0)+1;
       window.watch=args.watch;window.standby=args.access==='standby';window.desktopAccess=args.access;
       window.hostEvent=args.status.onmessage;
       if(window.standby && window.failListen){window.hostEvent('HOST_ERROR 无法监听');return}
@@ -483,6 +495,19 @@ async function run(){
   await page.waitForFunction(()=>document.querySelector('#end-share').textContent==='暂停访问');
   assert(await get('#host-recovery').isHidden());
   await page.waitForFunction(()=>window.standby===true,null,{timeout:8000});
+  // Service restart while the user is away. No tab change, host.resume or policy write.
+  const beforeRestart=await page.evaluate(()=>{
+    window.broker='stopped';
+    window.hostEvent('HOST_ERROR 服务暂不可用');
+    return window.standbyStarts;
+  });
+  await page.waitForFunction(()=>accessPolicy.service==='stopped'&&!sharing);
+  const checks=await page.evaluate(()=>window.serviceChecks||0);
+  await page.waitForFunction(n=>window.serviceChecks>n,checks,{timeout:6500});
+  assert.equal(await page.evaluate(()=>window.standbyStarts),beforeRestart);
+  await page.evaluate(()=>{window.broker='ready'});
+  await page.waitForFunction(n=>window.standbyStarts===n+1&&standbyIdle,beforeRestart,{timeout:7500});
+  assert.equal(await page.evaluate(()=>window.serviceRequest),undefined);
   await page.evaluate(()=>{window.failSave=true;window.failStop=true});
   await click('#settings');await page.evaluate(()=>window.openAccess());
   assert(await get('#host #access-policy').isVisible());
@@ -647,6 +672,13 @@ async function run(){
   page.once('dialog',d=>d.accept());await click('#access-save');
   await get('#access-policy:enabled').waitFor();
   assert(await get('#service-password').isDisabled()&&await get('#service-manage').isDisabled());
+  // A pause saved while the broker was down takes precedence over recovery.
+  await page.goto(url+'?paused-restart');
+  await page.waitForFunction(()=>accessPolicy.service==='stopped');
+  await page.evaluate(()=>window.recoverPaused());
+  await page.waitForFunction(()=>accessPolicy.service==='ready'&&hostPaused,null,{timeout:7500});
+  assert.equal(await page.evaluate(()=>window.standbyStarts||0),0);
+  console.log('Tray re-registration after service restart and paused policy passed');
   await page.goto(pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href+'?retry');
   await page.waitForFunction(()=>!!window.retryListen);
   assert.match(await get('#info').textContent(),/47322/);

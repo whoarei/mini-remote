@@ -7,6 +7,7 @@ static bool bindIndicatorThread();
 #include <shellapi.h>
 #include <shlobj.h>
 #include <bcrypt.h>
+#include "agent_diagnostics.inc"
 #include "console_agent.inc"
 
 namespace {
@@ -44,52 +45,16 @@ DWORD WINAPI notify(DWORD code, DWORD event, LPVOID, LPVOID) {
         return ERROR_CALL_NOT_IMPLEMENTED;
     return NO_ERROR;
 }
-bool advertiseAgent(DWORD value) {
-    return RegSetKeyValueW(HKEY_LOCAL_MACHINE, Root, L"DesktopPid", REG_DWORD, &value, sizeof(value)) ==
-           ERROR_SUCCESS;
+LSTATUS advertiseAgent(DWORD value) {
+    return RegSetKeyValueW(HKEY_LOCAL_MACHINE, Root, L"DesktopPid", REG_DWORD, &value, sizeof(value));
 }
-
-// The agent has no enabled admin privileges and is confined to a kill-on-close job.
-Handle launchAgent(DWORD session, HANDLE job) {
-    const auto dir = imageDir();
-    if (dir.empty() || !session || session == 0xffffffff || session != WTSGetActiveConsoleSessionId())
-        return {};
-    const auto exe = dir + Program;
-    Handle limited;
-    if (createAgentToken(session, limited) != ERROR_SUCCESS)
-        return {};
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    // Default may not exist at boot. The agent independently verifies the
-    // actual input desktop again when an authenticated controller arrives.
-    wchar_t desktop[] = L"WinSta0\\Default", login[] = L"WinSta0\\Winlogon";
-    si.lpDesktop = lockedOrSigningIn(session) ? login : desktop;
-    PROCESS_INFORMATION pi{};
-    auto cmd = L"\"" + exe + L"\" --desktop";
-    if (!CreateProcessAsUserW(limited.get(), exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
-                              CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, nullptr, dir.c_str(), &si,
-                              &pi))
-        return {};
-    Handle process(pi.hProcess), thread(pi.hThread);
-    if (!AssignProcessToJobObject(job, pi.hProcess) || !advertiseAgent(pi.dwProcessId) ||
-        ResumeThread(pi.hThread) == DWORD(-1)) {
-        TerminateProcess(pi.hProcess, 1);
-        advertiseAgent(0);
-        return {};
-    }
-    return process;
-}
+#include "session_launch.inc"
 
 void WINAPI serviceMain(DWORD, LPWSTR *) {
-    Handle signal(CreateEventW(nullptr, FALSE, FALSE, nullptr)), job(CreateJobObjectW(nullptr, nullptr));
+    Handle signal(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     wake = signal.get();
     control = RegisterServiceCtrlHandlerExW(Service, notify, nullptr);
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-    limits.BasicLimitInformation.ActiveProcessLimit = 1;
-    if (!control || !wake || !job ||
-        !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+    if (!control || !wake)
         return;
     SERVICE_STATUS status{};
     status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
@@ -101,19 +66,19 @@ void WINAPI serviceMain(DWORD, LPWSTR *) {
     while (!stopping) {
         changed = false;
         const DWORD session = WTSGetActiveConsoleSessionId();
-        auto child = launchAgent(session, job.get());
-        if (!child) {
+        auto child = launchAgent(session);
+        if (!child.process) {
             WaitForSingleObject(wake, 1000);
             continue;
         }
-        HANDLE events[] = {wake, child.get()};
+        HANDLE events[] = {wake, child.process.get()};
         while (!stopping && !changed && WTSGetActiveConsoleSessionId() == session &&
                WaitForMultipleObjects(2, events, FALSE, 400) == WAIT_TIMEOUT) {
         }
         advertiseAgent(0);
-        if (WaitForSingleObject(child.get(), 0) == WAIT_TIMEOUT) {
-            TerminateProcess(child.get(), 0);
-            WaitForSingleObject(child.get(), 2000);
+        if (WaitForSingleObject(child.process.get(), 0) == WAIT_TIMEOUT) {
+            TerminateProcess(child.process.get(), 0);
+            WaitForSingleObject(child.process.get(), 2000);
         }
         if (!stopping)
             WaitForSingleObject(wake, 160);

@@ -59,6 +59,10 @@ Deepin 从 /usr/lib/mini-remote/mini-remote 启动。旧自启项的 mini-remote
 
 [新代理](../../native/console_agent.inc)必须位于原控制台的 Default 桌面，确认已经解锁，并将当前账户的 SID 与安装服务时指定的管理账户匹配。服务重新核对每个成员的后台权限，恢复本机断开提示条，最后再次检查代理和授权后才唤醒原工作线程。控制台号变化、其他账户、代理不可用或权限检查失败时，不向新桌面传递输入。
 
+[控制台服务](../../native/session_launch.inc)每次启动代理都新建一个 Windows 作业对象，保留单进程限制和关闭作业时终止进程的行为。Windows [限制同一作业中的进程位于同一会话](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject)。从 RDP 切回本地时，登录界面和接回的用户桌面可能具有不同的会话号。
+
+切换时如果暂时没有活动控制台，服务继续等待。确认控制台号已经改变后，服务结束原连接，不再等待新代理就绪。Windows 控制端的可信设备按原有 30 秒重试规则重新握手，服务重新核验当前权限。密码连接需要手动重新验证。服务重启时，已启用且未暂停的 Windows 托盘会重新查询服务状态，确认就绪后重读配置并恢复登记。
+
 ### Deepin 登录服务
 
 [路由进程](../../host/service_router.py)在 LightDM 会话结束时，通过私有管道通知旧工作进程停止接入和桌面操作。原 WebRTC 线程仅负责传输和心跳。它为每名控制者创建独立的 Unix 套接字对，经服务私有通道交给路由进程。旧进程不读取新用户的 X11 凭据。

@@ -82,7 +82,7 @@ pub(super) struct Control {
     #[cfg(windows)]
     pub(super) login: Option<u32>,
     #[cfg(windows)]
-    pub(super) waiting: AtomicBool,
+    handoff: Mutex<system::Handoff>,
     #[cfg(windows)]
     pub(super) ui: Option<Arc<system::Ui>>,
     pub(super) admission: DesktopState,
@@ -211,7 +211,7 @@ impl Session {
                 None
             },
             #[cfg(windows)]
-            waiting: AtomicBool::new(false),
+            handoff: Mutex::new(system::Handoff::Streaming),
             #[cfg(windows)]
             ui: controller.ui.clone(),
             admission,

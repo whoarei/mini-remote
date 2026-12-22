@@ -12,6 +12,27 @@ pub(crate) use media::Media;
 use mini_core::host_policy::Permissions;
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Handoff {
+    Streaming,
+    Waiting,
+    Reauthenticate,
+}
+
+impl Control {
+    fn waiting(&self) -> bool {
+        *self.handoff.lock().unwrap() != Handoff::Streaming
+    }
+
+    fn can_resume(&self) -> Result<bool> {
+        match *self.handoff.lock().unwrap() {
+            Handoff::Streaming => Ok(true),
+            Handoff::Reauthenticate => anyhow::bail!("console changed; reauthenticate"),
+            Handoff::Waiting => Ok(false),
+        }
+    }
+}
+
 pub(crate) fn resume(
     peer: &crate::Peer,
     id: u64,
@@ -21,10 +42,10 @@ pub(crate) fn resume(
     // stream() has dropped the old subscription, held inputs and desktop.
     // Only the service loop may bind a new agent, after every member drains.
     timeline.pause(peer)?;
-    control.waiting.store(true, Ordering::Release);
+    *control.handoff.lock().unwrap() = Handoff::Waiting;
     let start = Instant::now();
     let mut ping = start;
-    while control.waiting.load(Ordering::Acquire) {
+    while !control.can_resume()? {
         if control.cancelled.load(Ordering::Acquire) || !crate::wait_desktop(peer, &mut ping)? {
             return Ok(());
         }
@@ -530,10 +551,7 @@ impl Service {
         ensure!(
             source.live()
                 && self.available
-                && !self
-                    .sessions
-                    .iter()
-                    .any(|s| s.control.waiting.load(Ordering::Acquire))
+                && !self.sessions.iter().any(|s| s.control.waiting())
                 && mini_core::desktop::local().addresses.contains(&self.ip)
         );
         ensure!(
@@ -655,7 +673,7 @@ impl Service {
             }
             let failed = !matches!(s.worker.join(), Ok(Ok(())));
             CONTROLS.lock().unwrap().remove(&s.id);
-            if !s.control.waiting.load(Ordering::Acquire) {
+            if !s.control.waiting() {
                 windows::remove_peer(s.id);
             }
             let key = s.controller.method;
@@ -699,17 +717,41 @@ impl Service {
                 }
             }
             self.console.take();
-        } else if self
-            .sessions
-            .iter()
-            .all(|s| s.control.waiting.load(Ordering::Acquire))
-        {
-            self.rebind(source);
+        } else if self.sessions.iter().all(|s| s.control.waiting()) {
+            self.rebind(source, windows::active_console());
         }
         Ok(())
     }
 
-    fn rebind(&mut self, source: &impl PolicySource) {
+    // Never transfer a live connection to a different console. End the
+    // worker as a transport loss so reap() can issue the usual short retry
+    // only to a still-authorized, previously connected trusted device.
+    fn require_reauthentication(&self) {
+        for s in &self.sessions {
+            *s.control.handoff.lock().unwrap() = Handoff::Reauthenticate;
+        }
+        log("handoff_refused", json!({"reason":"console_changed"}));
+    }
+
+    fn rebind(&mut self, source: &impl PolicySource, active: Option<u32>) {
+        // A console can briefly be detached. A definite change is observable
+        // even if the replacement agent has not yet created its pipe.
+        let Some(active) = active else { return };
+        if self
+            .sessions
+            .iter()
+            .any(|s| *s.control.handoff.lock().unwrap() == Handoff::Reauthenticate)
+        {
+            return;
+        }
+        if self
+            .sessions
+            .iter()
+            .any(|s| s.control.login != Some(active))
+        {
+            self.require_reauthentication();
+            return;
+        }
         let first = &self.sessions[0];
         if !windows::available() {
             self.console.take();
@@ -718,13 +760,15 @@ impl Service {
         let Some((id, station)) = windows::console_state() else {
             return;
         };
-        if station == windows::Station::Other
-            || self.sessions.iter().any(|s| s.control.login != Some(id))
-        {
+        if id != active {
+            self.require_reauthentication();
+            return;
+        }
+        if station == windows::Station::Other {
             self.bridge
                 .stopped
                 .extend(self.sessions.iter().map(|s| s.id));
-            log("handoff_refused", json!({"reason":"console_changed"}));
+            log("handoff_refused", json!({"reason":"account_changed"}));
             return;
         }
         if station != windows::Station::Owner {
@@ -766,7 +810,7 @@ impl Service {
             return;
         }
         for s in &self.sessions {
-            s.control.waiting.store(false, Ordering::Release);
+            *s.control.handoff.lock().unwrap() = Handoff::Streaming;
         }
     }
 }
@@ -830,6 +874,83 @@ mod tests {
         fn live(&self) -> bool {
             true
         }
+    }
+
+    #[test]
+    fn changed_console_ends_old_stream_and_requires_fresh_trusted_login() -> Result<()> {
+        let host = Keys::new()?;
+        let id = host.public.clone();
+        let client = Keys::new()?;
+        let mut grants = Permissions::default();
+        grants.grant(&client.public, "Office")?;
+        let policy = Arc::new(Policy::machine(host, grants, None)?);
+        let ip = Ipv4Addr::LOCALHOST;
+        let mut service = Service::new(ip, Default::default(), policy, "owner".into());
+        service.available = true;
+        let source = Source {
+            password_reads: AtomicUsize::new(0),
+            device: Some(client.public.clone()),
+        };
+        let control = Arc::new(Control {
+            login: Some(2),
+            handoff: Mutex::new(Handoff::Waiting),
+            ui: None,
+            admission: desktop_state(),
+            lock_allowed: AtomicBool::new(true),
+            cancelled: AtomicBool::new(false),
+            connected: AtomicBool::new(true),
+            signaling: Mutex::new(None),
+        });
+        let worker = control.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        service.sessions.push(Session {
+            id: 9001,
+            controller: Controller {
+                trace: None,
+                ui: None,
+                remote: ip,
+                device: None,
+                method: client.public.clone(),
+            },
+            control: control.clone(),
+            revoked: false,
+            worker: thread::spawn(move || {
+                rx.recv_timeout(Duration::from_secs(5))?;
+                worker.can_resume().map(|_| ())
+            }),
+        });
+        service.rebind(&source, None);
+        assert!(!control.can_resume()?);
+        service.rebind(&source, Some(1));
+        assert!(control.can_resume().is_err());
+        assert!(!control.cancelled.load(Ordering::Acquire));
+        assert!(service.console.is_none() && service.bridge.stopped.is_empty());
+        tx.send(())?;
+        let start = Instant::now();
+        while !service.sessions[0].worker.is_finished() {
+            ensure!(start.elapsed() < Duration::from_secs(5));
+            thread::yield_now();
+        }
+        service.reap(&source, &source.permitted()?)?;
+        assert!(service.sessions.is_empty());
+        assert!(service.retries.contains_key(&client.public));
+        let retry = |srv: &Service| -> Result<bool> {
+            let listener = TcpListener::bind((ip, 0))?;
+            let c = TcpStream::connect(listener.local_addr()?)?;
+            let (s, _) = listener.accept()?;
+            let auth = srv.auth();
+            thread::scope(|scope| {
+                let task = scope.spawn(|| auth.verify(&source, s, ip));
+                let login = client.login(c, &id, true);
+                let verified = task.join().unwrap();
+                assert_eq!(login.is_ok(), verified.is_ok());
+                Ok(verified.is_ok_and(|v| v.machine && v.controller.method == client.public))
+            })
+        };
+        assert!(retry(&service)?);
+        service.retries.clear();
+        assert!(!retry(&service)?);
+        Ok(())
     }
 
     fn attempt(

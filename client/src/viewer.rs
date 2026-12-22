@@ -85,10 +85,16 @@ fn native(rc: i32) -> Result<i32> {
     Ok(rc)
 }
 #[derive(Debug)]
-struct Lost;
+struct Lost {
+    switching: bool,
+}
 impl std::fmt::Display for Lost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "连接中断")
+        if self.switching {
+            f.write_str("桌面切换期间连接中断，请重新连接并验证身份")
+        } else {
+            f.write_str("连接中断")
+        }
     }
 }
 fn session(request: &Request, smoke: bool) -> Result<()> {
@@ -220,7 +226,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             let _ = peer.send(&Msg::Stop);
             return Ok(());
         }
-        peer.pump().context(Lost)?;
+        peer.pump().context(Lost { switching })?;
         sound.player.pump(&peer);
         let gap = last_loop.elapsed();
         last_loop = Instant::now();
@@ -228,7 +234,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             log("consumer_lag", json!({"ms":gap.as_millis()}));
         }
         if pong.elapsed() >= Duration::from_secs(6) {
-            return Err(anyhow::anyhow!("设备心跳超时").context(Lost));
+            return Err(anyhow::anyhow!("设备心跳超时").context(Lost { switching }));
         }
         if hevc && !pending && last.elapsed() > Duration::from_secs(2) {
             log("decoder_fallback", json!({"stage":"timeout"}));
@@ -238,12 +244,13 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             pending = true;
         }
         if last.elapsed() >= Duration::from_secs(if switching { 45 } else { 5 }) {
-            return Err(anyhow::anyhow!("设备画面超时").context(Lost));
+            return Err(anyhow::anyhow!("设备画面超时").context(Lost { switching }));
         }
         if ping.elapsed() > Duration::from_millis(750) {
             peer.send(&Msg::Ping {
                 ms: t.elapsed().as_millis() as u64,
-            })?;
+            })
+            .context(Lost { switching })?;
             ping = Instant::now();
         }
         automation.expire();
@@ -480,7 +487,8 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     rtt as u32
                 },
                 drops: dropped,
-            })?;
+            })
+            .context(Lost { switching })?;
             stat = Instant::now();
             presented = 0;
             video_bytes = 0;
