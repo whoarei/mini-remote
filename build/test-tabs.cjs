@@ -241,6 +241,10 @@ async function run() {
     assert.match(await get('#version').getAttribute('title'), /99\.0\.0/);
     await click('#settings');
     const frequency = get('#update-frequency');
+    const adaptive = get('#adaptive-bitrate');
+    assert(await adaptive.isChecked());
+    await adaptive.uncheck();
+    assert.equal(await page.evaluate(() => localStorage.adaptiveBitrate), 'false');
     assert.equal(await frequency.inputValue(), '1');
     const advance = ms => page.evaluate(delta => {
       const now = Date.now() + delta;
@@ -270,6 +274,8 @@ async function run() {
     });
     await page.reload();
     await get('#version').waitFor();
+    assert.equal(await adaptive.isChecked(), false);
+    await adaptive.check();
     assert.equal(await frequency.inputValue(), '0');
     assert.equal(await advance(0), 0);
     assert(await get('#version i').isHidden());

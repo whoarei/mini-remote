@@ -137,6 +137,12 @@ pub enum Msg {
     Feedback {
         rtt_ms: u32,
         drops: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<rtc::Network>,
+    },
+    // Local representation of RTCP PLI, also used on the desktop handoff pipe.
+    Refresh {
+        hevc: bool,
     },
     Fallback {
         epoch: u32,

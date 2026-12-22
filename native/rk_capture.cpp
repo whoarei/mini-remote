@@ -50,6 +50,7 @@ struct Encoder {
     MppEncCfg cfg = nullptr;
     MppFrame frame = nullptr;
     int w, h, stride, rows, fps;
+    int percent = 100, targetKbps = 0;
     ~Encoder() {
         if (ctx && api)
             api->reset(ctx);
@@ -68,6 +69,7 @@ struct Encoder {
         w = v.width;
         h = v.height;
         fps = v.fps;
+        targetKbps = int(v.mbps) * 1000;
         stride = (w + 15) & ~15;
         rows = (h + 15) & ~15;
         ok(mpp_create(&ctx, &api), "mpp_create");
@@ -119,7 +121,9 @@ struct Encoder {
     void rate(const View &v) {
         fps = v.fps;
         int base = v.mbps == 4 ? 15 : 30;
-        int bps = int(v.mbps) * 1000000 * std::min(fps, base) / base;
+        const int ceiling = int(v.mbps) * 1000000;
+        const int bps = std::min(ceiling * std::min(fps, base) / base, ceiling / 100 * percent);
+        targetKbps = bps / 1000;
         auto set = [&](const char *key, int val) { ok(mpp_enc_cfg_set_s32(cfg, key, val), key); };
         set("rc:fps_in_num", fps);
         set("rc:fps_out_num", fps);
@@ -294,9 +298,19 @@ int main() {
                 uint8_t rate = 0;
                 if (recv(sock, &rate, 1, 0) != 1)
                     break;
-                require(rate >= 10 && rate <= 30, "invalid_rate");
-                v.fps = rate;
-                enc.rate(v);
+                if (!rate) {
+                    ok(enc.api->control(enc.ctx, MPP_ENC_SET_IDR_FRAME, nullptr), "request_idr");
+                } else {
+                    if (rate & 0x80) {
+                        const int percent = rate & 0x7f;
+                        require(percent >= 25 && percent <= 100, "invalid_bitrate");
+                        enc.percent = percent;
+                    } else {
+                        require(rate >= 10 && rate <= 30, "invalid_rate");
+                        v.fps = rate;
+                    }
+                    enc.rate(v);
+                }
             }
             if (!streaming || steady_clock::now() >= check) {
                 locked = authorize(sock, owner);
@@ -321,9 +335,9 @@ int main() {
                 fprintf(stderr,
                         "{\"event\":\"capture_stats\",\"pid\":%d,\"fps\":%.2f,\"cpu_pct_one_core\":%.2f,"
                         "\"width\":%u,\"height\":%u,\"target_mbps\":%u,\"target_fps\":%u,"
-                        "\"source_waits\":%u,\"source_skips\":%u}\n",
+                        "\"target_kbps\":%d,\"source_waits\":%u,\"source_skips\":%u}\n",
                         int(getpid()), frames / elapsed, 100.0 * (t - cpu) / CLOCKS_PER_SEC / elapsed,
-                        v.width, v.height, v.mbps, v.fps, enc.sync.waits, enc.sync.skips);
+                        v.width, v.height, v.mbps, v.fps, enc.targetKbps, enc.sync.waits, enc.sync.skips);
                 enc.sync = {};
                 cpu = t;
                 frames = 0;

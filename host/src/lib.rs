@@ -412,9 +412,18 @@ fn stream(
                 Msg::Stop => return Ok(()),
                 Msg::Release => d.release(),
                 Msg::Capabilities { hevc } if modern && video.is_none() => hevc_ok = hevc,
-                Msg::Feedback { rtt_ms, drops } if modern => {
+                Msg::Feedback {
+                    rtt_ms,
+                    drops,
+                    network,
+                } if modern => {
                     if let Some(v) = &video {
-                        v.feedback(rtt_ms, drops);
+                        v.feedback(rtt_ms, drops, network);
+                    }
+                }
+                Msg::Refresh { hevc } if !format_pending && hevc == hevc_active => {
+                    if let Some(v) = &video {
+                        v.refresh()?;
                     }
                 }
                 Msg::Fallback { epoch: e } if modern && e == epoch && hevc_active => {

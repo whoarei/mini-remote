@@ -2,7 +2,7 @@
 //! Subscribers poll independently. No network send occurs under a view lock.
 use super::{Backend, Video, VideoBackend};
 use anyhow::{bail, ensure, Result};
-use mini_core::{keyframe, telemetry::log, Display, Quality};
+use mini_core::{keyframe, rtc::Network, telemetry::log, Display, Quality};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -18,6 +18,7 @@ struct Viewer {
     hevc: bool,
     requested: u32,
     report: Option<(Instant, u32, u32)>,
+    network: Option<Network>,
 }
 struct Stream {
     id: u32,
@@ -34,6 +35,78 @@ struct Stream {
     last_frame: Instant,
     tick: Instant,
     rate: Rate,
+    bitrate: Bitrate,
+    last_refresh: Option<Instant>,
+}
+
+// A view has just one encoder. A controller opting out keeps that encoder
+// on the selected profile. Never count the same report as two bad samples.
+struct Bitrate {
+    percent: u32,
+    bad: u32,
+    good: u32,
+    sampled: Option<Instant>,
+}
+impl Default for Bitrate {
+    fn default() -> Self {
+        Self {
+            percent: 100,
+            bad: 0,
+            good: 0,
+            sampled: None,
+        }
+    }
+}
+impl Bitrate {
+    fn step(&mut self, viewers: &BTreeMap<u64, Viewer>) -> u32 {
+        let mut bad = 0;
+        let mut severe = 0;
+        let mut fresh = 0;
+        let mut latest = self.sampled;
+        for viewer in viewers.values() {
+            let Some(net) = viewer.network else { continue };
+            if !net.adaptive {
+                *self = Self::default();
+                return 100;
+            }
+            let Some((at, rtt, _)) = viewer.report else {
+                continue;
+            };
+            if at.elapsed() > Duration::from_secs(3) || self.sampled.is_some_and(|t| at <= t) {
+                continue;
+            }
+            latest = latest.max(Some(at));
+            fresh += 1;
+            bad += u32::from(net.loss_per_mille >= 10 || rtt >= 150);
+            severe += u32::from(net.loss_per_mille >= 40 || rtt >= 450);
+        }
+        self.sampled = latest;
+        if fresh == 0 {
+            if viewers.values().all(|v| v.network.is_none()) {
+                *self = Self::default();
+            }
+            return self.percent;
+        }
+        if bad > 0 {
+            self.good = 0;
+            self.bad += 1;
+            if self.bad >= 2 {
+                let n = viewers.len() as u32;
+                let floor = if bad * 2 < n { 75 } else { 25 };
+                let step = if severe * 2 >= n { 25 } else { 15 };
+                self.percent = self.percent.saturating_sub(step).max(floor);
+                self.bad = 0;
+            }
+        } else {
+            self.bad = 0;
+            self.good += 1;
+            if self.good >= 3 {
+                self.percent = (self.percent + 10).min(100);
+                self.good = 0;
+            }
+        }
+        self.percent
+    }
 }
 
 #[derive(Default)]
@@ -107,6 +180,8 @@ impl Stream {
             last_frame: now,
             tick: now,
             rate: Rate::default(),
+            bitrate: Bitrate::default(),
+            last_refresh: None,
         }
     }
     fn restart(&mut self) -> Result<()> {
@@ -114,6 +189,8 @@ impl Stream {
         self.video = None;
         self.frames.clear();
         self.generation += 1;
+        self.bitrate = Bitrate::default();
+        self.last_refresh = None;
         self.hevc = cfg!(unix) && !self.failed_hevc && self.viewers.values().all(|v| v.hevc);
         self.rate = Rate {
             fps: self
@@ -164,6 +241,16 @@ impl Stream {
             .ok_or_else(|| anyhow::anyhow!("encoder unavailable"))?;
         if self.tick.elapsed() >= Duration::from_secs(1) {
             self.tick = Instant::now();
+            let previous = self.bitrate.percent;
+            let percent = self.bitrate.step(&self.viewers);
+            if previous != percent {
+                v.set_bitrate(percent)?;
+                log(
+                    "video_bitrate",
+                    json!({"view":self.id, "percent":percent,
+                    "profile_mbps":self.quality.mbps(), "users":self.viewers.len()}),
+                );
+            }
             let next = self.rate.step(&self.viewers);
             if next != self.rate.fps {
                 if let Err(e) = v.set_fps(next) {
@@ -259,6 +346,7 @@ impl Subscription {
                     hevc,
                     requested: quality.fps(),
                     report: None,
+                    network: None,
                 },
             );
             if s.video.is_none() || (s.hevc && !hevc) {
@@ -281,14 +369,29 @@ impl Subscription {
         self.generation = 0;
         Ok(())
     }
-    pub fn feedback(&self, rtt: u32, drops: u32) {
+    pub fn feedback(&self, rtt: u32, drops: u32, network: Option<Network>) {
         let mut s = self.stream.lock().unwrap();
         let v = s.viewers.get_mut(&self.user).unwrap();
         if v.report
             .is_none_or(|(at, _, _)| at.elapsed() >= Duration::from_millis(400))
         {
             v.report = Some((Instant::now(), rtt.min(10000), drops.min(10000)));
+            v.network = network;
         }
+    }
+    pub fn refresh(&self) -> Result<()> {
+        let mut s = self.stream.lock().unwrap();
+        if self.generation == s.generation
+            && s.last_refresh
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(300))
+        {
+            if let Some(video) = s.video.as_mut() {
+                video.request_keyframe()?;
+                s.last_refresh = Some(Instant::now());
+                log("video_refresh", json!({"view":s.id,"hevc":s.hevc}));
+            }
+        }
+        Ok(())
     }
     pub fn fallback(&self) -> Result<()> {
         let mut s = self.stream.lock().unwrap();
@@ -350,6 +453,51 @@ impl Drop for Subscription {
 mod tests {
     use super::*;
     #[test]
+    fn bitrate_requires_new_reports_and_respects_opt_out() {
+        let mut rate = Bitrate::default();
+        let mut viewers = BTreeMap::new();
+        let mut at = Instant::now();
+        let mut report = |viewers: &mut BTreeMap<u64, Viewer>, id, adaptive, loss_per_mille| {
+            at += Duration::from_micros(1);
+            viewers.insert(
+                id,
+                Viewer {
+                    requested: 30,
+                    hevc: true,
+                    report: Some((at, 8, 0)),
+                    network: Some(Network {
+                        adaptive,
+                        loss_per_mille,
+                    }),
+                },
+            );
+        };
+        report(&mut viewers, 1, true, 20);
+        assert_eq!(rate.step(&viewers), 100);
+        assert_eq!(rate.step(&viewers), 100);
+        report(&mut viewers, 1, true, 20);
+        assert_eq!(rate.step(&viewers), 85);
+        for _ in 0..8 {
+            report(&mut viewers, 1, true, 50);
+            rate.step(&viewers);
+        }
+        assert_eq!(rate.percent, 25);
+        for _ in 0..3 {
+            report(&mut viewers, 1, true, 0);
+            rate.step(&viewers);
+        }
+        assert_eq!(rate.percent, 35);
+        report(&mut viewers, 2, false, 0);
+        assert_eq!(rate.step(&viewers), 100);
+        report(&mut viewers, 2, true, 0);
+        report(&mut viewers, 3, true, 0);
+        for _ in 0..8 {
+            report(&mut viewers, 1, true, 80);
+            rate.step(&viewers);
+        }
+        assert_eq!(rate.percent, 75);
+    }
+    #[test]
     fn rate_follows_persistent_congestion_and_recovers_slowly() {
         let mut rate = Rate {
             fps: 30,
@@ -363,6 +511,7 @@ mod tests {
                     hevc: false,
                     requested,
                     report: Some((Instant::now(), rtt, 0)),
+                    network: None,
                 },
             );
         }

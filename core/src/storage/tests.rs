@@ -77,7 +77,12 @@ fn encrypted_backup_merges_preferences_only() -> Result<()> {
     let path = t.path().join("备份.mrbak");
     let mut q = json!({"op":"export","path":path,"password":"测试密码12345678"});
     set(&db, "device-name", &json!("升级测试"))?;
-    websync(&p, &mut db, &json!({"mainZoom":"120"}), true)?;
+    websync(
+        &p,
+        &mut db,
+        &json!({"mainZoom":"120","adaptiveBitrate":"false"}),
+        true,
+    )?;
     set(&db, "audio.json", &json!({"enabled":true}))?;
     set(&db, "receive_directory", &json!("/unsafe"))?;
     let id = "f".repeat(64);
@@ -98,6 +103,7 @@ fn encrypted_backup_merges_preferences_only() -> Result<()> {
     manage::action(&p, &mut db, &q)?;
     assert_eq!(get(&db, "device-name")?, Some(json!("升级测试")));
     assert_eq!(websync(&p, &mut db, &json!({}), false)?["mainZoom"], "120");
+    assert_eq!(get(&db, "adaptiveBitrate")?, Some(json!("false")));
     assert_eq!(get(&db, &format!("alias:{id}"))?, Some(json!("书房")));
     assert!(get(&db, "audio.json")?.is_none() && get(&db, "receive_directory")?.is_none());
     assert!(fs::read_dir(p.config.join("trusted"))?.next().is_none());

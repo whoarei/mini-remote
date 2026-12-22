@@ -12,6 +12,14 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "video_feedback.hpp"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <timeapi.h>
+#pragma comment(lib, "winmm.lib")
+#endif
 
 namespace {
 struct Packet {
@@ -19,6 +27,13 @@ struct Packet {
     uint32_t timestamp;
 };
 struct Connection {
+#ifdef _WIN32
+    bool preciseTimer = false;
+    ~Connection() {
+        if (preciseTimer)
+            timeEndPeriod(1);
+    }
+#endif
     std::mutex lock;
     std::deque<Packet> queue[5];
     std::atomic<bool> gathered{false};
@@ -37,7 +52,10 @@ struct Connection {
     // Only a fresh random-access picture can restore inter-frame prediction after a gap.
     // Keep the control channel alive and never let video memory grow with a stall.
     bool waitingForIdr[2]{};
-    std::atomic<uint32_t> videoDrops{0};
+    video_rtp::Receiver video[2];
+    video_rtp::Feedback feedback[2];
+    std::atomic<bool> refresh[2]{};
+    uint32_t videoDrops = 0, incomplete = 0;
     static bool containsIdr(const char *bytes, int n, bool hevc) {
         for (int i = 3; i < n; i++) {
             int type = (static_cast<unsigned char>(bytes[i]) >> 1) & 63;
@@ -61,33 +79,64 @@ struct Connection {
             q.push_back({{ptr, ptr + n}, ts});
             return;
         }
-        if (n <= 0 || n > (stream >= 2 ? 4194304 : 8192)) {
+        if (n <= 0 || n > 8192) {
             fail(InvalidMessage);
             return;
         }
-        std::lock_guard<std::mutex> guard(lock);
+        std::lock_guard guard(lock);
         auto &q = queue[stream];
         if (stream == 1)
             q.clear();
-        if (stream >= 2) {
-            auto &waiting = waitingForIdr[stream - 2];
-            if (q.size() >= 8) {
-                videoDrops += uint32_t(q.size());
-                q.clear();
-                waiting = true;
-            }
-            if (waiting) {
-                if (!containsIdr(ptr, n, stream == 3)) {
-                    ++videoDrops;
-                    return;
-                }
-                waiting = false;
-            }
-        } else if (q.size() >= 128) {
+        else if (q.size() >= 128) {
             fail(ControlOverflow);
             return;
         }
         q.push_back({{ptr, ptr + n}, ts});
+    }
+    void assemble(bool hevc, video_rtp::Packet packet) {
+        auto &q = queue[2 + hevc];
+        auto &waiting = waitingForIdr[hevc];
+        auto reset = [&] {
+            videoDrops += uint32_t(q.size());
+            q.clear();
+            waiting = true;
+        };
+        video[hevc].push(
+            packet, hevc,
+            [&] {
+                reset();
+                ++incomplete;
+                ++videoDrops;
+            },
+            [&](std::vector<char> bytes, uint32_t ts) {
+                if (q.size() >= 8)
+                    reset();
+                if (waiting && !containsIdr(bytes.data(), int(bytes.size()), hevc)) {
+                    ++videoDrops;
+                    return;
+                }
+                waiting = false;
+                q.push_back({std::move(bytes), ts});
+            });
+    }
+    void receiveVideo(bool hevc, video_rtp::Packet packet) {
+        std::lock_guard guard(lock);
+        feedback[hevc].push(packet, hevc, video_rtp::Clock::now(),
+                            [&](auto data) { assemble(hevc, data); });
+    }
+    void pollVideo(bool hevc) {
+        std::vector<uint8_t> nack, pli;
+        {
+            std::lock_guard guard(lock);
+            auto now = video_rtp::Clock::now();
+            nack = feedback[hevc].poll(now, [&](auto data) { assemble(hevc, data); });
+            if (waitingForIdr[hevc])
+                pli = feedback[hevc].refresh(now);
+        }
+        for (const auto *msg : {&nack, &pli})
+            if (!msg->empty())
+                rtcSendMessage(track[hevc], reinterpret_cast<const char *>(msg->data()),
+                               int(msg->size()));
     }
 };
 std::mutex lifecycle, registryLock;
@@ -100,9 +149,27 @@ std::shared_ptr<Connection> lookup(void *key) {
     auto it = registry.find(key);
     return it == registry.end() ? nullptr : it->second;
 }
-void RTC_API frame(int tr, const char *b, int n, const rtcFrameInfo *info, void *key) {
+void RTC_API videoPacket(int tr, const char *data, int n, void *key) {
+    auto c = lookup(key);
+    if (!c || n < 2)
+        return;
+    const bool hevc = tr == c->track[1];
+    video_rtp::Packet packet{reinterpret_cast<const uint8_t *>(data), size_t(n)};
+    if (packet[1] == 200) {
+        std::vector<uint8_t> rr;
+        {
+            std::lock_guard guard(c->lock);
+            rr = c->feedback[hevc].receiverReport(packet);
+        }
+        if (!rr.empty())
+            rtcSendMessage(tr, reinterpret_cast<const char *>(rr.data()), int(rr.size()));
+    } else {
+        c->receiveVideo(hevc, packet);
+    }
+}
+void RTC_API requestRefresh(int tr, void *key) {
     if (auto c = lookup(key))
-        c->enqueue(tr == c->track[1] ? 3 : 2, b, n, info->timestamp);
+        c->refresh[tr == c->track[1]] = true;
 }
 void RTC_API message(int id, const char *b, int n, void *key) {
     if (auto c = lookup(key))
@@ -119,9 +186,7 @@ void RTC_API incoming(int, int tr, void *key) {
             c->fail(Connection::TrackError);
         return;
     }
-    int rc = hevc ? rtcSetH265Depacketizer(tr, RTC_NAL_SEPARATOR_LONG_START_SEQUENCE)
-                  : rtcSetH264Depacketizer(tr, RTC_NAL_SEPARATOR_LONG_START_SEQUENCE);
-    if (rc < 0 || rtcChainRtcpReceivingSession(tr) < 0 || rtcSetFrameCallback(tr, frame) < 0)
+    if (rtcSetMessageCallback(tr, videoPacket) < 0)
         c->fail(Connection::TrackError);
 }
 void RTC_API state(int, rtcState s, void *key) {
@@ -163,11 +228,19 @@ extern "C" int mini_init(const char *ip, int sender, uint32_t ssrc) {
     TRY(rtcSetGatheringStateChangeCallback(current->pc, gather));
     TRY(rtcSetStateChangeCallback(current->pc, state));
     if (sender) {
+        int interval = 2;
+#ifdef _WIN32
+        // A default Windows timer tick can otherwise stretch a 2 ms pacer
+        // interval to 16 ms, below even the high profile's throughput.
+        current->preciseTimer = timeBeginPeriod(1) == TIMERR_NOERROR;
+        if (!current->preciseTimer)
+            interval = 10;
+#endif
         for (int i = 0; i < sender; ++i) {
             rtcTrackInit media{};
             media.direction = RTC_DIRECTION_SENDONLY;
             media.codec = i ? RTC_CODEC_H265 : RTC_CODEC_H264;
-            media.payloadType = i ? 104 : 102;
+            media.payloadType = i ? video_rtp::HevcPayload : video_rtp::AvcPayload;
             media.ssrc = i ? ssrc ^ 0x80000000u : ssrc;
             media.mid = i ? "hevc" : "video";
             media.name = "desktop";
@@ -181,15 +254,21 @@ extern "C" int mini_init(const char *ip, int sender, uint32_t ssrc) {
             rtcPacketizerInit p{};
             p.ssrc = media.ssrc;
             p.cname = "desktop";
-            p.payloadType = media.payloadType;
+            p.payloadType = uint8_t(media.payloadType);
             p.clockRate = 90000;
             p.maxFragmentSize = 1100;
             p.nalSeparator = RTC_NAL_SEPARATOR_START_SEQUENCE;
             TRY(i ? rtcSetH265Packetizer(tr, &p) : rtcSetH264Packetizer(tr, &p));
             TRY(rtcChainRtcpSrReporter(tr));
-            TRY(rtcChainRtcpNackResponder(tr, 512));
+            TRY(rtcChainRtcpNackResponder(tr, 1024));
+            TRY(rtcChainPliHandler(tr, requestRefresh));
+            // Leave headroom above the 30 Mbps profile for large IDRs. RTCP
+            // feedback and the independent data channels bypass this pacer.
+            TRY(rtcChainPacingHandler(tr, 72000000, interval));
         }
     } else {
+        current->feedback[0].local = ssrc;
+        current->feedback[1].local = ssrc ^ 0x80000000u;
         TRY(rtcSetTrackCallback(current->pc, incoming));
     }
     for (int i = 0; i < 3; i++) {
@@ -225,8 +304,24 @@ extern "C" int mini_ready() {
            (current->track[1] < 0 || rtcIsOpen(current->track[1])) && rtcIsOpen(current->dc[0]) &&
            rtcIsOpen(current->dc[1]);
 }
-extern "C" uint32_t mini_video_drops() { return current->videoDrops.exchange(0); }
+extern "C" uint32_t mini_video_drops(uint32_t *incomplete) {
+    std::lock_guard guard(current->lock);
+    *incomplete = std::exchange(current->incomplete, 0);
+    return std::exchange(current->videoDrops, 0);
+}
+extern "C" void mini_video_stats(int hevc, video_rtp::Stats *stats) {
+    std::lock_guard guard(current->lock);
+    *stats = std::exchange(current->feedback[hevc != 0].stats, {});
+}
+extern "C" int mini_refresh() {
+    for (int i = 0; i < 2; ++i)
+        if (current->refresh[i].exchange(false))
+            return i + 1;
+    return 0;
+}
 extern "C" int mini_next(int stream, char *dst, int cap, uint32_t *ts) {
+    if (stream == 2 || stream == 3)
+        current->pollVideo(stream == 3);
     std::lock_guard<std::mutex> guard(current->lock);
     auto &q = current->queue[stream];
     if (q.empty())

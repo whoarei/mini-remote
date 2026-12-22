@@ -195,7 +195,7 @@ struct Encoder {
     HGDIOBJ old = nullptr;
     BYTE *pixels = nullptr;
     int x, y, sw, sh, w, h;
-    unsigned fps;
+    unsigned fps, profileMbps = 0, bitratePercent = 100;
     LONGLONG frame = 0;
     bool com = false, mf = false;
     ~Encoder() {
@@ -213,17 +213,17 @@ struct Encoder {
         if (com)
             CoUninitialize();
     }
-    void option(const GUID &key, ULONG value, bool flag = false) {
+    bool option(const GUID &key, ULONG value, bool flag = false) {
         ComPtr<ICodecAPI> api;
         if (FAILED(codec.As(&api)))
-            return;
+            return false;
         VARIANT v{};
         v.vt = static_cast<VARTYPE>(flag ? VT_BOOL : VT_UI4);
         if (flag)
             v.boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
         else
             v.ulVal = value;
-        api->SetValue(&key, &v);
+        return SUCCEEDED(api->SetValue(&key, &v));
     }
     bool start(const int *r, unsigned rate, unsigned mbps) {
         x = r[0];
@@ -233,6 +233,7 @@ struct Encoder {
         w = r[4];
         h = r[5];
         fps = rate;
+        profileMbps = mbps;
         CHECK(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
         com = true;
         CHECK(MFStartup(MF_VERSION));
@@ -358,6 +359,16 @@ extern "C" bool win_video_start(const int *rect, unsigned fps, unsigned mbps) {
         return true;
     video.reset();
     return false;
+}
+extern "C" void win_video_adjust(unsigned percent, bool refresh) {
+    auto &v = *video;
+    if (percent >= 25 && percent <= 100 && percent != v.bitratePercent) {
+        if (!v.option(CODECAPI_AVEncCommonMeanBitRate, v.profileMbps * 10000 * percent))
+            fprintf(stderr, "encoder rejected dynamic bitrate\n");
+        v.bitratePercent = percent;
+    }
+    if (refresh)
+        v.option(CODECAPI_AVEncVideoForceKeyFrame, 1);
 }
 extern "C" int win_frame(BYTE *dest, int capacity) {
     auto &v = *video;

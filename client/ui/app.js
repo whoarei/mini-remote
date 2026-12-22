@@ -129,7 +129,7 @@ $('#audio-settings').onclick = async () => {
 let toastTimer;
 const troubleshoot = $('#troubleshoot');
 const helpTopics = {theme:'tray', 'settings-name':'host', 'login-enabled':'tray', 'cli-enabled':'cli-setup', 'clipboard-enabled':'share',
-  'settings-access':'trust', 'audio-settings':'allow-sound', 'check-update':'update'};
+  'adaptive-bitrate':'quality', 'settings-access':'trust', 'audio-settings':'allow-sound', 'check-update':'update'};
 for (const [id,topic] of Object.entries(helpTopics)) {
   const row = $('#'+id).closest('.preference');
   const text = row.querySelector('span');
@@ -204,6 +204,13 @@ async function stopForUpdate() {
 }
 
 const versionButton = $('#version');
+const adaptiveBitrate = $('#adaptive-bitrate');
+userStore.ready.then(() => {
+  adaptiveBitrate.checked = localStorage.getItem('adaptiveBitrate') !== 'false';
+  adaptiveBitrate.disabled = false;
+});
+adaptiveBitrate.onchange = () => userStore.save('adaptiveBitrate', String(adaptiveBitrate.checked));
+
 const updateFrequency = $('#update-frequency');
 const dayMs = 24 * 60 * 60 * 1000;
 let updateRequest, currentVersion, lastCheck = 0, newerVersion = '';

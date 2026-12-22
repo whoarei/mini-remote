@@ -204,7 +204,10 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
         encoding = win_video_start(&r[1], r[7], r[8]);
         return encoding ? 0 : -1;
     case Frame:
-        return encoding ? win_frame(out, MaxVideo) : -1;
+        if (!encoding || (r[1] && (r[1] < 25 || r[1] > 100)) || (r[2] != 0 && r[2] != 1))
+            return -1;
+        win_video_adjust(r[1], r[2] != 0);
+        return win_frame(out, MaxVideo);
     case EndVideo:
         win_video_stop();
         encoding = false;

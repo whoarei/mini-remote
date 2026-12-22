@@ -10,13 +10,27 @@
 | [身份与授权](../design/06-authentication.md) | [身份测试](../../core/src/identity/tests.rs) · [权限测试](../../build/test-access.py) | 换地址、身份冲突、暂停和撤销 |
 | [会话与输入](../design/07-session.md) | [持键测试](../../host/src/input.rs) · [会话测试](../../build/test-session.py) · [文本测试](../../build/test-text.py) | 切屏、丢失首帧、共享按键释放 |
 | [Windows 键鼠输入](../design/10-input.md) | [输入拒绝测试](../../host/src/windows/input/tests.rs) · [代理管道测试](../../build/test-session-service.cpp) | 定位失败、清理按键、继续传帧、桌面切换 |
-| [视频](../design/08-video.md)与[声音](../design/09-audio.md) | [帧率策略](../../host/src/shared.rs) · [播放缓冲](../../core/src/audio/player.rs) · [声音界面](../../build/test-audio-ui.py) | 慢订阅者、音源切换和授权撤销 |
+| [视频](../design/08-video.md)与[声音](../design/09-audio.md) | [媒体传输](../../build/test-audio.cpp) · [帧率策略](../../host/src/shared.rs) · [播放缓冲](../../core/src/audio/player.rs) · [声音界面](../../build/test-audio-ui.py) | H.264 和 H.265 分片丢失、乱序与关键帧恢复，慢订阅者、音源切换和授权撤销 |
 | [文件](../design/11-transfer.md)与[存储](../design/12-storage.md) | [文件流测试](../../core/src/chat/tests/stream.rs) · [存储测试](../../core/src/storage/tests.rs) | 窗口推进、异常中止、历史迁移与恢复 |
 | 双平台主窗口 | [页面交互](../../build/test-conversations.cjs) · [Linux WebKitGTK](../../build/test-tauri-linux.sh) · [原生会话](../../build/test-tauri-viewer.py) | 访问配置、锁屏、长期密码、首帧和退出 |
 | [系统服务](../design/14-platform.md) | [Windows 控制台](../../build/test-session-service.cpp) · [Deepin 登录](../../build/test-login.py) | 密码及设备独立授权、配置更新、用户切换、旧代理退出 |
 | [更新](../design/15-update.md) | [Windows](../../build/test-windows-update.ps1) · [Deepin](../../build/test-update.py) | 错误包、文件冲突、安装失败 |
 
 [持续集成工作流](../../.github/workflows/release.yml)列出了构建前后的检查顺序与依赖。[运行与验收](../operations.md)另列实际测试环境、操作步骤和已知限制。记录实测结果时注明两端构建、角色、桌面状态及观测日志，便于区分协议不兼容和平台问题。
+
+## 视频传输
+
+用 C++20 将 [test-audio.cpp](../../build/test-audio.cpp) 链接到项目使用的 libdatachannel。默认模式覆盖音频和控制通道、视频乱序、序号回绕、不可恢复的中间分片与尾包丢失、请求关键帧和恢复。用参数 `127.0.0.1 --paced` 额外检查接近 28 Mbps 的持续发送。
+
+Linux 安装 iproute2 并支持非特权网络命名空间时，以下命令在独立回环网络模拟传输中丢包。两条轨都要实际收到补包，并对解码前的整帧做逐字节核对。
+
+```sh
+g++ -std=c++20 -O2 -I"$RTC_PREFIX/include" build/test-audio.cpp -L"$RTC_PREFIX/lib" \
+  -Wl,-rpath,"$RTC_PREFIX/lib" -ldatachannel -pthread -o .cache/test-media
+unshare -Urn sh -ec 'ip link set lo up
+  tc qdisc add dev lo root netem delay 3ms loss 1%
+  .cache/test-media 127.0.0.1 --netem'
+```
 
 ## Windows 远控服务安装回归
 

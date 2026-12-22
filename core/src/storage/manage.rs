@@ -102,6 +102,7 @@ fn options(db: &Connection) -> Result<BTreeMap<String, Value>> {
             "mainTab",
             "mainZoom",
             "collapseOffline",
+            "adaptiveBitrate",
             "session-bar",
         ]
         .iter(),
@@ -247,7 +248,7 @@ fn apply(p: &Paths, db: &mut Connection, package: Value) -> Result<Value> {
         }
         if matches!(
             k.as_str(),
-            "theme" | "accent" | "mainTab" | "mainZoom" | "collapseOffline"
+            "theme" | "accent" | "mainTab" | "mainZoom" | "collapseOffline" | "adaptiveBitrate"
         ) {
             ensure!(v.as_str().is_some_and(|s| s.len() <= 64));
         } else if let Some(path) = p.legacy(&k) {

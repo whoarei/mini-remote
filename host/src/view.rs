@@ -253,7 +253,8 @@ fn connect() -> Result<()> {
                         .min(10000) as u32;
                     peer.send(&Msg::Feedback {
                         rtt_ms,
-                        drops: peer.video_drops(),
+                        drops: peer.video_drops().0,
+                        network: peer.network(hevc),
                     })?;
                     packet(b'R', &rtt_ms.to_le_bytes())?;
                     pong = Instant::now();

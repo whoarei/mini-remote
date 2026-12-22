@@ -30,6 +30,7 @@ extern "C" {
     fn win_cursor(x: *mut i32, y: *mut i32) -> bool;
     fn win_inject(kind: i32, code: u16, down: bool, x: i32, y: i32) -> bool;
     fn win_video_start(rect: *const i32, fps: u32, mbps: u32) -> bool;
+    fn win_video_adjust(percent: u32, refresh: bool);
     fn win_frame(buf: *mut u8, len: i32) -> i32;
     fn win_video_stop();
 }
@@ -275,9 +276,20 @@ pub struct Video {
     pub h: u32,
     stop: Arc<AtomicBool>,
     fps: Arc<AtomicU32>,
+    bitrate: Arc<AtomicU32>,
+    refresh: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Video {
+    pub fn set_bitrate(&mut self, percent: u32) -> Result<()> {
+        ensure!((25..=100).contains(&percent));
+        self.bitrate.store(percent, Ordering::Release);
+        Ok(())
+    }
+    pub fn request_keyframe(&mut self) -> Result<()> {
+        self.refresh.store(true, Ordering::Release);
+        Ok(())
+    }
     pub fn set_fps(&mut self, fps: u32) -> Result<()> {
         self.fps.store(fps, Ordering::Release);
         Ok(())
@@ -328,6 +340,10 @@ impl VideoBackend for Backend {
         let end = stop.clone();
         let fps = Arc::new(AtomicU32::new(fps));
         let rate = fps.clone();
+        let bitrate = Arc::new(AtomicU32::new(100));
+        let target = bitrate.clone();
+        let refresh = Arc::new(AtomicBool::new(false));
+        let force = refresh.clone();
         let worker = thread::spawn(move || {
             let mut buf = vec![0; MAX_VIDEO];
             let machine = super::unattended();
@@ -349,10 +365,18 @@ impl VideoBackend for Backend {
             'encode: while !end.load(Ordering::Acquire) && active() {
                 let interval = Duration::from_secs_f64(1. / rate.load(Ordering::Acquire) as f64);
                 let now = Instant::now();
+                let percent = target.load(Ordering::Acquire);
+                let idr = force.swap(false, Ordering::AcqRel);
                 let n = if machine {
-                    call(&[5, 0, 0, 0, 0, 0, 0, 0, 0, id as i32], &mut buf)
+                    call(
+                        &[5, percent as i32, idr as i32, 0, 0, 0, 0, 0, 0, id as i32],
+                        &mut buf,
+                    )
                 } else {
-                    unsafe { win_frame(buf.as_mut_ptr(), buf.len() as i32) }
+                    unsafe {
+                        win_video_adjust(percent, idr);
+                        win_frame(buf.as_mut_ptr(), buf.len() as i32)
+                    }
                 };
                 if n < 0 {
                     break;
@@ -386,6 +410,8 @@ impl VideoBackend for Backend {
             h,
             stop,
             fps,
+            bitrate,
+            refresh,
             worker: Some(worker),
         })
     }

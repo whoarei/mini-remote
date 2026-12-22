@@ -151,6 +151,11 @@
         <span>命令行管理<small>允许本机程序管理连接、截取远端画面和操作键鼠。重启后开启</small></span>
         <input id="cli-enabled" type="checkbox" checked>
       </label>
+      <label class="preference" for="adaptive-bitrate">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 19h18M5 15v-3m5 3V8m5 7V5m5 10V2"/></svg>
+        <span>动态码率<small>远控时按网络状况调整码率，不超过所选画质。下次连接生效</small></span>
+        <input id="adaptive-bitrate" type="checkbox" checked disabled>
+      </label>
       <label class="preference" for="clipboard-enabled">
         <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 11h6M9 15h5"/></svg>
         <span>共享文本剪贴板<small>允许所有已授权控制端按需读取和覆盖本机剪贴板。本次运行有效</small></span>

@@ -22,6 +22,7 @@ const TOPICS: &[&str] = &[
     "settings",
     "tray",
     "share",
+    "quality",
     "cli-setup",
     "allow-sound",
     "update",

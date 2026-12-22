@@ -4,7 +4,7 @@ window.userStore = (() => {
   const previous = {};
   try {
     for (const [k,v] of Object.entries(localStorage))
-      if (/^(theme|accent|mainTab|mainZoom|collapseOffline|updateCheck|alias:[a-f0-9]{64})$/.test(k)) previous[k]=v;
+      if (/^(theme|accent|mainTab|mainZoom|collapseOffline|updateCheck|adaptiveBitrate|alias:[a-f0-9]{64})$/.test(k)) previous[k]=v;
   } catch {}
   const touched = new Set();
   const ready = call('web',{data:previous}).then(data=>{

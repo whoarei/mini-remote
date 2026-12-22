@@ -328,7 +328,13 @@ pub fn read_file(path: &Path) -> Option<Value> {
 fn webkey(k: &str) -> bool {
     matches!(
         k,
-        "theme" | "accent" | "mainTab" | "mainZoom" | "collapseOffline" | "updateCheck"
+        "theme"
+            | "accent"
+            | "mainTab"
+            | "mainZoom"
+            | "collapseOffline"
+            | "updateCheck"
+            | "adaptiveBitrate"
     ) || k
         .strip_prefix("alias:")
         .is_some_and(crate::access::valid_key)

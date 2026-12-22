@@ -13,7 +13,9 @@ extern "C" {
     fn mini_local(host: i32, buf: *mut u8, len: i32) -> i32;
     fn mini_remote(host: i32, desc: *const c_char) -> i32;
     fn mini_ready() -> i32;
-    fn mini_video_drops() -> u32;
+    fn mini_video_drops(incomplete: *mut u32) -> u32;
+    fn mini_video_stats(hevc: i32, stats: *mut PacketStats);
+    fn mini_refresh() -> i32;
     fn mini_next(stream: i32, dst: *mut u8, cap: i32, ts: *mut u32) -> i32;
     fn mini_send(stream: i32, data: *const u8, size: i32, ts: u32) -> i32;
     fn mini_stop();
@@ -46,9 +48,36 @@ fn clean_sdp(sdp: &str, ip: Ipv4Addr) -> Result<String> {
     );
     Ok(out)
 }
+#[derive(Default, serde::Serialize)]
+#[repr(C)]
+struct PacketStats {
+    received: u32,
+    missing: u32,
+    requested: u32,
+    recovered: u32,
+    pli: u32,
+}
+impl PacketStats {
+    fn loss_per_mille(&self) -> u32 {
+        let total = u64::from(self.received) + u64::from(self.missing);
+        // Late packets after a NACK are counted once, regardless of retries.
+        let lost = u64::from(self.missing) + u64::from(self.recovered);
+        ((lost * 1000 + total / 2) / total.max(1)).min(1000) as u32
+    }
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Network {
+    pub adaptive: bool,
+    pub loss_per_mille: u32,
+}
+
 pub struct Peer {
     view_only: bool,
     host: bool,
+    network_feedback: bool,
+    adaptive: bool,
     pub text: bool,
     pub audio: bool,
     pub handoff: bool,
@@ -76,6 +105,8 @@ impl Peer {
         ensure!(!USED.replace(true), "one peer per thread");
         let mut p = Self {
             host,
+            network_feedback: false,
+            adaptive: !host && crate::storage::value("adaptiveBitrate") != Some(json!("false")),
             view_only: signal.view_only,
             text: false,
             audio: false,
@@ -102,6 +133,9 @@ impl Peer {
             check(unsafe { mini_local(host as i32, b.as_mut_ptr(), b.len() as i32) })?;
             let text = CStr::from_bytes_until_nul(&b)?.to_str()?;
             let mut sdp = clean_sdp(text, ip)?;
+            if let Some(at) = sdp.find("\r\nm=") {
+                sdp.insert_str(at + 2, "a=x-mini-network:1\r\n");
+            }
             // Older senders ignore this optional attribute. Never extend their strict JSON messages.
             if let Some(at) = sdp.find("\r\nm=").filter(|_| !s.view_only) {
                 sdp.insert_str(at + 2, "a=x-mini-handoff:1\r\n");
@@ -114,6 +148,7 @@ impl Peer {
         };
         let mut remote = |s: &mut Signal| -> Result<()> {
             let sdp = clean_sdp(&s.recv()?, other)?;
+            p.network_feedback = sdp.lines().any(|line| line == "a=x-mini-network:1");
             p.text = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-text:1");
             p.handoff = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-handoff:1");
             p.audio = !s.view_only && host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
@@ -163,8 +198,25 @@ impl Peer {
             n => anyhow::bail!("RTC 状态异常 ({n})"),
         }
     }
-    pub fn video_drops(&self) -> u32 {
-        unsafe { mini_video_drops() }
+    /// Total discarded pictures and the subset with incomplete RTP data.
+    pub fn video_drops(&self) -> (u32, u32) {
+        let mut incomplete = 0;
+        let dropped = unsafe { mini_video_drops(&mut incomplete) };
+        (dropped, incomplete)
+    }
+    pub fn network(&self, hevc: bool) -> Option<Network> {
+        let mut stats = PacketStats::default();
+        unsafe { mini_video_stats(hevc as i32, &mut stats) };
+        let loss_per_mille = stats.loss_per_mille();
+        log(
+            "video_network",
+            json!({"hevc":hevc,"packets":stats,"loss_per_mille":loss_per_mille,
+            "adaptive":self.adaptive && self.network_feedback}),
+        );
+        self.network_feedback.then_some(Network {
+            adaptive: self.adaptive,
+            loss_per_mille,
+        })
     }
     pub fn send_audio(&self, data: &[u8]) {
         // A late or congested packet is expendable.
@@ -191,6 +243,12 @@ impl Peer {
         #[cfg(unix)]
         if let Some(link) = &self.relay {
             return link.receive();
+        }
+        if self.host {
+            let refresh = unsafe { mini_refresh() };
+            if refresh != 0 {
+                return Ok(Some(Msg::Refresh { hevc: refresh == 2 }));
+            }
         }
         let mut b = [0; 8192];
         let mut ts = 0;
@@ -245,6 +303,26 @@ impl Drop for Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feedback_counts_repaired_packets_once_and_omits_extensions_for_legacy_peers() {
+        let mut stats = PacketStats::default();
+        assert_eq!(stats.loss_per_mille(), 0);
+        stats.received = 998;
+        stats.missing = 2;
+        stats.requested = 20;
+        stats.recovered = 8;
+        assert_eq!(stats.loss_per_mille(), 10);
+        let msg = Msg::Feedback {
+            rtt_ms: 9,
+            drops: 0,
+            network: None,
+        };
+        assert_eq!(
+            serde_json::to_value(msg).unwrap(),
+            json!({"t":"feedback","rtt_ms":9,"drops":0})
+        );
+    }
 
     #[test]
     fn only_accept_peer_host_udp_candidates() {

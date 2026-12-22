@@ -129,6 +129,8 @@ impl Peer {
         Ok(Self {
             view_only: false,
             host: true,
+            network_feedback: false,
+            adaptive: false,
             text: false,
             audio: false,
             handoff: false,

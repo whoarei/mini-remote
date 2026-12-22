@@ -192,6 +192,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let mut video_bytes = 0u64;
     let mut kbps = 0;
     let mut dropped = 0;
+    let mut incomplete = 0;
     let mut mode = 0;
     let mut phase = 0;
     let mut visible = 0;
@@ -369,6 +370,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     received = 0;
                     presented = 0;
                     dropped = 0;
+                    incomplete = 0;
                     fps = 0;
                     kbps = 0;
                     stat = Instant::now();
@@ -409,7 +411,8 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         }
         for _ in 0..4 {
             let frame = peer.frame(&mut buffer, hevc)?;
-            let skipped = peer.video_drops();
+            let (skipped, damaged) = peer.video_drops();
+            incomplete += damaged;
             if skipped > 0 {
                 if !recovering {
                     log("video_backlog", json!({"epoch":epoch,"discarded":skipped}));
@@ -477,7 +480,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             }
             log(
                 "render_stats",
-                json!({"epoch":epoch,"fps":fps,"kbps":kbps,"quality":quality,"rtt_ms":rtt,"received":received,"discarded":dropped,"dxgi":mode==2,"cursor_seen":last_cursor.is_some()}),
+                json!({"epoch":epoch,"fps":fps,"kbps":kbps,"quality":quality,"rtt_ms":rtt,"received":received,"discarded":dropped,"incomplete":incomplete,"dxgi":mode==2,"cursor_seen":last_cursor.is_some()}),
             );
             peer.send(&Msg::Feedback {
                 // Exercise the actual capture pacing path without touching the LAN configuration.
@@ -487,6 +490,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     rtt as u32
                 },
                 drops: dropped,
+                network: peer.network(hevc),
             })
             .context(Lost { switching })?;
             stat = Instant::now();
@@ -494,6 +498,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             video_bytes = 0;
             received = 0;
             dropped = 0;
+            incomplete = 0;
         }
         #[cfg(debug_assertions)]
         if smoke && enabled && visible >= 8 && seq == 0 && std::env::var("MINI_XVFB_TEST").is_ok() {

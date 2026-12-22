@@ -112,6 +112,15 @@ impl VideoBackend for Rockchip {
     }
 }
 impl Video {
+    pub fn request_keyframe(&mut self) -> Result<()> {
+        self.socket.write_all(&[0])?;
+        Ok(())
+    }
+    pub fn set_bitrate(&mut self, percent: u32) -> Result<()> {
+        ensure!((25..=100).contains(&percent));
+        self.socket.write_all(&[0x80 | percent as u8])?;
+        Ok(())
+    }
     pub fn set_fps(&mut self, fps: u32) -> Result<()> {
         self.socket.write_all(&[fps as u8])?;
         Ok(())
