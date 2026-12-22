@@ -113,6 +113,8 @@ pub enum Station {
     Pending,
     Login,
     Owner,
+    LockScreen,
+    UnlockPrompt,
     Other,
 }
 pub fn console_state() -> Option<(u32, Station)> {
@@ -124,6 +126,8 @@ pub fn console_state() -> Option<(u32, Station)> {
         0 => Station::Pending,
         1 => Station::Login,
         2 => Station::Owner,
+        4 => Station::LockScreen,
+        5 => Station::UnlockPrompt,
         _ => Station::Other,
     };
     Some((u32::from_le_bytes(state[..4].try_into().ok()?), station))

@@ -21,6 +21,7 @@
 #include <vector>
 #include <cstdio>
 #include "session_bar.hpp"
+#include "session_lock.hpp"
 #ifndef MR_DESKTOP_AGENT
 #include "session_client.inc"
 #include "desktop_bridge.inc"

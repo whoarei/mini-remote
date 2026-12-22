@@ -15,20 +15,54 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Handoff {
     Streaming,
+    LockScreen,
+    WaitingForPrompt,
+    Prompt,
     Waiting,
     Reauthenticate,
 }
 
+impl Handoff {
+    pub(super) fn initial(console: Option<(u32, windows::Station)>) -> (Option<u32>, Self) {
+        use windows::Station;
+        match console {
+            Some((id, Station::LockScreen)) => (Some(id), Self::LockScreen),
+            Some((id, Station::Login | Station::UnlockPrompt)) => (Some(id), Self::Streaming),
+            _ => (None, Self::Streaming),
+        }
+    }
+
+    fn pause(self) -> Self {
+        if self == Self::LockScreen {
+            Self::WaitingForPrompt
+        } else {
+            Self::Waiting
+        }
+    }
+
+    fn target(self, station: windows::Station) -> Option<Self> {
+        use windows::Station;
+        match (self, station) {
+            (Self::WaitingForPrompt, Station::UnlockPrompt) => Some(Self::Prompt),
+            (Self::WaitingForPrompt | Self::Waiting, Station::Owner) => Some(Self::Streaming),
+            _ => None,
+        }
+    }
+}
+
 impl Control {
     fn waiting(&self) -> bool {
-        *self.handoff.lock().unwrap() != Handoff::Streaming
+        matches!(
+            *self.handoff.lock().unwrap(),
+            Handoff::Waiting | Handoff::WaitingForPrompt | Handoff::Reauthenticate
+        )
     }
 
     fn can_resume(&self) -> Result<bool> {
         match *self.handoff.lock().unwrap() {
-            Handoff::Streaming => Ok(true),
+            Handoff::Streaming | Handoff::Prompt => Ok(true),
             Handoff::Reauthenticate => anyhow::bail!("console changed; reauthenticate"),
-            Handoff::Waiting => Ok(false),
+            Handoff::Waiting | Handoff::WaitingForPrompt | Handoff::LockScreen => Ok(false),
         }
     }
 }
@@ -41,23 +75,40 @@ pub(crate) fn resume(
 ) -> Result<()> {
     // stream() has dropped the old subscription, held inputs and desktop.
     // Only the service loop may bind a new agent, after every member drains.
-    timeline.pause(peer)?;
-    *control.handoff.lock().unwrap() = Handoff::Waiting;
-    let start = Instant::now();
-    let mut ping = start;
-    while !control.can_resume()? {
-        if control.cancelled.load(Ordering::Acquire) || !crate::wait_desktop(peer, &mut ping)? {
-            return Ok(());
+    loop {
+        timeline.pause(peer)?;
+        {
+            let mut stage = control.handoff.lock().unwrap();
+            *stage = stage.pause();
         }
-        ensure!(
-            start.elapsed() < Duration::from_secs(40),
-            "desktop handoff timed out"
-        );
-        thread::sleep(Duration::from_millis(5));
+        let start = Instant::now();
+        let mut ping = start;
+        while !control.can_resume()? {
+            if control.cancelled.load(Ordering::Acquire) || !crate::wait_desktop(peer, &mut ping)? {
+                return Ok(());
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(40),
+                "desktop handoff timed out"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        ensure!(!control.cancelled.load(Ordering::Acquire) && windows::available());
+        let prompt = *control.handoff.lock().unwrap() == Handoff::Prompt;
+        let desktop = crate::open_desktop()?;
+        let result = crate::stream(peer, desktop, id, true, control, None, &mut timeline);
+        // Only the intermediate lock-screen -> credential prompt transition
+        // may be followed by one more handoff, to the verified owner.
+        if !prompt
+            || result.is_ok()
+            || control.cancelled.load(Ordering::Acquire)
+            || !control.lock_allowed.load(Ordering::Acquire)
+            || windows::available()
+            || windows::locally_stopped()
+        {
+            return result;
+        }
     }
-    ensure!(!control.cancelled.load(Ordering::Acquire) && windows::available());
-    let desktop = crate::open_desktop()?;
-    crate::stream(peer, desktop, id, true, control, None, &mut timeline)
 }
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -770,7 +821,14 @@ impl Service {
             log("handoff_refused", json!({"reason":"account_changed"}));
             return;
         }
-        if station != windows::Station::Owner {
+        let Some(target) = first.control.handoff.lock().unwrap().target(station) else {
+            return;
+        };
+        if self
+            .sessions
+            .iter()
+            .any(|s| s.control.handoff.lock().unwrap().target(station) != Some(target))
+        {
             return;
         }
         let Ok(grants) = source.permitted() else {
@@ -796,7 +854,7 @@ impl Service {
             }
             windows::connected(s.id);
         }
-        if windows::console_state() != Some((id, windows::Station::Owner))
+        if windows::console_state() != Some((id, station))
             || !source.live()
             || !source.permitted().is_ok_and(|allowed| {
                 self.sessions.iter().all(|s| {
@@ -809,7 +867,7 @@ impl Service {
             return;
         }
         for s in &self.sessions {
-            *s.control.handoff.lock().unwrap() = Handoff::Streaming;
+            *s.control.handoff.lock().unwrap() = target;
         }
     }
 }
@@ -873,6 +931,43 @@ mod tests {
         fn live(&self) -> bool {
             true
         }
+    }
+
+    #[test]
+    fn locked_owner_can_pass_through_one_prompt_without_reusing_desktop_access() {
+        use windows::Station;
+        let (session, screen) = Handoff::initial(Some((1, Station::LockScreen)));
+        assert_eq!(session, Some(1));
+        let waiting = screen.pause();
+        for invalid in [
+            Station::Pending,
+            Station::Other,
+            Station::Login,
+            Station::LockScreen,
+        ] {
+            assert_eq!(waiting.target(invalid), None);
+        }
+        assert_eq!(waiting.target(Station::Owner), Some(Handoff::Streaming));
+        let prompt = waiting.target(Station::UnlockPrompt).unwrap();
+        assert_eq!(prompt, Handoff::Prompt);
+        assert_eq!(prompt.pause().target(Station::UnlockPrompt), None);
+        assert_eq!(
+            prompt.pause().target(Station::Owner),
+            Some(Handoff::Streaming)
+        );
+        for station in [Station::Login, Station::UnlockPrompt] {
+            let (id, origin) = Handoff::initial(Some((1, station)));
+            assert_eq!(id, Some(1));
+            assert_eq!(origin.pause().target(Station::UnlockPrompt), None);
+            assert_eq!(
+                origin.pause().target(Station::Owner),
+                Some(Handoff::Streaming)
+            );
+        }
+        for station in [Station::Owner, Station::Other, Station::Pending] {
+            assert_eq!(Handoff::initial(Some((1, station))).0, None);
+        }
+        assert_eq!(Handoff::initial(None).0, None);
     }
 
     #[test]

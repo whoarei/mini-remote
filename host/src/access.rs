@@ -199,19 +199,21 @@ impl Session {
         let trace = mini_core::telemetry::take_session();
         #[cfg(windows)]
         let trace = controller.trace.clone().or(trace);
+        #[cfg(windows)]
+        let (login, handoff) = system::Handoff::initial(
+            if super::unattended() && lock_allowed && controller.ui.is_none() {
+                super::windows::console_state()
+            } else {
+                None
+            },
+        );
         let control = Arc::new(Control {
             #[cfg(unix)]
             origin: controller.origin.clone(),
             #[cfg(windows)]
-            login: if super::unattended() && lock_allowed && controller.ui.is_none() {
-                super::windows::console_state().and_then(|(id, station)| {
-                    (station == super::windows::Station::Login).then_some(id)
-                })
-            } else {
-                None
-            },
+            login,
             #[cfg(windows)]
-            handoff: Mutex::new(system::Handoff::Streaming),
+            handoff: Mutex::new(handoff),
             #[cfg(windows)]
             ui: controller.ui.clone(),
             admission,

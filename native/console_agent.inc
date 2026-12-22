@@ -57,13 +57,7 @@ bool lockedOrSigningIn(DWORD session) {
         if (login)
             return true;
     }
-    if (!WTSQuerySessionInformationW(nullptr, session, WTSSessionInfoEx, &data, &size))
-        return false;
-    const auto info = reinterpret_cast<WTSINFOEXW *>(data);
-    const bool locked = info && size >= sizeof(WTSINFOEXW) && info->Level == 1 &&
-                        info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK;
-    WTSFreeMemory(data);
-    return locked;
+    return sessionLock(session) == SessionLock::Locked;
 }
 
 bool consoleDesktop(DesktopUse use) {
@@ -160,20 +154,26 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
         if (r[1] == 1) {
             // Extended response, never confuse an older agent's four-byte
             // desktop answer with a Winlogon admission.
-            const bool locked = lockedOrSigningIn(consoleId);
+            const auto lock = sessionLock(consoleId);
             const auto user = consoleUser();
             DWORD state[2] = {consoleId, 0};
             if (user == ConsoleUser::Other)
                 state[1] = 3;
-            else if (!_wcsicmp(selected.c_str(), L"Winlogon") && locked &&
-                     (user == ConsoleUser::SignedOut || user == ConsoleUser::Owner))
+            else if (!_wcsicmp(selected.c_str(), L"Winlogon") && user == ConsoleUser::SignedOut)
                 state[1] = 1;
-            else if (!_wcsicmp(selected.c_str(), L"Default") && !locked && user == ConsoleUser::Owner)
-                state[1] = 2;
+            else if (user == ConsoleUser::Owner && lock != SessionLock::Unknown) {
+                // The owner's lock screen can be on Default before Windows
+                // switches to the credential prompt on Winlogon.
+                if (!_wcsicmp(selected.c_str(), L"Default"))
+                    state[1] = lock == SessionLock::Locked ? 4 : 2;
+                else if (!_wcsicmp(selected.c_str(), L"Winlogon") && lock == SessionLock::Locked)
+                    state[1] = 5;
+            }
             memcpy(out, state, sizeof(state));
             return sizeof(state);
         }
-        if (_wcsicmp(selected.c_str(), L"Default") || lockedOrSigningIn(consoleId))
+        if (_wcsicmp(selected.c_str(), L"Default") || sessionLock(consoleId) != SessionLock::Unlocked ||
+            consoleUser() != ConsoleUser::Owner)
             return 0;
         memcpy(out, &consoleId, sizeof(consoleId));
         return sizeof(consoleId);

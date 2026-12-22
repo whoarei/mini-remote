@@ -150,6 +150,7 @@ bool installed(const std::wstring &sid) { return owner && sid == L"S-1-5-18"; }
 #define installedOwner fixture::installed
 #define SetThreadDesktop(d) TRUE
 #define CloseDesktop(d) TRUE
+#include "../native/session_lock.hpp"
 namespace trayTest {
 #include "../native/interactive_desktop.inc"
 void test() {
@@ -194,6 +195,12 @@ static bool win_available();
 #define win_monitors(out, n) 1
 #define win_cursor(x, y) false
 #define win_video_start(rect, fps, bps) false
+static unsigned adjusted;
+static bool refreshed;
+static void win_video_adjust(unsigned percent, bool refresh) {
+    adjusted = percent;
+    refreshed = refresh;
+}
 #define win_frame(out, size) -1
 #define win_video_stop() ((void)0)
 #define win_bar_update(i, on) ((void)0)
@@ -344,6 +351,13 @@ static void transitions() {
         assert(station[0]==consoleId && station[1]==expected);
     };
     checkStation(1);
+    bool streaming = true;
+    handleRequest({Frame, 60, 1}, nullptr, streaming);
+    assert(adjusted == 60 && refreshed);
+    assert(handleRequest({Frame, 24, 0}, nullptr, streaming) == -1);
+    assert(handleRequest({Frame, 101, 0}, nullptr, streaming) == -1);
+    assert(handleRequest({Frame, 50, 2}, nullptr, streaming) == -1);
+    assert(adjusted == 60 && refreshed);
     BYTE session[4]{};
     assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     for (int i = 1; i <= 16; ++i)
@@ -387,16 +401,25 @@ static void transitions() {
     checkStation(2);
     fixture::owner = false;
     checkStation(3);
+    assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     fixture::owner = true;
-    fixture::locked = true;
+    fixture::unknown = true;
     checkStation(0);
+    assert(handleRequest({InteractiveSession}, session, encoding) == 0);
+    fixture::unknown = false;
+    fixture::locked = true;
+    checkStation(4); // Default, locked owner, no interactive admission
     assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     fixture::desktop = L"Winlogon";
     assert(!defaultDesktop());
     selected.clear();
     assert(bindConsoleThread());
     assert(fixture::desktopAccess & DESKTOP_JOURNALPLAYBACK);
-    checkStation(1);
+    checkStation(5); // same owner's credential prompt
+    assert(handleRequest({InteractiveSession}, session, encoding) == 0);
+    fixture::owner = false;
+    checkStation(3);
+    fixture::owner = true;
     ++fixture::session;
     assert(!defaultDesktop() && !bindConsoleThread());
     assert(handleRequest(input, nullptr, encoding) < 0 && fixture::keys == 1);

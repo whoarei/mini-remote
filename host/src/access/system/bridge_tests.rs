@@ -88,10 +88,13 @@ fn pair() -> Result<(TcpStream, TcpStream)> {
     Ok((client, bound.accept()?.0))
 }
 fn login(service: &Service, pass: &str, permit: bool) -> Result<Verified> {
+    login_from(service, pass, permit, IP)
+}
+fn login_from(service: &Service, pass: &str, permit: bool, remote: Ipv4Addr) -> Result<Verified> {
     let (c, s) = pair()?;
     let auth = service.auth();
     thread::scope(|scope| {
-        let worker = scope.spawn(move || auth.verify(&Gate(permit), s, IP));
+        let worker = scope.spawn(move || auth.verify(&Gate(permit), s, remote));
         let result = password_login(c, pass);
         let answer = worker.join().unwrap();
         assert_eq!(result.is_ok(), answer.is_ok());
@@ -109,16 +112,19 @@ fn locking_expires_tray_but_next_login_uses_only_machine_grants() -> Result<()> 
     assert!(srv.bridge.validate_desktop(&ui, None).is_err());
     assert!(!ui.active() && srv.bridge.link.is_none());
     assert!(!srv.retains(&Gate(true).permitted()?, "password", false, Some(&ui)));
-    assert!(login(&srv, "desktop-only", true).is_err());
-    assert!(login(&srv, "machine-only", false).is_err());
-    let verified = login(&srv, "machine-only", true)?;
+    // Independent sources keep the password rate limiter from masking a
+    // policy denial. The original source still has its normal cooldown.
+    let peer = |n| Ipv4Addr::new(192, 168, 5, n);
+    assert!(login_from(&srv, "desktop-only", true, peer(8)).is_err());
+    assert!(login_from(&srv, "machine-only", false, peer(9)).is_err());
+    let verified = login_from(&srv, "machine-only", true, peer(10))?;
     assert!(verified.machine && verified.controller.ui.is_none());
 
     // A delayed failure for the old UI must not remove the unlocked tray.
     let fresh = attach(&mut srv, m.password.clone())?;
     assert!(srv.bridge.validate_desktop(&ui, None).is_err());
     assert!(fresh.active());
-    let current = login(&srv, "machine-only", true)?;
+    let current = login_from(&srv, "machine-only", true, peer(11))?;
     assert!(current.machine && current.controller.ui.is_some());
     assert!(srv.bridge.validate_desktop(&fresh, Some(4)).is_err());
     assert!(!fresh.active());
