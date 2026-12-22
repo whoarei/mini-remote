@@ -238,7 +238,7 @@ Windows x64 与 Deepin 25 ARM64（RK3588、X11）临时运行 0.12.0 候选包�
 
 ## 0.6.0 在线更新排查
 
-检查和下载不影响现有连接。安装前若仍在重连或远控，选择「取消」可继续会话，选择「断开并安装」会结束全部连接。检查更新失败时，确认可访问 GitHub API 和发布包下载服务。摘要或文件大小不符时请停止安装，核对 [Releases](https://github.com/whoarei/mini-remote/releases) 的版本和 `SHA256SUMS`。Windows 需关闭其他实例并检查目录写权限。Deepin 需检查 pkexec、桌面授权服务和 APT 的运行状态，手动安装前退出托盘。详见[更新与恢复](updates.md)。
+检查和下载不影响现有连接。安装前若仍在重连或远控，选择「取消」可继续会话，确认安装后先准备恢复文件和管理员授权。助手就绪才结束连接。新版可信控制端收到重启通知后会等待原主机恢复。检查更新失败时，确认可访问 GitHub API 和发布包下载服务。摘要或文件大小不符时请停止安装，核对 [Releases](https://github.com/whoarei/mini-remote/releases) 的版本和 `SHA256SUMS`。Windows 需关闭其他实例并检查目录写权限。Deepin 需检查 pkexec、桌面授权服务和 APT 的运行状态，手动安装前退出托盘。详见[更新与恢复](updates.md)。
 
 ## 0.5.0 共享编码验证
 

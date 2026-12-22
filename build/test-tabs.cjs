@@ -116,7 +116,15 @@ async function run() {
               return;
             }
             if (cmd === 'discard_update') { window.discards++; return; }
+            if (cmd === 'authorize_update') {
+              if (window.denyUpdate) throw '未获得管理员授权';
+              if (window.newPeer) window.eventFromWorker('ADMITTED 192.168.1.36 3 trusted');
+              window.authorizedVersion=args.version;
+              return;
+            }
             if (cmd === 'install_update') {
+              if (args.version !== window.authorizedVersion) throw Error('missing authorization');
+              window.authorizedVersion=null;
               window.installs.push(args.version);
               if (window.installs.length === 1) throw '无法准备更新';
               return new Promise(resolve => { window.restart = resolve; });
@@ -201,6 +209,10 @@ async function run() {
               return window.eventFromWorker('LEFT ' + args.id);
             }
             if (cmd === 'disconnect') {
+              if (args?.forUpdate) {
+                if (!window.authorizedVersion) throw Error('disconnect before authorization');
+                window.updateStops=(window.updateStops||0)+1;
+              }
               if (window.failStop) throw '正在启动或更新';
               if (args?.clientId) return window.workers.get(args.clientId)();
               if (!window.workers.size) return window.finish('closed');
@@ -683,7 +695,23 @@ async function run() {
     await click('#settings');
     await click('#check-update');
     await click('#install-update');
-    assert.equal(await get('#install-update').textContent(),'断开并安装');
+    assert.equal(await get('#install-update').textContent(),'更新并尝试重连');
+    await page.evaluate(()=>{window.denyUpdate=true});
+    await click('#install-update');
+    assert.match(await get('#update-message').textContent(),/未获得管理员授权/);
+    assert.equal(await page.evaluate(()=>window.updateStops||0),0);
+    assert.equal(await get('#peer-list button').count(),1);
+    await click('#dismiss-update');
+    await page.evaluate(()=>{window.denyUpdate=false;window.newPeer=true});
+    await click('#check-update');
+    await click('#install-update');
+    await click('#install-update');
+    assert.match(await get('#update-message').textContent(),/准备期间有新连接/);
+    assert.equal(await page.evaluate(()=>window.updateStops||0),0);
+    await click('#dismiss-update');
+    await page.evaluate(()=>{window.newPeer=false;window.eventFromWorker('LEFT 3')});
+    await click('#check-update');
+    await click('#install-update');
     assert.deepEqual(await page.evaluate(() => window.installs),[]);
     await page.evaluate(() => {
       const finish = window.finish;
@@ -691,6 +719,7 @@ async function run() {
     });
     await click('#install-update');
     assert.deepEqual(await page.evaluate(() => window.installs),[]);
+    assert.equal(await page.evaluate(()=>window.updateStops),1);
     await page.evaluate(() => window.completeStop());
     await get('#dismiss-update:enabled').waitFor();
     assert.match(await get('#update-message').textContent(),/无法准备更新/);

@@ -1,9 +1,20 @@
 //! Keep the verified release metadata and staging directory outside the WebView.
 use super::rpc;
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    process::{Child, Command, Stdio},
+    sync::Mutex,
+};
 static CHECKED: Mutex<Option<Value>> = Mutex::new(None);
-static READY: Mutex<Option<(Value, tempfile::TempDir)>> = Mutex::new(None);
+struct Staged {
+    release: Value,
+    previous: Value,
+    dir: tempfile::TempDir,
+}
+static READY: Mutex<Option<Staged>> = Mutex::new(None);
+static ARMED: Mutex<Option<(String, Child)>> = Mutex::new(None);
 
 #[tauri::command]
 pub async fn check_update() -> Result<Value, String> {
@@ -22,42 +33,118 @@ pub async fn prepare_update(version: String, package: String) -> Result<(), Stri
         .filter(|r| r["version"] == version && package == "deb")
         .ok_or("请重新检查更新")?;
     let dir = tempfile::tempdir().map_err(|_| "无法创建临时目录")?;
-    rpc(
+    let previous = rpc(
         "--download-update",
         json!({"release":release,"directory":dir.path()}),
     )
     .await?;
-    *READY.lock().unwrap() = Some((release, dir));
+    *READY.lock().unwrap() = Some(Staged {
+        release,
+        previous,
+        dir,
+    });
     Ok(())
 }
 #[tauri::command]
 pub fn discard_update() {
     READY.lock().unwrap().take();
+    if let Some((_, mut worker)) = ARMED.lock().unwrap().take() {
+        drop(worker.stdin.take());
+        std::thread::spawn(move || worker.wait());
+    }
 }
+
+fn authorize(version: String) -> Result<()> {
+    let staged = READY.lock().unwrap().take().context("请重新下载更新")?;
+    ensure!(
+        staged.release["version"] == version
+            && staged.previous["version"] == env!("CARGO_PKG_VERSION"),
+        "版本已变化"
+    );
+    ensure!(super::chat_available(), "请先解锁桌面");
+    ensure!(
+        matches!(super::host_access::service_status(), "ready" | "absent"),
+        "请检查远控服务和管理账户"
+    );
+    let mut cmd = Command::new("/usr/bin/pkexec");
+    cmd.args([
+        "--disable-internal-agent",
+        "/usr/lib/mini-remote/install-update",
+        "--prepare",
+    ]);
+    let mut files = vec![];
+    for metadata in [&staged.release, &staged.previous] {
+        let v = metadata["version"].as_str().context("版本无效")?;
+        let hash = metadata["sha256"].as_str().context("摘要无效")?;
+        let size = metadata["size"].as_u64().context("长度无效")?;
+        ensure!(
+            v.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+                && (1..=128 * 1024 * 1024).contains(&size),
+            "更新包无效"
+        );
+        cmd.args([v, hash, &size.to_string()]);
+        let f = std::fs::File::open(staged.dir.path().join(format!("mini-remote_{v}_arm64.deb")))?;
+        ensure!(f.metadata()?.len() == size, "安装包已变化");
+        files.push((f, size));
+    }
+    let mut worker = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let prepared = (|| -> Result<()> {
+        for (f, n) in files {
+            ensure!(std::io::copy(&mut f.take(n), worker.stdin.as_mut().unwrap())? == n);
+        }
+        let mut line = String::new();
+        BufReader::new(worker.stdout.take().unwrap()).read_line(&mut line)?;
+        ensure!(line.trim() == "READY");
+        Ok(())
+    })();
+    if prepared.is_err() {
+        drop(worker.stdin.take());
+        if matches!(worker.wait()?.code(), Some(126 | 127)) {
+            anyhow::bail!("未获得管理员授权，已取消安装")
+        }
+        anyhow::bail!("安装助手未就绪，请检查软件包、系统服务和磁盘空间")
+    }
+    *ARMED.lock().unwrap() = Some((version, worker));
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn authorize_update(version: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || authorize(version))
+        .await
+        .map_err(|_| "无法启动安装助手")?
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn install_update(app: tauri::AppHandle, version: String) -> Result<(), String> {
-    let (release, dir) = READY
-        .lock()
-        .unwrap()
-        .take()
-        .filter(|(r, _)| r["version"] == version)
-        .ok_or("请重新下载更新")?;
+    let (target, mut child) = ARMED.lock().unwrap().take().ok_or("请重新授权")?;
     {
         let guard = crate::SESSION.try_lock().map_err(|_| "会话繁忙")?;
-        if !guard.idle() || !super::chat_available() {
-            return Err("请先解锁并结束会话".into());
+        if target != version || !guard.idle() || !super::chat_available() {
+            return Err("版本或会话状态已变化，已取消安装".into());
         }
         crate::EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
     }
-    let result = rpc(
-        "--install-update",
-        json!({"release":release,"directory":dir.path()}),
-    )
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        writeln!(child.stdin.take().unwrap(), "INSTALL")?;
+        child.wait()
+    })
     .await;
-    drop(dir);
-    if let Err(e) = result {
-        crate::EXITING.store(false, std::sync::atomic::Ordering::SeqCst);
-        return Err(e);
+    match status {
+        Ok(Ok(code)) if code.success() => {
+            let _ = Command::new("/usr/bin/systemctl")
+                .args(["--user", "try-restart", "mini-remote-desktop.service"])
+                .status();
+            app.restart()
+        }
+        result => {
+            crate::EXITING.store(false, std::sync::atomic::Ordering::SeqCst);
+            if matches!(result, Ok(Ok(s)) if s.code() == Some(3)) {
+                Err("安装未完成，已恢复原版本，请重新连接".into())
+            } else {
+                Err("安装或恢复失败，请检查系统软件包和远控服务".into())
+            }
+        }
     }
-    app.restart()
 }

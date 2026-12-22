@@ -78,7 +78,7 @@ pub fn set_theme_icon(
     Ok(())
 }
 
-fn message(text: &str, confirm: bool) -> bool {
+pub(crate) fn message(text: &str, confirm: bool) -> bool {
     let body: Vec<u16> = text.encode_utf16().chain([0]).collect();
     let style = if confirm {
         MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2

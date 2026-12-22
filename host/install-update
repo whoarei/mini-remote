@@ -1,53 +1,154 @@
 #!/usr/bin/python3 -I
-"""Run through pkexec. Stage the exact bytes received, never open a user's path as root."""
+"""Privileged, two-phase DEB upgrade. No user-supplied filesystem paths."""
 import hashlib
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import tempfile
+import time
+
+APP = Path('/usr/lib/mini-remote')
+LOGIN = 'mini-remote-login.service'
+CAPTURE = 'mini-remote.socket'
+LIMIT = 128 * 1024 * 1024
 
 
-def install(version, expected, source):
+def stage(path, version, expected, size, source):
     if (not re.fullmatch(r'[0-9]{1,10}(?:\.[0-9]{1,10}){2}', version)
-            or not re.fullmatch('[0-9a-f]{64}', expected)):
+            or not re.fullmatch('[0-9a-f]{64}', expected) or not 0 < size <= LIMIT):
         raise ValueError('Invalid release')
-    with tempfile.TemporaryDirectory(dir='/var/tmp', prefix='mini-remote-') as directory:
-        package = Path(directory) / 'mini-remote.deb'
-        digest = hashlib.sha256()
-        with package.open('xb') as out:
-            for block in iter(lambda: source.read(65536), b''):
-                if out.tell() + len(block) > 128 * 1024 * 1024:
-                    raise ValueError('Oversized package')
-                digest.update(block)
-                out.write(block)
-        if digest.hexdigest() != expected:
-            raise ValueError('Package changed')
-        fields = subprocess.check_output(['/usr/bin/dpkg-deb', '-f', package, 'Package', 'Version',
-                                          'Architecture'], text=True, timeout=10)
-        if set(fields.splitlines()) != {'Package: mini-remote', 'Version: ' + version, 'Architecture: arm64'}:
-            raise ValueError('Incorrect package')
+    digest = hashlib.sha256()
+    with path.open('xb') as out:
+        while size:
+            block = source.read(min(65536, size))
+            if not block:
+                raise ValueError('Truncated package')
+            size -= len(block)
+            digest.update(block)
+            out.write(block)
+    if digest.hexdigest() != expected:
+        raise ValueError('Package changed')
+    fields = subprocess.check_output(['/usr/bin/dpkg-deb', '-f', path, 'Package', 'Version',
+                                      'Architecture'], text=True, timeout=10)
+    if set(fields.splitlines()) != {'Package: mini-remote', 'Version: ' + version, 'Architecture: arm64'}:
+        raise ValueError('Incorrect package')
+    path.chmod(0o644)
+
+
+def installed(version):
+    status = subprocess.check_output(['/usr/bin/dpkg-query', '-W', '-f=${Status} ${Version} ${Architecture}',
+                                      'mini-remote'], text=True, timeout=10)
+    return (status.strip() == f'install ok installed {version} arm64'
+            and (APP / 'VERSION').read_text(encoding='ascii').strip() == version)
+
+
+def apt(package, *options):
+    subprocess.run(['/usr/bin/apt-get', '-y', '--no-remove', '--no-install-recommends',
+                    '-o', 'DPkg::Lock::Timeout=20', *options, 'install', package],
+                   stdin=subprocess.DEVNULL, stdout=sys.stderr, check=True)
+
+
+def active(unit, action='is-active'):
+    return subprocess.run(['/usr/bin/systemctl', action, '--quiet', unit],
+                          stdin=subprocess.DEVNULL, timeout=10).returncode == 0
+
+
+def listening():
+    # Only count a listener that belongs to the current login service.
+    pid = int(subprocess.check_output(['/usr/bin/systemctl', 'show', '-p', 'MainPID',
+                                       '--value', LOGIN], timeout=5))
+    if not pid or not Path('/run/mini-remote-login/desktop.sock').is_socket():
+        return False
+    sockets = set()
+    for line in Path('/proc/net/tcp').read_text().splitlines()[1:]:
+        fields = line.split()
+        if fields[3] == '0A' and int(fields[1].split(':')[1], 16) == 47321:
+            sockets.add('socket:[' + fields[9] + ']')
+    for fd in Path(f'/proc/{pid}/fd').iterdir():
+        try:
+            if os.readlink(fd) in sockets:
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def healthy(version, login):
+    if not installed(version):
+        return False
+    for _ in range(40):
+        try:
+            if (active(CAPTURE) and Path('/run/mini-remote/capture.sock').is_socket()
+                    and (not login or (active(LOGIN) and listening()))):
+                return True
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        time.sleep(.5)
+    return False
+
+
+def apply(package, previous, version, old, login):
+    try:
+        apt(package)
+        if not healthy(version, login):
+            raise ValueError('New installation not ready')
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Never downgrade a concurrent third-party upgrade.
         current = subprocess.check_output(['/usr/bin/dpkg-query', '-W', '-f=${Version}', 'mini-remote'],
-                                          text=True, timeout=10)
-        subprocess.run(['/usr/bin/dpkg', '--compare-versions', current, 'lt', version], check=True)
-        # APT's sandbox user needs to read this public release, without write access.
-        package.chmod(0o644)
+                                          text=True, timeout=10).strip()
+        if current not in (version, old):
+            raise ValueError('Concurrent installation changed version')
+        if current != old or not healthy(old, login):
+            apt(previous, '--allow-downgrades', '--reinstall')
+            if not healthy(old, login):
+                raise ValueError('Recovery failed')
+        return 3
+    return 0
+
+
+def transaction(args, source):
+    import fcntl
+    version, digest, size, old, old_digest, old_size = args
+    with open('/run/mini-remote-upgrade.lock', 'a') as lock, \
+            tempfile.TemporaryDirectory(dir='/var/tmp', prefix='mini-remote-') as directory:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        package = Path(directory) / 'new.deb'
+        previous = Path(directory) / 'previous.deb'
+        stage(package, version, digest, int(size), source)
+        stage(previous, old, old_digest, int(old_size), source)
         Path(directory).chmod(0o711)
-        subprocess.run(['/usr/bin/apt-get', '-y', '--no-remove', '--no-install-recommends',
-                        '-o', 'DPkg::Lock::Timeout=20', 'install', package],
-                       stdin=subprocess.DEVNULL, check=True)
+        subprocess.run(['/usr/bin/dpkg', '--compare-versions', old, 'lt', version], check=True)
+        if not installed(old):
+            raise ValueError('Wrong baseline')
+        login = active(LOGIN)
+        if login != active(LOGIN, 'is-enabled') or (login and not listening()):
+            raise ValueError('Remote service not ready')
+        apt(package, '--simulate')
+        print('READY', flush=True)
+        if not select.select([source], [], [], 60)[0] or source.readline(16) != b'INSTALL\n':
+            return 2
+        if not installed(old) or active(LOGIN) != login:
+            raise ValueError('Installation changed')
+        return apply(package, previous, version, old, login)
 
 
 if __name__ == '__main__':
-    if os.geteuid() or len(sys.argv) != 3:
+    if os.geteuid() or len(sys.argv) != 8 or sys.argv[1] not in ('--prepare', '--worker'):
         sys.exit(2)
     os.chdir('/')
     os.environ.clear()
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', HOME='/root', LC_ALL='C',
                       DEBIAN_FRONTEND='noninteractive')
     try:
-        install(sys.argv[1], sys.argv[2], sys.stdin.buffer)
+        if sys.argv[1] == '--prepare':
+            # Move the worker out of the desktop cgroup before acknowledging readiness.
+            os.execv('/usr/bin/systemd-run', ['systemd-run', '--quiet', '--collect', '--wait',
+                     '--pipe', '--unit=mini-remote-upgrade', '--', str(APP / 'install-update'),
+                     '--worker', *sys.argv[2:]])
+        sys.exit(transaction(sys.argv[2:], sys.stdin.buffer))
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(error, file=sys.stderr)
         sys.exit(1)

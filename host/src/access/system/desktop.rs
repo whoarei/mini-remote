@@ -126,7 +126,7 @@ impl Worker {
                     continue;
                 }
                 self.pipe.write(&Command::Action(cmd.to_owned()))?;
-                if matches!(cmd, "STOP" | "DISCONNECT_ALL" | "DETACH") {
+                if matches!(cmd, "STOP" | "DISCONNECT_ALL" | "DETACH" | "UPDATE_STOP") {
                     // Wait for service-side revocation before reporting a local stop.
                     let start = Instant::now();
                     while start.elapsed() < Duration::from_secs(1)

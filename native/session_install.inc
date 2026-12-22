@@ -268,6 +268,7 @@ int install(const std::wstring &hash, const std::wstring &profileHash) {
     return result;
 }
 #include "session_configure.inc"
+#include "session_upgrade.inc"
 int uninstall() {
     const auto dir = imageDir();
     if (dir.empty() || FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))

@@ -2,7 +2,6 @@
 from dataclasses import dataclass
 import hashlib
 import json
-import os
 from pathlib import Path
 import user_store
 import re
@@ -16,7 +15,6 @@ from urllib.request import build_opener, HTTPRedirectHandler, Request
 REPOSITORY = 'whoarei/mini-remote'
 LATEST = f'https://api.github.com/repos/{REPOSITORY}/releases/latest'
 MAX_SIZE = 128 * 1024 * 1024
-APP_DIR = Path('/usr/lib/mini-remote')
 
 
 def running_version():
@@ -75,14 +73,18 @@ class Release:
         return f'mini-remote_{self.version}_arm64.deb'
 
 
-def check():
-    with fetch(LATEST) as response:
+def check(rollback=False):
+    url = f'https://api.github.com/repos/{REPOSITORY}/releases/tags/v{CURRENT}' if rollback else LATEST
+    with fetch(url) as response:
         data = json.loads(response.read(1024 * 1024))
     tag = data['tag_name']
     if data['draft'] or data['prerelease'] or not tag.startswith('v'):
         raise ValueError('Not a stable release')
     version = tag[1:]
-    if version_number(version) <= version_number(CURRENT):
+    if rollback:
+        if version != CURRENT:
+            raise ValueError('Incorrect recovery release')
+    elif version_number(version) <= version_number(CURRENT):
         return None
     asset, = [a for a in data['assets'] if a['name'] == f'mini-remote_{version}_arm64.deb']
     size = asset['size']
@@ -124,38 +126,3 @@ def download(release, directory, cancelled):
                                        'Architecture: arm64'}:
             raise ValueError('Unexpected package')
         return path.replace(directory / release.filename)
-
-
-class InstallError(Exception):
-    """An installation error that can be displayed to the desktop user."""
-
-
-def install(release, path):
-    if version_number(release.version) <= version_number(CURRENT):
-        raise InstallError('只能安装比当前版本更新的正式版。')
-    with path.open('rb') as package:
-        content = package.read(MAX_SIZE + 1)
-    if (not 0 < len(content) == release.size <= MAX_SIZE
-            or hashlib.sha256(content).hexdigest() != release.sha256):
-        raise InstallError('安装包已变化，请重新下载。')
-    # pkexec requests normal desktop authorization. Pass the validated bytes through
-    # a pipe, so a changed cache file cannot be substituted after that prompt.
-    process = subprocess.run(['/usr/bin/pkexec', '--disable-internal-agent',
-                              APP_DIR / 'install-update', release.version, release.sha256],
-                             input=content, stdout=subprocess.DEVNULL)
-    if process.returncode in (126, 127):
-        raise InstallError('未获得管理员授权，已取消安装。')
-    if process.returncode:
-        raise InstallError('系统安装失败，请检查软件包依赖、磁盘空间和其他正在运行的安装任务。')
-    status = subprocess.check_output(['/usr/bin/dpkg-query', '-W',
-                                      '-f=${Status} ${Version} ${Architecture}', 'mini-remote'],
-                                     text=True, timeout=10)
-    if (status.strip() != f'install ok installed {release.version} arm64'
-            or (APP_DIR / 'VERSION').read_text(encoding='ascii').strip() != release.version):
-        raise InstallError('系统未确认目标版本安装完成，请检查软件包状态。')
-
-
-def restart():
-    # Reuse the service's main PID and desktop session. Spawning a child and then
-    # quitting can cause systemd to terminate the new process with its parent.
-    os.execv(APP_DIR / 'mini-remote', ['mini-remote', '--tray'])

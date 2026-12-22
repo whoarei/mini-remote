@@ -111,6 +111,7 @@ impl Channel {
                     | Msg::Cursor { .. }
                     | Msg::Pong { .. }
                     | Msg::Stop
+                    | Msg::Restarting
                     | Msg::TextResult { .. }
             ));
             peer.send(&msg)?;

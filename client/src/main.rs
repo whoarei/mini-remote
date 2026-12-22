@@ -229,6 +229,7 @@ fn disconnect(
     pause: Option<bool>,
     edit_id: Option<u64>,
     for_settings: Option<bool>,
+    for_update: Option<bool>,
 ) -> Result<(), String> {
     let mut session = SESSION.try_lock().map_err(|_| "正在启动或更新")?;
     if let Some(id) = client_id {
@@ -243,6 +244,13 @@ fn disconnect(
     }
     if session.idle() {
         return Err("会话尚未启动或已结束".into());
+    }
+    if for_update == Some(true) {
+        if let Some(host) = &mut session.host {
+            return host
+                .stop_for_update()
+                .map_err(|_| "无法通知被控进程".to_owned());
+        }
     }
     session.stop_all(suspend.unwrap_or(false))?;
     if let Some(host) = session.host.as_mut() {
@@ -355,6 +363,7 @@ fn view_loop(
     request.client_id = id.to_string();
     let mut deadline = Instant::now();
     let mut retried_handshake = false;
+    let mut resumed_update = false;
     loop {
         if request.mode != "watch" {
             let (ip, identity) = request.resolve()?;
@@ -373,6 +382,40 @@ fn view_loop(
         let result = run_worker(id, cancelled, &request, status.clone())?;
         if result == "closed" || cancelled.load(Ordering::SeqCst) {
             return Ok("closed".into());
+        }
+        if result == "restarting" {
+            // A restarted listener has no transport-retry ticket. Wait for
+            // the desktop, then perform one normal, pinned trusted login.
+            ensure!(!resumed_update, "对方再次重启，请手动连接");
+            resumed_update = true;
+            status
+                .send("RETRYING".into())
+                .map_err(|_| anyhow::anyhow!("主窗口已关闭"))?;
+            let ip = request.resolve()?.0;
+            let start = Instant::now();
+            loop {
+                for _ in 0..10 {
+                    if cancelled.load(Ordering::SeqCst) {
+                        return Ok("closed".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                ensure!(
+                    start.elapsed() < Duration::from_secs(120),
+                    "等待对方升级超时，请手动连接"
+                );
+                if start.elapsed() >= Duration::from_secs(3)
+                    && mini_core::signaling::direct::desktop_ready(ip, &request.id)
+                {
+                    ensure!(
+                        !mini_core::storage::binding::Binding::load(&request.id)?.paused,
+                        "设备授权已暂停"
+                    );
+                    break;
+                }
+            }
+            request.retry_ms = 0;
+            continue;
         }
         if result == "lost" {
             deadline = Instant::now() + Duration::from_secs(30);
@@ -446,19 +489,24 @@ fn run_worker(
     let (tx, rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut error = String::new();
+        let mut connected = false;
+        let mut reboot = false;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Some(reply) = line.strip_prefix("CLI ") {
                 cli::worker_reply(reply);
             } else if line.starts_with("CONNECTED ") {
+                connected = true;
                 let _ = tx.send(());
                 let _ = status.send(line);
+            } else if connected && line == "HOST_RESTARTING" {
+                reboot = true;
             } else if line.starts_with("STATS ") || line == "ACCESS_ONCE" {
                 let _ = status.send(line);
             } else {
                 error = line;
             }
         }
-        error
+        (error, reboot)
     });
     {
         let start = Instant::now();
@@ -481,14 +529,23 @@ fn run_worker(
         viewer.pipe = None;
         viewer.pid = None;
     }
-    let message = reader.join().unwrap_or_default();
+    let (message, reboot) = reader.join().unwrap_or_default();
     if cancelled.load(Ordering::SeqCst) {
         return Ok("closed".into());
     }
-    worker_result(status.code(), request, message)
+    worker_result(status.code(), request, message, reboot)
 }
 
-fn worker_result(code: Option<i32>, request: &Request, message: String) -> Result<String> {
+fn worker_result(
+    code: Option<i32>,
+    request: &Request,
+    message: String,
+    reboot: bool,
+) -> Result<String> {
+    if reboot && code == Some(0) {
+        ensure!(request.mode == "trusted", "对方正在更新，完成后请重新连接");
+        return Ok("restarting".into());
+    }
     match code {
         Some(0) => Ok("closed".into()),
         Some(2) if request.mode == "trusted" => Ok("lost".into()),
@@ -512,16 +569,22 @@ fn lost_desktop_only_automatically_reauthenticates_trusted_devices() {
         ..Default::default()
     };
     assert_eq!(
-        worker_result(Some(2), &request, String::new()).unwrap(),
+        worker_result(Some(2), &request, String::new(), false).unwrap(),
         "lost"
     );
     assert_eq!(
-        worker_result(Some(0), &request, String::new()).unwrap(),
+        worker_result(Some(0), &request, String::new(), false).unwrap(),
         "closed"
     );
+    assert_eq!(
+        worker_result(Some(0), &request, String::new(), true).unwrap(),
+        "restarting"
+    );
+    assert!(worker_result(Some(1), &request, String::new(), true).is_err());
     for mode in ["password", "enroll_password", "request", "watch"] {
         request.mode = mode.into();
-        let error = worker_result(Some(2), &request, "请重新验证身份".into()).unwrap_err();
+        assert!(worker_result(Some(0), &request, String::new(), true).is_err());
+        let error = worker_result(Some(2), &request, "请重新验证身份".into(), false).unwrap_err();
         assert_eq!(error.to_string(), "请重新验证身份");
     }
 }
@@ -549,6 +612,23 @@ fn main() {
     let cmd = std::env::args().nth(1).unwrap_or_default();
     #[cfg(windows)]
     {
+        if cmd == "--export-broker" {
+            let ok = std::env::current_exe().ok().is_some_and(|exe| {
+                std::fs::File::create_new(exe.with_file_name("MiniRemoteSession.exe"))
+                    .and_then(|mut f| f.write_all(session_service::SERVICE))
+                    .is_ok()
+            });
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+        if cmd == "--manual-update" {
+            match update::manual() {
+                Ok(()) => std::process::exit(0),
+                Err(err) => {
+                    tray::message(&err.to_string(), false);
+                    std::process::exit(1)
+                }
+            }
+        }
         if cmd == "--access-service" {
             std::process::exit(session_service::dispatch());
         }
@@ -600,7 +680,10 @@ fn main() {
             {
                 let _ = mini_core::storage::session_bar(v);
             }
-            tray::setup(app, cmd == "--tray")
+            tray::setup(app, cmd == "--tray")?;
+            #[cfg(windows)]
+            update::confirm_start(false);
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             storage,
@@ -658,6 +741,7 @@ fn main() {
             update::check_update,
             update::prepare_update,
             update::discard_update,
+            update::authorize_update,
             update::install_update,
         ])
         .build(tauri::generate_context!())

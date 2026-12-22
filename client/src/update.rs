@@ -371,54 +371,163 @@ fn prepare(version: &str, package: Package) -> Result<Prepared> {
         digest,
     })
 }
-fn install(version: &str, app: tauri::AppHandle) -> Result<()> {
-    let prepared = PENDING
-        .lock()
-        .map_err(|_| anyhow::anyhow!("无法读取更新状态"))?
-        .take()
-        .context("请重新下载更新")?;
+// The new tray acknowledges the actual standby registration when enabled.
+// Merely staying alive is insufficient if WebView or desktop access failed.
+pub fn confirm_start(registered: bool) {
+    let mut args = env::args().skip(1);
+    if args.next().as_deref() != Some("--upgrade-check") {
+        return;
+    }
+    let Some(token) = args
+        .next()
+        .filter(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+    else {
+        return;
+    };
+    if !registered {
+        let Ok(state) = super::host_access::access_status() else {
+            return;
+        };
+        if state["service"] != "absent" && (state["service"] != "ready" || state["enabled"] == true)
+        {
+            return;
+        }
+    }
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    extern "system" {
+        fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> HANDLE;
+        fn SetEvent(event: HANDLE) -> i32;
+    }
+    let name: Vec<_> = format!("Local\\mini-remote-{token}-desktop\0")
+        .encode_utf16()
+        .collect();
+    unsafe {
+        let event = OpenEventW(2, 0, name.as_ptr());
+        if !event.is_null() {
+            SetEvent(event);
+            CloseHandle(event);
+        }
+    }
+}
+
+struct Armed {
+    prepared: Prepared,
+    helper: std::process::Child,
+}
+static ARMED: std::sync::Mutex<Option<Armed>> = std::sync::Mutex::new(None);
+
+fn launch(prepared: Prepared, manual: bool) -> Result<Armed> {
+    use std::io::Write;
+    // Load the embedded script from a private pipe to stay below CreateProcess'
+    // command line limit. No filename or user input is interpolated as code.
+    let pid = if manual { 0 } else { std::process::id() };
+    let kind = if prepared.package == Package::Setup {
+        "setup"
+    } else {
+        "zip"
+    };
+    let loader = "& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))))";
+    let mut helper = system_command(r"WindowsPowerShell\v1.0\powershell.exe")?
+        .args(["-NoProfile", "-NonInteractive", "-Command", loader])
+        .env("MINI_STAGE", prepared.stage.path())
+        .env("MINI_KIND", kind)
+        .env("MINI_VERSION", &prepared.version)
+        .env("MINI_DIGEST", &prepared.digest)
+        .env("MINI_PID", pid.to_string())
+        .stdin(Stdio::piped())
+        .spawn()
+        .context("无法启动 Windows PowerShell，请手动更新")?;
+    writeln!(
+        helper.stdin.as_mut().unwrap(),
+        "{}",
+        BASE64_STANDARD.encode(include_bytes!("update.ps1"))
+    )?;
+    let mut ready = String::new();
+    BufReader::new(helper.stdout.take().unwrap()).read_line(&mut ready)?;
+    match ready.trim() {
+        "READY" => Ok(Armed { prepared, helper }),
+        "CONFLICT" => {
+            anyhow::bail!("新版文件与当前目录中的自有文件重名，请移开冲突文件或解压到新目录")
+        }
+        "BUSY" => anyhow::bail!("请先结束正在运行的 mrctl 或卸载程序并检查目录权限"),
+        "DENIED" => {
+            anyhow::bail!("服务未就绪、版本或管理账户不匹配，或管理员授权已取消。未开始安装")
+        }
+        _ => anyhow::bail!("无法准备更新，请检查安装包、占用情况和目录权限"),
+    }
+}
+
+impl Armed {
+    fn commit(mut self) -> Result<std::process::Child> {
+        use std::io::Write;
+        ensure!(self.helper.try_wait()?.is_none(), "安装助手已退出");
+        writeln!(self.helper.stdin.take().unwrap(), "INSTALL")?;
+        let _ = self.prepared.stage.keep();
+        Ok(self.helper)
+    }
+}
+
+// The interactive installer runs this copy from its own temporary directory.
+// Keep the old tray running through UAC, then let the user quit it normally.
+pub fn manual() -> Result<()> {
+    let mut args = env::args_os().skip(2);
+    let setup = PathBuf::from(args.next().context("缺少安装包")?);
+    let root = PathBuf::from(args.next().context("缺少安装目录")?);
+    let stage = tempfile::Builder::new()
+        .prefix(".mini-update-")
+        .tempdir_in(&root)?;
+    let copy = stage.path().join("mini-remote-update.exe");
+    fs::copy(setup, &copy)?;
+    let armed = launch(
+        Prepared {
+            version: CURRENT.into(),
+            package: Package::Setup,
+            stage,
+            digest: sha256(&fs::read(copy)?),
+        },
+        true,
+    )?;
+    if !super::tray::message("准备完成。选「是」后请在 90 秒内从托盘退出旧版 mini-remote。连接可能中断，助手将继续安装并重启。若已退出则直接安装。现在继续吗？", true) {
+        return Ok(());
+    }
     ensure!(
-        prepared.version == version && prepared.package == Package::current()?,
+        armed.commit()?.wait()?.success(),
+        "未完成升级，请检查旧程序是否已退出及远控服务状态"
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn authorize_update(version: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        let prepared = PENDING.lock().unwrap().take().context("请重新下载更新")?;
+        ensure!(
+            prepared.version == version && prepared.package == Package::current()?,
+            "版本或安装位置已变化，请重新检查更新"
+        );
+        let mut armed = ARMED.try_lock().map_err(|_| anyhow::anyhow!("正在授权"))?;
+        ensure!(armed.is_none(), "已有安装助手");
+        *armed = Some(launch(prepared, false)?);
+        Ok(())
+    })
+    .await
+    .map_err(|_| "安装助手启动失败")?
+    .map_err(|e| e.to_string())
+}
+
+fn install(version: &str, app: tauri::AppHandle) -> Result<()> {
+    let armed = ARMED.lock().unwrap().take().context("请重新授权")?;
+    ensure!(
+        armed.prepared.version == version && armed.prepared.package == Package::current()?,
         "版本或安装位置已变化，请重新检查更新"
     );
-    // Reserve the same slot as incoming sessions and outgoing connections.
     let session = super::SESSION
         .try_lock()
         .map_err(|_| anyhow::anyhow!("正在更新或启动会话"))?;
     ensure!(session.idle(), "请先结束会话");
-    // Pass paths as data, never interpolate them into the script.
-    let script = include_str!("update.ps1")
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect::<Vec<_>>();
-    let mut helper = system_command(r"WindowsPowerShell\v1.0\powershell.exe")?
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-EncodedCommand",
-            &BASE64_STANDARD.encode(script),
-        ])
-        .env("MINI_STAGE", prepared.stage.path())
-        .env(
-            "MINI_KIND",
-            match prepared.package {
-                Package::Setup => "setup",
-                Package::Zip => "zip",
-            },
-        )
-        .env("MINI_VERSION", version)
-        .env("MINI_DIGEST", &prepared.digest)
-        .env("MINI_PID", std::process::id().to_string())
-        .spawn()
-        .context("无法启动 Windows PowerShell，请手动更新")?;
-    let mut ready = String::new();
-    BufReader::new(helper.stdout.take().unwrap()).read_line(&mut ready)?;
-    ensure!(
-        ready.trim() != "CONFLICT",
-        "新版文件与当前目录中的自有文件重名，请移开冲突文件或解压到新目录"
-    );
-    ensure!(ready.trim() == "READY", "无法准备更新，请手动更新");
-    let _ = prepared.stage.keep();
+    let _helper = armed.commit()?;
+    super::EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+    drop(session);
     app.exit(0);
     Ok(())
 }
@@ -451,6 +560,7 @@ pub async fn prepare_update(version: String, package: Package) -> Result<(), Str
 
 #[tauri::command]
 pub fn discard_update() -> Result<(), String> {
+    ARMED.try_lock().map_err(|_| "正在准备安装")?.take();
     *PENDING.lock().map_err(|_| "无法清理更新")? = None;
     Ok(())
 }

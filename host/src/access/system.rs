@@ -992,6 +992,7 @@ mod tests {
             admission: desktop_state(),
             lock_allowed: AtomicBool::new(true),
             cancelled: AtomicBool::new(false),
+            restarting: AtomicBool::new(false),
             connected: AtomicBool::new(true),
             signaling: Mutex::new(None),
         });

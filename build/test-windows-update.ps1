@@ -20,19 +20,46 @@ $stockKey='Software\Microsoft\Windows\CurrentVersion\Uninstall\mini-remote'
 $helper=[IO.File]::ReadAllText("$repo\client\src\update.ps1").Replace($stockKey,"$reg\Uninstall")
 # Never display a failure dialog in the test runner.
 $helper=$helper -replace '(?m)^ *\[void\]\[Windows.Forms.MessageBox\].*$', '    [Console]::WriteLine("ERROR")'
-$encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($helper))
+$helper=$helper.Replace('HKLM:\SYSTEM\CurrentControlSet\Services\MiniRemoteSession',"HKCU:\$reg\NoService")
+$helper=$helper.Replace(' -Verb RunAs ', ' ')
+if ($helper.Contains('RunAs') -or $helper.Contains('HKLM:')) { throw 'Unsafe test helper' }
+$encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($helper))
 
 function New-Stub([string]$path,[string]$v) {
     $code=@"
 using System;
 using System.IO;
 using System.Reflection;
+using System.Threading;
 [assembly: AssemblyFileVersion("$v.0")]
 [assembly: AssemblyInformationalVersion("$v")]
 class Stub {
   static void Main(string[] args) {
-    if (args.Length == 1) System.Threading.Thread.Sleep(30000);
-    else File.WriteAllText("started.ok","$v");
+    if (args.Length == 1 && args[0]=="wait") System.Threading.Thread.Sleep(30000);
+    else if (args.Length == 1 && args[0]=="--export-broker") {
+      File.Copy(Assembly.GetExecutingAssembly().Location, "MiniRemoteSession.exe");
+    }
+    else if (args.Length == 5 && args[0]=="--upgrade") {
+      string prefix = @"Local\mini-remote-"+args[3]+"-";
+      var abort = EventWaitHandle.OpenExisting(prefix+"abort");
+      var ready = EventWaitHandle.OpenExisting(prefix+"ready");
+      var go = EventWaitHandle.OpenExisting(prefix+"go");
+      var live = EventWaitHandle.OpenExisting(prefix+"live");
+      var commit = EventWaitHandle.OpenExisting(prefix+"commit");
+      if (Environment.GetEnvironmentVariable("TEST_CASE")=="denied") Environment.Exit(1);
+      ready.Set();
+      if (WaitHandle.WaitAny(new WaitHandle[]{abort,go}, 12000)!=1) Environment.Exit(2);
+      if (Environment.GetEnvironmentVariable("TEST_CASE")=="rollback") Environment.Exit(5);
+      live.Set();
+      if (WaitHandle.WaitAny(new WaitHandle[]{abort,commit}, 12000)!=1) Environment.Exit(3);
+      File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("TEST_ROOT"),"service.ok"),args[2]);
+    }
+    else if (args.Length == 2 && args[0]=="--upgrade-check") {
+      if (Environment.GetEnvironmentVariable("TEST_CASE")=="startup") Environment.Exit(1);
+      File.WriteAllText("started.ok","$v");
+      EventWaitHandle.OpenExisting(@"Local\mini-remote-"+args[1]+"-desktop").Set();
+      System.Threading.Thread.Sleep(900);
+    }
   }
 }
 "@
@@ -68,24 +95,34 @@ function Test-Handoff([string]$root,[string]$stage,[string]$kind,[string]$expect
     $info.CreateNoWindow=$true
     $info.RedirectStandardOutput=$true
     $info.RedirectStandardError=$true
-    $info.Arguments="-NoProfile -NonInteractive -EncodedCommand $encoded"
-    $info.Environment['MINI_PID']=[string]$parent.Id
+    $info.RedirectStandardInput=$true
+    $info.Arguments='-NoProfile -NonInteractive -Command "& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))))"'
+    $info.Environment['MINI_PID']=if($kind -eq 'setup' -and $expected -eq 'pass'){'0'}else{[string]$parent.Id}
+    $info.Environment['TEST_CASE']=$expected
+    $info.Environment['TEST_ROOT']=$root
     $info.Environment['MINI_STAGE']=$stage
     $info.Environment['MINI_KIND']=$kind
     $info.Environment['MINI_VERSION']=$version
     $info.Environment['MINI_DIGEST']=$digest
     $proc=[Diagnostics.Process]::Start($info)
     try {
+        $proc.StandardInput.WriteLine($encoded)
         $err=$proc.StandardError.ReadToEndAsync()
         $ready=$proc.StandardOutput.ReadLineAsync()
         if(!$ready.Wait(15000)){throw 'Timed out before handoff'}
         $line=$ready.Result
         if($parent.HasExited){throw 'Parent closed before checks completed'}
+        if ($line -eq 'READY' -and $expected -ne 'cancel') { $proc.StandardInput.WriteLine('INSTALL') }
+        $proc.StandardInput.Close()
         $parent.Kill()
         $parent.WaitForExit()
         if(!$proc.WaitForExit(30000)){ throw 'Timed out after handoff' }
         $tail=$proc.StandardOutput.ReadToEnd()
-        if ($expected -eq 'reject') {
+        if ($expected -eq 'fail' -and $kind -eq 'setup') {
+            if ($line -ne 'BUSY' -or $proc.ExitCode -eq 0) { throw "Expected busy [$line] $tail" }
+        }elseif ($expected -eq 'denied') {
+            if ($line -ne 'DENIED' -or $proc.ExitCode -eq 0) { throw "Expected denial [$line] $tail" }
+        }elseif ($expected -eq 'reject') {
             if($line -eq 'READY' -or $proc.ExitCode -eq 0){throw 'Unsafe package accepted'}
         }elseif($line -ne 'READY' -or (($expected -eq 'pass') -ne ($proc.ExitCode -eq 0))){
             throw "Unexpected $kind $expected result [$line] $tail $($err.Result)"
@@ -118,10 +155,15 @@ try {
        $template.Contains('Software\mini-remote"') -or $template.Contains('mini-remote (x64).lnk')){throw 'Unsafe fixture'}
     [IO.File]::WriteAllText("$work\setup.nsi",$template)
     & "$cache\nsis-3.13\Bin\makensis.exe" /V2 /WX /INPUTCHARSET UTF8 "/DVERSION=$version" "/DSOURCE=$source" "/DOUTPUT=$work\mini-remote-update.exe" "$work\setup.nsi"
+    $extract=(New-Item -ItemType Directory -Path "$install\.mini-update-probe").FullName
+    Copy-Item -LiteralPath "$work\mini-remote-update.exe" -Destination $extract
+    $probe=Start-Process -FilePath "$extract\mini-remote-update.exe" -ArgumentList '/S /MR-STAGE' -WindowStyle Hidden -Wait -PassThru
+    if ($probe.ExitCode -or (Test-Path $registered) -or (Get-Digest "$extract\payload\mini-remote.exe") -ne (Get-Digest "$source\mini-remote.exe")) {throw "Unsafe service payload extraction exit=$($probe.ExitCode) registry=$(Test-Path $registered) payload=$(Test-Path $extract\payload\mini-remote.exe)"}
     New-Item -Path $registered -Force | Out-Null
     New-ItemProperty -Path $registered -Name InstallLocation -Value $install | Out-Null
     New-ItemProperty -Path $registered -Name DisplayVersion -Value $old | Out-Null
-    foreach($test in 'reject','fail','pass'){
+    New-Item -Path "HKCU:\$reg\NoService" | Out-Null
+    foreach($test in 'reject','denied','cancel','fail','rollback','startup','pass'){
         $stage=(New-Item -ItemType Directory -Path "$install\.mini-update-$test").FullName
         Copy-Item -LiteralPath "$work\mini-remote-update.exe" -Destination $stage
         $lock=if($test -eq 'fail'){[IO.File]::OpenRead("$install\mrctl.exe")}
@@ -131,8 +173,10 @@ try {
     }
     if (!(Test-Path "$install\uninstall.exe") -or !(Test-Path -LiteralPath $shortcut) -or
         (Get-ItemPropertyValue $registered DisplayVersion) -ne $version){throw 'NSIS did not refresh installation'}
-    'NSIS: altered installer rejected, locked CLI preserved old version, unattended setup and restart passed'
+    if ([IO.File]::ReadAllText("$install\service.ok") -ne (Get-Digest "$install\mini-remote.exe")) { throw 'Service did not commit' }
+    'NSIS: mock UAC denial, cancellation, service rollback, locked CLI, legacy setup and service commit passed'
 
+    Start-Sleep -Milliseconds 800
     foreach($file in 'datachannel.dll','obsolete.dll'){[IO.File]::WriteAllText("$portable\$file",'old')}
     foreach($file in 'modified.txt','personal.txt'){[IO.File]::WriteAllText("$portable\$file",'personal')}
     Test-Handoff $portable (New-PortableStage $portable) zip reject -Tamper
@@ -148,6 +192,8 @@ try {
     Test-Handoff $portable (New-PortableStage $portable) zip pass
     if ((Test-Path "$portable\obsolete.dll") -or [IO.File]::ReadAllText("$portable\plugins\new.dll") -ne 'new component'){throw 'Incorrect component set'}
     foreach($file in 'modified.txt','personal.txt'){if([IO.File]::ReadAllText("$portable\$file") -ne 'personal'){throw 'Changed user file'}}
+    Start-Sleep -Milliseconds 800
+    if ([IO.File]::ReadAllText("$portable\service.ok") -ne (Get-Digest "$portable\mini-remote.exe")) { throw 'Portable service did not commit' }
     'ZIP: integrity, conflict, rollback, new components, retirement and preservation passed'
 }finally{
     if($reg -notmatch '^Software\\mini-remote-test-[0-9a-f]{32}$'){throw 'Unexpected test registry path'}

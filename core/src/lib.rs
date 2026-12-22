@@ -190,6 +190,7 @@ pub enum Msg {
     Pong {
         ms: u64,
     },
+    Restarting,
     Stop,
     Cursor {
         epoch: u32,

@@ -73,56 +73,83 @@ class ReleaseTests(unittest.TestCase):
         self.assertIsNone(self.download(self.body, self.fields))
         self.assertEqual(list(self.directory.iterdir()), [])
 
-    def test_install_needs_verified_package_and_complete_dpkg_status(self):
-        release = self.check()
-        package = self.directory / release.filename
-        package.write_bytes(self.body)
-        (self.directory / 'VERSION').write_text(release.version, encoding='ascii')
-        with patch.object(updates, 'CURRENT', '0.9.0'), patch.object(updates, 'APP_DIR', self.directory), \
-                patch.object(subprocess, 'run') as process, patch.object(subprocess, 'check_output') as status:
-            process.return_value.returncode = 0
-            status.return_value = 'install ok installed 0.10.0 arm64'
-            updates.install(release, package)
-            self.assertEqual(process.call_args.kwargs['input'], self.body)
-            self.assertEqual(process.call_args.args[0][2], self.directory / 'install-update')
-            for result in ('install ok unpacked 0.10.0 arm64', 'install ok installed 0.9.0 arm64'):
-                status.return_value = result
-                with self.assertRaises(updates.InstallError):
-                    updates.install(release, package)
-            status.reset_mock()
-            for code in (1, 126, 127):
-                process.return_value.returncode = code
-                with self.assertRaises(updates.InstallError):
-                    updates.install(release, package)
-            status.assert_not_called()
-            process.reset_mock()
-            package.write_bytes(b'changed')
-            with self.assertRaises(updates.InstallError):
-                updates.install(release, package)
-            process.assert_not_called()
+    def test_recovery_tag_must_match_running_version(self):
+        for current in ('0.9.0', '0.10.0'):
+            with patch.object(updates, 'CURRENT', current), patch.object(
+                    updates, 'fetch', return_value=io.BytesIO(json.dumps(self.metadata).encode())) as fetch:
+                if current == '0.9.0':
+                    with self.assertRaises(ValueError):
+                        updates.check(rollback=True)
+                else:
+                    self.assertEqual(updates.check(rollback=True).version, current)
+                self.assertTrue(fetch.call_args.args[0].endswith('/tags/v' + current))
 
-    def test_helper_rejects_substitutions_and_downgrades(self):
-        helper = runpy.run_path(str(Path(updates.__file__).with_name('install-update')))['install']
+    def helper(self):
+        return runpy.run_path(str(Path(updates.__file__).with_name('install-update')))['transaction'].__globals__
+
+    def test_staging_rejects_truncation_substitutions_and_wrong_architecture(self):
+        stage = self.helper()['stage']
         release = self.check()
-        actual_temp = tempfile.TemporaryDirectory
-        with patch.object(tempfile, 'TemporaryDirectory', side_effect=lambda **_: actual_temp()), \
-                patch.object(subprocess, 'check_output') as inspect, patch.object(subprocess, 'run') as run:
-            def install(body=self.body):
-                helper(release.version, release.sha256, io.BytesIO(body))
-            with self.assertRaises(ValueError):
-                install(b'changed')
-            inspect.assert_not_called()
-            inspect.return_value = self.fields.replace('mini-remote', 'other')
-            with self.assertRaises(ValueError):
-                install()
-            run.assert_not_called()
-            inspect.side_effect = [self.fields, '0.11.0', self.fields, '0.9.0']
-            run.side_effect = [subprocess.CalledProcessError(1, 'dpkg'), None, None]
-            with self.assertRaises(subprocess.CalledProcessError):
-                install()
-            self.assertEqual(run.call_count, 1)
-            install()
-            self.assertIn('--no-remove', run.call_args.args[0])
+        with patch.object(subprocess, 'check_output', return_value=self.fields) as fields:
+            for i, body in enumerate([b'wrong', b'X' * len(self.body), self.body, self.body]):
+                if i == 2:
+                    fields.return_value = self.fields.replace('arm64', 'amd64')
+                if i == 3:
+                    fields.return_value = self.fields
+                    stage(self.directory/'good', release.version, release.sha256, release.size, io.BytesIO(body))
+                else:
+                    with self.assertRaises(ValueError):
+                        stage(self.directory/str(i), release.version, release.sha256, release.size, io.BytesIO(body))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux pipes and fcntl')
+    def test_worker_requires_explicit_commit_and_unchanged_baseline(self):
+        from unittest.mock import Mock
+        import os
+        h = self.helper()
+        args = ['0.10.0', hashlib.sha256(self.body).hexdigest(), str(len(self.body)),
+                '0.9.0', hashlib.sha256(b'old').hexdigest(), '3']
+        real_temp = tempfile.TemporaryDirectory
+        for command, valid in [(b'', True), (b'INSTALL\n', False), (b'INSTALL\n', True)]:
+            apply = Mock(return_value=0)
+            r, w = os.pipe()
+            os.write(w, self.body + b'old' + command)
+            os.close(w)
+            with os.fdopen(r, 'rb', buffering=0) as source, \
+                    patch.dict(h, {'installed': Mock(side_effect=[True, valid]), 'active': Mock(return_value=False),
+                                   'open': lambda *_: (self.directory/'lock').open('a'), 'apply': apply}), \
+                    patch.object(tempfile, 'TemporaryDirectory', side_effect=lambda **_: real_temp()), \
+                    patch.object(subprocess, 'check_output', side_effect=[self.fields, self.fields.replace('0.10.0', '0.9.0')]), \
+                    patch.object(subprocess, 'run') as run, patch('builtins.print') as log:
+                if valid:
+                    self.assertEqual(h['transaction'](args, source), 0 if command else 2)
+                else:
+                    with self.assertRaises(ValueError):
+                        h['transaction'](args, source)
+                log.assert_called_once_with('READY', flush=True)
+                self.assertIn('--simulate', run.call_args.args[0])
+                self.assertIn('--no-remove', run.call_args.args[0])
+                self.assertEqual(apply.called, bool(valid and command))
+
+    def test_recovery_after_broken_service_or_partial_install(self):
+        from unittest.mock import Mock
+        h = self.helper()
+        for failure in (None, subprocess.CalledProcessError(1, 'apt')):
+            apt = Mock(side_effect=[failure, None])
+            healthy = Mock(side_effect=[True] if failure else [False, True])
+            with patch.dict(h, {'apt': apt, 'healthy': healthy}), \
+                    patch.object(subprocess, 'check_output', return_value='0.10.0'):
+                self.assertEqual(h['apply']('new', 'old', '0.10.0', '0.9.0', True), 3)
+                apt.assert_called_with('old', '--allow-downgrades', '--reinstall')
+                healthy.assert_called_with('0.9.0', True)
+
+    def test_dpkg_must_confirm_exact_version(self):
+        h = self.helper()
+        (self.directory/'VERSION').write_text('0.10.0', encoding='ascii')
+        with patch.dict(h, {'APP': self.directory}), patch.object(subprocess, 'check_output') as status:
+            for value in ('install ok unpacked 0.10.0 arm64', 'install ok installed 0.9.0 arm64',
+                          'install ok installed 0.10.0 arm64'):
+                status.return_value = value
+                self.assertEqual(h['installed']('0.10.0'), value == 'install ok installed 0.10.0 arm64')
 
 
 if __name__ == '__main__':

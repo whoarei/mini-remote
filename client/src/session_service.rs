@@ -24,7 +24,8 @@ use winreg::{
     HKLM,
 };
 
-const SERVICE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/MiniRemoteSession.exe"));
+pub(crate) const SERVICE: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/MiniRemoteSession.exe"));
 const VAULT: &str = r"SYSTEM\CurrentControlSet\Services\MiniRemoteAccess\Vault";
 const RULES: &str = r"SYSTEM\CurrentControlSet\Services\MiniRemoteAccess\Rules";
 extern "C" {

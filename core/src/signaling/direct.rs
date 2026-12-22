@@ -248,6 +248,16 @@ fn read_until(mut socket: &TcpStream, mut buf: &mut [u8], end: Instant) -> Resul
     Ok(())
 }
 
+/// A readiness hint only. The caller still performs the full bound login.
+pub fn desktop_ready(ip: Ipv4Addr, id: &str) -> bool {
+    ControlScope::default().allows(ip)
+        && query(ip, CONTROL, Instant::now() + TIMEOUT).is_ok_and(|d| bound_desktop(&d, id))
+}
+
+fn bound_desktop(d: &Device, id: &str) -> bool {
+    d.id.as_deref() == Some(id) && d.trusted && d.trust_status
+}
+
 fn query(ip: Ipv4Addr, port: u16, end: Instant) -> Result<Device> {
     let end = end.min(Instant::now() + TIMEOUT);
     let mut socket = TcpStream::connect_timeout(
@@ -409,6 +419,22 @@ mod tests {
         assert_eq!(d.ip, ip);
         assert!(d.idle && d.expected.is_none() && !d.trust_paused && d.control_reachable.is_none());
         assert!(decode(ip, CONTROL, idle).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn restart_waits_for_the_original_trusted_desktop_without_requiring_a_password() -> Result<()> {
+        let id = "ab".repeat(32);
+        let ip = Ipv4Addr::new(10, 1, 2, 3);
+        let parse = |a: Announcement| decode(ip, CONTROL, &serde_json::to_vec(&a.0)?);
+        let desktop = parse(Announcement::access(&id, false, true, true))?;
+        assert!(bound_desktop(&desktop, &id));
+        assert!(!bound_desktop(&desktop, &"cd".repeat(32)));
+        let background =
+            parse(Announcement::access(&id, false, true, false).without_trust_status())?;
+        assert!(!bound_desktop(&background, &id));
+        let password = parse(Announcement::access(&id, true, false, true))?;
+        assert!(!bound_desktop(&password, &id));
         Ok(())
     }
 

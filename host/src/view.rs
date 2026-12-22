@@ -246,6 +246,10 @@ fn connect() -> Result<()> {
                     }
                     continue;
                 }
+                Msg::Restarting => {
+                    packet(b'U', b"restart")?;
+                    return Ok(());
+                }
                 Msg::Stop => return Ok(()),
                 Msg::Pong { ms } => {
                     let rtt_ms = (start.elapsed().as_millis() as u64)

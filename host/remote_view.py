@@ -495,6 +495,10 @@ class Viewer:
                     tag,data = self.output.get_nowait()
                 except queue.Empty:
                     break
+                if tag == b'U' and data == b'restart':
+                    print('HOST_RESTARTING', flush=True)
+                    self.close()
+                    return False
                 if tag == b'E':
                     self.close(message=data.decode()[:120])
                     return False

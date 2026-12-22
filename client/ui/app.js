@@ -191,7 +191,7 @@ async function copyText(text, label) {
 async function stopForUpdate() {
   if (!connecting && !sharing) return;
   const task = sharing ? sessionTask : Promise.allSettled(Array.from(clients.values(), c=>c.task));
-  await invoke('disconnect');
+  await invoke('disconnect', {forUpdate:true});
   let timer;
   try {
     await Promise.race([
@@ -301,14 +301,19 @@ versionButton.onclick = checkUpdate.onclick = async () => {
       return;
     }
     const confirmInstall = connecting || sharing;
-    const method = kind==='deb'?'将下载并校验 ARM64 安装包，安装需管理员授权。':kind==='setup' ? '安装版将下载并校验安装程序，静默覆盖安装。' :
+    const method = kind==='deb'?'将下载并校验 ARM64 安装包和当前版本恢复包，安装需管理员授权。':kind==='setup' ? '安装版将下载并校验安装程序，静默覆盖安装。' :
       '便携版将下载 ZIP，按文件清单更新当前目录。';
-    updateMessage.textContent = `当前版本 ${current}，发现新版本 ${latest}。\n${method}完成后自动重启 mini-remote。` +
+    updateMessage.textContent = `当前版本 ${current}，发现新版本 ${latest}。\n${method}完成后自动重启 mini-remote。\n如需管理员授权，会在断开前请求。` +
       (confirmInstall ? '\n下载不会断开连接，安装前会再次确认。' : '');
     dismissUpdate.textContent = '稍后';
     installUpdate.textContent = confirmInstall ? '下载更新' : '安装并重启';
     installUpdate.hidden = false;
     let prepared = false;
+    let approvedSessions;
+    const activeSessions = () => [
+      ...clients.keys(),
+      ...(hostSession ? [hostSession, ...hostSession.peers.values()] : [])
+    ];
     updateDialog.onclose = () => {
       if (prepared) invoke('discard_update').catch(e => { info.textContent = String(e); });
     };
@@ -322,24 +327,35 @@ versionButton.onclick = checkUpdate.onclick = async () => {
           await invoke('prepare_update', {version: latest,package:kind});
           prepared = true;
           const active = connecting || sharing;
+          approvedSessions = new Set(activeSessions());
           if (active || confirmInstall) {
             updateMessage.textContent = `版本 ${latest} 已通过校验。` +
-              (active ? '安装将停止重连，断开全部远程连接。' : '') +
+              (active ? '安装将停止本机重连，断开全部远程连接。' : '') +
+              (sharing ? '\n新版可信控制端会尝试重连。密码连接需重新输入，临时协助需再次确认。' : '') +
               '\n确定现在安装并重启 mini-remote 吗？';
             progress.hidden = true;
             dismissUpdate.disabled = installUpdate.hidden = false;
             dismissUpdate.textContent = '取消';
-            installUpdate.textContent = active ? '断开并安装' : '安装并重启';
+            installUpdate.textContent = active ? (sharing ? '更新并尝试重连' : '断开并安装') : '安装并重启';
             dismissUpdate.focus();
             return;
           }
         }
-        updateMessage.textContent = connecting || sharing ? '正在结束会话并安装更新…' : '正在安装更新，请勿关闭程序…';
+        updateMessage.textContent = '正在准备恢复文件和安装助手，请按系统提示授权。此时仍可远控。';
+        await invoke('authorize_update', {version: latest});
+        if (activeSessions().some(session => !approvedSessions.has(session))) {
+          throw '准备期间有新连接，已保留会话，请重新确认更新';
+        }
+        updateMessage.textContent = '助手已就绪，正在安装更新，请勿关闭程序…';
         await stopForUpdate();
         prepared = false;
         await invoke('install_update', {version: latest});
         updateMessage.textContent = '更新包已就绪，正在重启 mini-remote…';
       } catch (e) {
+        if (prepared) {
+          prepared = false;
+          await invoke('discard_update').catch(() => {});
+        }
         updateMessage.textContent = '更新失败，' + String(e);
         dismissUpdate.disabled = false;
         progress.hidden = true;

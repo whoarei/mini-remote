@@ -1049,6 +1049,10 @@ with TemporaryDirectory() as config:
             install.assert_not_called()
             app.viewer_done(other, '远程会话已结束')
             install.assert_called_once_with(release, package)
+        # The frozen GTK shell predates the Tauri two-phase installer.
+        # Provide only its mocked callback surface in this isolated fixture.
+        updates.InstallError = RuntimeError
+        updates.install = updates.restart = None
         # A launched installer is not proof of success. While authorization is
         # pending do not quit the tray, then restore access on failure.
         with patch.object(updates, 'install', side_effect=updates.InstallError('授权已取消')), \

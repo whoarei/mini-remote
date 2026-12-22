@@ -642,7 +642,12 @@ fn stream(
     if unattended() && !cancelled.load(Ordering::Acquire) {
         anyhow::bail!("console changed");
     }
-    if peer.send(&Msg::Stop).is_ok() {
+    let end = if control.restarting.load(Ordering::Acquire) {
+        Msg::Restarting
+    } else {
+        Msg::Stop
+    };
+    if peer.send(&end).is_ok() {
         thread::sleep(Duration::from_millis(50));
     }
     Ok(())

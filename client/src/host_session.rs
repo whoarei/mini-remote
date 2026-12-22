@@ -74,6 +74,15 @@ impl Session {
         self.activity == Activity::Listening && self.pending.is_none()
     }
 
+    pub fn stop_for_update(&mut self) -> std::io::Result<()> {
+        if let Input::Running(pipe) = &mut self.input {
+            writeln!(pipe, "UPDATE_STOP")?;
+        }
+        self.pending = None;
+        self.input = Input::Stopped;
+        Ok(())
+    }
+
     pub fn stop(&mut self, disconnect: bool) -> std::io::Result<()> {
         if let Input::Running(pipe) = &mut self.input {
             let command = if disconnect { "DISCONNECT_ALL" } else { "STOP" };
@@ -444,6 +453,10 @@ fn share_worker(
         }
         if line == "CLOSING" {
             continue;
+        }
+        #[cfg(windows)]
+        if standby && (line == "READY" || line.starts_with("ADMITTED ")) {
+            crate::update::confirm_start(true);
         }
         if line == "READY" && standby {
             if let Some(active) = SESSION.lock().unwrap().host.as_mut() {

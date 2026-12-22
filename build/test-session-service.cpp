@@ -535,6 +535,7 @@ void test() {
     assert(configure(hash, hash) == 0 && events == L"SWR");
 }
 } // namespace configTest
+#include "test-session-upgrade.inc"
 
 int main(int argc, char **argv) {
     _set_error_mode(_OUT_TO_STDERR);
@@ -556,6 +557,7 @@ int main(int argc, char **argv) {
     assert(!validInput({Input, 4, 0, 0}));
     assert(!win_console_open(0x0a000001)); // SCM has not authorized this test process.
     configTest::test();
+    upgradeTest::test();
     desktopBridge();
     pairPipe();
     trayTest::test();

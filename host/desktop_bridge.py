@@ -219,7 +219,7 @@ def host(policy):
             app.locked = line != 'DESKTOP OPEN'
         elif line.startswith('CLIPBOARD '):
             app.clipboard_enabled.enabled = line == 'CLIPBOARD ON'
-        if line in ('STOP', 'DISCONNECT_ALL'):
+        if line in ('STOP', 'DISCONNECT_ALL', 'UPDATE_STOP'):
             app.stopping = True
             GLib.timeout_add(2000, terminate)
         try:
@@ -353,11 +353,12 @@ def rpc(op, value):
         directory = Path(value['directory'])
         if op == '--download-update':
             updates.download(release, directory, threading.Event())
-        elif op == '--install-update':
             try:
-                updates.install(release, directory / release.filename)
-            except updates.InstallError as exc:
-                return dict(error=str(exc))
+                previous = updates.check(rollback=True)
+                updates.download(previous, directory, threading.Event())
+                return vars(previous)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                return dict(error='未能获取并校验当前版本的恢复包，已保留连接')
         return True
     raise ValueError()
 

@@ -88,6 +88,7 @@ pub(super) struct Control {
     pub(super) admission: DesktopState,
     pub(super) lock_allowed: AtomicBool,
     pub(super) cancelled: AtomicBool,
+    pub(super) restarting: AtomicBool,
     pub(super) connected: AtomicBool,
     pub(super) signaling: Mutex<Option<TcpStream>>,
 }
@@ -219,6 +220,7 @@ impl Session {
             admission,
             lock_allowed: AtomicBool::new(lock_allowed),
             cancelled: AtomicBool::new(false),
+            restarting: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             signaling: Mutex::new(signaling),
         });

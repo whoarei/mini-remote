@@ -428,7 +428,16 @@ impl Bridge {
                 break;
             };
             // Stopping to edit settings does not revoke a trusted device.
-            if matches!(&cmd, Command::Action(line) if line == "STOP") {
+            if matches!(&cmd, Command::Action(line) if line == "UPDATE_STOP") {
+                for id in link.members.keys() {
+                    if let Some(control) = crate::access::CONTROLS.lock().unwrap().get(id) {
+                        control
+                            .restarting
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
+                }
+            }
+            if matches!(&cmd, Command::Action(line) if line == "STOP" || line == "UPDATE_STOP") {
                 self.stopped.extend(link.members.keys().copied());
                 self.close();
                 return Ok(());

@@ -405,6 +405,10 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     };
                     unsafe { viewer_cursor(cx, y.into()) }
                 }
+                Msg::Restarting => {
+                    println!("HOST_RESTARTING");
+                    return Ok(());
+                }
                 Msg::Stop => return Ok(()),
                 _ => {}
             }

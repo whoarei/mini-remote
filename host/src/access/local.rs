@@ -123,8 +123,13 @@ impl Local {
                         }
                         continue;
                     }
-                    if matches!(cmd, "STOP" | "DISCONNECT_ALL") {
+                    if matches!(cmd, "STOP" | "DISCONNECT_ALL" | "UPDATE_STOP") {
                         let controls = CONTROLS.lock().unwrap();
+                        if cmd == "UPDATE_STOP" {
+                            for control in controls.values() {
+                                control.restarting.store(true, Ordering::Release);
+                            }
+                        }
                         crate::STOP.store(true, Ordering::Release);
                         for control in controls.values() {
                             control.interrupt(cmd == "DISCONNECT_ALL");

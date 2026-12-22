@@ -28,7 +28,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "mini-remote contributors"
 
 !define MUI_WELCOMEPAGE_TITLE "安装 mini-remote ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "将为当前用户安装并添加开始菜单快捷方式。首次安装默认登录后驻留托盘，可在程序中关闭自启动。$\r$\n$\r$\n安装位置$\r$\n$INSTDIR$\r$\n$\r$\n请先退出旧版程序。运行需要 WebView2 和 Visual C++ x64 运行库。"
+!define MUI_WELCOMEPAGE_TEXT "将为当前用户安装并添加开始菜单快捷方式。首次安装默认登录后驻留托盘，可在程序中关闭自启动。$\r$\n$\r$\n安装位置$\r$\n$INSTDIR$\r$\n$\r$\n升级时请保持旧版运行，等待助手提示后再退出。运行需要 WebView2 和 Visual C++ x64 运行库。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\mini-remote.exe"
@@ -47,6 +47,24 @@ Function .onInit
     Abort
   ${EndIf}
   SetRegView 64
+  ; Private update copy, extract without modifying the installation.
+  IfSilent 0 normalInit
+  ${GetParameters} $1
+  StrCmp $1 "/S /MR-STAGE" 0 normalInit
+  ${GetFileName} "$EXEDIR" $1
+  StrCpy $1 $1 13
+  StrCmp $1 ".mini-update-" extractPayload
+  Abort
+  extractPayload:
+  SetOutPath "$EXEDIR\payload"
+  File "${SOURCE}\mini-remote.exe"
+  File "${SOURCE}\datachannel.dll"
+  IfErrors stageFailed
+  SetErrorLevel 0
+  Quit
+  stageFailed:
+  Abort
+  normalInit:
   ; Repair and upgrade the registered copy even when launched with /D.
   ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
   ${If} $0 != ""
@@ -80,6 +98,26 @@ Function CreateDesktopShortcut
 FunctionEnd
 
 Section
+  ; Interactive upgrades can prepare while a legacy tray is still running.
+  ; The inner /S never recurses.
+  IfSilent ordinary
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  StrCmp $0 "$INSTDIR" 0 ordinary
+  IfFileExists "$INSTDIR\mini-remote.exe" 0 ordinary
+  MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "是否使用升级助手？请先保存工作。助手会在断开前准备备份，并在需要时请求管理员授权。准备完成后按提示退出旧托盘，安装和重启将自动进行。旧版控制端需手动重连。选择否将取消安装。" IDYES assisted
+  Abort
+  assisted:
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "${SOURCE}\mini-remote.exe"
+  File "${SOURCE}\datachannel.dll"
+  ExecWait '"$PLUGINSDIR\mini-remote.exe" --manual-update "$EXEPATH" "$INSTDIR"' $0
+  StrCmp $0 0 0 failedAssistant
+  SetErrorLevel 0
+  Quit
+  failedAssistant:
+  Abort
+  ordinary:
   !insertmacro CheckUnlocked "mini-remote.exe"
   !insertmacro CheckUnlocked "mrctl.exe"
   !insertmacro CheckUnlocked "datachannel.dll"
