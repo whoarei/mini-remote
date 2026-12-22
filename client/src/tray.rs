@@ -99,12 +99,14 @@ pub fn show(app: &AppHandle) {
     // A second launch can arrive before the first WebView finishes starting.
     SHOW_REQUESTS.fetch_add(1, Ordering::Release);
     if let Some(window) = app.get_webview_window("main") {
-        if window.is_minimized().unwrap_or(false) {
-            let _ = window.unminimize();
-        }
-        let _ = crate::window_state::before_show(&window);
-        let _ = window.show();
-        let _ = window.set_focus();
+        let _ = app.run_on_main_thread(move || {
+            if window.is_minimized().unwrap_or(false) {
+                let _ = window.unminimize();
+            }
+            let _ = window.show();
+            crate::window_state::recover(&window);
+            let _ = window.set_focus();
+        });
     }
 }
 

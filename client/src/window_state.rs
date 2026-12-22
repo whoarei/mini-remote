@@ -9,9 +9,18 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Manager, Monitor, WebviewWindow, WindowEvent};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IsZoomed, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+use windows_sys::Win32::{
+    Foundation::RECT,
+    UI::WindowsAndMessaging::{
+        GetWindowPlacement, IsZoomed, SetWindowPlacement, SetWindowPos, SWP_NOACTIVATE,
+        SWP_NOZORDER, WINDOWPLACEMENT,
+    },
 };
+
+// A minimized stub can briefly be reported as an ordinary window.
+const MIN_VISIBLE: f64 = 64.;
+const MIN_WIDTH: f64 = 430.;
+const MIN_HEIGHT: f64 = 440.;
 
 // Desktop coordinates are physical. Keep the scale so that a change in DPI
 // preserves the logical size without rounding on each launch.
@@ -44,9 +53,10 @@ impl Placement {
             .and_then(|v| serde_json::from_value(v).ok())
             .or_else(|| serde_json::from_slice(&fs::read(path).ok()?).ok())?;
         ((0.5..=8.0).contains(&p.scale)
-            && (1..=65536).contains(&p.width)
-            && (1..=65536).contains(&p.height))
-        .then_some(p)
+            && p.width <= 65536
+            && p.height <= 65536
+            && p.width.min(p.height) as f64 >= MIN_VISIBLE * p.scale)
+            .then_some(p)
     }
 
     fn save(self, path: &Path) -> std::io::Result<()> {
@@ -63,8 +73,8 @@ impl Placement {
         let pixels = |size: u32, min: f64, limit: u32| {
             (((size as f64 / self.scale).max(min) * scale).round() as u32).min(limit)
         };
-        let width = pixels(self.width, 430., w);
-        let height = pixels(self.height, 440., h);
+        let width = pixels(self.width, MIN_WIDTH, w);
+        let height = pixels(self.height, MIN_HEIGHT, h);
         let place = |saved: i32, start: i32, room: u32| {
             if center {
                 start + (room / 2) as i32
@@ -82,40 +92,67 @@ impl Placement {
         }
     }
 
+    fn overlap(self, (x, y, w, h): (i32, i32, u32, u32)) -> (i64, i64) {
+        let dx =
+            (self.x as i64 + self.width as i64).min(x as i64 + w as i64) - self.x.max(x) as i64;
+        let dy =
+            (self.y as i64 + self.height as i64).min(y as i64 + h as i64) - self.y.max(y) as i64;
+        (dx.max(0), dy.max(0))
+    }
+
+    fn usable(self, m: &Monitor) -> bool {
+        let area = work_area(m);
+        let (dx, dy) = self.overlap(area);
+        let minimum = MIN_VISIBLE * m.scale_factor();
+        dx as f64 >= minimum.min(area.2 as f64)
+            && dy as f64 >= minimum.min(area.3 as f64)
+            && self.width >= ((MIN_WIDTH * self.scale).floor() as u32).min(area.2)
+            && self.height >= ((MIN_HEIGHT * self.scale).floor() as u32).min(area.3)
+            && self.width.max(self.height) <= 65536
+    }
+
+    fn default_on(window: &WebviewWindow, monitor: &Monitor) -> Self {
+        let config = window.app_handle().config();
+        let (width, height) = config
+            .app
+            .windows
+            .iter()
+            .find(|w| w.label == window.label())
+            .map_or((950., 600.), |w| (w.width, w.height));
+        Self {
+            x: 0,
+            y: 0,
+            width: width.round() as u32,
+            height: height.round() as u32,
+            scale: 1.,
+            maximized: false,
+        }
+        .fit(work_area(monitor), monitor.scale_factor(), true)
+    }
+
     fn on_screen(self, window: &WebviewWindow) -> tauri::Result<Self> {
         let overlap = |m: &Monitor| {
-            let area = m.work_area();
-            let dx = (self.x as i64 + self.width as i64)
-                .min(area.position.x as i64 + area.size.width as i64)
-                - self.x.max(area.position.x) as i64;
-            let dy = (self.y as i64 + self.height as i64)
-                .min(area.position.y as i64 + area.size.height as i64)
-                - self.y.max(area.position.y) as i64;
-            dx.max(0) * dy.max(0)
+            let (dx, dy) = self.overlap(work_area(m));
+            dx * dy
         };
         let target = window
             .available_monitors()?
             .into_iter()
-            .max_by_key(overlap)
-            .filter(|m| overlap(m) > 0);
-        let center = target.is_none();
-        let Some(monitor) = target.or_else(|| window.primary_monitor().ok().flatten()) else {
-            return Self::normal(window);
-        };
-        let area = monitor.work_area();
-        let pos = area.position;
-        let size = area.size;
-        Ok(self.fit(
-            (pos.x, pos.y, size.width, size.height),
-            monitor.scale_factor(),
-            center,
-        ))
+            .filter(|m| self.usable(m))
+            .max_by_key(overlap);
+        if let Some(monitor) = target {
+            Ok(self.fit(work_area(&monitor), monitor.scale_factor(), false))
+        } else if let Some(primary) = window.primary_monitor()? {
+            Ok(Self::default_on(window, &primary))
+        } else {
+            Self::normal(window)
+        }
     }
 
     fn apply(self, window: &WebviewWindow) -> tauri::Result<()> {
         // Set the outer rectangle in one operation, including the native frame
         // when the tray is unavailable. This must leave --tray launches hidden.
-        unsafe {
+        if unsafe {
             SetWindowPos(
                 window.hwnd()?.0,
                 std::ptr::null_mut(),
@@ -124,7 +161,10 @@ impl Placement {
                 self.width as i32,
                 self.height as i32,
                 SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error().into());
         }
         if self.maximized {
             window.maximize()?;
@@ -133,21 +173,115 @@ impl Placement {
     }
 }
 
-// A display may have been unplugged after the window was hidden.
-pub fn before_show(window: &WebviewWindow) -> tauri::Result<()> {
-    if !window.is_visible()? && !window.is_minimized()? && !window.is_maximized()? {
-        let current = Placement::normal(window)?;
-        let visible = current.on_screen(window)?;
-        if visible != current {
-            visible.apply(window)?;
-        }
+fn work_area(m: &Monitor) -> (i32, i32, u32, u32) {
+    let area = m.work_area();
+    (
+        area.position.x,
+        area.position.y,
+        area.size.width,
+        area.size.height,
+    )
+}
+
+// The main window is a regular top-level window. Its Win32 restore rectangle
+// uses workspace coordinates, unlike the screen coordinates stored on disk.
+fn workspace_offset(m: &Monitor) -> (i32, i32) {
+    let work = m.work_area().position;
+    (work.x - m.position().x, work.y - m.position().y)
+}
+
+fn restore_usable(r: RECT, m: &Monitor) -> bool {
+    let (dx, dy) = workspace_offset(m);
+    Placement {
+        x: r.left.saturating_add(dx),
+        y: r.top.saturating_add(dy),
+        width: r.right.saturating_sub(r.left).max(0) as u32,
+        height: r.bottom.saturating_sub(r.top).max(0) as u32,
+        scale: m.scale_factor(),
+        maximized: false,
     }
+    .usable(m)
+}
+
+fn repair(window: &WebviewWindow) -> tauri::Result<()> {
+    if window.is_minimized()? || !window.is_visible()? {
+        return Ok(());
+    }
+    let hwnd = window.hwnd()?.0;
+    let current = Placement::normal(window)?;
+    let monitors = window.available_monitors()?;
+    if monitors.is_empty() {
+        return Ok(());
+    }
+    let maximized = unsafe { IsZoomed(hwnd) } != 0;
+    let mut native = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    if maximized && unsafe { GetWindowPlacement(hwnd, &mut native) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let restore_ok = !maximized
+        || monitors
+            .iter()
+            .any(|m| restore_usable(native.rcNormalPosition, m));
+    if restore_ok && monitors.iter().any(|m| current.usable(m)) {
+        return Ok(());
+    }
+    let primary = window
+        .primary_monitor()?
+        .unwrap_or_else(|| monitors[0].clone());
+    let target = Placement::default_on(window, &primary);
+    if maximized {
+        // Keep the maximized state but fix where Restore will put the window.
+        let (dx, dy) = workspace_offset(&primary);
+        let left = target.x - dx;
+        let top = target.y - dy;
+        native.rcNormalPosition = RECT {
+            left,
+            top,
+            right: left + target.width as i32,
+            bottom: top + target.height as i32,
+        };
+        if unsafe { SetWindowPlacement(hwnd, &native) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    } else {
+        target.apply(window)?;
+    }
+    if let Some(writer) = window.try_state::<Writer>() {
+        writer.record(Placement {
+            maximized,
+            ..target
+        });
+    }
+    mini_core::telemetry::log(
+        "window_recovered",
+        serde_json::json!({"maximized":maximized}),
+    );
     Ok(())
 }
 
+pub fn recover(window: &WebviewWindow) {
+    if repair(window).is_err() {
+        mini_core::telemetry::log("window_recovery_error", serde_json::json!({}));
+    }
+}
+
 struct Writer {
+    last: Mutex<Placement>,
     tx: mpsc::Sender<Option<Placement>>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl Writer {
+    fn record(&self, next: Placement) {
+        let mut last = self.last.lock().unwrap();
+        if next != *last {
+            *last = next;
+            let _ = self.tx.send(Some(next));
+        }
+    }
 }
 
 fn write_changes(path: &Path, rx: mpsc::Receiver<Option<Placement>>) {
@@ -194,11 +328,11 @@ fn track_at(window: &WebviewWindow, path: std::path::PathBuf) {
         return;
     };
     window.manage(Writer {
-        tx: tx.clone(),
+        last: Mutex::new(initial),
+        tx,
         worker: Mutex::new(Some(worker)),
     });
     let main = window.clone();
-    let last = Mutex::new(initial);
     window.on_window_event(move |event| {
         if !matches!(
             event,
@@ -211,19 +345,28 @@ fn track_at(window: &WebviewWindow, path: std::path::PathBuf) {
         {
             return;
         }
+        if matches!(event, WindowEvent::Focused(true)) {
+            recover(&main);
+        }
         let Ok(hwnd) = main.hwnd() else { return };
         let Ok(mut next) = Placement::normal(&main) else {
             return;
         };
-        let mut last = last.lock().unwrap();
-        if unsafe { IsZoomed(hwnd.0) } != 0 {
-            next = *last;
+        let maximized = unsafe { IsZoomed(hwnd.0) } != 0;
+        // During a drag, check only the monitor with the largest intersection.
+        if !maximized
+            && !main
+                .current_monitor()
+                .is_ok_and(|m| m.is_some_and(|m| next.usable(&m)))
+        {
+            return;
+        }
+        let writer = main.state::<Writer>();
+        if maximized {
+            next = *writer.last.lock().unwrap();
             next.maximized = true;
         }
-        if next != *last && next.width != 0 && next.height != 0 {
-            *last = next;
-            let _ = tx.send(Some(next));
-        }
+        writer.record(next);
     });
 }
 
@@ -252,6 +395,8 @@ mod tests {
     #[test]
     fn fit_work_area_and_preserve_logical_size() {
         assert_eq!(WINDOW.fit((-1920, 32, 1920, 1048), 1., false), WINDOW);
+        assert_eq!(WINDOW.overlap((-1920, 32, 1920, 1048)), (950, 600));
+        assert_eq!(WINDOW.overlap((0, 0, 1920, 1080)), (0, 600));
         let scaled = WINDOW.fit((-1920, 32, 1920, 1048), 1.5, false);
         assert_eq!(
             (scaled.width, scaled.height, scaled.x, scaled.y),
@@ -274,6 +419,16 @@ mod tests {
         fs::write(&path, b"{").unwrap();
         assert_eq!(Placement::read(&path), None);
         Placement {
+            x: -32000,
+            y: -32000,
+            width: 237,
+            height: 39,
+            ..WINDOW
+        }
+        .save(&path)
+        .unwrap();
+        assert_eq!(Placement::read(&path), None);
+        Placement {
             scale: 0.,
             ..WINDOW
         }
@@ -294,7 +449,7 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let path = profile.path().join("main-window.json");
         let mut context = tauri::generate_context!();
-        context.config_mut().app.windows.clear();
+        context.config_mut().app.windows[0].create = false;
         let mut app = tauri::Builder::default()
             .any_thread()
             .build(context)
@@ -311,6 +466,17 @@ mod tests {
         .unwrap();
         let monitor = window.primary_monitor().unwrap().unwrap();
         let area = monitor.work_area();
+        let default = Placement {
+            maximized: false,
+            ..WINDOW
+        }
+        .fit(work_area(&monitor), monitor.scale_factor(), true);
+        let parked = Placement {
+            x: -32000,
+            y: -32000,
+            ..WINDOW
+        };
+        assert_eq!(parked.on_screen(&window).unwrap(), default);
         let start = Placement {
             x: area.position.x + 30,
             y: area.position.y + 40,
@@ -342,8 +508,7 @@ mod tests {
         };
         pump();
         assert!(!window.is_visible().unwrap());
-        before_show(&window).unwrap();
-        window.show().unwrap();
+        crate::tray::show(&handle);
         pump();
         assert_ne!(unsafe { IsZoomed(window.hwnd().unwrap().0) }, 0);
         window.unmaximize().unwrap();
@@ -355,16 +520,59 @@ mod tests {
                 ..start
             }
         );
+        // Windows can leave a "visible", non-iconic window parked off screen.
+        // Reopening from the tray or a second launch must recover this instance.
+        let normal = Placement::normal(&window).unwrap();
+        window
+            .set_position(tauri::PhysicalPosition::new(-32000, -32000))
+            .unwrap();
+        pump();
+        assert!(window.is_visible().unwrap() && !window.is_minimized().unwrap());
+        assert!(Placement::normal(&window).unwrap().x < -30000);
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(Placement::read(&path), Some(normal));
+        crate::tray::show(&handle);
+        pump();
+        assert_eq!(Placement::normal(&window).unwrap(), default);
+
+        window.set_size(tauri::PhysicalSize::new(237, 39)).unwrap();
+        pump();
+        assert!(!Placement::normal(&window).unwrap().usable(&monitor));
+        crate::tray::show(&handle);
+        pump();
+        assert_eq!(Placement::normal(&window).unwrap(), default);
+
+        // Maximizing makes the frame visible while the restore rectangle
+        // can still contain the parked coordinates.
+        window
+            .set_position(tauri::PhysicalPosition::new(-32000, -32000))
+            .unwrap();
+        pump();
+        window.maximize().unwrap();
+        pump();
+        crate::tray::show(&handle);
+        pump();
+        assert_ne!(unsafe { IsZoomed(window.hwnd().unwrap().0) }, 0);
+        window.unmaximize().unwrap();
+        pump();
+        assert_eq!(Placement::normal(&window).unwrap(), default);
+
+        window.minimize().unwrap();
+        pump();
+        window.hide().unwrap();
+        pump();
+        crate::tray::show(&handle);
+        pump();
+        assert!(window.is_visible().unwrap() && !window.is_minimized().unwrap());
+        assert_eq!(Placement::normal(&window).unwrap(), default);
         window.hide().unwrap();
         window
             .set_position(tauri::PhysicalPosition::new(-90000, -90000))
             .unwrap();
         pump();
-        before_show(&window).unwrap();
-        window.show().unwrap();
+        crate::tray::show(&handle);
         pump();
-        let visible = Placement::normal(&window).unwrap();
-        assert_eq!(visible.on_screen(&window).unwrap(), visible);
+        assert_eq!(Placement::normal(&window).unwrap(), default);
         window
             .set_position(tauri::PhysicalPosition::new(start.x + 8, start.y + 9))
             .unwrap();
