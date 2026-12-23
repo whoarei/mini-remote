@@ -4,7 +4,7 @@ use mini_core::Display;
 use x11rb::{
     connection::Connection,
     protocol::{
-        randr,
+        randr, xfixes,
         xproto::{self, ConnectionExt},
         xtest, Event,
     },
@@ -16,6 +16,9 @@ pub struct Desktop {
     root: u32,
     pub list: Vec<Display>,
     held: Held,
+    cursor_events: Option<bool>,
+    cursor_dirty: bool,
+    cursor_theme: bool,
 }
 impl Desktop {
     pub fn open() -> Result<Self> {
@@ -34,6 +37,9 @@ impl Desktop {
             root,
             list: vec![],
             held: Held::default(),
+            cursor_events: None,
+            cursor_dirty: true,
+            cursor_theme: false,
         };
         d.list = d.monitors()?;
         ensure!(!d.list.is_empty(), "no display");
@@ -46,6 +52,7 @@ impl Desktop {
             let Some(event) = self.x.poll_for_event()? else {
                 break;
             };
+            self.cursor_dirty |= matches!(event, Event::XfixesCursorNotify(_));
             changed |= matches!(
                 event,
                 Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_)
@@ -78,6 +85,100 @@ impl Desktop {
             && self.list[0].w == self.list[1].w
             && self.list[0].h == self.list[1].h
             && self.list[0].x + self.list[0].w as i32 == self.list[1].x
+    }
+    fn custom_cursor_theme(&self) -> bool {
+        use xproto::AtomEnum;
+        let custom = |s: &str| !matches!(s.trim(), "" | "default" | "Adwaita");
+        if let Ok(name) = std::env::var("XCURSOR_THEME") {
+            return custom(&name);
+        }
+        self.x
+            .get_property(
+                false,
+                self.root,
+                AtomEnum::RESOURCE_MANAGER,
+                AtomEnum::STRING,
+                0,
+                16384,
+            )
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|r| {
+                String::from_utf8_lossy(&r.value).lines().any(|line| {
+                    line.split_once(':')
+                        .is_some_and(|(key, value)| key.trim() == "Xcursor.theme" && custom(value))
+                })
+            })
+    }
+    fn subscribe_cursor(&self) -> Result<()> {
+        let version = xfixes::query_version(&self.x, 4, 0)?.reply()?;
+        ensure!(version.major_version >= 2);
+        xfixes::select_cursor_input(&self.x, self.root, xfixes::CursorNotifyMask::DISPLAY_CURSOR)?
+            .check()?;
+        Ok(())
+    }
+    pub fn cursor_shape(&mut self, force: bool) -> Option<crate::input::CursorSample> {
+        use crate::input::CursorSample;
+        use mini_core::cursor::{Bitmap, Shape, SIDE};
+        if self.cursor_events.is_none() {
+            self.cursor_events = Some(self.subscribe_cursor().is_ok());
+        }
+        if self.cursor_events != Some(true) {
+            return None;
+        }
+        if force {
+            self.cursor_theme = self.custom_cursor_theme();
+        }
+        if !force && !self.cursor_dirty {
+            return Some(CursorSample {
+                point: self.cursor().ok()??,
+                change: None,
+            });
+        }
+        let c = xfixes::get_cursor_image_and_name(&self.x)
+            .ok()?
+            .reply()
+            .ok()?;
+        self.cursor_dirty = false;
+        let shape = match c.name.as_slice() {
+            b"default" | b"arrow" | b"left_ptr" => Some(Shape::Arrow),
+            b"text" | b"xterm" => Some(Shape::Text),
+            b"pointer" | b"hand1" | b"hand2" => Some(Shape::Hand),
+            b"wait" | b"watch" => Some(Shape::Wait),
+            b"progress" | b"left_ptr_watch" => Some(Shape::Busy),
+            b"cross" | b"crosshair" => Some(Shape::Cross),
+            b"help" | b"question_arrow" => Some(Shape::Help),
+            b"move" | b"fleur" | b"all-scroll" => Some(Shape::Move),
+            b"no-drop" | b"not-allowed" => Some(Shape::Forbidden),
+            b"ew-resize" | b"sb_h_double_arrow" | b"col-resize" => Some(Shape::Horizontal),
+            b"ns-resize" | b"sb_v_double_arrow" | b"row-resize" => Some(Shape::Vertical),
+            b"nwse-resize" => Some(Shape::Nwse),
+            b"nesw-resize" => Some(Shape::Nesw),
+            _ => None,
+        };
+        let change = if c.cursor_image.iter().all(|p| p >> 24 == 0) {
+            (Shape::Hidden, None)
+        } else if let Some(shape) = shape.filter(|_| !self.cursor_theme) {
+            (shape, None)
+        } else if c.width as usize <= SIDE && c.height as usize <= SIDE {
+            let mut rgba = Vec::with_capacity(c.cursor_image.len() * 4);
+            for p in c.cursor_image {
+                let [a, r, g, b] = p.to_be_bytes();
+                let channel =
+                    |v: u8| ((v as u16 * 255 + a as u16 / 2) / a.max(1) as u16).min(255) as u8;
+                rgba.extend_from_slice(&[channel(r), channel(g), channel(b), a]);
+            }
+            (
+                shape.unwrap_or(Shape::Arrow),
+                Bitmap::new(c.width, c.height, c.xhot, c.yhot, rgba),
+            )
+        } else {
+            (shape.unwrap_or(Shape::Arrow), None)
+        };
+        Some(CursorSample {
+            point: (c.x.into(), c.y.into()),
+            change: Some(change),
+        })
     }
     pub fn cursor(&self) -> Result<Option<(i32, i32)>> {
         let p = self.x.query_pointer(self.root)?.reply()?;
@@ -173,4 +274,16 @@ impl Drop for Desktop {
     fn drop(&mut self) {
         self.release()
     }
+}
+
+#[test]
+#[ignore = "run from build/test-cursor.py --capture in an isolated Xvfb"]
+fn xfixes_capture_gtk_cursor() {
+    let mut desktop = Desktop::open().unwrap();
+    let sample = desktop.cursor_shape(true).unwrap();
+    let (_, image) = sample.change.unwrap();
+    let image = image.unwrap();
+    assert_eq!((image.w, image.h, image.x, image.y), (32, 32, 9, 13));
+    assert_eq!(&image.rgba[..8], &[255, 0, 0, 128, 0, 0, 255, 255]);
+    assert!(desktop.cursor_shape(false).unwrap().change.is_none());
 }

@@ -1,5 +1,6 @@
 //! One physical desktop, with separate ownership of held keys and buttons.
 use anyhow::Result;
+use mini_core::cursor::{Bitmap, Sender, Shape};
 use mini_core::{Display, CURSOR_ECHO_WINDOW};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,6 +29,76 @@ pub fn editing() -> bool {
         state.set(Some((Instant::now(), value)));
         value
     })
+}
+
+pub struct CursorSample {
+    pub point: (i32, i32),
+    pub change: Option<(Shape, Option<Bitmap>)>,
+}
+
+// Do not share the position echo timer: the controlling viewer needs shape
+// feedback most while it is injecting motion, including after the last move.
+pub struct Shapes {
+    epoch: u32,
+    next: Instant,
+    active: Instant,
+    refresh: Instant,
+    sender: Sender,
+}
+impl Shapes {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            epoch: 0,
+            next: now,
+            active: now,
+            refresh: now,
+            sender: Sender::default(),
+        }
+    }
+    pub fn motion(&mut self, now: Instant) {
+        if self.active <= now {
+            self.next = now;
+        }
+        self.active = now + Duration::from_millis(400);
+    }
+    fn due(&mut self, now: Instant, epoch: u32) -> bool {
+        if epoch != self.epoch {
+            *self = Self::new(now);
+            self.epoch = epoch;
+        }
+        if now < self.next {
+            return false;
+        }
+        self.next = now + Duration::from_millis(if now < self.active { 24 } else { 100 });
+        true
+    }
+    pub fn poll(
+        &mut self,
+        now: Instant,
+        epoch: u32,
+        d: &mut crate::Desktop,
+        peer: &mini_core::rtc::Peer,
+    ) -> Result<()> {
+        if !self.due(now, epoch) {
+            return Ok(());
+        }
+        let force = now >= self.refresh;
+        if let Some(sample) = d.cursor_shape(force) {
+            if force {
+                self.refresh = now + Duration::from_secs(2);
+            }
+            let (x, y) = sample.point;
+            let id = d
+                .list
+                .iter()
+                .find(|m| (x.wrapping_sub(m.x) as u32) < m.w && (y.wrapping_sub(m.y) as u32) < m.h)
+                .map_or(0, |m| m.id);
+            for msg in self.sender.update(epoch, id, sample.change) {
+                peer.send(&msg)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 // Each connection has its own baseline. Other viewers still sample the shared
@@ -138,6 +209,26 @@ impl Drop for Held {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shape_updates_survive_injected_motion_and_view_switches() {
+        let start = Instant::now();
+        let mut shapes = Shapes::new(start);
+        let mut positions = CursorFeedback::new(start);
+        assert!(shapes.due(start, 1));
+        for frame in 1..=30 {
+            let now = start + Duration::from_millis(frame * 25);
+            positions.injected(now, (frame as i32, 0));
+            shapes.motion(now);
+            assert!(!positions.due(now));
+            assert!(shapes.due(now, 1));
+            assert!(!shapes.due(now, 1));
+        }
+        let idle = start + Duration::from_secs(2);
+        assert!(shapes.due(idle, 1));
+        assert!(!shapes.due(idle + Duration::from_millis(90), 1));
+        assert!(shapes.due(idle + Duration::from_millis(100), 1));
+        assert!(shapes.due(idle + Duration::from_millis(101), 2));
+    }
     #[test]
     fn cursor_feedback_is_per_connection_and_survives_view_reset() {
         let displays = [Display {

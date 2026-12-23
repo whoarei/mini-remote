@@ -78,7 +78,12 @@ static void desktopBridge() {
 // Drive the real admission and transition checks with a simulated Windows
 // station. Do not touch the developer's input desktop or create a service.
 namespace fixture {
-DWORD session = 17;
+DWORD session = 17, currentSession = 17;
+USHORT protocol = 0;
+BOOL processSession(DWORD, DWORD *id) {
+    *id = currentSession;
+    return currentSession != 0xffffffff;
+}
 PCWSTR desktop = L"Default";
 bool locked = false, signedIn = true, rejectInput = false;
 bool unreadable = false, truncated = false, unknown = false;
@@ -113,6 +118,11 @@ BOOL info(HANDLE, DWORD id, WTS_INFO_CLASS field, LPWSTR *p, DWORD *size) {
     assert(id == session || id == WTS_CURRENT_SESSION);
     if (unreadable)
         return FALSE;
+    if (field == WTSClientProtocolType) {
+        *p = reinterpret_cast<LPWSTR>(&protocol);
+        *size = truncated ? 1 : sizeof(protocol);
+        return TRUE;
+    }
     if (field == WTSConnectState) {
         *p = reinterpret_cast<LPWSTR>(&connection);
         *size = sizeof(connection);
@@ -152,9 +162,27 @@ bool installed(const std::wstring &sid) { return owner && sid == L"S-1-5-18"; }
 #define CloseDesktop(d) TRUE
 #include "../native/session_lock.hpp"
 namespace trayTest {
+#define ProcessIdToSessionId fixture::processSession
 #include "../native/interactive_desktop.inc"
+#undef ProcessIdToSessionId
 void test() {
     assert(win_desktop_unlocked());
+    fixture::protocol = 2;
+    assert(win_session_protocol() == 0); // A console always needs registration.
+    fixture::currentSession = 18;
+    assert(win_session_protocol() == 2);
+    fixture::unreadable = true;
+    assert(win_session_protocol() == -1);
+    fixture::unreadable = false;
+    fixture::truncated = true;
+    assert(win_session_protocol() == -1);
+    fixture::truncated = false;
+    fixture::protocol = 0;
+    assert(win_session_protocol() == -1);
+    fixture::currentSession = 0xffffffff;
+    assert(win_session_protocol() == -1);
+    fixture::currentSession = fixture::session;
+    puts("Upgrade: physical console, RDP, other sessions and failed WTS queries passed");
     // LockApp can leave WTSActive and Default visible to a restarting tray.
     fixture::locked = true;
     assert(defaultDesktop() && !activeSession() && !win_desktop_unlocked());

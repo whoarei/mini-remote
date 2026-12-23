@@ -80,30 +80,41 @@ int upgrade(const std::wstring &previous, const std::wstring &next, const std::w
     if (!SetEvent(ready.get()) || !wait(go.get(), 240000) || !valid())
         return 6;
     const auto stopBoth = [&] { return stopService(access.get()) && stopService(desk.get()); };
+    // Preserve the failing stage for the unprivileged log. Code 8 is
+    // reserved for incomplete rollback, including for 0.30.1 helpers.
     const auto startBoth = [&] {
-        if ((!pid(desk.get()) && !start(desk.get())) || !desktopReady() ||
-            (!pid(access.get()) && !start(access.get())))
-            return false;
+        if (!pid(desk.get()) && !start(desk.get()))
+            return 23;
+        if (!desktopReady())
+            return 24;
+        if (!pid(access.get()) && !start(access.get()))
+            return 25;
         for (int i = 0; i < 100; ++i) {
             if (listenerReady(pid(access.get())))
-                return true;
+                return 0;
             Sleep(100);
         }
-        return false;
+        return 26;
     };
     size_t replaced = 0;
-    bool ok = stopBoth();
-    while (ok && replaced < paths.size()) {
+    int error = stopBoth() ? 0 : 20;
+    while (!error && replaced < paths.size()) {
         const auto &target = paths[replaced];
         if (!MoveFileW(target.c_str(), (target + suffix).c_str())) {
-            ok = false;
+            error = 21;
             break;
         }
-        ok = MoveFileW(cleanup.staged[replaced].c_str(), target.c_str()) != FALSE;
+        if (!MoveFileW(cleanup.staged[replaced].c_str(), target.c_str()))
+            error = 21;
         ++replaced;
     }
-    if (ok && commandLine(desk.get(), prefix + next) && startBoth() && SetEvent(live.get()) &&
-        wait(commit.get(), 60000) && pid(desk.get()) && listenerReady(pid(access.get()))) {
+    if (!error)
+        error = commandLine(desk.get(), prefix + next) ? startBoth() : 22;
+    if (!error && (!SetEvent(live.get()) || !wait(commit.get(), 60000)))
+        error = 27;
+    if (!error && (!pid(desk.get()) || !listenerReady(pid(access.get()))))
+        error = 28;
+    if (!error) {
         for (auto &path : paths)
             DeleteFileW((path + suffix).c_str());
         return 0;
@@ -116,5 +127,5 @@ int upgrade(const std::wstring &previous, const std::wstring &next, const std::w
         if (!MoveFileExW((path + suffix).c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
             restored = false;
     }
-    return restored && commandLine(desk.get(), prefix + previous) && startBoth() ? 5 : 8;
+    return restored && commandLine(desk.get(), prefix + previous) && startBoth() == 0 ? error : 8;
 }

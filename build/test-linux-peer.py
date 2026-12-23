@@ -86,6 +86,9 @@ with subprocess.Popen([*command, os.environ['LAB_IP'], '--access'],
             p.stdin.write('DESKTOP OPEN\nCLIPBOARD ON\n')
         def disconnect_first():
             while p.poll() is None:
+                if os.getenv('LAB_CURSOR') and (Path.home() / 'change-cursor').exists():
+                    (Path.home() / 'change-cursor').unlink()
+                    subprocess.run([sys.executable,'build/test-cursor.py','--serve'],check=True)
                 trigger = Path.home() / 'rotate-password'
                 if os.getenv('LAB_LOCAL_EDIT') and trigger.exists():
                     trigger.unlink()

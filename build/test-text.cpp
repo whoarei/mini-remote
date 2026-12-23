@@ -29,6 +29,20 @@ static HANDLE readTestClipboard(UINT fmt) {
     assert(fmt == CF_UNICODETEXT);
     return fakeClip;
 }
+static DWORD testCursorFlags = CURSOR_SUPPRESSED;
+static BOOL readTestCursor(CURSORINFO *info) {
+    assert(info->cbSize == sizeof(*info));
+    info->flags = testCursorFlags;
+    info->hCursor = nullptr;
+    return TRUE;
+}
+static POINT testPosition{};
+static BOOL setTestPosition(int x, int y) {
+    testPosition = {x,y};
+    return TRUE;
+}
+#define GetCursorInfo readTestCursor
+#define SetCursorPos setTestPosition
 #define SendInput captureKeys
 #define OpenClipboard openTestClipboard
 #define GetClipboardData readTestClipboard
@@ -38,6 +52,26 @@ static HANDLE readTestClipboard(UINT fmt) {
 #include "../native/windows_host.cpp"
 
 int main() {
+    BYTE sample[24+128*128*4]{};
+    assert(cursor_capture::sample(sample,~0ULL) >= 20);
+    int kind = 0;
+    memcpy(&kind,sample+8,4);
+    assert(kind == 32512);
+    int left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int width = GetSystemMetrics(SM_CXVIRTUALSCREEN), height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    assert(win_inject(0,0,false,left,top+height-1));
+    assert(captured.size()==1 && captured[0].type==INPUT_MOUSE);
+    const auto &move = captured[0].mi;
+    assert(move.dwFlags == (MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK));
+    assert(move.dx*static_cast<long long>(width)/65536 == 0);
+    assert(move.dy*static_cast<long long>(height)/65536 == height-1);
+    testCursorFlags = 0;
+    assert(cursor_capture::sample(sample,~0ULL)==20);
+    memcpy(&kind,sample+8,4);
+    assert(kind == 0);
+    captured.clear();
+    assert(win_inject(0,0,false,13,21));
+    assert(captured.empty() && testPosition.x==13 && testPosition.y==21);
     std::wstring text = L"中文 ✓ \U0001F30D";
     assert(win_unicode(text.c_str(), text.size()));
     assert(captured.size() == 2 * text.size());

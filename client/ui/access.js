@@ -134,7 +134,10 @@ window.hostAccess=(()=>{
   }
   function showRetry(){
     const seconds=retrySeconds();
-    recovery.querySelector('span').textContent='常驻访问未启动，请检查网卡和端口。'+
+    const hint = accessPolicy.session_protocol===2 && accessPolicy.service==='ready'
+      ? '当前为 RDP 会话，返回本机桌面后会重新登记。'
+      : '常驻访问未启动，请检查网卡和端口。';
+    recovery.querySelector('span').textContent=hint+
       (seconds ? seconds+' 秒后自动重试。' : '等待重试。');
   }
   function failed(reason=''){

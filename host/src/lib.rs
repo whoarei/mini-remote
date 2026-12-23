@@ -209,11 +209,14 @@ fn session(
 // Both the control epoch and RTP clock survive a desktop replacement.
 #[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Timeline {
+    #[serde(default)]
+    cursor_shape: bool,
     epoch: u32,
     timestamp: u32,
 }
 impl Timeline {
     fn pause(&mut self, peer: &Peer) -> Result<()> {
+        self.cursor_shape = peer.cursor_shape;
         self.epoch = self
             .epoch
             .checked_add(1)
@@ -265,6 +268,7 @@ fn stream(
     let mut ping = start;
     let mut layout = start;
     let mut cursor = input::CursorFeedback::new(start);
+    let mut shapes = input::Shapes::new(start);
     let mut last_frame = start;
     let mut stats = start;
     let mut video: Option<Subscription> = None;
@@ -515,6 +519,7 @@ fn stream(
                     if !*paused && !input::editing() && !desktop.transitioning && active() {
                         if let Some(target) = d.mouse(id, x, y, button, down)? {
                             cursor.injected(Instant::now(), target);
+                            shapes.motion(Instant::now());
                         }
                     }
                 }
@@ -603,6 +608,9 @@ fn stream(
                 }
                 Update::Wait => (),
             }
+        }
+        if peer.cursor_shape && screen.is_none() && enabled && !desktop.transitioning {
+            shapes.poll(Instant::now(), epoch, &mut d, peer)?;
         }
         if screen.is_none() && enabled && cursor.due(Instant::now()) {
             if let Some((id, x, y)) = cursor.sample(d.cursor()?, &d.list) {

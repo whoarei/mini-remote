@@ -109,6 +109,8 @@ impl Channel {
                     | Msg::Ready { .. }
                     | Msg::Selected { .. }
                     | Msg::Cursor { .. }
+                    | Msg::CursorShape { .. }
+                    | Msg::CursorPixels { .. }
                     | Msg::Pong { .. }
                     | Msg::Stop
                     | Msg::Restarting
@@ -135,6 +137,7 @@ impl Peer {
             text: false,
             audio: false,
             handoff: false,
+            cursor_shape: false,
             relay: Some(Channel::new(socket, true)?),
             _private: std::marker::PhantomData,
         })

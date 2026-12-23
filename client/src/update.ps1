@@ -1,6 +1,53 @@
 # Embedded in the Windows executable. Only the native backend supplies these values.
 $ErrorActionPreference = 'Stop'
+# Log only fixed stage names, numeric codes and validated versions. Never
+# serialize exceptions, user paths, SID, command lines or handshake tokens.
+$script:phase = 'preflight'
 $manual = $env:MINI_PID -eq '0'
+function Write-UpgradeLog([string]$event, [string]$reason, $code = $null) {
+    try {
+        $dir = [IO.Path]::Combine($env:LOCALAPPDATA, 'mini-remote', 'logs')
+        [void][IO.Directory]::CreateDirectory($dir)
+        $file = [IO.Path]::Combine($dir, 'upgrade.jsonl')
+        $info = [IO.FileInfo]::new($file)
+        if ($info.Exists) {
+            if ($info.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+            if ($info.Length -ge 4000000) {
+                $prior = [IO.Path]::ChangeExtension($file, 'prev')
+                if ([IO.File]::Exists($prior)) {
+                    if ([IO.File]::GetAttributes($prior) -band [IO.FileAttributes]::ReparsePoint) { return }
+                    # Windows PowerShell converts $null to an empty backup path.
+                    [IO.File]::Replace($file, $prior, [NullString]::Value)
+                } else { [IO.File]::Move($file, $prior) }
+            }
+        }
+        $row = @{
+            ts_ms = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            pid = $PID
+            role = 'upgrade'
+            event = $event
+            fields = @{phase=$script:phase;reason=$reason;code=$code;manual=$manual}
+        }
+        if ($env:MINI_VERSION -match '^[0-9]{1,10}\.[0-9]{1,10}\.[0-9]{1,10}$') { $row.fields.version = $env:MINI_VERSION }
+        if ($env:MINI_KIND -in 'setup','zip') { $row.fields.package = $env:MINI_KIND }
+        $line = ConvertTo-Json -InputObject $row -Depth 3 -Compress
+        [IO.File]::AppendAllText($file, $line + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+    } catch { } # A full or unavailable log directory must not interrupt recovery.
+}
+function Enter-UpgradePhase([string]$name) {
+    $script:phase = $name
+    Write-UpgradeLog 'upgrade_phase' 'started'
+}
+function Stop-Upgrade([string]$reason, [string]$reply = '') {
+    Write-UpgradeLog 'upgrade_failed' $reason
+    if ($reply) { [Console]::WriteLine($reply) }
+    exit 1
+}
+trap {
+    Write-UpgradeLog 'upgrade_failed' 'unexpected_error' $_.Exception.HResult
+    exit 1
+}
+Enter-UpgradePhase 'preflight'
 if (!$manual) { $parent = [Diagnostics.Process]::GetProcessById([int]$env:MINI_PID) }
 $stage = [IO.DirectoryInfo]::new($env:MINI_STAGE)
 $root = $stage.Parent.FullName
@@ -11,7 +58,7 @@ $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\mini-remote'
 if ($stage.Name -notmatch '^\.mini-update-[a-zA-Z0-9]+$' -or
     (!$manual -and $parent.MainModule.FileName -ne $exe) -or
     ($stage.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-    $env:MINI_KIND -notin 'setup','zip' -or $version -notmatch '^\d+\.\d+\.\d+$') { exit 1 }
+    $env:MINI_KIND -notin 'setup','zip' -or $version -notmatch '^\d+\.\d+\.\d+$') { Stop-Upgrade 'invalid_context' }
 
 function Test-RegisteredCopy {
     $location = (Get-ItemProperty -LiteralPath $key -Name InstallLocation -ErrorAction SilentlyContinue).InstallLocation
@@ -101,26 +148,26 @@ function Restore-PortableFiles {
     }
 }
 
-if ((Test-RegisteredCopy) -ne $installed) { exit 1 }
+if ((Test-RegisteredCopy) -ne $installed) { Stop-Upgrade 'registration_changed' }
+Enter-UpgradePhase 'verify_package'
 if ($installed) {
     $setup = Get-UpdatePath $stage.FullName 'mini-remote-update.exe'
     # Keep the verified executable read-locked until NSIS has finished.
     $locked = [IO.File]::Open($setup, 'Open', 'Read', 'Read')
     if ((Get-StreamDigest $locked) -ne $env:MINI_DIGEST -or
-        [Diagnostics.FileVersionInfo]::GetVersionInfo($setup).ProductVersion -ne $version) { exit 1 }
+        [Diagnostics.FileVersionInfo]::GetVersionInfo($setup).ProductVersion -ne $version) { Stop-Upgrade 'setup_verification' }
 } else {
     $planFile = Get-UpdatePath $stage.FullName 'plan.json'
     $bytes = [IO.File]::ReadAllBytes($planFile)
-    if ((Get-StreamDigest ([IO.MemoryStream]::new($bytes))) -ne $env:MINI_DIGEST) { exit 1 }
+    if ((Get-StreamDigest ([IO.MemoryStream]::new($bytes))) -ne $env:MINI_DIGEST) { Stop-Upgrade 'plan_digest' }
     $plan = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
-    if ([IO.File]::GetAttributes($payload) -band [IO.FileAttributes]::ReparsePoint) { exit 1 }
+    if ([IO.File]::GetAttributes($payload) -band [IO.FileAttributes]::ReparsePoint) { Stop-Upgrade 'unsafe_payload' }
     foreach ($entry in $plan.install) {
         $source = Get-UpdatePath $payload $entry.path
         $target = Get-UpdatePath $root $entry.path
-        if ([IO.Directory]::Exists($target) -or (Get-FileDigest $source) -ne $entry.hash) { exit 1 }
+        if ([IO.Directory]::Exists($target) -or (Get-FileDigest $source) -ne $entry.hash) { Stop-Upgrade 'payload_verification' }
         if ($entry.new -and [IO.File]::Exists($target) -and (Get-FileDigest $target) -ne $entry.hash) {
-            [Console]::WriteLine('CONFLICT')
-            exit 1
+            Stop-Upgrade 'file_conflict' 'CONFLICT'
         }
     }
     foreach ($entry in $plan.retire) { $null = Get-UpdatePath $root $entry.path }
@@ -136,14 +183,38 @@ function Start-LocalProcess($file, $arguments, $dir) {
     })
 }
 
+function Write-ServiceResult {
+    $reason = switch ($broker.ExitCode) {
+        4  { 'invalid_payload' }
+        6  { 'preflight_failed' }
+        8  { 'restore_failed' }
+        20 { 'stop_failed' }
+        21 { 'file_replace_failed' }
+        22 { 'service_config_failed' }
+        23 { 'broker_start_failed' }
+        24 { 'console_agent_timeout' }
+        25 { 'access_start_failed' }
+        26 { 'listener_timeout' }
+        27 { 'commit_cancelled' }
+        28 { 'listener_lost' }
+        default { 'service_exit' }
+    }
+    Write-UpgradeLog 'service_exit' $reason $broker.ExitCode
+}
+
 function Wait-ServicePhase($phase, $seconds) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (!$events[$phase].WaitOne(150)) {
-        if ($broker.HasExited -or $timer.Elapsed.TotalSeconds -gt $seconds) { throw 'Service upgrade failed' }
+        if ($broker.HasExited) {
+            Write-ServiceResult
+            throw 'Service upgrade failed'
+        }
+        if ($timer.Elapsed.TotalSeconds -gt $seconds) { throw 'Service timeout' }
     }
 }
 
 function Start-ServiceUpgrade {
+    Enter-UpgradePhase 'service_payload'
     if ($installed) {
         $unpack = Start-LocalProcess $setup '/S /MR-STAGE' $stage.FullName
         $unpack.WaitForExit()
@@ -167,7 +238,9 @@ function Start-ServiceUpgrade {
             $events[$name] = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Local\mini-remote-$token-$name")
         }
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        Enter-UpgradePhase 'authorization'
         $script:broker = Start-Process -FilePath $program -Verb RunAs -WindowStyle Hidden -PassThru -WorkingDirectory $payload -ArgumentList "--upgrade $oldHash $hash $token $sid"
+        Enter-UpgradePhase 'service_preflight'
         Wait-ServicePhase 'ready' 30
         $script:nextHash = $hash
     } finally {
@@ -178,6 +251,7 @@ function Start-ServiceUpgrade {
 }
 
 # Only snapshot the known installer footprint. Never copy user configuration.
+Enter-UpgradePhase 'backup'
 $oldHash = (Get-FileDigest $exe).ToLowerInvariant()
 # A busy CLI or uninstaller can be detected while the old tray is still usable.
 foreach ($name in 'mrctl.exe','uninstall.exe') {
@@ -185,7 +259,7 @@ foreach ($name in 'mrctl.exe','uninstall.exe') {
     $path = Get-UpdatePath $root $name
     if ([IO.File]::Exists($path)) {
         try { [IO.File]::Open($path, 'Open', 'Write', 'None').Dispose() }
-        catch { [Console]::WriteLine('BUSY'); exit 1 }
+        catch { Stop-Upgrade 'file_busy' 'BUSY' }
     }
 }
 $backupFiles = @{}
@@ -211,56 +285,99 @@ if (Test-Path -LiteralPath $serviceKey) {
     try { Start-ServiceUpgrade }
     catch {
         if ($events.abort) { [void]$events.abort.Set() }
+        $reason = if ($script:phase -eq 'authorization' -and $_.Exception.NativeErrorCode -eq 1223) { 'uac_cancelled' } else { 'service_prepare_failed' }
+        Write-UpgradeLog 'upgrade_failed' $reason $_.Exception.HResult
         [Console]::WriteLine('DENIED')
         exit 1
     }
 }
+Enter-UpgradePhase 'await_commit'
 [Console]::WriteLine('READY')
 $begun = $false
 $launched = $null
 try {
-    if ([Console]::ReadLine() -cne 'INSTALL') { exit 1 }
+    if ([Console]::ReadLine() -cne 'INSTALL') {
+        Write-UpgradeLog 'upgrade_cancelled' 'no_commit'
+        exit 1
+    }
+    Enter-UpgradePhase 'wait_old_exit'
     if ($manual) {
         for ($i=0; $i -lt 360; $i++) {
             $running = Get-Process -Name mini-remote -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
             if (!$running) { break }
             Start-Sleep -Milliseconds 250
         }
-        if ($running) { exit 1 }
-    } elseif (!$parent.WaitForExit(30000)) { exit 1 }
+        if ($running) { Stop-Upgrade 'old_process_timeout' }
+    } elseif (!$parent.WaitForExit(30000)) { Stop-Upgrade 'old_process_timeout' }
+    Enter-UpgradePhase 'recheck'
     if ((Test-RegisteredCopy) -ne $installed -or (Get-FileDigest $exe) -ne $oldHash) { throw 'Installation changed' }
     if ($broker -and $broker.HasExited) { throw 'Service helper exited' }
+    Enter-UpgradePhase 'replace_files'
     $begun = $true
     if ($installed) {
         $process = Start-LocalProcess $setup '/S' $stage.FullName
         $process.WaitForExit()
         $locked.Dispose()
+        Write-UpgradeLog 'setup_exit' 'completed' $process.ExitCode
         if ($process.ExitCode -ne 0 -or !(Test-RegisteredCopy) -or
             (Get-ItemProperty -LiteralPath $key).DisplayVersion -ne $version) { throw 'Setup failed' }
     } else {
         Install-PortableFiles
     }
+    Enter-UpgradePhase 'verify_install'
     if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -ne $version) { throw 'Version mismatch' }
     if ($broker) {
         if ((Get-FileDigest $exe) -ne $nextHash) { throw 'Service mismatch' }
+        Enter-UpgradePhase 'service_replace'
         [void]$events.go.Set()
         Wait-ServicePhase 'live' 130
+        Write-UpgradeLog 'service_ready' 'agent_and_listener'
     }
+    Enter-UpgradePhase 'desktop_start'
     $ticket = [guid]::NewGuid().ToString('N')
     $started = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Local\mini-remote-$ticket-desktop")
     $launched = Start-LocalProcess $exe "--upgrade-check $ticket" $root
+    Enter-UpgradePhase 'desktop_check'
     for ($i=0; !$started.WaitOne(200); $i++) {
-        if ($launched.HasExited -or $i -ge 149) { throw 'New desktop did not start' }
+        if ($launched.HasExited) { throw 'New desktop exited' }
+        if ($i -ge 149) { throw 'Desktop timeout' }
     }
     if ($launched.WaitForExit(500)) { throw 'New desktop exited' }
     if ($broker) {
+        Enter-UpgradePhase 'service_commit'
         [void]$events.commit.Set()
         if (!$broker.WaitForExit(90000) -or $broker.ExitCode) { throw 'Service did not commit' }
     }
+    Write-UpgradeLog 'upgrade_success' 'confirmed'
 } catch {
-    $message = '更新失败，已尝试恢复原版本。请检查远控服务。备份目录为 ' + $stage.FullName
+    $reason = switch ($_.Exception.Message) {
+        'New desktop exited' { 'desktop_exit' }
+        'Desktop timeout' { 'desktop_timeout' }
+        'Service timeout' { 'service_timeout' }
+        'Service upgrade failed' { 'service_exit' }
+        'Service helper exited' { 'service_exit' }
+        'Service did not commit' { 'commit_failed' }
+        'Service mismatch' { 'service_mismatch' }
+        'Installation changed' { 'installation_changed' }
+        'Version mismatch' { 'version_mismatch' }
+        'Setup failed' { 'setup_failed' }
+        default { 'operation_failed' }
+    }
+    Write-UpgradeLog 'upgrade_failed' $reason $_.Exception.HResult
+    $detail = switch ($reason) {
+        'desktop_timeout' { '等待新版桌面就绪超时' }
+        'desktop_exit' { '新版程序提前退出' }
+        default { "升级失败（$script:phase）" }
+    }
+    $message = "$detail，已尝试恢复原版本。请检查远控服务。备份目录为 " + $stage.FullName
+    Enter-UpgradePhase 'rollback'
     try {
-        if ($broker) { [void]$events.abort.Set(); [void]$broker.WaitForExit(120000) }
+        $serviceRestored = $true
+        if ($broker) {
+            [void]$events.abort.Set()
+            $serviceRestored = $broker.WaitForExit(120000) -and $broker.ExitCode -ne 8
+            if ($broker.HasExited) { Write-ServiceResult }
+        }
         if ($launched -and !$launched.HasExited) {
             $launched.Kill()
             $launched.WaitForExit()
@@ -279,17 +396,25 @@ try {
             }
             Set-ItemProperty -LiteralPath $key -Name DisplayVersion -Value $display
         } elseif ($begun) { Restore-PortableFiles }
-        if ((Get-FileDigest $exe) -eq $oldHash) { $null = Start-LocalProcess $exe '--tray' $root }
-        if ($broker -and $broker.ExitCode -eq 8) { throw 'Service rollback failed' }
-    } catch { $message = '未能完整恢复，请检查程序和远控服务。备份目录为 ' + $stage.FullName }
+        if ((Get-FileDigest $exe) -ne $oldHash) { throw 'Old program mismatch' }
+        $null = Start-LocalProcess $exe '--tray' $root
+        if (!$serviceRestored) { throw 'Service rollback failed' }
+        Write-UpgradeLog 'upgrade_restored' 'old_program_launched'
+    } catch {
+        Write-UpgradeLog 'upgrade_recovery_failed' 'restore_failed' $_.Exception.HResult
+        $message = "$detail，未能完整恢复，请检查程序和远控服务。备份目录为 " + $stage.FullName
+    }
+    $message += [Environment]::NewLine + '升级日志位于 %LOCALAPPDATA%\mini-remote\logs\upgrade.jsonl'
     Add-Type -AssemblyName System.Windows.Forms
     [void][Windows.Forms.MessageBox]::Show($message, 'mini-remote')
     exit 1
 } finally {
     if ($broker -and !$broker.HasExited) { [void]$events.abort.Set() }
 }
+Enter-UpgradePhase 'cleanup'
 $stage.Refresh()
 if ($stage.Parent.FullName -eq $root -and $stage.Name -match '^\.mini-update-[a-zA-Z0-9]+$' -and
     !($stage.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-    [IO.Directory]::Delete($stage.FullName, $true)
+    try { [IO.Directory]::Delete($stage.FullName, $true) }
+    catch { Write-UpgradeLog 'cleanup_failed' 'stage_in_use' $_.Exception.HResult }
 }

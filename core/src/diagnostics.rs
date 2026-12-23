@@ -68,6 +68,9 @@ fn describe(event: &str, kind: Option<&str>, role: &str) -> Option<&'static str>
         ("failure", _) => "后台任务异常结束",
         ("cli_unavailable" | "cli_events_unavailable", _) => "本机命令行接口不可用",
         ("decoder_fallback" | "avc_fallback", _) => "已切换到兼容的视频编码",
+        ("upgrade_failed", _) if role == "upgrade" => "升级失败，请查看升级日志",
+        ("upgrade_restored", _) if role == "upgrade" => "升级未完成，已恢复旧版",
+        ("upgrade_recovery_failed", _) if role == "upgrade" => "升级恢复未完成，请检查程序和服务",
         ("session_connected", _) => "远程会话已连接",
         _ => return None,
     })
@@ -107,7 +110,14 @@ fn recent(dir: Option<&Path>, now: u64) -> (Vec<Value>, &'static str) {
     let mut records = Vec::new();
     let (mut found, mut failed) = (false, false);
     if let Some(dir) = dir {
-        for role in ["host", "client", "viewer", "discovery", "conversation"] {
+        for role in [
+            "host",
+            "client",
+            "viewer",
+            "discovery",
+            "conversation",
+            "upgrade",
+        ] {
             for ext in ["jsonl", "prev"] {
                 match read_tail(&dir.join(format!("{role}.{ext}")), role, &mut records) {
                     Ok(()) => found = true,

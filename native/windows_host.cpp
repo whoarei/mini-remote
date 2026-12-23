@@ -22,6 +22,7 @@
 #include <cstdio>
 #include "session_bar.hpp"
 #include "session_lock.hpp"
+#include "cursor_capture.hpp"
 #ifndef MR_DESKTOP_AGENT
 #include "session_client.inc"
 #include "desktop_bridge.inc"
@@ -128,6 +129,9 @@ extern "C" bool win_clip_write(const wchar_t *text, size_t len) {
         GlobalFree(data);
     return ok;
 }
+extern "C" int win_cursor_shape(BYTE *out, unsigned long long previous) {
+    return cursor_capture::sample(out, previous);
+}
 extern "C" bool win_cursor(int *x, int *y) {
     POINT p{};
     if (!GetCursorPos(&p))
@@ -139,8 +143,29 @@ extern "C" bool win_cursor(int *x, int *y) {
 extern "C" bool win_inject(int kind, unsigned short code, bool down, int x, int y) {
     if (!win_available() && !(!down && (kind == 1 || kind == 2)))
         return false;
-    if (kind == 0)
+    if (kind == 0) {
+        // SetCursorPos alone leaves Windows in touch mode. Deliver the actual
+        // requested motion as mouse input to restore cursor feedback. Aim at
+        // pixel centers on the virtual desktop, including negative origins.
+        CURSORINFO cursor{};
+        cursor.cbSize = sizeof(cursor);
+        if (GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SUPPRESSED)) {
+            const auto dx = static_cast<long long>(x) - GetSystemMetrics(SM_XVIRTUALSCREEN);
+            const auto dy = static_cast<long long>(y) - GetSystemMetrics(SM_YVIRTUALSCREEN);
+            const int width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            const int height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if (dx >= 0 && dx < width && dy >= 0 && dy < height) {
+                INPUT motion{};
+                motion.type = INPUT_MOUSE;
+                motion.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+                motion.mi.dx = LONG((2 * dx + 1) * 32768 / width);
+                motion.mi.dy = LONG((2 * dy + 1) * 32768 / height);
+                if (SendInput(1, &motion, sizeof(motion)) == 1)
+                    return true;
+            }
+        }
         return SetCursorPos(x, y) != 0;
+    }
     INPUT e{};
     if (kind == 1) {
         e.type = INPUT_KEYBOARD;

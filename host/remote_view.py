@@ -1,4 +1,5 @@
 """Linux controller. Worker owns authentication and WebRTC, GTK owns playback and input."""
+import base64
 import json
 import queue
 import struct
@@ -12,6 +13,11 @@ from pathlib import Path
 HOST = Path(__file__).resolve().with_name("mini-host")
 import clipboard_text
 from window_state import WindowState
+
+CURSORS = dict(arrow='default', text='text', hand='pointer', wait='wait', busy='progress',
+               cross='crosshair', up='center_ptr', help='help', horizontal='ew-resize',
+               vertical='ns-resize', nwse='nwse-resize', nesw='nesw-resize',
+               move='move', forbidden='not-allowed')
 
 EXTENDED = dict(zip((96,97,98,99,100,102,103,104,105,106,107,108,109,110,111,125,126,127),
                     (0x11c,0x11d,0x135,0x137,0x138,0x147,0x148,0x149,0x14b,0x14d,
@@ -131,6 +137,10 @@ class Viewer:
         self.closed = self.enabled = self.full = self.busy = False
         self.pipeline = self.frame = self.layout = self.pointer = None
         self.cursor_after = 0
+        self.shape_id = 0
+        self.shape = self.shape_image = None
+        self.shape_hidden = False
+        self.hotspot = (0,0)
         self.epoch = self.sequence = self.target = self.view = 0
         self.last = time.monotonic()
         self.sample_start = self.last
@@ -314,6 +324,7 @@ class Viewer:
             return False
         left, top, w, h = self.layout
         x, y = int(event.x)-left, int(event.y)-top
+        self.apply_shape(x,y)
         down = event.type == Gdk.EventType.BUTTON_PRESS
         if not (0 <= x < w and 0 <= y < h):
             if event.type == Gdk.EventType.BUTTON_RELEASE:
@@ -362,6 +373,7 @@ class Viewer:
         self.view = int(value)
         self.last = time.monotonic()
         self.frame = self.layout = None
+        self.set_shape()
         self.image.clear()
         self.hide_cursor()
         if self.pipeline:
@@ -392,6 +404,7 @@ class Viewer:
             self.screens.remove_all()
             self.hide_cursor()
             self.frame = self.layout = None
+            self.set_shape()
             self.image.clear()
             if self.pipeline:
                 self.pipeline.set_state(self.gst.State.NULL)
@@ -416,6 +429,7 @@ class Viewer:
                 return
             self.hide_cursor()
             self.cursor_after = 0
+            self.set_shape()
             self.release()
             self.enabled = self.received = False
             self.busy = True
@@ -439,6 +453,9 @@ class Viewer:
             self.sink = self.pipeline.get_by_name('sink')
             self.pipeline.set_state(self.gst.State.PLAYING)
         elif kind == 'selected' and self.received and m['epoch'] >= self.epoch:
+            if self.epoch != m['epoch']:
+                self.hide_cursor()
+                self.set_shape()
             self.target, self.epoch = m['id'], m['epoch']
             self.busy = False
             self.enabled = True
@@ -446,12 +463,58 @@ class Viewer:
             target = f'  ·  控制屏幕 {self.target}' if self.view == 0 else ''
             self.label.set_text(f'{self.w} × {self.h}  ·  {codec}{target}')
             GLib.timeout_add(160, self.unlock_controls)
+        elif kind == 'cursor_shape' and self.enabled and m['epoch'] == self.epoch:
+            self.set_shape(m)
         elif kind == 'cursor' and m['epoch'] == self.epoch:
             if time.monotonic() < self.cursor_after or self.view not in (0,m['id']):
                 self.hide_cursor()
                 return
             self.pointer = (m['id'],m['x'],m['y'])
             self.move_cursor()
+
+    def set_shape(self, message=None):
+        self.shape_id = message['id'] if message else 0
+        self.shape = self.shape_image = None
+        self.shape_hidden = False
+        self.hotspot = (0,0)
+        display = self.area.get_display()
+        if message:
+            bitmap = message['bitmap']
+            if bitmap:
+                w,h = bitmap['w'],bitmap['h']
+                self.hotspot = (bitmap['x'],bitmap['y'])
+                pixels = GLib.Bytes.new(base64.b64decode(bitmap['rgba']))
+                self.shape_image = GdkPixbuf.Pixbuf.new_from_bytes(
+                    pixels,GdkPixbuf.Colorspace.RGB,True,8,w,h,w*4)
+                self.shape = Gdk.Cursor.new_from_pixbuf(display,self.shape_image,*self.hotspot)
+            elif message['shape'] == 'hidden':
+                self.shape_hidden = True
+                self.shape = Gdk.Cursor.new_for_display(display,Gdk.CursorType.BLANK_CURSOR)
+            else:
+                self.shape = Gdk.Cursor.new_from_name(display,CURSORS[message['shape']])
+                if self.shape:
+                    self.shape_image = self.shape.get_image()
+                    if self.shape_image:
+                        self.hotspot = tuple(int(self.shape_image.get_option(k) or 0)
+                                             for k in ('x_hot','y_hot'))
+        self.apply_shape()
+        self.move_cursor()
+
+    def apply_shape(self,x=None,y=None):
+        window = self.area.get_window()
+        if not window:
+            return
+        cursor = None
+        if self.shape and self.enabled and self.layout and self.shape_id == self.target:
+            left,top,w,h = self.layout
+            if x is None:
+                device = self.area.get_display().get_default_seat().get_pointer()
+                _,mx,my,_ = window.get_device_position(device)
+                x,y = mx-left,my-top
+            if 0 <= x < w and 0 <= y < h and (self.view or 1+int(x >= w//2) == self.target):
+                cursor = self.shape
+        if window.get_cursor() != cursor:
+            window.set_cursor(cursor)
 
     def hide_cursor(self):
         self.pointer = None
@@ -467,11 +530,25 @@ class Viewer:
         if not self.pointer or not self.layout:
             return
         screen, x, y = self.pointer
+        if self.shape_hidden and self.shape_id == screen:
+            self.cursor.hide()
+            return
         left, top, w, h = self.layout
         if not self.view:
             x = ((screen-1)*65536 + x)//2
-        self.cursor.set_margin_start(left+min(65535,x)*max(0,w-16)//65535)
-        self.cursor.set_margin_top(top+y*max(0,h-16)//65535)
+        x,y = min(65535,x)*(w-1)//65535,y*(h-1)//65535
+        image = self.shape_image if self.shape_id == screen else None
+        if image:
+            x,y = x-self.hotspot[0],y-self.hotspot[1]
+            sx,sy = max(0,-x),max(0,-y)
+            image = image.new_subpixbuf(sx,sy,min(image.get_width(),w-x)-sx,
+                                       min(image.get_height(),h-y)-sy)
+            self.cursor.set_from_pixbuf(image)
+        else:
+            self.cursor.set_from_icon_name('input-mouse-symbolic', Gtk.IconSize.MENU)
+            x,y = min(x,w-16),min(y,h-16)
+        self.cursor.set_margin_start(left+max(0,x))
+        self.cursor.set_margin_top(top+max(0,y))
         self.cursor.show()
 
     def paint(self):
@@ -481,7 +558,10 @@ class Viewer:
         fw, fh = self.frame.get_width(), self.frame.get_height()
         scale = min(aw/fw, ah/fh)
         w, h = max(2,int(fw*scale)), max(2,int(fh*scale))
-        self.layout = ((aw-w)//2,(ah-h)//2,w,h)
+        layout = ((aw-w)//2,(ah-h)//2,w,h)
+        if self.layout != layout:
+            self.layout = layout
+            self.apply_shape()
         self.image.set_from_pixbuf(self.frame if (w,h)==(fw,fh) else
                                    self.frame.scale_simple(w,h,GdkPixbuf.InterpType.BILINEAR))
         self.move_cursor()

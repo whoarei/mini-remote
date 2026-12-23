@@ -184,6 +184,8 @@ fn connect() -> Result<()> {
     let mut first = None;
     let mut waiting = true;
     let mut switching = None;
+    let mut cursor_epoch = 0;
+    let mut shapes = mini_core::cursor::Receiver::default();
     let mut hevc = false;
     let mut audio = mini_core::audio::Player::default();
     loop {
@@ -265,6 +267,8 @@ fn connect() -> Result<()> {
                     continue;
                 }
                 Msg::DesktopPending { epoch } if peer.handoff => {
+                    cursor_epoch = 0;
+                    shapes = Default::default();
                     ensure!(switching.is_none());
                     switching = Some(*epoch);
                     first = None;
@@ -302,7 +306,28 @@ fn connect() -> Result<()> {
                     first = Some(*ts);
                     waiting = true;
                 }
-                Msg::Selected { .. } | Msg::Cursor { .. } | Msg::TextResult { .. } => (),
+                Msg::Selected { epoch, .. } => {
+                    if *epoch > cursor_epoch {
+                        cursor_epoch = *epoch;
+                        shapes = Default::default();
+                    }
+                }
+                Msg::CursorShape { .. } | Msg::CursorPixels { .. }
+                    if peer.cursor_shape && cursor_epoch != 0 =>
+                {
+                    if let Some((id, shape, image)) = shapes.receive(&m, cursor_epoch) {
+                        let bitmap = image.map(|b| {
+                            serde_json::json!({
+                                "w":b.w,"h":b.h,"x":b.x,"y":b.y,"rgba":b.base64()
+                            })
+                        });
+                        let state = serde_json::json!({"t":"cursor_shape","epoch":cursor_epoch,
+                            "id":id,"shape":shape,"bitmap":bitmap});
+                        packet(b'J', &serde_json::to_vec(&state)?)?;
+                    }
+                    continue;
+                }
+                Msg::Cursor { .. } | Msg::TextResult { .. } => (),
                 _ => continue,
             }
             packet(b'J', &serde_json::to_vec(&m)?)?;

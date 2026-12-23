@@ -28,6 +28,7 @@ extern "C" {
     fn win_layout_generation() -> u32;
     fn win_monitors(out: *mut [i32; 5], count: i32) -> i32;
     fn win_cursor(x: *mut i32, y: *mut i32) -> bool;
+    fn win_cursor_shape(out: *mut u8, previous: u64) -> i32;
     fn win_inject(kind: i32, code: u16, down: bool, x: i32, y: i32) -> bool;
     fn win_video_start(rect: *const i32, fps: u32, mbps: u32) -> bool;
     fn win_video_adjust(percent: u32, refresh: bool);
@@ -166,6 +167,8 @@ pub struct Desktop {
     pub list: Vec<Display>,
     input: Input,
     layout_generation: u32,
+    cursor_token: u64,
+    cursor_buffer: Vec<u8>,
 }
 impl Desktop {
     pub fn open() -> Result<Self> {
@@ -173,6 +176,8 @@ impl Desktop {
             list: vec![],
             input: Input::new(inject),
             layout_generation: layout_generation(),
+            cursor_token: u64::MAX,
+            cursor_buffer: Vec::new(),
         };
         d.list = d.monitors()?;
         Ok(d)
@@ -212,6 +217,38 @@ impl Desktop {
     }
     pub fn dual(&self) -> bool {
         matches!(&self.list[..],[a,b] if a.y==b.y && a.w==b.w && a.h==b.h && a.x+a.w as i32==b.x)
+    }
+    pub fn cursor_shape(&mut self, force: bool) -> Option<crate::input::CursorSample> {
+        use mini_core::cursor::{Bitmap, Shape, SIDE};
+        let token = if force { u64::MAX } else { self.cursor_token };
+        let b = &mut self.cursor_buffer;
+        b.resize(24 + SIDE * SIDE * 4, 0);
+        let n = if super::unattended() {
+            call(&[2, 1, token as i32, (token >> 32) as i32], b)
+        } else {
+            unsafe { win_cursor_shape(b.as_mut_ptr(), token) }
+        };
+        // An old console agent returns just x,y for the extended request.
+        if n < 20 {
+            return None;
+        }
+        let b = b.get(..n as usize)?;
+        let word = |i: usize| i32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+        self.cursor_token = u64::from_le_bytes(b[12..20].try_into().unwrap());
+        let kind = word(8);
+        let bitmap = b.get(24..).and_then(|rgba| {
+            Bitmap::new(
+                b[20].into(),
+                b[21].into(),
+                b[22].into(),
+                b[23].into(),
+                rgba.to_vec(),
+            )
+        });
+        Some(crate::input::CursorSample {
+            point: (word(0), word(4)),
+            change: (kind != -1).then_some((Shape::from_windows(kind), bitmap)),
+        })
     }
     pub fn cursor(&self) -> Result<Option<(i32, i32)>> {
         if super::unattended() {

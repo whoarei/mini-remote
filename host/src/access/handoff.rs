@@ -187,7 +187,8 @@ impl Attached {
         if let Some(trace) = self.trace {
             mini_core::telemetry::session(trace);
         }
-        let peer = Peer::desktop(self.socket)?;
+        let mut peer = Peer::desktop(self.socket)?;
+        peer.cursor_shape = self.time.cursor_shape;
         let desktop = crate::open_desktop()?;
         crate::check_layout(&layout, &desktop.list, "handoff")?;
         ensure!(active() && !live.cancelled.load(Ordering::Acquire));

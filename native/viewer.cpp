@@ -25,6 +25,7 @@
 #include "desktop_scaler.hpp"
 #include "view_geometry.hpp"
 #include "taskbar.hpp"
+#include "viewer_cursor.hpp"
 using Microsoft::WRL::ComPtr;
 namespace {
 void check(HRESULT hr) {
@@ -44,6 +45,7 @@ std::atomic<bool> running{true};
 constexpr UINT ChangeView = WM_APP + 1, UpdateStatus = WM_APP + 2, Finish = WM_APP + 3;
 constexpr UINT UpdateAudio = WM_APP + 4, UpdateTheme = WM_APP + 5;
 constexpr UINT UpdateDesktop = WM_APP + 6;
+constexpr UINT UpdatePointer = WM_APP + 7;
 struct SoundMenu {
     int generation = 0, selected = -2;
     std::wstring current = L"远端未提供声音";
@@ -255,10 +257,13 @@ struct Decoder {
         if (!hidden && cursorX >= 0) {
             int x = MulDiv(cursorX, crop.width - 1, 65535) - int(crop.left);
             int y = MulDiv(cursorY, crop.height - 1, 65535) - int(crop.top);
-            HDC dc = GetDC(canvas);
-            DrawIconEx(dc, x, y, LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)), 22, 22, 0, nullptr,
-                       DI_NORMAL);
-            ReleaseDC(canvas, dc);
+            auto pointer = viewer_cursor_state::snapshot();
+            if (pointer->handle) {
+                HDC dc = GetDC(canvas);
+                DrawIconEx(dc, x - pointer->x, y - pointer->y, pointer->handle, 0, 0, 0, nullptr,
+                           DI_NORMAL);
+                ReleaseDC(canvas, dc);
+            }
         }
     }
     int feed(const unsigned char *data, int n) {
@@ -312,7 +317,49 @@ struct Decoder {
 std::unique_ptr<Decoder> dec;
 #include "viewer_chrome.inc"
 using namespace chrome;
+bool pointerInView(POINT p, const RECT &bounds, int screen) {
+    if (!allow || !PtInRect(&bounds, p) || !PtInRect(&area, p))
+        return false;
+    const int id = view ? view : 1 + int(p.x - area.left >= (area.right - area.left) / 2);
+    return id == selected && id == screen;
+}
+bool applyPointer(bool client = false) {
+    auto next = viewer_cursor_state::snapshot();
+    POINT p{};
+    bool handled = false;
+    if (GetCursorPos(&p)) {
+        const bool captured = GetCapture() == window;
+        HWND target = client ? window : WindowFromPoint(p);
+        bool over = target == window || target == viewport || target == canvas;
+        // A delayed shape or status update must leave resize handles alone.
+        if (over && !client && !captured)
+            over = SendMessageW(window, WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y)) == HTCLIENT;
+        if (over || captured) {
+            ScreenToClient(window, &p);
+            RECT bounds{};
+            GetClientRect(viewport, &bounds);
+            OffsetRect(&bounds, 0, top());
+            if (PtInRect(&bounds, p) || captured) {
+                SetCursor(pointerInView(p, bounds, next->screen)
+                              ? next->handle
+                              : LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
+                handled = true;
+            }
+        }
+    }
+    viewer_cursor_state::shown = std::move(next);
+    return handled;
+}
 LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == UpdatePointer) {
+        applyPointer();
+        return 0;
+    }
+    if (m == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && viewport &&
+        (HWND(wp) == hwnd || HWND(wp) == viewport || HWND(wp) == canvas) && applyPointer(true))
+        return TRUE;
+    if (m == WM_MOUSEMOVE && GetCapture() == hwnd)
+        applyPointer();
     if (m == WM_NCCALCSIZE && wp) {
         if (IsZoomed(hwnd) && !full) {
             // During a cross-monitor move the HWND still belongs to the previous display.
@@ -398,7 +445,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         allow = viewReady = false;
         switchingDesktop = true;
         menu = 0;
-        cursorX = -1;
+        applyPointer();
         if (wp) {
             chrome::count = int(wp);
             chrome::dual = lp != 0;
@@ -450,6 +497,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
             ShowWindow(canvas, SW_SHOWNOACTIVATE);
         }
         updateStatus(wp, lp);
+        applyPointer();
         return 0;
     }
     if (m == UpdateAudio) {
@@ -687,6 +735,8 @@ void runUi(int count, int dual, std::promise<int> ready) {
     preferences.zoomPermille = zoomPermille;
     preferences.pinned = pinned;
     preferences.quality = quality;
+    SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
+    viewer_cursor_state::shown.reset();
     DestroyWindow(window);
     Gdiplus::GdiplusShutdown(token);
 }
@@ -803,6 +853,17 @@ extern "C" int viewer_rgb(unsigned char *dst, int width, int height) {
 extern "C" void viewer_cursor(int x, int y) {
     cursorX = x;
     cursorY = y;
+}
+extern "C" void viewer_shape(int screen, int kind, int width, int height, int x, int y,
+                             const BYTE *rgba) {
+    auto p = std::make_shared<viewer_cursor_state::Pointer>();
+    p->screen = screen;
+    p->load(kind, width, height, x, y, rgba);
+    {
+        std::lock_guard guard(viewer_cursor_state::lock);
+        viewer_cursor_state::pending = std::move(p);
+    }
+    PostMessageW(window, UpdatePointer, 0, 0);
 }
 extern "C" bool apply_taskbar_icon(HWND hwnd, const wchar_t *file) {
     return taskbar::apply(hwnd, file);

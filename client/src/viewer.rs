@@ -66,7 +66,22 @@ extern "C" {
     fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32);
     fn viewer_desktop(count: i32, dual: bool);
     fn viewer_cursor(x: i32, y: i32);
+    fn viewer_shape(screen: i32, kind: i32, w: i32, h: i32, x: i32, y: i32, rgba: *const u8);
     fn viewer_stop(prefs: *mut Preferences);
+}
+fn reset_pointer() {
+    unsafe {
+        viewer_cursor(-1, 0);
+        viewer_shape(
+            0,
+            mini_core::cursor::Shape::Arrow as i32,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null(),
+        );
+    }
 }
 struct Viewer {
     prefs: Preferences,
@@ -198,6 +213,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let mut visible = 0;
     let mut last_switch = t;
     let mut last_cursor = None;
+    let mut shapes = mini_core::cursor::Receiver::default();
     let mut cursor_after = t;
     let mut recovering = false;
     let mut recovery_count = 0;
@@ -267,6 +283,8 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     need_ack = false;
                     suppress = false;
                     last_cursor = None;
+                    reset_pointer();
+                    shapes = Default::default();
                     last = Instant::now();
                     automation.size = (0, 0);
                     unsafe { viewer_desktop(0, false) };
@@ -343,6 +361,8 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     }
                     epoch = e;
                     automation.size = (w, h);
+                    reset_pointer();
+                    shapes = Default::default();
                     cursor_after = Instant::now();
                     first = f;
                     enabled = false;
@@ -380,6 +400,10 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     );
                 }
                 Msg::Selected { epoch: e, id } if e >= epoch && !pending => {
+                    if e != epoch {
+                        reset_pointer();
+                        shapes = Default::default();
+                    }
                     epoch = e;
                     selected = id;
                     enabled = true;
@@ -390,6 +414,27 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     rtt = (t.elapsed().as_millis() as u64)
                         .saturating_sub(ms)
                         .min(10000) as i32;
+                }
+                Msg::CursorShape { .. } | Msg::CursorPixels { .. }
+                    if peer.cursor_shape && enabled && !pending =>
+                {
+                    if let Some((id, shape, image)) = shapes.receive(&msg, epoch) {
+                        unsafe {
+                            if let Some(b) = image {
+                                viewer_shape(
+                                    id as i32,
+                                    shape as i32,
+                                    b.w.into(),
+                                    b.h.into(),
+                                    b.x.into(),
+                                    b.y.into(),
+                                    b.rgba.as_ptr(),
+                                );
+                            } else {
+                                viewer_shape(id as i32, shape as i32, 0, 0, 0, 0, std::ptr::null());
+                            }
+                        }
+                    }
                 }
                 Msg::Cursor { epoch: e, id, x, y } if e == epoch && !pending => {
                     last_cursor = Some((id, x, y));

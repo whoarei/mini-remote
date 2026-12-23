@@ -108,6 +108,19 @@ pub fn init_version(role: &'static str, version: &str) {
     }
     log("start", json!({"version":version}));
 }
+/// The installer, the old tray and the replacement process share one
+/// bounded log. Reopen it for each rare event so cleanup and rotation work
+/// across process boundaries. Never include tokens, input or error strings.
+pub fn upgrade(event: &'static str, phase: &'static str, reason: &'static str, code: Option<i32>) {
+    let Some(dir) = directory() else { return };
+    let row = json!({
+        "ts_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+        "pid":std::process::id(), "role":"upgrade", "event":event,
+        "fields":{"version":env!("CARGO_PKG_VERSION"),"phase":phase,"reason":reason,"code":code}
+    });
+    let _ = Journal::new(dir.join("upgrade.jsonl")).append(format!("{row}\n").as_bytes());
+}
+
 pub fn session(id: String) {
     SESSION.replace(Some(id));
 }

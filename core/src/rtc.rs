@@ -24,6 +24,10 @@ fn check(n: i32) -> Result<i32> {
     ensure!(n >= 0, "rtc error {n}");
     Ok(n)
 }
+const CURSOR_ATTRIBUTE: &str = "a=x-mini-cursor-shape:1";
+fn supports_cursor(sdp: &str, view_only: bool) -> bool {
+    !view_only && sdp.lines().any(|line| line == CURSOR_ATTRIBUTE)
+}
 fn clean_sdp(sdp: &str, ip: Ipv4Addr) -> Result<String> {
     let mut out = String::new();
     let mut count = 0;
@@ -81,6 +85,7 @@ pub struct Peer {
     pub text: bool,
     pub audio: bool,
     pub handoff: bool,
+    pub cursor_shape: bool,
     #[cfg(unix)]
     relay: Option<relay::Channel>,
     // The native adapter keeps one peer on its owning thread.
@@ -111,6 +116,7 @@ impl Peer {
             text: false,
             audio: false,
             handoff: false,
+            cursor_shape: false,
             #[cfg(unix)]
             relay: None,
             _private: std::marker::PhantomData,
@@ -140,6 +146,7 @@ impl Peer {
             if let Some(at) = sdp.find("\r\nm=").filter(|_| !s.view_only) {
                 sdp.insert_str(at + 2, "a=x-mini-handoff:1\r\n");
                 sdp.insert_str(at + 2, "a=x-mini-text:1\r\n");
+                sdp.insert_str(at + 2, &format!("{CURSOR_ATTRIBUTE}\r\n"));
                 if !host {
                     sdp.insert_str(at + 2, "a=x-mini-opus:1\r\n");
                 }
@@ -150,6 +157,7 @@ impl Peer {
             let sdp = clean_sdp(&s.recv()?, other)?;
             p.network_feedback = sdp.lines().any(|line| line == "a=x-mini-network:1");
             p.text = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-text:1");
+            p.cursor_shape = supports_cursor(&sdp, s.view_only);
             p.handoff = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-handoff:1");
             p.audio = !s.view_only && host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
             let text = CString::new(sdp)?;
@@ -227,6 +235,9 @@ impl Peer {
         unsafe { mini_next(4, data.as_mut_ptr(), 1100, &mut ts).max(0) as usize }
     }
     pub fn send(&self, m: &Msg) -> Result<()> {
+        if !self.cursor_shape && matches!(m, Msg::CursorShape { .. } | Msg::CursorPixels { .. }) {
+            return Ok(());
+        }
         #[cfg(unix)]
         if let Some(link) = &self.relay {
             return link.control(m);
@@ -303,6 +314,15 @@ impl Drop for Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_extension_requires_matching_version_and_control_access() {
+        let sdp = "v=0\r\na=x-mini-cursor-shape:1\r\nm=application\r\n";
+        assert!(supports_cursor(sdp, false));
+        assert!(!supports_cursor(sdp, true));
+        assert!(!supports_cursor("v=0\r\na=x-mini-text:1\r\n", false));
+        assert!(!supports_cursor("a=x-mini-cursor-shape:11\r\n", false));
+    }
 
     #[test]
     fn feedback_counts_repaired_packets_once_and_omits_extensions_for_legacy_peers() {

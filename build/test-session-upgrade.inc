@@ -34,6 +34,8 @@ std::wstring command(SC_HANDLE h) {
 }
 BOOL change(SC_HANDLE h, DWORD, DWORD, DWORD, PCWSTR cmd, ...) {
     assert(h == desk());
+    if (failure == 5 && prefix + newHash == cmd)
+        return FALSE;
     line = cmd;
     return TRUE;
 }
@@ -49,7 +51,7 @@ bool stopService(SC_HANDLE h) {
     (h == access() ? network : desktop) = false;
     return true;
 }
-bool desktopReady() { return desktop; }
+bool desktopReady() { return desktop && !(failure == 6 && line == prefix + newHash); }
 DWORD tableForTest(void *buf, DWORD *size, BOOL, ULONG, TCP_TABLE_CLASS, ULONG) {
     *size = sizeof(MIB_TCPTABLE_OWNER_PID);
     if (!buf)
@@ -57,7 +59,9 @@ DWORD tableForTest(void *buf, DWORD *size, BOOL, ULONG, TCP_TABLE_CLASS, ULONG) 
     auto table = static_cast<PMIB_TCPTABLE_OWNER_PID>(buf);
     table->dwNumEntries = 1;
     table->table[0].dwLocalPort = htons(47321);
-    table->table[0].dwOwningPid = 42;
+    // A different process on the expected port is not a healthy service.
+    const bool wrongOwner = (failure == 7 && line == prefix + newHash) || (failure == 8 && waits >= 2 && line == prefix + newHash);
+    table->table[0].dwOwningPid = wrongOwner ? 43 : 42;
     return NO_ERROR;
 }
 HANDLE OpenEventW(DWORD, BOOL, PCWSTR) { return CreateEventW(nullptr, TRUE, FALSE, nullptr); }
@@ -92,11 +96,14 @@ BOOL MoveFileW(PCWSTR from, PCWSTR to) {
 }
 #define GetExtendedTcpTable tableForTest
 #define ChangeServiceConfigW change
+#define Sleep(ms) ((void)(ms))
 #include "../native/session_upgrade.inc"
+#undef Sleep
 #undef ChangeServiceConfigW
 #undef GetExtendedTcpTable
 void test() {
-    for (failure = 0; failure <= 4; ++failure) {
+    constexpr int expected[] = {0, 6, 21, 25, 27, 22, 24, 26, 28};
+    for (failure = 0; failure < int(std::size(expected)); ++failure) {
         desktop = network = true;
         line = prefix + oldHash;
         waits = 0;
@@ -104,7 +111,7 @@ void test() {
             files[imageDir() + path] = 1;
         assert(upgrade(newHash, newHash, token) == 6 && waits == 0);
         const int code = upgrade(oldHash, newHash, token);
-        assert(code == (failure == 0 ? 0 : failure == 1 ? 6 : 5));
+        assert(code == expected[failure]);
         assert(desktop && network && files.size() == 3);
         assert(line == prefix + (failure ? oldHash : newHash));
         for (auto path : {Program, Worker, Library})

@@ -27,7 +27,14 @@ fn logs() -> Result<PathBuf> {
 fn clean(p: &Paths, log: bool) -> Result<()> {
     if log {
         let dir = logs()?;
-        for role in ["client", "host", "discovery", "conversation", "viewer"] {
+        for role in [
+            "client",
+            "host",
+            "discovery",
+            "conversation",
+            "viewer",
+            "upgrade",
+        ] {
             for ext in ["jsonl", "prev"] {
                 let file = dir.join(format!("{role}.{ext}"));
                 if file.symlink_metadata().is_ok_and(|m| m.is_file()) {

@@ -1,6 +1,7 @@
 // Exercise the native viewer in an isolated, invisible window. All events
 // stay inside this process; there is no desktop connection or network traffic.
 #include "../native/viewer.cpp"
+#include "../native/cursor_capture.hpp"
 #include <cassert>
 
 static void key(UINT code, int scan, bool pressed) {
@@ -70,6 +71,56 @@ static void checkMonitorMoves() {
     checkLayout(restored, restored);
 }
 
+static void checkCursorShapes() {
+    auto saved = area;
+    int oldView = view, oldSelected = selected;
+    bool oldAllow = allow;
+    area = {10, 20, 410, 220};
+    RECT bounds{0, 15, 420, 200};
+    allow = true;
+    view = 0;
+    selected = 2;
+    assert(pointerInView({210, 50}, bounds, 2));
+    assert(!pointerInView({209, 50}, bounds, 2));
+    assert(!pointerInView({209, 50}, bounds, 1));
+    assert(!pointerInView({410, 50}, bounds, 2));
+    assert(!pointerInView({250, 210}, bounds, 2));
+    assert(!pointerInView({250, 17}, bounds, 2));
+    allow = false;
+    assert(!pointerInView({250, 50}, bounds, 2));
+    area = saved;
+    view = oldView;
+    selected = oldSelected;
+    allow = oldAllow;
+    for (int id : {32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649,
+                   32650, 32651}) {
+        viewer_shape(1, id, 0, 0, 0, 0, nullptr);
+        auto cursor = viewer_cursor_state::snapshot();
+        auto entry = cursor_capture::standard(cursor->handle);
+        assert(cursor->handle && entry && entry->id == id);
+        assert(!cursor->owned);
+    }
+    viewer_shape(1, 0, 0, 0, 0, 0, nullptr);
+    assert(!viewer_cursor_state::snapshot()->handle);
+    std::vector<BYTE> pixels(32 * 32 * 4);
+    pixels[0] = 255;
+    pixels[3] = 128;
+    pixels[6] = pixels[7] = 255;
+    auto before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (int i = 0; i < 64; ++i) {
+        viewer_shape(2, 32512, 32, 32, 11, 17, pixels.data());
+        auto cursor = viewer_cursor_state::snapshot();
+        assert(cursor->owned && cursor->screen == 2 && cursor->x == 11 && cursor->y == 17);
+        BYTE image[4 + 128 * 128 * 4]{};
+        assert(cursor_capture::raster(cursor->handle, image) == 4 + 32 * 32 * 4);
+        assert(image[0] == 32 && image[1] == 32 && image[2] == 11 && image[3] == 17);
+        assert(image[4] >= 253 && image[5] == 0 && image[6] == 0 && abs(image[7] - 128) <= 1);
+        assert(image[8] == 0 && image[10] == 255 && image[11] == 255 && image[15] == 0);
+    }
+    viewer_shape(0, 32512, 0, 0, 0, 0, nullptr);
+    assert(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) <= before + 2);
+}
+
 int main() {
     assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
     hidden = true;
@@ -83,6 +134,7 @@ int main() {
     preferences.x = room.left + 25;
     preferences.y = room.top + 30;
     assert(createWindow(2, 1) == 0);
+    checkCursorShapes();
     RECT bounds;
     assert(GetWindowRect(window, &bounds));
     assert(bounds.left == preferences.x && bounds.top == preferences.y);

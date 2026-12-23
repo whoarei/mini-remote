@@ -1,6 +1,7 @@
 //! Keep the verified release metadata and staging directory outside the WebView.
 use super::rpc;
 use anyhow::{ensure, Context, Result};
+use mini_core::telemetry::upgrade;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -33,11 +34,13 @@ pub async fn prepare_update(version: String, package: String) -> Result<(), Stri
         .filter(|r| r["version"] == version && package == "deb")
         .ok_or("请重新检查更新")?;
     let dir = tempfile::tempdir().map_err(|_| "无法创建临时目录")?;
+    upgrade("upgrade_phase", "download", "started", None);
     let previous = rpc(
         "--download-update",
         json!({"release":release,"directory":dir.path()}),
     )
-    .await?;
+    .await
+    .inspect_err(|_| upgrade("upgrade_failed", "download", "prepare_failed", None))?;
     *READY.lock().unwrap() = Some(Staged {
         release,
         previous,
@@ -49,6 +52,7 @@ pub async fn prepare_update(version: String, package: String) -> Result<(), Stri
 pub fn discard_update() {
     READY.lock().unwrap().take();
     if let Some((_, mut worker)) = ARMED.lock().unwrap().take() {
+        upgrade("upgrade_cancelled", "await_commit", "no_commit", None);
         drop(worker.stdin.take());
         std::thread::spawn(move || worker.wait());
     }
@@ -87,6 +91,7 @@ fn authorize(version: String) -> Result<()> {
         ensure!(f.metadata()?.len() == size, "安装包已变化");
         files.push((f, size));
     }
+    upgrade("upgrade_phase", "authorization", "started", None);
     let mut worker = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let prepared = (|| -> Result<()> {
         for (f, n) in files {
@@ -99,11 +104,14 @@ fn authorize(version: String) -> Result<()> {
     })();
     if prepared.is_err() {
         drop(worker.stdin.take());
-        if matches!(worker.wait()?.code(), Some(126 | 127)) {
+        let code = worker.wait()?.code();
+        upgrade("upgrade_failed", "authorization", "helper_not_ready", code);
+        if matches!(code, Some(126 | 127)) {
             anyhow::bail!("未获得管理员授权，已取消安装")
         }
         anyhow::bail!("安装助手未就绪，请检查软件包、系统服务和磁盘空间")
     }
+    upgrade("upgrade_phase", "await_commit", "ready", None);
     *ARMED.lock().unwrap() = Some((version, worker));
     Ok(())
 }
@@ -127,6 +135,7 @@ pub async fn install_update(app: tauri::AppHandle, version: String) -> Result<()
         crate::EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     let status = tauri::async_runtime::spawn_blocking(move || {
+        upgrade("upgrade_phase", "install", "started", None);
         writeln!(child.stdin.take().unwrap(), "INSTALL")?;
         child.wait()
     })
@@ -136,13 +145,22 @@ pub async fn install_update(app: tauri::AppHandle, version: String) -> Result<()
             let _ = Command::new("/usr/bin/systemctl")
                 .args(["--user", "try-restart", "mini-remote-desktop.service"])
                 .status();
+            upgrade("upgrade_success", "install", "confirmed", code.code());
             app.restart()
         }
         result => {
             crate::EXITING.store(false, std::sync::atomic::Ordering::SeqCst);
-            if matches!(result, Ok(Ok(s)) if s.code() == Some(3)) {
+            let code = result.ok().and_then(Result::ok).and_then(|s| s.code());
+            if code == Some(3) {
+                upgrade("upgrade_restored", "rollback", "previous_package", code);
                 Err("安装未完成，已恢复原版本，请重新连接".into())
             } else {
+                upgrade(
+                    "upgrade_failed",
+                    "install",
+                    "install_or_recovery_failed",
+                    code,
+                );
                 Err("安装或恢复失败，请检查系统软件包和远控服务".into())
             }
         }

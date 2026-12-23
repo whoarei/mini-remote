@@ -2,6 +2,7 @@
 //! nor the API supplies a URL, local path or command to execute.
 use anyhow::{ensure, Context, Result};
 use base64::prelude::*;
+use mini_core::telemetry::upgrade;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -371,9 +372,24 @@ fn prepare(version: &str, package: Package) -> Result<Prepared> {
         digest,
     })
 }
-// The new tray acknowledges the actual standby registration when enabled.
-// Merely staying alive is insufficient if WebView or desktop access failed.
+// This only confirms application startup. The broker independently checks
+// service ownership, binaries, console agent and listener before and at commit.
+fn startup_condition(service: &str, enabled: bool, protocol: i32) -> (bool, &'static str) {
+    match service {
+        "absent" => (true, "no_service"),
+        "ready" if !enabled => (true, "access_disabled"),
+        "ready" if protocol == 2 => (true, "rdp_registration_deferred"),
+        "ready" => (false, "await_registration"),
+        _ => (false, "service_unavailable"),
+    }
+}
+
 pub fn confirm_start(registered: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static CONFIRMED: AtomicBool = AtomicBool::new(false);
+    if CONFIRMED.load(Ordering::Acquire) {
+        return;
+    }
     let mut args = env::args().skip(1);
     if args.next().as_deref() != Some("--upgrade-check") {
         return;
@@ -386,10 +402,17 @@ pub fn confirm_start(registered: bool) {
     };
     if !registered {
         let Ok(state) = super::host_access::access_status() else {
+            upgrade("upgrade_check", "desktop", "access_unreadable", None);
             return;
         };
-        if state["service"] != "absent" && (state["service"] != "ready" || state["enabled"] == true)
-        {
+        let protocol = state["session_protocol"].as_i64().unwrap_or(-1) as i32;
+        let (ready, reason) = startup_condition(
+            state["service"].as_str().unwrap_or("unknown"),
+            state["enabled"].as_bool().unwrap_or(true),
+            protocol,
+        );
+        upgrade("upgrade_check", "desktop", reason, Some(protocol));
+        if !ready {
             return;
         }
     }
@@ -404,7 +427,11 @@ pub fn confirm_start(registered: bool) {
     unsafe {
         let event = OpenEventW(2, 0, name.as_ptr());
         if !event.is_null() {
-            SetEvent(event);
+            if SetEvent(event) != 0 {
+                CONFIRMED.store(true, Ordering::Release);
+                let reason = if registered { "registered" } else { "started" };
+                upgrade("upgrade_check", "desktop", reason, None);
+            }
             CloseHandle(event);
         }
     }
@@ -436,6 +463,14 @@ fn launch(prepared: Prepared, manual: bool) -> Result<Armed> {
         .env("MINI_PID", pid.to_string())
         .stdin(Stdio::piped())
         .spawn()
+        .inspect_err(|e| {
+            upgrade(
+                "upgrade_failed",
+                "helper",
+                "launch_failed",
+                e.raw_os_error(),
+            )
+        })
         .context("无法启动 Windows PowerShell，请手动更新")?;
     writeln!(
         helper.stdin.as_mut().unwrap(),
@@ -492,7 +527,7 @@ pub fn manual() -> Result<()> {
     }
     ensure!(
         armed.commit()?.wait()?.success(),
-        "未完成升级，请检查旧程序是否已退出及远控服务状态"
+        r"未完成升级，请检查旧程序是否已退出及远控服务状态。升级日志位于 %LOCALAPPDATA%\mini-remote\logs\upgrade.jsonl"
     );
     Ok(())
 }
@@ -550,7 +585,11 @@ pub async fn check_update() -> Result<Update, String> {
 #[tauri::command]
 pub async fn prepare_update(version: String, package: Package) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let prepared = prepare(&version, package).map_err(|e| e.to_string())?;
+        upgrade("upgrade_phase", "download", "started", None);
+        let prepared = prepare(&version, package).map_err(|e| {
+            upgrade("upgrade_failed", "download", "prepare_failed", None);
+            e.to_string()
+        })?;
         *PENDING.lock().map_err(|_| "无法保存更新状态")? = Some(prepared);
         Ok(())
     })
@@ -578,6 +617,31 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::{write::SimpleFileOptions, ZipWriter};
+
+    #[test]
+    fn rdp_defers_only_registration_not_service_validation() {
+        assert_eq!(
+            startup_condition("ready", true, 2),
+            (true, "rdp_registration_deferred")
+        );
+        for protocol in [0, -1, 1] {
+            assert_eq!(
+                startup_condition("ready", true, protocol),
+                (false, "await_registration")
+            );
+        }
+        for bad in ["stopped", "other_user", "outdated", "unknown"] {
+            assert_eq!(
+                startup_condition(bad, true, 2),
+                (false, "service_unavailable")
+            );
+        }
+        assert_eq!(
+            startup_condition("ready", false, 0),
+            (true, "access_disabled")
+        );
+        assert_eq!(startup_condition("absent", true, 0), (true, "no_service"));
+    }
 
     fn asset(name: &str, bytes: &[u8]) -> Asset {
         Asset {

@@ -167,6 +167,20 @@ try:
             start = time.monotonic()
             wait(lambda: time.monotonic() - start > .1)
             print('Live policy replaced and both remote keyboards paused', flush=True)
+        if os.getenv('LAB_CURSOR'):
+            move(v, .4)
+            wait(lambda: second.pointer and 25000 < second.pointer[1] < 27000)
+            viewers = (v,second)
+            wait(lambda: all(w.shape_image for w in viewers))
+            original = [w.shape_image.get_pixels() for w in viewers]
+            assert original[0] == original[1]
+            (Path.home()/'change-cursor').touch()
+            wait(lambda: all(w.shape_image and w.hotspot == (9,13) for w in viewers), 4)
+            assert v.shape_image.get_pixels() == second.shape_image.get_pixels()
+            assert v.shape_image.get_pixels()[:8] == bytes([255,0,0,128,0,0,255,255])
+            wait(lambda: all(w.shape_image and w.shape_image.get_pixels() == original[0]
+                             for w in viewers), 4)
+            print('Stationary cursor shape and hotspot reached both WebRTC viewers',flush=True)
         move(v, .25)
         wait(lambda: second.pointer and 15500 < second.pointer[1] < 17000)
         assert second.cursor.get_visible() and v.pointer is None

@@ -14,8 +14,8 @@ $shortcut=Join-Path ([Environment]::GetFolderPath('Programs')) "mini-remote-test
 $install="$work\安装 temp"
 $portable="$work\Portable User"
 $source="$work\source"
-$version='0.13.1'
-$old='0.13.0'
+$version=(Get-Content "$repo/client/tauri.conf.json" -Raw | ConvertFrom-Json).version
+$old='0.29.2'
 $stockKey='Software\Microsoft\Windows\CurrentVersion\Uninstall\mini-remote'
 $helper=[IO.File]::ReadAllText("$repo\client\src\update.ps1").Replace($stockKey,"$reg\Uninstall")
 # Never display a failure dialog in the test runner.
@@ -23,6 +23,8 @@ $helper=$helper -replace '(?m)^ *\[void\]\[Windows.Forms.MessageBox\].*$', '    
 $helper=$helper.Replace('HKLM:\SYSTEM\CurrentControlSet\Services\MiniRemoteSession',"HKCU:\$reg\NoService")
 $helper=$helper.Replace(' -Verb RunAs ', ' ')
 if ($helper.Contains('RunAs') -or $helper.Contains('HKLM:')) { throw 'Unsafe test helper' }
+# Keep the deliberately unresponsive desktop case short.
+$helper=$helper.Replace('$i -ge 149', '$i -ge 4')
 $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($helper))
 
 function New-Stub([string]$path,[string]$v) {
@@ -56,6 +58,10 @@ class Stub {
     }
     else if (args.Length == 2 && args[0]=="--upgrade-check") {
       if (Environment.GetEnvironmentVariable("TEST_CASE")=="startup") Environment.Exit(1);
+      if (Environment.GetEnvironmentVariable("TEST_CASE")=="timeout") {
+        System.Threading.Thread.Sleep(5000);
+        Environment.Exit(1);
+      }
       File.WriteAllText("started.ok","$v");
       EventWaitHandle.OpenExisting(@"Local\mini-remote-"+args[1]+"-desktop").Set();
       System.Threading.Thread.Sleep(900);
@@ -100,6 +106,17 @@ function Test-Handoff([string]$root,[string]$stage,[string]$kind,[string]$expect
     $info.Environment['MINI_PID']=if($kind -eq 'setup' -and $expected -eq 'pass'){'0'}else{[string]$parent.Id}
     $info.Environment['TEST_CASE']=$expected
     $info.Environment['TEST_ROOT']=$root
+    $info.Environment['LOCALAPPDATA']="$stage-logs"
+    $log="$stage-logs\mini-remote\logs\upgrade.jsonl"
+    if ($expected -in 'timeout','startup') {
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($log))
+        $full = [IO.File]::Create($log)
+        $full.SetLength(4000000)
+        $full.Dispose()
+        if ($expected -eq 'timeout') {
+            [IO.File]::WriteAllText([IO.Path]::ChangeExtension($log,'prev'), 'previous rotation')
+        }
+    }
     $info.Environment['MINI_STAGE']=$stage
     $info.Environment['MINI_KIND']=$kind
     $info.Environment['MINI_VERSION']=$version
@@ -126,6 +143,34 @@ function Test-Handoff([string]$root,[string]$stage,[string]$kind,[string]$expect
             if($line -eq 'READY' -or $proc.ExitCode -eq 0){throw 'Unsafe package accepted'}
         }elseif($line -ne 'READY' -or (($expected -eq 'pass') -ne ($proc.ExitCode -eq 0))){
             throw "Unexpected $kind $expected result [$line] $tail $($err.Result)"
+        }
+        if ($expected -in 'timeout','startup' -and [IO.FileInfo]::new([IO.Path]::ChangeExtension($log,'prev')).Length -ne 4000000) {
+            throw 'Upgrade log did not rotate'
+        }
+        $raw=[IO.File]::ReadAllText($log)
+        if ($raw.Contains($root) -or $raw.Contains($digest) -or $raw -match 'S-1-[0-9]|[a-fA-F0-9]{32}') {
+            throw 'Upgrade log contains a path, digest, SID or token'
+        }
+        $records = @(Get-Content -LiteralPath $log | ForEach-Object { ConvertFrom-Json $_ })
+        if (!$records.Count -or ($records | Where-Object { !$_.ts_ms -or $_.role -ne 'upgrade' -or !$_.fields.phase -or $_.fields.version -ne $version })) {
+            throw 'Missing or malformed upgrade log'
+        }
+        $reason = switch ($expected) {
+            'timeout' { 'desktop_timeout' }
+            'startup' { 'desktop_exit' }
+            'rollback' { 'service_exit' }
+            'cancel' { 'no_commit' }
+            'denied' { 'service_prepare_failed' }
+            'pass' { 'confirmed' }
+            'fail' { if ($kind -eq 'setup') { 'file_busy' } else { 'operation_failed' } }
+            'reject' { if ($Tamper) { if ($kind -eq 'setup') { 'setup_verification' } else { 'plan_digest' } } else { 'file_conflict' } }
+        }
+        if ($reason -notin $records.fields.reason) { throw "Missing $kind $expected reason $reason in $raw" }
+        if ($expected -eq 'timeout' -and !($records | Where-Object { $_.fields.reason -eq 'desktop_timeout' -and $_.fields.phase -eq 'desktop_check' })) {
+            throw 'Missing timeout phase'
+        }
+        if ($expected -in 'timeout','startup','rollback' -and $records[-1].event -ne 'upgrade_restored') {
+            throw "Missing recovery result for $expected"
         }
         if($expected -eq 'pass'){
             for($i=0; $i -lt 100 -and !(Test-Path -LiteralPath "$root\started.ok"); $i++){Start-Sleep -Milliseconds 50}
@@ -163,7 +208,7 @@ try {
     New-ItemProperty -Path $registered -Name InstallLocation -Value $install | Out-Null
     New-ItemProperty -Path $registered -Name DisplayVersion -Value $old | Out-Null
     New-Item -Path "HKCU:\$reg\NoService" | Out-Null
-    foreach($test in 'reject','denied','cancel','fail','rollback','startup','pass'){
+    foreach($test in 'reject','denied','cancel','fail','rollback','startup','timeout','pass'){
         $stage=(New-Item -ItemType Directory -Path "$install\.mini-update-$test").FullName
         Copy-Item -LiteralPath "$work\mini-remote-update.exe" -Destination $stage
         $lock=if($test -eq 'fail'){[IO.File]::OpenRead("$install\mrctl.exe")}
@@ -174,7 +219,7 @@ try {
     if (!(Test-Path "$install\uninstall.exe") -or !(Test-Path -LiteralPath $shortcut) -or
         (Get-ItemPropertyValue $registered DisplayVersion) -ne $version){throw 'NSIS did not refresh installation'}
     if ([IO.File]::ReadAllText("$install\service.ok") -ne (Get-Digest "$install\mini-remote.exe")) { throw 'Service did not commit' }
-    'NSIS: mock UAC denial, cancellation, service rollback, locked CLI, legacy setup and service commit passed'
+    'NSIS: mock UAC denial, cancellation, service rollback, locked CLI, desktop timeout, redacted logs, legacy setup and service commit passed'
 
     Start-Sleep -Milliseconds 800
     foreach($file in 'datachannel.dll','obsolete.dll'){[IO.File]::WriteAllText("$portable\$file",'old')}

@@ -1,6 +1,7 @@
 pub mod access;
 pub mod audio;
 pub mod chat;
+pub mod cursor;
 pub mod desktop;
 pub mod device_name;
 pub mod diagnostics;
@@ -192,6 +193,17 @@ pub enum Msg {
     },
     Restarting,
     Stop,
+    CursorPixels {
+        epoch: u32,
+        offset: u32,
+        data: String,
+    },
+    CursorShape {
+        epoch: u32,
+        id: u32,
+        shape: cursor::Shape,
+        slot: Option<u8>,
+    },
     Cursor {
         epoch: u32,
         id: u32,

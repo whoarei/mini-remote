@@ -1,5 +1,6 @@
 // Restricted local protocol. The network process sends only bounded display,
 // encoding and input requests. No clipboard, files or arbitrary messages.
+#include "cursor_capture.hpp"
 namespace {
 using namespace machine;
 DWORD consoleId;
@@ -182,6 +183,11 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
         return count > 0 && count <= 16 ? count * 20 : -1;
     }
     case Cursor: {
+        if (r[1] == 1) {
+            unsigned long long previous;
+            memcpy(&previous, &r[2], sizeof(previous));
+            return cursor_capture::sample(out, previous);
+        }
         int xy[2] = {};
         if (!win_cursor(&xy[0], &xy[1]))
             return 0;

@@ -59,7 +59,7 @@ async function run(){
      if(cmd==='direct_peers')return window.savedDirect||[];
      if(cmd==='needs_direct')return args.ip.startsWith('10.');
      if(cmd==='direct_status')return [{ip,source:local,device:{...rows[0],chat_reachable:true}}];
-     if(cmd==='access_status')return window.broker?{...config,service:window.broker}:config;
+     if(cmd==='access_status')return {...config,service:window.broker||config.service,session_protocol:window.rdp?2:0};
      if(cmd==='remote_service_status'){
        window.serviceChecks=(window.serviceChecks||0)+1;
        return window.broker||'absent';
@@ -484,6 +484,9 @@ async function run(){
   page.once('dialog',d=>d.accept());await click('#service-manage');
   assert.deepEqual(await page.evaluate(()=>window.serviceRequest),{action:'install',devices:[],password:false,restricted:false});
   await page.evaluate(()=>{delete window.serviceRequest});
+  await page.evaluate(async()=>{window.rdp=true;await window.hostAccess.reload()});
+  await page.waitForFunction(()=>document.querySelector('#host-recovery').textContent.includes('RDP'));
+  await page.evaluate(async()=>{window.rdp=false;await window.hostAccess.reload()});
   for(const [i,seconds] of contract.retrySeconds.entries()){
    await get('#host-recovery').waitFor();
    assert.match(await get('#host-recovery').textContent(),new RegExp(seconds+' 秒后'));

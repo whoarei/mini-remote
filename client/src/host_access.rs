@@ -126,10 +126,15 @@ impl Store {
             .iter()
             .map(|(key, g)| json!({"name":g.name,"id":fingerprint(key),"suspended":g.paused,"machine":approved.contains(&fingerprint(key))}))
             .collect();
+        extern "C" {
+            fn win_session_protocol() -> i32;
+        }
+        let protocol = unsafe { win_session_protocol() };
         let service = crate::session_service::status();
         let (machine_password, machine_ip) =
             crate::session_service::provisioned(self.password.as_ref());
         json!({
+            "session_protocol": protocol,
             "service": service,"restricted":crate::session_service::restricted(),
             "machine_password":machine_password, "machine_ip":machine_ip,
             "ip":self.ip,"password":self.password.is_some(),
