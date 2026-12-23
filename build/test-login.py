@@ -29,6 +29,13 @@ def refused(fn, *args):
 
 
 def policy():
+    for address in ('100.64.10.20', '203.0.113.7', '169.254.1.1'):
+        invalid = ['127.0.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255']
+        data = [dict(ifname='vpn0', addr_info=[dict(local=ip) for ip in invalid + [address]]),
+                dict(ifname='other', addr_info=[dict(local=ip) for ip in invalid])]
+        with patch.object(service.subprocess, 'check_output', return_value=json.dumps(data)):
+            assert service.address('vpn0') == address
+            assert service.address('other') is None
     bus = Mock()
     user = ('c8', 120, 'lightdm', 'seat0', '/org/freedesktop/login1/session/c8')
     sessions = [user]

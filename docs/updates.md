@@ -2,6 +2,12 @@
 
 [设计目录](design/README.md) · [15　构建、发布与在线升级](design/15-update.md)
 
+## 升级到 0.30.3
+
+两端都升级后，可以使用任意网段的 IPv4 设备地址。默认允许所有可达的 IPv4 来源发起远控认证，已有的设备绑定、授权和来源限制继续生效。请通过组网工具或防火墙限定可访问的设备。
+
+Windows 升级会保留原有防火墙规则。使用 Tailscale 等虚拟网卡时，请在被控端「本机」选择对方能访问的地址，点「保存桌面设置」，核对来源限制后点「更新服务配置」。服务重启会中断连接，请先准备备用登录方式。
+
 ## 入口与状态
 
 Windows 和 Deepin 的主窗口左上角均显示当前版本。默认在每个版本首次启动时查询 GitHub Releases，之后每 24 小时检查一次。在「设置 → 软件更新」中可将「自动检查频率」设为「每天」「每 7 天」「每 30 天」或「永久不检查」。重启和升级后会保留所选频率。关闭自动检查后，新版本首次启动时也不会自动查询。
@@ -77,7 +83,7 @@ Windows 0.13.0 通过旧版 ZIP 更新器升级至 0.13.1。清单位于旧版�
 
 ## 升级日志
 
-0.30.2 的 Windows 升级助手和两端的在线更新程序记录本地事件。Windows 打开 `%LOCALAPPDATA%\mini-remote\logs\upgrade.jsonl`，Deepin 打开 `${XDG_STATE_HOME:-~/.local/state}/mini-remote/upgrade.jsonl`。文件达到约 4 MB 后轮换至 `upgrade.prev`。在程序中清理运行日志会同时清理这两个文件。日志写入失败不影响安装或恢复。
+从 0.30.2 起，Windows 升级助手和两端的在线更新程序记录本地事件。Windows 打开 `%LOCALAPPDATA%\mini-remote\logs\upgrade.jsonl`，Deepin 打开 `${XDG_STATE_HOME:-~/.local/state}/mini-remote/upgrade.jsonl`。文件达到约 4 MB 后轮换至 `upgrade.prev`。在程序中清理运行日志会同时清理这两个文件。日志写入失败不影响安装或恢复。
 
 按 `ts_ms`（UTC 毫秒）查看过程，`pid` 区分主程序、助手和新进程。`fields.version` 为写日志的应用版本，Windows 安装助手记录目标版本。日志只保留阶段、固定原因、数值状态和包类型等，不记录原始异常、命令行、身份、连接凭据和用户文件路径。旧版在线更新由旧助手发起，可能只有新程序启动检查的记录。首次排查 Windows 安装版建议直接运行 0.30.2 或更高版本的 Setup。
 

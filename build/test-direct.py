@@ -53,8 +53,8 @@ with ExitStack() as stack:
     def ip(side, *args):
         subprocess.run([*prefix[side], 'ip', *args], check=True)
 
-    # A host route in each direction. Neither address shares a subnet.
-    server, client = '10.41.0.1', '10.42.0.2'
+    # A VPN-style /32 and a TEST-NET /32. Neither endpoint is RFC 1918.
+    server, client = '100.64.10.20', '203.0.113.7'
     ip('host', 'link', 'add', 'left', 'type', 'veth', 'peer', 'name', 'right')
     ip('host', 'link', 'set', 'right', 'netns', str(other.pid))
     ip('client', 'link', 'set', 'lo', 'up')
@@ -63,6 +63,7 @@ with ExitStack() as stack:
         ip(side, 'link', 'set', dev, 'multicast', 'off', 'up')
         ip(side, 'route', 'add', peer+'/32', 'dev', dev)
         helper(side, '--storage', {'op': 'initialize'})
+        assert local in helper(side, '--local-desktop')['addresses']
         assert helper(side, '--direct-peers')['addresses'] == []
         assert 'error' in helper(side, '--direct-peers', local)
 
@@ -118,7 +119,7 @@ with ExitStack() as stack:
     assert helper('host', '--direct-peers')['addresses'] == [client]
     print('One-sided direct request, denial, cancellation, explicit acceptance and actual source IP passed')
     assert not helper('client', '--needs-direct', server)
-    assert 'error' in helper('host', '--direct-peers', '8.8.8.8')
+    assert 'error' in helper('host', '--direct-peers', '224.0.0.1')
     idle, = helper('client', '--nearby')
     assert idle['ip'] == server and idle['idle'] and idle['chat_reachable']
     status, = helper('client', '--direct-status')
@@ -161,22 +162,22 @@ with ExitStack() as stack:
         restricted.stdin.write('STOP\n')
         restricted.stdin.flush()
         restricted.wait(timeout=4)
-    print('Routed discovery, chat consent, private authentication, restricted source and exception passed')
+    print('Routed discovery, chat consent, IPv4 authentication, restricted source and exception passed')
 
     # A live multicast record alone cannot establish chat reachability.
     assert helper('client', '--direct-peers', '')['addresses'] == []
     chat.stdin.close()
     chat.wait(timeout=4)
-    for side, dev, old, addr in [('host', 'left', server, '10.43.0.1'), ('client', 'right', client, '10.43.0.2')]:
+    for side, dev, old, addr in [('host', 'left', server, '198.51.100.1'), ('client', 'right', client, '198.51.100.2')]:
         ip(side, 'addr', 'del', old+'/32', 'dev', dev)
         ip(side, 'addr', 'add', addr+'/24', 'dev', dev)
         ip(side, 'link', 'set', dev, 'multicast', 'on')
     start(binary, '--presence', env=profile('host'))
     # Allow membership reports and the first multicast announcement.
     idle, = helper('client', '--nearby') or helper('client', '--nearby')
-    assert idle['ip'] == '10.43.0.1' and idle['idle'] and not idle['chat_reachable']
+    assert idle['ip'] == '198.51.100.1' and idle['idle'] and not idle['chat_reachable']
     restored = start(binary, '--conversation', env=profile('host'))
     assert json.loads(line(restored))['t'] == 'listen_ready'
     idle, = helper('client', '--nearby')
-    assert idle['ip'] == '10.43.0.1' and idle['chat_reachable']
+    assert idle['ip'] == '198.51.100.1' and idle['chat_reachable']
     print('Multicast discovery with an unavailable and a recovered chat listener passed')

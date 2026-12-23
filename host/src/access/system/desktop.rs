@@ -169,7 +169,8 @@ impl Worker {
 }
 
 pub fn desktop(ip: Ipv4Addr) -> Result<()> {
-    ensure!(active() && local_peer(ip));
+    let local = mini_core::desktop::local();
+    ensure!(active() && local.addresses.contains(&ip));
     let owner = identity::current()?;
     let (host, mode) = match std::env::args().nth(3).as_deref() {
         Some("--access") => {
@@ -196,7 +197,7 @@ pub fn desktop(ip: Ipv4Addr) -> Result<()> {
     pipe.write(&Intro {
         ip,
         owner: owner.clone(),
-        name: mini_core::desktop::local().name,
+        name: local.name,
         mode,
     })?;
     Worker {

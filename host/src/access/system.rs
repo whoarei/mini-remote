@@ -475,7 +475,7 @@ impl Service {
             .last_check
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
         {
-            self.available = mini_core::desktop::local().addresses.contains(&ip) && local_peer(ip);
+            self.available = mini_core::desktop::local().addresses.contains(&ip);
             self.last_check = Some(Instant::now());
         }
         if self.available && self.listener.is_none() {

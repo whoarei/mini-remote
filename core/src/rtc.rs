@@ -48,7 +48,7 @@ fn clean_sdp(sdp: &str, ip: Ipv4Addr) -> Result<String> {
     }
     ensure!(
         count > 0 && out.contains("a=fingerprint:"),
-        "no matching LAN candidate or fingerprint"
+        "no matching UDP host candidate or fingerprint"
     );
     Ok(out)
 }

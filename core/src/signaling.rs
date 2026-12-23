@@ -306,8 +306,14 @@ fn merge_devices(
     active.into_iter().collect()
 }
 
+/// An individual network endpoint. The OS chooses the route, including VPNs.
+/// Address class is not an authorization decision.
+pub fn is_device_ipv4(ip: Ipv4Addr) -> bool {
+    !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() && !ip.is_broadcast()
+}
+
 pub fn local_peer(remote: Ipv4Addr) -> bool {
-    if !remote.is_private() && !remote.is_link_local() {
+    if !is_device_ipv4(remote) {
         return false;
     }
     if_addrs::get_if_addrs()
@@ -316,7 +322,9 @@ pub fn local_peer(remote: Ipv4Addr) -> bool {
         .any(|i| {
             if let if_addrs::IfAddr::V4(a) = i.addr {
                 let mask = u32::from(a.netmask);
-                mask != 0 && u32::from(a.ip) & mask == u32::from(remote) & mask
+                mask != 0
+                    && is_device_ipv4(a.ip)
+                    && u32::from(a.ip) & mask == u32::from(remote) & mask
             } else {
                 false
             }

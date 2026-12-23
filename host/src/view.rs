@@ -126,14 +126,10 @@ fn connect() -> Result<()> {
         bail!("未知连接方式");
     }
     let remote = r.ip.parse::<Ipv4Addr>().context("请填写设备 IPv4 地址")?;
-    ensure!(
-        if matches!(r.mode.as_str(), "request" | "watch") {
-            direct::allowed(remote)
-        } else {
-            direct::ControlScope::default().allows(remote)
-        },
-        "请检查私网地址或先完成跨网段添加"
-    );
+    ensure!(is_device_ipv4(remote), "请填写对方设备的 IPv4 单播地址");
+    if matches!(r.mode.as_str(), "request" | "watch") {
+        ensure!(direct::allowed(remote), "请先完成跨网段添加");
+    }
     ensure!(
         !mini_core::desktop::local().addresses.contains(&remote),
         "不能连接本机"

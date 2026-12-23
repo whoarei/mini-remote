@@ -8,6 +8,7 @@ static bool bindIndicatorThread();
 #include <shlobj.h>
 #include <bcrypt.h>
 #include <iphlpapi.h>
+#include <mstcpip.h>
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "ws2_32.lib")
 #include "agent_diagnostics.inc"

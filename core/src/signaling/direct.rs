@@ -1,6 +1,6 @@
 //! Short, unauthenticated availability queries. Only the public discovery
 //! fields cross this connection. Never use a reply as proof of identity.
-use super::{local_peer, parse_device, Announcement, Device, ServiceInfo, SERVICE};
+use super::{is_device_ipv4, local_peer, parse_device, Announcement, Device, ServiceInfo, SERVICE};
 use anyhow::{ensure, Context, Result};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -27,11 +27,8 @@ fn parse(value: &str) -> Result<BTreeSet<Ipv4Addr>> {
         }
         let ip: Ipv4Addr = token
             .parse()
-            .context("请填写单个私网 IPv4 地址，多个地址用逗号分隔")?;
-        ensure!(
-            ip.is_private(),
-            "只允许 10、172.16 至 172.31 或 192.168 开头的私网 IPv4 地址"
-        );
+            .context("请填写单个 IPv4 地址，多个地址用逗号分隔")?;
+        ensure!(is_device_ipv4(ip), "请填写对方设备的 IPv4 单播地址");
         peers.insert(ip);
         ensure!(peers.len() <= 16, "最多添加 16 个直连地址");
     }
@@ -49,7 +46,7 @@ pub fn configured() -> Result<BTreeSet<Ipv4Addr>> {
 
 pub(crate) fn additions(value: &str) -> Result<BTreeSet<Ipv4Addr>> {
     let peers = parse(value)?;
-    ensure!(!peers.is_empty(), "请输入对方的私网 IPv4 地址");
+    ensure!(!peers.is_empty(), "请输入对方的 IPv4 地址");
     let local = crate::desktop::local();
     ensure!(
         !local.addresses.iter().any(|ip| peers.contains(ip)),
@@ -94,8 +91,8 @@ fn change(edit: impl FnOnce(&mut BTreeSet<Ipv4Addr>)) -> Result<()> {
 
 pub(crate) fn remember(ip: Ipv4Addr) -> Result<()> {
     ensure!(
-        ip.is_private() && !crate::desktop::local().addresses.contains(&ip),
-        "不能添加本机或非私网地址"
+        is_device_ipv4(ip) && !crate::desktop::local().addresses.contains(&ip),
+        "请填写其他设备的 IPv4 地址"
     );
     change(|peers| {
         peers.insert(ip);
@@ -120,10 +117,9 @@ pub fn save(value: &str) -> Result<()> {
     change(|current| *current = peers)
 }
 
-// Only normal desktop connections can opt in. Keep multicast discovery
-// and pre-login services restricted to directly attached subnets.
+// Chat, IP-only requests and invitations still require a local or saved peer.
 pub fn allowed(ip: Ipv4Addr) -> bool {
-    local_peer(ip) || (ip.is_private() && configured().is_ok_and(|set| set.contains(&ip)))
+    local_peer(ip) || configured().is_ok_and(|set| set.contains(&ip))
 }
 
 /// Password and existing-grant control have their own authentication. This
@@ -142,15 +138,12 @@ impl ControlScope {
     }
     pub fn validate(&self) -> Result<()> {
         if let Some(set) = &self.0 {
-            ensure!(set.len() <= 16 && set.iter().all(Ipv4Addr::is_private));
+            ensure!(set.len() <= 16 && set.iter().copied().all(is_device_ipv4));
         }
         Ok(())
     }
     pub fn allows(&self, ip: Ipv4Addr) -> bool {
-        if ip.is_link_local() {
-            return local_peer(ip);
-        }
-        ip.is_private()
+        is_device_ipv4(ip)
             && self
                 .0
                 .as_ref()
@@ -159,7 +152,7 @@ impl ControlScope {
 }
 
 pub fn needs_setup(ip: Ipv4Addr) -> bool {
-    ip.is_private() && !allowed(ip)
+    is_device_ipv4(ip) && !allowed(ip)
 }
 
 #[derive(serde::Serialize)]
@@ -176,7 +169,7 @@ fn source_address(ip: Ipv4Addr) -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     socket.connect((ip, CHAT)).ok()?;
     match socket.local_addr().ok()?.ip() {
-        std::net::IpAddr::V4(source) if source.is_private() => Some(source),
+        std::net::IpAddr::V4(source) if is_device_ipv4(source) => Some(source),
         _ => None,
     }
 }
@@ -250,7 +243,7 @@ fn read_until(mut socket: &TcpStream, mut buf: &mut [u8], end: Instant) -> Resul
 
 /// A readiness hint only. The caller still performs the full bound login.
 pub fn desktop_ready(ip: Ipv4Addr, id: &str) -> bool {
-    ControlScope::default().allows(ip)
+    is_device_ipv4(ip)
         && query(ip, CONTROL, Instant::now() + TIMEOUT).is_ok_and(|d| bound_desktop(&d, id))
 }
 
@@ -384,23 +377,25 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
-    fn only_individual_private_addresses_can_be_configured() {
-        let valid = parse("10.1.2.3, 172.31.1.2，192.168.1.5\n10.1.2.3").unwrap();
-        assert_eq!(valid.len(), 3);
+    fn individual_addresses_can_use_any_network() {
+        let valid = parse(
+            "10.1.2.3, 172.31.1.2，192.168.1.5\n10.1.2.3 100.64.10.20 1.1.1.1 172.32.1.2 169.254.1.1",
+        )
+        .unwrap();
+        assert_eq!(valid.len(), 7);
+        assert!(valid.contains(&Ipv4Addr::new(100, 64, 10, 20)));
         assert!(parse("").unwrap().is_empty());
         for bad in [
-            "1.1.1.1",
-            "172.32.1.2",
             "10.1.2.0/24",
             "localhost",
-            "169.254.1.1",
             "127.0.0.1",
             "0.0.0.0",
             "224.0.0.1",
+            "255.255.255.255",
             "::1",
             "192.168.1.2:80",
         ] {
-            assert!(parse(bad).is_err());
+            assert!(parse(bad).is_err(), "{bad}");
         }
         assert!(parse(
             &(1..=17)
@@ -478,12 +473,24 @@ mod tests {
 mod control_scope_tests {
     use super::*;
     #[test]
-    fn private_scope_never_includes_internet_loopback_or_multicast() {
+    fn default_and_saved_control_sources_accept_individual_ipv4_addresses() {
         let scope = ControlScope::default();
-        for ip in ["10.10.1.20", "172.30.10.9", "192.168.50.1"] {
-            assert!(scope.allows(ip.parse().unwrap()));
+        for ip in [
+            "10.10.1.20",
+            "172.30.10.9",
+            "192.168.50.1",
+            "100.64.10.20",
+            "169.254.1.1",
+            "8.8.8.8",
+            "172.32.0.1",
+        ] {
+            let ip = ip.parse().unwrap();
+            assert!(scope.allows(ip));
+            let saved = ControlScope(Some([ip].into()));
+            saved.validate().unwrap();
+            assert!(saved.allows(ip));
         }
-        for ip in ["8.8.8.8", "127.0.0.1", "0.0.0.0", "224.0.0.1", "172.32.0.1"] {
+        for ip in ["127.0.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255"] {
             let ip = ip.parse().unwrap();
             assert!(!scope.allows(ip));
             let bad = ControlScope(Some([ip].into()));

@@ -154,8 +154,8 @@ async function localInfo() {
     share.hidden = !hostPaused;
     share.disabled = false;
     hostMessage.textContent = hostPaused ? '已暂停被控' :
-      connecting ? '请先结束当前远控会话' : !addresses.value ? '未找到局域网地址' :
-      local.addresses.length > 1 ? '选择与对方在同一局域网的网卡地址' : '临时协助需你确认，长期访问按下方设置生效。';
+      connecting ? '请先结束当前远控会话' : !addresses.value ? '未找到可用的 IPv4 地址' :
+      local.addresses.length > 1 ? '请选择对方能访问的网卡地址' : '临时协助需你确认，长期访问按下方设置生效。';
     return true;
   } catch {
     if (sharing || revision!==localRevision) return;

@@ -5,6 +5,7 @@ use mini_core::{
     access::{Keys, PasswordFile},
     desktop,
     host_policy::{fingerprint, Permissions},
+    signaling::is_device_ipv4,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -35,7 +36,7 @@ pub fn addresses() -> Vec<(Ipv4Addr, String)> {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|a| match a.ip() {
-            std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => Some((ip, a.name)),
+            std::net::IpAddr::V4(ip) if is_device_ipv4(ip) => Some((ip, a.name)),
             _ => None,
         })
         .collect();
@@ -274,7 +275,7 @@ pub fn use_service(ip: Ipv4Addr) -> Result<bool> {
 pub fn profile(selected: &[String], password: bool, restricted: bool) -> Result<Value> {
     let _lock = STORE.lock().unwrap();
     let s = Store::read(&path()?)?;
-    ensure!(s.ip().is_some_and(|ip| ip.is_private()), "请先选择私网地址");
+    ensure!(s.ip().is_some(), "请先选择本机 IPv4 地址");
     let keys = s.keys.context("请先保存桌面访问设置")?;
     let permissions = if selected.is_empty() && !password {
         ensure!(

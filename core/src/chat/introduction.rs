@@ -74,7 +74,7 @@ pub(super) fn incoming(
     rx: Receiver<Event>,
     emit: &dyn Fn(Value),
 ) -> Result<()> {
-    ensure!(ip.is_private() && addr(s.local_addr()?)?.is_private());
+    ensure!(signaling::is_device_ipv4(ip) && signaling::is_device_ipv4(addr(s.local_addr()?)?));
     s.set_read_timeout(Some(Duration::from_secs(1)))?;
     let mut magic = [0; 4];
     s.read_exact(&mut magic)?;
@@ -158,7 +158,10 @@ fn request(ip: Ipv4Addr, rx: &Receiver<Event>, progress: impl FnOnce()) -> Resul
     }
     let mut s = TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(4))
         .context("无法联系对方，请检查 IP、网络和端口 47322")?;
-    ensure!(addr(s.local_addr()?)?.is_private(), "请使用私网地址连接");
+    ensure!(
+        signaling::is_device_ipv4(addr(s.local_addr()?)?),
+        "请检查本机 IPv4 地址"
+    );
     signaling::handshake_timeout(&s)?;
     s.write_all(MAGIC)?;
     let mut channel = establish(s, true, Some(""), None, Purpose::Introduction)

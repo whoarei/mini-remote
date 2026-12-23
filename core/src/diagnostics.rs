@@ -169,11 +169,11 @@ pub fn report(state: Health) -> Value {
         checks.push(json!({"label":label,"value":value,"warning":warning}))
     };
     add(
-        "局域网",
+        "本机 IPv4",
         if addresses > 0 {
             format!("{addresses} 个可用地址")
         } else {
-            "未检测到局域网地址".into()
+            "未检测到可用的 IPv4 地址".into()
         },
         addresses == 0,
     );

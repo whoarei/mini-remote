@@ -142,7 +142,7 @@ async function run() {
             }
             if (cmd === 'chat' && args.request.op==='direct_add') {
               const {value,sid}=args.request;
-              if(value==='bad')return args.events.onmessage({t:'direct_result',sid,error:'请输入私网 IPv4 地址'});
+              if(value==='bad')return args.events.onmessage({t:'direct_result',sid,error:'请输入对方的 IPv4 地址'});
               args.events.onmessage({t:'direct_progress',sid,ip:value,waiting:true});
               window.finishDirect=error=>{
                 if(!error&&!window.directValue.includes(value))window.directValue.push(value);
@@ -410,8 +410,8 @@ async function run() {
     await click('#direct-copy');
     const invitation=await page.evaluate(()=>window.copied);
     assert.match(invitation,/192\.168\.1\.102/);
-    await get('#direct-input').fill(invitation.replace('192.168.1.102','10.2.3.4'));
-    assert.equal(await get('#direct-input').inputValue(),'10.2.3.4');
+    await get('#direct-input').fill(invitation.replace('192.168.1.102','100.64.10.20'));
+    assert.equal(await get('#direct-input').inputValue(),'100.64.10.20');
     await click('#direct-save');
     await get('#direct-wait').waitFor();
     assert.match(await get('#direct-wait').innerText(),/等待对方确认/);
@@ -425,7 +425,7 @@ async function run() {
     assert.match(await get('#direct-error').innerText(),/已拒绝/);
     await click('#direct-save');
     await page.evaluate(()=>window.finishDirect(''));
-    assert.deepEqual(await page.evaluate(()=>window.directValue),['10.22.33.44','10.2.3.4']);
+    assert.deepEqual(await page.evaluate(()=>window.directValue),['10.22.33.44','100.64.10.20']);
     await get('#direct-help').waitFor();
     await shot('windows-direct');
     await click('#direct-help button');
@@ -437,7 +437,7 @@ async function run() {
     await page.evaluate(()=>window.restored=true);
     await click('.direct-peer:first-child .direct-primary');
     assert.equal(await get('.direct-peer:first-child .state').innerText(),'已发现');
-    await click('[aria-label="移除 10.2.3.4"]');
+    await click('[aria-label="移除 100.64.10.20"]');
     await click('.direct-confirm');
     assert.deepEqual(await page.evaluate(()=>window.directValue),['10.22.33.44']);
     await click('#direct-cancel');

@@ -440,7 +440,7 @@ fn theme_icon_in_webview() {
         #[allow(deprecated)]
         app.run_iteration(|_, _| {});
         if let Ok(result) = rx.try_recv() {
-            assert_eq!(result, "请重新选择本机局域网地址");
+            assert_eq!(result, "请重新选择本机 IPv4 地址");
             break;
         }
         assert!(Instant::now() < deadline, "host completion event missing");

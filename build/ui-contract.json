@@ -74,7 +74,7 @@
     "schema": 1,
     "checks": [
       {
-        "label": "局域网",
+        "label": "本机 IPv4",
         "value": "1 个可用地址",
         "warning": false
       },
@@ -111,6 +111,6 @@
         "age": "1 小时前"
       }
     ],
-    "summary": "mini-remote · 本机状态\n局域网  1 个可用地址\n设备会话  可接收会话\n本机访问  空闲"
+    "summary": "mini-remote · 本机状态\n本机 IPv4  1 个可用地址\n设备会话  可接收会话\n本机访问  空闲"
   }
 }

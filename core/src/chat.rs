@@ -1,5 +1,6 @@
 //! Device conversations. Noise XX encrypts the link but does not certify
 //! the device name or IP. Desktop permissions remain separate.
+use crate::signaling::is_device_ipv4;
 use anyhow::{bail, ensure, Context, Result};
 use base64::prelude::*;
 use serde_json::{json, Value};
@@ -111,7 +112,7 @@ impl Hub {
                                 break;
                             };
                             if let (Some(h), Ok(ip)) = (hub.upgrade(), addr(a)) {
-                                if ip.is_private() || ip.is_link_local() {
+                                if is_device_ipv4(ip) {
                                     let _ = h.open(ip, Some(stream), emit.clone(), None);
                                 }
                             }
@@ -164,10 +165,8 @@ impl Hub {
         ensure!(links.len() < 16, "会话已满");
         let restricted = stream.is_some() && !remote(ip);
         if restricted {
-            // The only pre-consent entry point is an explicit introduction
-            // from another private IPv4 on a private interface.
-            ensure!(ip.is_private() && !crate::desktop::local().addresses.contains(&ip));
-            ensure!(addr(stream.as_ref().unwrap().local_addr()?)?.is_private());
+            // An unsaved, routed peer may only request an introduction.
+            ensure!(!crate::desktop::local().addresses.contains(&ip));
             let mut pending = self.introductions.lock().unwrap();
             ensure!(pending.len() < 4 && pending.insert(ip));
         }

@@ -300,7 +300,7 @@ fn share_worker(
     use std::io::{BufRead, BufReader};
     ensure!(
         desktop::local().addresses.contains(&ip),
-        "请重新选择本机局域网地址"
+        "请重新选择本机 IPv4 地址"
     );
     let standby = access == Some(DesktopMode::Standby);
     let viewing = watch.is_some();

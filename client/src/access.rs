@@ -119,10 +119,7 @@ impl Request {
             _ => anyhow::bail!("未知连接方式"),
         }
         let (remote, identity) = self.resolve()?;
-        ensure!(
-            direct::ControlScope::default().allows(remote),
-            "远控仅支持私网 IPv4 或本地链路地址"
-        );
+        ensure!(is_device_ipv4(remote), "请填写对方设备的 IPv4 单播地址");
         ensure!(
             !mini_core::desktop::local().addresses.contains(&remote),
             "不能连接本机"

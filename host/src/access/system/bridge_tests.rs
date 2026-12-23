@@ -52,6 +52,32 @@ fn attach(service: &mut Service, password: Option<PasswordFile>) -> Result<Arc<U
 }
 
 #[test]
+fn one_time_desktop_approval_accepts_routed_ipv4_peers() -> Result<()> {
+    let m = machine()?;
+    let expected = format!("mr1-{}", "ab".repeat(32));
+    let open = |remote| {
+        let mut hello = intro(&m, None);
+        hello.mode = Mode::Once {
+            remote,
+            expected: expected.clone(),
+        };
+        DesktopLink::new(hello, IP, 3, &m, OWNER)
+    };
+    for remote in [
+        Ipv4Addr::new(100, 64, 10, 20),
+        Ipv4Addr::new(203, 0, 113, 7),
+    ] {
+        let desktop = open(remote)?;
+        let once = desktop.once.as_ref().unwrap();
+        assert_eq!(once.remote, remote);
+        assert_eq!(once.expected, expected);
+        assert!(desktop.policy.is_none());
+    }
+    assert!(open(Ipv4Addr::LOCALHOST).is_err());
+    Ok(())
+}
+
+#[test]
 fn desktop_grants_are_scoped_to_owner_host_interface_and_connection() -> Result<()> {
     let m = machine()?;
     let hello = || intro(&m, m.password.clone());

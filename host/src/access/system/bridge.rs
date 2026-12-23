@@ -247,9 +247,7 @@ impl DesktopLink {
                 (Some(Arc::new(policy)), None)
             }
             Mode::Once { remote, expected } => {
-                ensure!(
-                    identity::valid(&expected) && (remote.is_private() || remote.is_link_local())
-                );
+                ensure!(identity::valid(&expected) && is_device_ipv4(remote));
                 (
                     None,
                     Some(Once {

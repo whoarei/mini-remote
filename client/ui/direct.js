@@ -20,7 +20,7 @@ const openDirect = (() => {
     $('#dial').disabled = !enabled;
   }
   function note() {
-    if (!local.value) share.textContent = '没有可用的私网地址，请检查网络连接。';
+    if (!local.value) share.textContent = '没有可用的 IPv4 地址，请检查网络连接。';
     else if (copied && copied !== local.value) share.textContent = '本机 IP 已切换，请重新复制邀请发给对方。';
     else if (local.length > 1) share.textContent = '有多个本机 IP，请选对方能访问的地址，再复制邀请。';
     else share.textContent = '也可以把邀请发给对方，由对方发起添加，你只需确认。';
@@ -170,7 +170,7 @@ const openDirect = (() => {
   }
   async function add(value) {
     if (outgoing) return;
-    if (!value) { message('请输入对方的私网 IPv4 地址或粘贴邀请'); field.focus(); return; }
+    if (!value) { message('请输入对方的 IPv4 地址或粘贴邀请'); field.focus(); return; }
     ++revision;
     clearTimeout(timer);
     const sid = outgoing = 'd-'+crypto.randomUUID();
@@ -264,7 +264,7 @@ const openDirect = (() => {
       const [saved,desktop] = await Promise.all([invoke('direct_peers',{remove:null}),invoke('local_desktop')]);
       if (ticket !== revision || !dialog.open) return;
       addresses = saved;
-      for (const a of desktop.addresses.filter(a=>!a.startsWith('169.254.'))) local.add(new Option(a,a));
+      for (const a of desktop.addresses) local.add(new Option(a,a));
       if (!local.length) local.add(new Option('暂无地址',''));
       local.disabled = local.length <= 1;
       copy.disabled = !local.value;

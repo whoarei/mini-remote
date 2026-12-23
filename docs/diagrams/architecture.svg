@@ -64,7 +64,7 @@
   </g>
   <g id="network">
     <rect x="426" y="109" width="188" height="32" rx="16" fill="#f3f6fa" stroke="none" stroke-width="1.5"/>
-    <text x="520" y="130.6" font-size="16" font-weight="650" text-anchor="middle" fill="#526a83">私网内点对点通信</text>
+    <text x="520" y="130.6" font-size="16" font-weight="650" text-anchor="middle" fill="#526a83">IPv4 点对点通信</text>
     <path d="M732 204 L308 204" fill="none" stroke="#526a83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 6" marker-end="url(#arr-n)"/>
     <text x="520" y="193" font-size="18" font-weight="600" text-anchor="middle" fill="#526a83">mDNS  ·  同网段公告</text>
     <path d="M308 266 L732 266" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arr-b)" marker-end="url(#arr-b)"/>

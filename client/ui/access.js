@@ -235,7 +235,7 @@ window.hostAccess=(()=>{
         <small id="service-password-hint"></small>
         <div id="service-grants"></div>
         <label><input type="checkbox" id="service-restrict">限制远控连接来源</label>
-        <small>开启后只允许同网段和已保存的直连地址。更改直连列表后需更新服务配置。关闭时允许可达的私网地址进行认证。</small>
+        <small>开启后只允许同网段和已保存的直连地址。更改直连列表后需更新服务配置。关闭时，任何能连接本机的 IPv4 地址都可发起认证。</small>
       </div>
       <small id="service-risk">请仅为可信人员勾选登录前、锁屏及后台访问方式。每人都能操作同一桌面，登录或解锁仍需系统验证。</small>
       <div class="row service-actions"><button id="service-manage" disabled>安装服务</button><button id="service-remove" hidden>卸载服务</button></div>
@@ -393,7 +393,7 @@ window.hostAccess=(()=>{
         (methods?'允许通过'+methods+'在登录前、锁屏和退出托盘后控制本机（'+saved.ip+'）。':'仅在桌面解锁且托盘运行时接受长期访问。')+
         (install?'将安装开机服务。':'将替换整机授权并重启访问服务，已有连接会断开。')+
         (linuxDesktop?'':'防火墙规则适用于域、专用和公用网络。')+
-        (restrict.checked?'仅允许本地子网和本次保存的直连地址。':'允许可达的私网地址发起认证。');
+        (restrict.checked?'仅允许本地子网和本次保存的直连地址。':'允许所有可达的 IPv4 地址发起认证，包括公网地址。');
       try{
         let result;
         if(await write(async()=>{

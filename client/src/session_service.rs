@@ -319,7 +319,7 @@ fn setup(action: ServiceAction, profile: Option<&Profile>) -> Result<i32> {
             "--configure"
         };
         let scope = match &profile.scope.0 {
-            None => "private".to_owned(),
+            None => "ipv4".to_owned(),
             Some(set) => set.iter().fold("local".to_owned(), |mut s, ip| {
                 s.push(',');
                 s.push_str(&ip.to_string());

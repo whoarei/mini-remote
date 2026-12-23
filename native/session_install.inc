@@ -104,34 +104,7 @@ struct Bstr {
     ~Bstr() { SysFreeString(text); }
     operator BSTR() const { return text; }
 };
-// The network profile may be public. Internet addresses are never added.
-std::wstring permittedSources = L"LocalSubnet";
-bool selectSources(std::wstring spec) {
-    if (spec == L"private") {
-        permittedSources = L"LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16";
-        return true;
-    }
-    if (!spec.starts_with(L"local") || spec.size() > 261)
-        return false;
-    permittedSources = L"LocalSubnet";
-    size_t cursor = 5;
-    for (int i = 0; cursor < spec.size(); ++i) {
-        if (i >= 16 || spec[cursor++] != L',')
-            return false;
-        const auto end = spec.find(L',', cursor);
-        const auto address = spec.substr(cursor, end - cursor);
-        IN_ADDR ip{};
-        if (InetPtonW(AF_INET, address.c_str(), &ip) != 1)
-            return false;
-        const auto bytes = ip.S_un.S_un_b;
-        if (!(bytes.s_b1 == 10 || (bytes.s_b1 == 172 && bytes.s_b2 >= 16 && bytes.s_b2 < 32) ||
-              (bytes.s_b1 == 192 && bytes.s_b2 == 168)))
-            return false;
-        permittedSources += L"," + address;
-        cursor = end;
-    }
-    return true;
-}
+#include "session_sources.inc"
 bool firewall(const std::wstring &exe, bool enable) {
     ComPtr<INetFwPolicy2> policy;
     ComPtr<INetFwRules> rules;

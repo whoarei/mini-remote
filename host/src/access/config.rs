@@ -91,7 +91,7 @@ pub fn configure(action: &str) -> Result<()> {
                         );
                     } else {
                         output(
-                            json!({"t":"error","sid":message.0,"id":message.1,"message":"会话不可用，请检查局域网地址或会话状态"}),
+                            json!({"t":"error","sid":message.0,"id":message.1,"message":"会话不可用，请检查设备地址或会话状态"}),
                         );
                     }
                 } else if listening {

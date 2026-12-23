@@ -89,7 +89,7 @@ fn run() -> Result<()> {
     }
     let ip = std::env::args()
         .nth(1)
-        .context("provide local LAN IP")?
+        .context("provide local IPv4 address")?
         .parse::<Ipv4Addr>()?;
     serve(ip)
 }
@@ -110,8 +110,8 @@ pub fn windows_host(ip: Ipv4Addr) -> Result<()> {
 }
 fn serve(ip: Ipv4Addr) -> Result<()> {
     ensure!(
-        local_peer(ip) && active(),
-        "LAN interface or desktop unavailable"
+        mini_core::desktop::local().addresses.contains(&ip) && active(),
+        "IPv4 interface or desktop unavailable"
     );
     access::serve(ip)
 }

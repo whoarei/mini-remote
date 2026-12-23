@@ -18,7 +18,6 @@ UNIT = 'mini-remote-login.service'
 HOST = '/usr/lib/mini-remote/mini-host'
 CONFIG = Path('/etc/mini-remote/login.json')
 LOGIN = 'org.freedesktop.login1'
-LAN = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 
 
 def systemctl(*args):
@@ -95,9 +94,10 @@ def address(interface):
                                    timeout=.4)
     for dev in json.loads(data):
         if dev['ifname'] == interface:
-            for entry in dev['addr_info']:
-                ip = ipaddress.IPv4Address(entry['local'])
-                if any(ip in net for net in LAN):
+            # Match the desktop's address ordering on multi-address interfaces.
+            addresses = sorted(ipaddress.IPv4Address(entry['local']) for entry in dev['addr_info'])
+            for ip in addresses:
+                if not (ip.is_unspecified or ip.is_loopback or ip.is_multicast or int(ip) == 0xffffffff):
                     return str(ip)
     return None
 

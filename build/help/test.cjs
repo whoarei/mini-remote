@@ -47,7 +47,7 @@ async function test() {
       assert(await $('#cli-sessions').isVisible());
       assert(await $('#direct').isVisible());
       const controller=await $('#controller').innerText();
-      assert(controller.includes('输入对方的私网 IPv4') && controller.includes('同意添加'));
+      assert(controller.includes('输入对方的 IPv4 地址') && controller.includes('同意添加') && controller.includes('Tailscale'));
       for (const os of ['windows','deepin']) {
         const figures = $('#direct ~ .gallery:not(#manual ~ .gallery) figure[data-os='+os+']');
         assert.equal(await figures.count(),2);

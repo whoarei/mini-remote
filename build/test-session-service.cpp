@@ -1,6 +1,9 @@
 // Exercise the same pipe framing used for desktop control with synthetic
 // data only. No SCM changes, capture or input on this machine.
 #define NOMINMAX
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <mstcpip.h>
 #include <windows.h>
 #include <cassert>
 #include <cstdio>
@@ -496,6 +499,7 @@ static void pairPipe() {
 // Exercise the elevated reconfiguration sequence with no SCM or registry
 // side effects. Both the broker and listener command lines must match.
 namespace configTest {
+#include "../native/session_sources.inc"
 constexpr auto Program = L"\\MiniRemoteSession.exe";
 constexpr auto Worker = L"\\MiniRemoteAccess.exe";
 constexpr auto Access = L"MiniRemoteAccess";
@@ -546,6 +550,13 @@ bool start(PCWSTR name) {
 bool firewall(const std::wstring &, bool) {return true;}
 #include "../native/session_configure.inc"
 void test() {
+    assert(selectSources(L"ipv4") && permittedSources == L"0.0.0.0-255.255.255.255");
+    assert(selectSources(L"local") && permittedSources == L"LocalSubnet");
+    assert(selectSources(L"local,100.64.10.20,203.0.113.7"));
+    assert(permittedSources == L"LocalSubnet,100.64.10.20,203.0.113.7");
+    for (auto bad : {L"*", L"ipv4,10.0.0.1", L"local,*", L"local,10.0.0.0/8", L"local,0.0.0.0",
+                     L"local,127.0.0.1", L"local,224.0.0.1", L"local,255.255.255.255"})
+        assert(!selectSources(bad));
     owner = L"other";
     assert(configure(hash, hash) == 6 && events.empty());
     owner = L"owner";

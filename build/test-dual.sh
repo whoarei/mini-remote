@@ -13,11 +13,21 @@ trap 'kill "$ns" 2>/dev/null || true' EXIT
 sleep .15
 ip link add mr1 type veth peer name mr2
 ip link set mr2 netns "$ns"
-ip addr add 192.168.88.1/24 dev mr1
 ip link set mr1 up
 nsenter -t "$ns" -n ip link set lo up
-nsenter -t "$ns" -n ip addr add 192.168.88.2/24 dev mr2
 nsenter -t "$ns" -n ip link set mr2 up
+if [ "${LAB_ROUTED:-}" = 1 ]; then
+    # Test real TCP signaling and UDP media over two routed /32 interfaces.
+    test "${LAB_TAURI:-}" = 1
+    export LAB_IP=100.64.10.20
+    ip addr add "$LAB_IP/32" dev mr1
+    nsenter -t "$ns" -n ip addr add 203.0.113.7/32 dev mr2
+    ip route add 203.0.113.7/32 dev mr1
+    nsenter -t "$ns" -n ip route add "$LAB_IP/32" dev mr2
+else
+    ip addr add "$LAB_IP/24" dev mr1
+    nsenter -t "$ns" -n ip addr add 192.168.88.2/24 dev mr2
+fi
 mkfifo "$dir/access"
 if [ "${LAB_TAURI:-}" = 1 ]; then
     echo '{"op":"initialize"}' | "$LAB_BIN" --storage >/dev/null

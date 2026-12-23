@@ -1,5 +1,5 @@
 //! Local UI capabilities. Never advertise these as remote access permissions.
-use crate::signaling::{direct, Device};
+use crate::signaling::{direct, is_device_ipv4, Device};
 use anyhow::{Context, Result};
 use std::{net::Ipv4Addr, path::PathBuf, time::Duration};
 
@@ -31,7 +31,7 @@ pub fn local() -> DesktopInfo {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|interface| match interface.ip() {
-            std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => Some(ip),
+            std::net::IpAddr::V4(ip) if is_device_ipv4(ip) => Some(ip),
             _ => None,
         })
         .collect();
