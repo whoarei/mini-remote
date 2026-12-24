@@ -19,11 +19,11 @@ struct Api {
     new_decoder: DecoderCreate,
     decode: Decode,
     free_decoder: Destroy,
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     _library: libloading::Library,
 }
 impl Api {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     fn load() -> Option<Self> {
         unsafe {
             let lib = libloading::Library::new("libopus.so.0").ok()?;
@@ -39,7 +39,7 @@ impl Api {
             })
         }
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "android"))]
     fn load() -> Option<Self> {
         extern "C" {
             fn opus_encoder_create(rate: i32, channels: i32, app: i32, error: *mut i32) -> Handle;

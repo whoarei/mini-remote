@@ -1,5 +1,28 @@
 //! Windows keeps the listener in the service. Unix also supports routed descriptors.
 use super::*;
+
+#[cfg(all(test, windows))]
+#[test]
+fn changing_one_listener_keeps_other_addresses_available() -> Result<()> {
+    let a = Ipv4Addr::LOCALHOST;
+    let b = Ipv4Addr::new(127, 0, 0, 2);
+    let busy = TcpListener::bind((a, 0))?;
+    let port = busy.local_addr()?.port();
+    let mut group = Endpoint::Group(Default::default(), Default::default());
+    assert_eq!(group.refresh_group(&[a, b], port), [b]);
+    drop(busy);
+    assert_eq!(group.refresh_group(&[a, b], port), [a, b]);
+    let one = TcpStream::connect((a, port))?;
+    let two = TcpStream::connect((b, port))?;
+    let (s, _) = group.accept()?;
+    assert_eq!(s.local_addr()?.ip(), IpAddr::V4(a));
+    assert_eq!(group.refresh_group(&[b], port), [b]);
+    let (s, _) = group.accept()?;
+    assert_eq!(s.local_addr()?.ip(), IpAddr::V4(b));
+    drop((one, two));
+    assert!(group.refresh_group(&[], port).is_empty());
+    Ok(())
+}
 #[cfg(unix)]
 use std::os::unix::{
     io::{AsRawFd, FromRawFd, OwnedFd},
@@ -8,10 +31,29 @@ use std::os::unix::{
 
 pub(super) enum Endpoint {
     Bound(TcpListener),
+    #[cfg(windows)]
+    Group(BTreeMap<Ipv4Addr, TcpListener>, std::cell::Cell<usize>),
     #[cfg(unix)]
     Routed(UnixStream, std::cell::RefCell<Option<UnixStream>>),
 }
 impl Endpoint {
+    #[cfg(windows)]
+    pub fn refresh_group(&mut self, addresses: &[Ipv4Addr], port: u16) -> Vec<Ipv4Addr> {
+        let Self::Group(sockets, _) = self else {
+            unreachable!()
+        };
+        sockets.retain(|ip, _| addresses.contains(ip));
+        for &ip in addresses {
+            if let std::collections::btree_map::Entry::Vacant(entry) = sockets.entry(ip) {
+                if let Ok(socket) = TcpListener::bind((ip, port)) {
+                    if socket.set_nonblocking(true).is_ok() {
+                        entry.insert(socket);
+                    }
+                }
+            }
+        }
+        sockets.keys().copied().collect()
+    }
     pub fn open(ip: Ipv4Addr) -> Result<Self> {
         #[cfg(unix)]
         if std::env::args().any(|a| a == "--routed") {
@@ -39,6 +81,15 @@ impl Endpoint {
         }
         #[cfg(unix)]
         if std::env::args().any(|a| a == "--greeter") {
+            if let Ok(fd) = std::env::var("MINI_REMOTE_ROUTE_FD") {
+                let fd: i32 = fd.parse()?;
+                ensure!(fd >= 3);
+                let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+                ensure!(copy >= 0);
+                let socket = unsafe { UnixStream::from_raw_fd(copy) };
+                socket.set_nonblocking(true)?;
+                return Ok(Self::Routed(socket, Default::default()));
+            }
             if let Ok(fd) = std::env::var("MINI_REMOTE_LISTENER_FD") {
                 let fd: i32 = fd.parse()?;
                 ensure!(fd >= 3);
@@ -76,6 +127,22 @@ impl Endpoint {
     pub fn accept(&self) -> io::Result<(TcpStream, std::net::SocketAddr)> {
         match self {
             Self::Bound(s) => s.accept(),
+            #[cfg(windows)]
+            Self::Group(sockets, next) => {
+                for (i, s) in sockets
+                    .values()
+                    .enumerate()
+                    .cycle()
+                    .skip(next.get())
+                    .take(sockets.len())
+                {
+                    if let Ok(peer) = s.accept() {
+                        next.set((i + 1) % sockets.len());
+                        return Ok(peer);
+                    }
+                }
+                Err(io::ErrorKind::WouldBlock.into())
+            }
             #[cfg(unix)]
             Self::Routed(socket, pending) => {
                 let (marker, fd) = receive(socket)?;

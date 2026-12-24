@@ -17,6 +17,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+// The emulator's host alias must never connect to a running desktop client during tests.
+#[cfg(all(target_os = "android", feature = "android-lab"))]
+pub(crate) const PORT: u16 = 58422;
+#[cfg(not(all(target_os = "android", feature = "android-lab")))]
 pub(crate) const PORT: u16 = 47322;
 mod introduction;
 pub(crate) mod photos;

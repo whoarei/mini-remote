@@ -15,6 +15,8 @@ use std::{
 
 #[derive(Clone, Deserialize, Default)]
 pub(super) struct Policy {
+    #[cfg(unix)]
+    pub listen: Option<mini_core::network::Listen>,
     #[serde(default)]
     pub scope: mini_core::signaling::direct::ControlScope,
     // Exact administrator-approved methods for this login session.
@@ -87,10 +89,14 @@ impl Policy {
             permissions: Permissions,
             scope: Option<mini_core::signaling::direct::ControlScope>,
             login_session: String,
+            listen: Option<mini_core::network::Listen>,
         }
         let login: Login = serde_json::from_str(&super::input()?)
             .map_err(|_| anyhow::anyhow!("invalid login service configuration"))?;
         login.permissions.validate()?;
+        if let Some(listen) = &login.listen {
+            listen.validate()?;
+        }
         let allowed = login.permissions.allowed();
         let legacy = login.keys.is_none();
         let keys = match (login.keys, login.identity) {
@@ -111,6 +117,7 @@ impl Policy {
         ensure!(!login.permissions.paused && (login.password.is_some() || !allowed.is_empty()));
         Ok(Self {
             legacy,
+            listen: login.listen,
             scope,
             allowed,
             keys: Some(keys),
@@ -126,6 +133,10 @@ impl Policy {
         let mut policy: Self = serde_json::from_str(&super::input()?)
             .map_err(|_| anyhow::anyhow!("invalid access policy"))?;
         policy.scope.validate()?;
+        #[cfg(unix)]
+        if let Some(listen) = &policy.listen {
+            listen.validate()?;
+        }
         if let Some(rules) = policy.permissions.as_ref() {
             rules.validate()?;
             ensure!(!rules.paused, "远程访问已暂停");

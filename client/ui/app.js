@@ -296,14 +296,17 @@ versionButton.onclick = checkUpdate.onclick = async () => {
   try {
     const {current, latest, available, package:kind} = await queryUpdate();
     if (!updateDialog.open) return;
+    const differentService = kind !== 'deb' && accessPolicy.service === 'outdated';
     if (!available) {
-      updateMessage.textContent = `当前版本 ${current} 已是最新版本。`;
+      updateMessage.textContent = `当前版本 ${current} 已是最新版本。` +
+        (differentService && kind === 'setup' ? '\n远控服务与当前程序版本不同。可运行同版或更高版本的安装程序，按升级助手提示同步服务。' : '');
       return;
     }
     const confirmInstall = connecting || sharing;
     const method = kind==='deb'?'将下载并校验 ARM64 安装包和当前版本恢复包，安装需管理员授权。':kind==='setup' ? '安装版将下载并校验安装程序，静默覆盖安装。' :
       '便携版将下载 ZIP，按文件清单更新当前目录。';
     updateMessage.textContent = `当前版本 ${current}，发现新版本 ${latest}。\n${method}完成后自动重启 mini-remote。\n如需管理员授权，会在断开前请求。` +
+      (differentService ? '\n远控服务与当前程序版本不同。校验通过后将一并升级，保留原有授权。' : '') +
       (confirmInstall ? '\n下载不会断开连接，安装前会再次确认。' : '');
     dismissUpdate.textContent = '稍后';
     installUpdate.textContent = confirmInstall ? '下载更新' : '安装并重启';

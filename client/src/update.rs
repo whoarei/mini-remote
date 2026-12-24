@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::{self, BufRead, BufReader, Cursor, Read},
+    net::Ipv4Addr,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -443,6 +444,49 @@ struct Armed {
 }
 static ARMED: std::sync::Mutex<Option<Armed>> = std::sync::Mutex::new(None);
 
+// A different user EXE is diagnostic only. The elevated broker validates
+// the service against its own registration and checks the live listener.
+fn version_issue(ip: Option<&str>, addresses: &[Ipv4Addr]) -> &'static str {
+    if ip
+        .and_then(|s| s.parse().ok())
+        .is_some_and(|addr| !addresses.is_empty() && !addresses.contains(&addr))
+    {
+        "service_version_ip_mismatch"
+    } else {
+        "service_version_differs"
+    }
+}
+
+fn note_registration(state: &str) {
+    if state == "outdated" {
+        let (_, ip) = super::session_service::provisioned(None);
+        let reason = version_issue(ip.as_deref(), &mini_core::desktop::local().addresses);
+        upgrade("upgrade_check", "service_preflight", reason, None);
+    }
+}
+
+fn service_failure(reason: &str) -> anyhow::Error {
+    let detail = match reason {
+        "uac_cancelled" => "已取消管理员授权",
+        "authorization_failed" => "无法启动管理员授权，请检查 Windows 权限",
+        "uac_account_mismatch" => "请用当前 Windows 账户确认管理员授权",
+        "upgrade_busy" => "无法取得升级锁，请等待其他升级任务结束后重试",
+        "service_unavailable" => "无法读取远控服务配置或文件，请检查 MiniRemoteSession 和 MiniRemoteAccess 的安装状态和权限",
+        "service_path_mismatch" => "远控服务启动路径异常，请核对服务安装位置",
+        "service_owner_mismatch" => "远控服务由其他 Windows 账户管理，请切换到安装服务的账户升级",
+        "service_digest_mismatch" => "远控服务的文件与服务登记不一致或登记已变更。请确认没有其他安装任务，保留备用连接后检查服务文件",
+        "service_version_unreadable" => "无法核对服务或安装包的版本，请检查服务文件并重新下载官方安装包",
+        "service_newer" => "已安装的远控服务比更新包更新。请使用与服务同版或更高版本的安装包",
+        "service_stopped" => "远控服务未运行，请检查 Windows 服务 MiniRemoteSession 和 MiniRemoteAccess",
+        "listener_missing" => "访问服务未监听 TCP 47321，请检查端口占用，并确认服务保存的 IP 仍在本机。若网卡或组网连接已断开，请先恢复原地址再重试",
+        "service_stage_failed" => "无法暂存远控服务文件，请检查系统盘空间和服务目录权限",
+        "service_payload_failed" | "invalid_payload" => "无法准备或校验远控服务文件，请重新下载安装包",
+        "service_timeout" => "等待远控服务预检超时，请检查服务状态后重试",
+        _ => r"远控服务预检失败，请查看 %LOCALAPPDATA%\mini-remote\logs\upgrade.jsonl",
+    };
+    anyhow::anyhow!("{detail}。未开始安装")
+}
+
 fn launch(prepared: Prepared, manual: bool) -> Result<Armed> {
     use std::io::Write;
     // Load the embedded script from a private pipe to stay below CreateProcess'
@@ -479,15 +523,16 @@ fn launch(prepared: Prepared, manual: bool) -> Result<Armed> {
     )?;
     let mut ready = String::new();
     BufReader::new(helper.stdout.take().unwrap()).read_line(&mut ready)?;
-    match ready.trim() {
+    let reply = ready.trim();
+    if let Some(reason) = reply.strip_prefix("DENIED ") {
+        return Err(service_failure(reason));
+    }
+    match reply {
         "READY" => Ok(Armed { prepared, helper }),
         "CONFLICT" => {
             anyhow::bail!("新版文件与当前目录中的自有文件重名，请移开冲突文件或解压到新目录")
         }
         "BUSY" => anyhow::bail!("请先结束正在运行的 mrctl 或卸载程序并检查目录权限"),
-        "DENIED" => {
-            anyhow::bail!("服务未就绪、版本或管理账户不匹配，或管理员授权已取消。未开始安装")
-        }
         _ => anyhow::bail!("无法准备更新，请检查安装包、占用情况和目录权限"),
     }
 }
@@ -508,6 +553,9 @@ pub fn manual() -> Result<()> {
     let mut args = env::args_os().skip(2);
     let setup = PathBuf::from(args.next().context("缺少安装包")?);
     let root = PathBuf::from(args.next().context("缺少安装目录")?);
+    // Setup runs a temporary copy of the NEW app. Compare the installed
+    // executable with the service, never the temporary process's digest.
+    note_registration(super::session_service::status_for_file(&root.join(EXE))?);
     let stage = tempfile::Builder::new()
         .prefix(".mini-update-")
         .tempdir_in(&root)?;
@@ -585,6 +633,7 @@ pub async fn check_update() -> Result<Update, String> {
 #[tauri::command]
 pub async fn prepare_update(version: String, package: Package) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        note_registration(super::session_service::status());
         upgrade("upgrade_phase", "download", "started", None);
         let prepared = prepare(&version, package).map_err(|e| {
             upgrade("upgrade_failed", "download", "prepare_failed", None);
@@ -617,6 +666,38 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::{write::SimpleFileOptions, ZipWriter};
+
+    #[test]
+    fn a_different_app_is_a_diagnostic_not_an_install_refusal() {
+        let local = [Ipv4Addr::new(192, 168, 1, 7)];
+        let saved = "192.168.1.8";
+        let problem = version_issue(Some(saved), &local);
+        assert_eq!(problem, "service_version_ip_mismatch");
+        for ip in [None, Some(""), Some("invalid"), Some("192.168.1.7")] {
+            assert_eq!(version_issue(ip, &local), "service_version_differs");
+        }
+        assert_eq!(version_issue(Some(saved), &[]), "service_version_differs");
+    }
+
+    #[test]
+    fn service_refusals_are_actionable_and_do_not_echo_helper_output() {
+        for (reason, hint) in [
+            ("service_owner_mismatch", "安装服务的账户"),
+            ("uac_account_mismatch", "当前 Windows 账户"),
+            ("uac_cancelled", "已取消"),
+            ("service_stopped", "MiniRemoteAccess"),
+            ("service_digest_mismatch", "文件与服务登记不一致"),
+            ("service_version_unreadable", "无法核对"),
+            ("service_newer", "同版或更高版本"),
+            ("listener_missing", "47321"),
+            ("preflight_failed", "upgrade.jsonl"),
+            ("unexpected private text", "upgrade.jsonl"),
+        ] {
+            let message = service_failure(reason).to_string();
+            assert!(message.contains(hint) && message.contains("未开始安装"));
+            assert!(!message.contains(reason));
+        }
+    }
 
     #[test]
     fn rdp_defers_only_registration_not_service_validation() {

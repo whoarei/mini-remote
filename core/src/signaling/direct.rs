@@ -76,7 +76,7 @@ fn change(edit: impl FnOnce(&mut BTreeSet<Ipv4Addr>)) -> Result<()> {
         .create(true)
         .truncate(false)
         .open(dir.join("direct-peers.lock"))?;
-    lock.lock()?;
+    crate::storage::lock_exclusive(&lock)?;
     let mut peers = configured()?;
     edit(&mut peers);
     ensure!(peers.len() <= 16, "最多添加 16 个直连地址");

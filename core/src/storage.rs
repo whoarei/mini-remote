@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod binding;
 pub mod crypto;
 pub mod history;
@@ -16,13 +18,33 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+// Android's std::fs::File::lock returns Unsupported. The kernel releases
+// flock on close, including when an early return drops the guard.
+pub(crate) fn lock_exclusive(file: &fs::File) -> std::io::Result<()> {
+    #[cfg(not(target_os = "android"))]
+    return file.lock();
+    #[cfg(target_os = "android")]
+    {
+        use std::os::fd::AsRawFd;
+        loop {
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok(());
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+}
+
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
 }
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 fn xdg(var: &str, fallback: &str) -> Result<PathBuf> {
     Ok(std::env::var_os(var)
         .map(PathBuf::from)
@@ -65,7 +87,9 @@ impl Paths {
         let config = crate::desktop::config_dir()?;
         #[cfg(windows)]
         let (root, cache) = (config.clone(), config.join("cache"));
-        #[cfg(unix)]
+        #[cfg(target_os = "android")]
+        let (root, cache) = (config.join("data-root"), config.join("cache"));
+        #[cfg(all(unix, not(target_os = "android")))]
         let (root, cache) = (
             xdg("XDG_DATA_HOME", ".local/share")?,
             xdg("XDG_CACHE_HOME", ".cache")?,

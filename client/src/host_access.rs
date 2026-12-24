@@ -6,6 +6,7 @@ use mini_core::host_policy::DeviceAction;
 use mini_core::{
     access::{Keys, PasswordFile},
     host_policy::{fingerprint, Permissions},
+    network::{adapters, Listen},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -19,7 +20,10 @@ struct Grant {
 #[derive(Serialize, Deserialize)]
 struct Store {
     keys: Keys,
+    // Only present in legacy profiles. Explicit changes discard this rollback hint.
     ip: Option<Ipv4Addr>,
+    #[serde(default)]
+    listen: Option<Listen>,
     password: Option<PasswordFile>,
     // Preserve the old preference for rollback only. Never sent to the worker.
     confirm: bool,
@@ -46,6 +50,7 @@ impl Store {
         Ok(Self {
             keys: Keys::new()?,
             ip: None,
+            listen: Some(Listen::All),
             password: None,
             confirm: true,
             paused: false,
@@ -54,7 +59,17 @@ impl Store {
         })
     }
     fn load() -> Result<Self> {
-        let mut store = Self::read(&path()?)?;
+        static MIGRATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let lock = MIGRATION.lock().unwrap();
+        let file = path()?;
+        let mut store = Self::read(&file)?;
+        if store.listen.is_none() {
+            // Only migrate once. A recycled old IP on another adapter must
+            // not silently change an unresolved selection on a later load.
+            store.migrate(&adapters());
+            store.write(&file)?;
+        }
+        drop(lock);
         for (key, grant) in &mut store.devices {
             grant.paused |= crate::session_service::suspended(key);
         }
@@ -71,10 +86,22 @@ impl Store {
             Err(e) => Err(e.into()),
         }
     }
+    fn migrate(&mut self, rows: &[mini_core::network::Adapter]) {
+        if self.listen.is_none() {
+            self.listen = Some(match self.ip {
+                Some(ip) => Listen::migrate(ip, rows),
+                None if self.password.is_some() || !self.devices.is_empty() => Listen::Pending,
+                None => Listen::All,
+            });
+        }
+    }
+    fn network(&self) -> Listen {
+        self.listen.clone().unwrap_or(Listen::Pending)
+    }
     fn save(&self) -> Result<()> {
         crate::session_service::sync_grants(
             &self.keys.public,
-            self.ip,
+            self.network(),
             &self.permissions(),
             self.password.as_ref(),
         )?;
@@ -133,13 +160,21 @@ impl Store {
         let service = crate::session_service::status();
         let (machine_password, machine_ip) =
             crate::session_service::provisioned(self.password.as_ref());
+        let listen = self.network();
+        let rows = adapters();
+        let ips = listen.addresses(&rows);
+        let machine_listen = crate::session_service::approved_network();
+        let bound = (service == "ready")
+            .then(crate::session_service::listening)
+            .flatten();
         json!({
+            "listen":listen,"adapters":rows,"listen_ips":ips,"machine_listen":machine_listen,"bound_ips":bound,
             "session_protocol": protocol,
             "service": service,"restricted":crate::session_service::restricted(),
             "machine_password":machine_password, "machine_ip":machine_ip,
-            "ip":self.ip,"password":self.password.is_some(),
+            "ip":ips.first(),"password":self.password.is_some(),
             "paused":self.paused,"trust_enabled":self.trust,
-            "enabled": !self.paused && self.ip.is_some() &&
+            "enabled": !self.paused && listen != Listen::Pending &&
                 (self.password.is_some() || !self.permissions().allowed().is_empty()),
             "devices":devices
         })
@@ -147,13 +182,13 @@ impl Store {
     fn update(&mut self, change: Change) -> Result<()> {
         match change {
             Change::Save {
-                ip,
+                listen,
                 enabled,
                 trust,
                 edits,
                 password,
             } => {
-                ensure!(mini_core::desktop::local().addresses.contains(&ip));
+                listen.validate_change(&self.network(), &adapters())?;
                 self.apply(self.permissions().edited(edits)?);
                 if !enabled {
                     self.password = None
@@ -165,7 +200,8 @@ impl Store {
                 if let Some(trust) = trust {
                     self.trust = trust;
                 }
-                self.ip = Some(ip);
+                self.listen = Some(listen);
+                self.ip = None;
             }
             Change::Device { id, action } => {
                 let mut rules = self.permissions();
@@ -184,9 +220,10 @@ pub fn machine_profile(
     restricted: bool,
 ) -> Result<crate::session_service::Profile> {
     let store = Store::load()?;
-    let ip = store.ip.context("请先保存本机 IP")?;
+    let listen = store.network();
+    listen.validate()?;
     let local = mini_core::desktop::local();
-    ensure!(local.addresses.contains(&ip), "请重新选择本机 IP 并保存");
+    ensure!(!listen.current().is_empty(), "请先连接选中的网卡");
     let rules = if selected.is_empty() && !password {
         ensure!(
             !store.paused
@@ -201,7 +238,8 @@ pub fn machine_profile(
         .context("无法准备设备身份，请检查本机身份和所选设备")?;
     Ok(crate::session_service::Profile {
         scope: mini_core::signaling::direct::ControlScope::snapshot(restricted)?,
-        ip,
+        ip: None,
+        listen: Some(listen),
         name: local.name,
         keys: store.keys,
         grants: rules,
@@ -245,14 +283,18 @@ pub async fn access_change(change: Change, edit_id: Option<u64>) -> Result<Value
     .await
     .map_err(|_| "设置任务失败")?
 }
+pub fn same_network(listen: &Listen) -> bool {
+    Store::load().is_ok_and(|s| s.network() == *listen)
+}
 pub fn use_service(ip: Ipv4Addr) -> Result<bool> {
+    let listen = Store::load()?.network();
+    ensure!(listen.current().contains(&ip), "当前网卡未启用远控监听");
     match crate::session_service::status() {
         "absent" => Ok(false),
         "ready" => {
-            let (_, address) = crate::session_service::provisioned(None);
             ensure!(
-                address.as_deref().and_then(|a| a.parse().ok()) == Some(ip),
-                "请先更新远控服务的 IP"
+                crate::session_service::approved_network().as_ref() == Some(&listen),
+                "请先更新远控服务的监听网卡"
             );
             Ok(true)
         }
@@ -268,9 +310,9 @@ pub fn check_enabled() -> Result<()> {
     Ok(())
 }
 
-pub fn desktop_update(ip: Ipv4Addr, serial: u64) -> Result<mini_core::host_policy::DesktopUpdate> {
+pub fn desktop_update(serial: u64) -> Result<mini_core::host_policy::DesktopUpdate> {
     let s = Store::load()?;
-    ensure!(s.ip == Some(ip) && !s.paused);
+    ensure!(!s.network().current().is_empty() && !s.paused);
     Ok(mini_core::host_policy::DesktopUpdate {
         serial,
         permissions: s.permissions(),
@@ -281,7 +323,7 @@ pub fn desktop_update(ip: Ipv4Addr, serial: u64) -> Result<mini_core::host_polic
 }
 pub fn policy(ip: Ipv4Addr) -> Result<Value> {
     let s = Store::load().context("无法读取被控配置")?;
-    ensure!(s.ip == Some(ip), "网卡不匹配");
+    ensure!(s.network().current().contains(&ip), "网卡不匹配");
     if !path()?.exists() {
         s.save()?;
     }
@@ -307,13 +349,13 @@ pub fn pause(key: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn grant(ip: Ipv4Addr, key: &str, name: &str) -> Result<()> {
-    ensure!(mini_host::desktop_available() && mini_core::desktop::local().addresses.contains(&ip));
+pub fn grant(key: &str, name: &str) -> Result<()> {
+    ensure!(mini_host::desktop_available());
     let mut s = Store::load()?;
     let mut rules = s.permissions();
     rules.grant(key, name)?;
     s.apply(rules);
-    s.ip = Some(ip);
+    ensure!(!s.network().current().is_empty());
     s.save()
 }
 
@@ -400,6 +442,17 @@ mod tests {
         });
         fs::write(&path, dpapi(&serde_json::to_vec(&old)?, true)?)?;
         let mut store = Store::read(&path)?;
+        let rows = [mini_core::network::Adapter {
+            id: "nic-a".into(),
+            name: "Ethernet".into(),
+            addresses: std::collections::BTreeSet::from([store.ip.unwrap()]),
+        }];
+        let mut unmatched = Store::read(&path)?;
+        unmatched.migrate(&[]);
+        unmatched.migrate(&rows);
+        assert_eq!(unmatched.network(), Listen::Pending);
+        store.migrate(&rows);
+        assert_eq!(store.network(), Listen::single("nic-a".into()));
         assert!(!store.confirm && store.trust && !store.paused);
         assert!(store.permissions().allowed().is_empty());
         store.update(Change::Device {
@@ -410,6 +463,7 @@ mod tests {
         store.paused = true;
         store.write(&path)?;
         let restored = Store::read(&path)?;
+        assert_eq!(restored.network(), Listen::single("nic-a".into()));
         assert!(
             restored.paused && !restored.confirm && restored.permissions().allowed().is_empty()
         );
@@ -442,6 +496,7 @@ mod tests {
     #[test]
     fn default_off_and_grants_redacted() -> Result<()> {
         let mut store = Store::new()?;
+        assert_eq!(store.network(), Listen::All);
         assert_eq!(store.snapshot()["enabled"], false);
         assert!(store.snapshot().get("confirm").is_none());
         let key = Keys::new()?.public;

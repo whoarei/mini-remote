@@ -1,8 +1,10 @@
 // Elevated setup. Install fresh byte streams into a new Program Files directory.
 // Do not copy an owner, ACL, junction, alternate stream or user-specified path.
 #include <wincrypt.h>
+#include <winver.h>
 #include <netfw.h>
 #pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "version.lib")
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "mfplat.lib")
@@ -16,6 +18,23 @@ namespace {
 using namespace machine;
 constexpr auto ConfigRoot = L"SYSTEM\\CurrentControlSet\\Services\\MiniRemoteAccess";
 constexpr auto DllHash = L"2c80edaf1900e09d62a8cc71c5495f91c2a2b4606565a49b4c0c248ddf5bf2bc";
+// Use the numeric version embedded by Tauri, never the localized version string.
+ULONGLONG productVersion(const std::wstring &path) {
+    DWORD unused = 0;
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &unused);
+    if (!size || size > (1 << 20))
+        return 0;
+    std::vector<BYTE> data(size);
+    void *root = nullptr;
+    UINT length = 0;
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data()) ||
+        !VerQueryValueW(data.data(), L"\\", &root, &length) || length < sizeof(VS_FIXEDFILEINFO))
+        return 0;
+    const auto *v = static_cast<const VS_FIXEDFILEINFO *>(root);
+    if (v->dwSignature != VS_FFI_SIGNATURE)
+        return 0;
+    return (ULONGLONG(v->dwProductVersionMS) << 32) | v->dwProductVersionLS;
+}
 bool digestOk(std::vector<BYTE> &data, const std::wstring &expected) {
     BYTE digest[32];
     if (expected.size() != 64 || BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, data.data(),
@@ -62,6 +81,22 @@ bool provision(const std::wstring &name, const std::wstring &acl, PCWSTR field, 
                     RegSetValueExW(key, field, 0, type, data, size) == ERROR_SUCCESS;
     RegCloseKey(key);
     return ok;
+}
+// Only the service SID may persist a legacy IP-to-adapter mapping. Rules
+// is writable by the desktop user and must not supply this mapping.
+bool prepareNetworkMigration() {
+    const auto path = std::wstring(ConfigRoot) + L"\\Network";
+    HKEY existing{};
+    const auto result = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), 0, KEY_QUERY_VALUE, &existing);
+    if (result == ERROR_SUCCESS) {
+        RegCloseKey(existing);
+        return true;
+    }
+    const auto access = serviceSid();
+    const DWORD version = 1;
+    return result == ERROR_FILE_NOT_FOUND && !access.empty() &&
+           provision(L"Network", L"D:P(A;;KA;;;SY)(A;;KA;;;BA)(A;;0x20003;;;" + access + L")",
+                     L"Version", REG_DWORD, reinterpret_cast<const BYTE *>(&version), sizeof(version));
 }
 bool storePolicy(std::vector<BYTE> &encrypted, const std::wstring &account, bool replace = false) {
     const auto access = serviceSid();

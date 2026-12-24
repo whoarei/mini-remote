@@ -22,6 +22,8 @@ fn key(p: &Paths, db: &Connection) -> Result<[u8; 32]> {
         let bytes = rand::random::<[u8; 32]>();
         #[cfg(windows)]
         let bytes = crypto::dpapi(&bytes, true)?;
+        #[cfg(target_os = "android")]
+        let bytes = android::protect(b"history", &bytes, true)?;
         if let Err(e) = atomic(&file, &bytes, false) {
             if !file.try_exists()? {
                 return Err(e);
@@ -38,6 +40,8 @@ fn key(p: &Paths, db: &Connection) -> Result<[u8; 32]> {
     let bytes = fs::read(file)?;
     #[cfg(windows)]
     let bytes = crypto::dpapi(&bytes, false)?;
+    #[cfg(target_os = "android")]
+    let bytes = android::protect(b"history", &bytes, false)?;
     let key: [u8; 32] = bytes.try_into().map_err(|_| anyhow::anyhow!("密钥无效"))?;
     if let Some(check) = get(db, "history_key_id")? {
         ensure!(check == hex::encode(Sha256::digest(key)), "密钥不匹配");

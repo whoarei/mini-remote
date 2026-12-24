@@ -3,6 +3,11 @@ window.hostAccess=(()=>{
   const box=$('#access-policy'),summary=$('#access-summary');
   let next=0, revision=0, failures=0, checkingAddress=false, scrollRequested=false, rendered='';
   const host=$('#host'), note=$('#access-note');
+  const sameNetwork=(a,b)=>a?.mode===b?.mode&&
+    JSON.stringify([...(a?.ids||[])].sort())===JSON.stringify([...(b?.ids||[])].sort());
+  const needsNetworkUpdate=s=>s.machine_listen && !sameNetwork(s.listen,s.machine_listen);
+  const candidates=s=>s.listen_ips||[s.ip].filter(Boolean);
+  const listeningIps=s=>candidates(s).filter(ip=>!s.bound_ips||s.bound_ips.includes(ip));
   let controller=false, editId, starting=false, timer, generation=0;
   const guarded=()=>controller||!!(hostSession&&!hostSession.watch&&hostSession.peers.size);
   const protectedArgs=()=>editId===undefined?{}:{editId};
@@ -162,8 +167,8 @@ window.hostAccess=(()=>{
       const count=settings.trust_enabled ? settings.devices.filter(d=>!d.suspended).length : 0;
       const trusted=settings.devices.filter(d=>d.machine&&!d.suspended&&settings.trust_enabled).length;
       const machinePassword=settings.machine_password==='current';
-      const changed=settings.machine_ip&&settings.machine_ip!==settings.ip;
-      const serviceSummary=settings.paused?'已暂停':changed?'地址已变，请更新服务配置':
+      const changed=needsNetworkUpdate(settings);
+      const serviceSummary=settings.paused?'已暂停':changed?'网卡选择已变，请更新服务配置':
         settings.machine_password==='stale'?'原密码已停用，请更新服务配置':
         [machinePassword?'长期密码':'',trusted?trusted+' 台可信设备':''].filter(Boolean).join(' · ')||'仅桌面访问';
       summary.textContent=settings.service==='ready' ? '后台授权 · '+serviceSummary :
@@ -195,7 +200,8 @@ window.hostAccess=(()=>{
     }
   }
   function change(change,confirmation='',disconnect=false){
-    const restart=disconnect||change.kind==='reset'||!!(hostSession?.standby&&change.ip&&change.ip!==hostSession.ip);
+    const restart=disconnect||change.kind==='reset'||!!(hostSession?.standby&&change.listen&&
+      !sameNetwork(change.listen,accessPolicy.listen||{mode:'all'}));
     return write(async()=>{
       accessPolicy=await invoke('access_change',{change,...protectedArgs()});
       recovered();
@@ -204,7 +210,15 @@ window.hostAccess=(()=>{
   }
   function render(local){
     box.innerHTML=`<div class="desktop-access">
-      <label class="policy-address">允许连接的地址 <select id="policy-ip"></select></label>
+      <div class="network-policy" role="group" aria-labelledby="network-heading">
+        <h3 id="network-heading">监听网卡</h3>
+        <div class="network-modes">
+          <label><input type="radio" name="listen-mode" id="listen-all">所有网卡</label>
+          <label><input type="radio" name="listen-mode" id="listen-selected">指定网卡</label>
+        </div>
+        <div id="listen-adapters"></div>
+        <small id="listen-hint" role="status"></small>
+      </div>
       <label><input type="checkbox" id="policy-pass">允许长期密码连接</label>
       <div id="pass-tools">
         <div class="password-field">
@@ -241,18 +255,40 @@ window.hostAccess=(()=>{
       <div class="row service-actions"><button id="service-manage" disabled>安装服务</button><button id="service-remove" hidden>卸载服务</button></div>
     </div>`;
     const saved=accessPolicy;
-    const address=$('#policy-ip'),use=$('#policy-pass'),secret=$('#new-password');
+    const use=$('#policy-pass'),secret=$('#new-password');
     const trust=$('#policy-trust'), edits=new Map();
     trust.checked=!!accessPolicy.trust_enabled;
     if(saved.readable===false){
       $('#access-warning').textContent='无法读取原配置，请先撤销桌面访问再重新设置。';
       $('#access-save').disabled=true;
     }
-    const labels=new Map(saved.interfaces||[]);
-    address.replaceChildren(...local.addresses.map(a=>new Option(labels.has(a)?labels.get(a)+' · '+a:a,a)));
-    if(local.addresses.includes(accessPolicy.ip))address.value=accessPolicy.ip;
-    else if(local.addresses.includes(addresses.value))address.value=addresses.value;
-    address.parentElement.hidden=local.addresses.length===1&&address.value===accessPolicy.ip;
+    const all=$('#listen-all'), some=$('#listen-selected'), adapters=$('#listen-adapters');
+    const initial=saved.listen||{mode:'all'};
+    const rows=new Map((saved.adapters||[]).map(a=>[a.id,a]));
+    for(const id of initial.ids||[]){
+      if(!rows.has(id))rows.set(id,{id,name:id,addresses:[]});
+    }
+    all.checked=initial.mode==='all';
+    some.checked=!all.checked;
+    for(const {id,name,addresses:ips} of rows.values()){
+      const label=document.createElement('label'), c=document.createElement('input');
+      c.type='checkbox';c.value=id;c.checked=!!initial.ids?.includes(id);
+      const title=document.createElement('span'), detail=document.createElement('small');
+      title.textContent=name;detail.textContent=ips.join(' · ')||'未连接';
+      label.append(c,title,detail);adapters.append(label);
+    }
+    const network=()=>all.checked?{mode:'all'}:{mode:'selected',
+      ids:Array.from(adapters.querySelectorAll('input:checked'),c=>c.value).sort()};
+    const networkEdited=()=>initial.mode==='pending'?all.checked||network().ids.length>0:!sameNetwork(initial,network());
+    const invalidNetwork=()=>!all.checked&&!network().ids.length;
+    function showNetwork(){
+      adapters.hidden=all.checked;
+      $('#listen-hint').textContent=all.checked?'自动监听所有可用的 IPv4 网卡，包括新增网卡和虚拟网卡。':
+        initial.mode==='pending'&&!networkEdited()?'旧 IP 无法对应到唯一网卡。请重新选择，原有密码和设备授权已保留。':
+        !rows.size?'未找到可用网卡，请连接网络后刷新。':
+        invalidNetwork()?'请至少选择一张网卡。':
+        '可多选。地址变化后自动跟随，断开的网卡恢复后会重新监听。';
+    }
     use.checked=accessPolicy.password;
     use.onchange=()=>{secret.value='';updateEye(false);$('#pass-tools').hidden=!use.checked};
     use.onchange();
@@ -271,7 +307,7 @@ window.hostAccess=(()=>{
         (!request.enabled||request.password!=='');
       const warning=$('#access-warning');
       if(request.kind==='save'){
-        if(!request.ip){warning.textContent='请选择允许连接的地址。';return}
+        if(invalidNetwork()){warning.textContent='请至少选择一张网卡。';return}
         if(request.enabled&&(request.password||!saved.password)&&
           (!request.password.trim()||[...request.password].length<6||[...request.password].length>128)){
           warning.textContent='长期密码需要 6 至 128 个字符，不能全为空格。';return;
@@ -281,6 +317,7 @@ window.hostAccess=(()=>{
         invalidates?'旧密码将立即停用，相关无人值守连接会断开。新密码需在下方更新服务配置后才能用于无人值守。':
         saved.trust_enabled&&!request.trust?'关闭免码访问会断开通过可信设备授权建立的连接。':
         request.edits.some(e=>e.action==='pause'||e.action==='remove')?'通过所选设备授权建立的连接会断开。':
+        saved.service==='ready'&&networkEdited()?'切换网卡后需更新服务配置，完成前长期访问将暂停。':
         saved.service==='ready'?'新连接将使用保存后的设置。已失效的后台授权不能继续使用。':'';
       try{
         const disconnect=!$('#disconnect-option').hidden&&$('#disconnect-existing').checked;
@@ -314,13 +351,12 @@ window.hostAccess=(()=>{
       if(!grants.childElementCount)grants.textContent='暂无绑定。对方申请时可选择「允许并信任」。';
     }
     draw();
-    const initialAddress=address.value;
     const edited=()=>edits.size||trust.checked!==!!saved.trust_enabled||use.checked!==!!saved.password||
-      secret.value!==''||address.value!==initialAddress;
-    const dirty=()=>edited()||!!saved.ip&&address.value!==saved.ip;
+      secret.value!==''||networkEdited();
+    const dirty=()=>edited();
     $('#revoke-all').onclick=()=>apply({kind:'reset'});
     $('#access-cancel').onclick=()=>{finishEdit();clearSecrets();render(local);updateAvailability()};
-    $('#access-save').onclick=()=>apply({kind:'save',ip:address.value,trust:trust.checked,
+    $('#access-save').onclick=()=>apply({kind:'save',listen:network(),trust:trust.checked,
       enabled:use.checked,password:secret.value,edits:Array.from(edits,([id,action])=>({id,action}))});
     let state='unknown';
     const manage=$('#service-manage'),remove=$('#service-remove'),pause=$('#service-pause');
@@ -343,13 +379,14 @@ window.hostAccess=(()=>{
     function showService(value){
       if(!secret.isConnected)return;
       $('#disconnect-option').hidden=!hostSession?.peers.size||hostSession.watch||!saved.password||use.checked&&!secret.value;
-      $('#access-save').disabled=saved.readable===false||!dirty();
+      showNetwork();
+      $('#access-save').disabled=saved.readable===false||invalidNetwork()||!dirty();
       $('#access-cancel').hidden=!edited()&&!serviceEdited();
       $('#revoke-all').hidden=saved.readable!==false&&!saved.password&&!saved.devices.length;
       state=value;
       const install=state==='absent', update=state==='ready'||state==='stopped'||state==='legacy';
       const available=install||update;
-      const validIp=!!saved.ip&&local.addresses.includes(saved.ip);
+      const validIp=candidates(saved).some(ip=>local.addresses.includes(ip));
       manage.textContent=install?'安装服务':'更新服务配置';
       manage.hidden=!available;
       remove.hidden=install||(!update&&state!=='outdated');
@@ -363,14 +400,19 @@ window.hostAccess=(()=>{
         saved.machine_password==='stale'?'原密码已失效。勾选后更新服务配置，才能使用新密码。':
         '勾选后，知道密码的人无需绑定即可控制整机。';
       if(!available){
-        hint.textContent=state==='outdated'?'服务程序版本不同，请卸载后重新安装。':
+        const missingIp=saved.machine_ip&&local.addresses.length&&!local.addresses.includes(saved.machine_ip);
+        hint.textContent=state==='outdated'?'服务与当前程序版本不同。'+
+          (missingIp?'服务保存的 IP 已不可用，请先恢复原网卡或组网连接。':'')+
+          '可在「设置 → 软件更新」中一并升级，无需先卸载服务。升级前请保留备用连接。':
           state==='other_user'?'由其他系统账户管理。':'暂时无法读取服务状态。';
       }else if(state==='legacy')hint.textContent='检测到旧版登录前服务。更新配置将替换旧独立密码。';
       else if(hostPaused)hint.textContent='已暂停，请先恢复访问。';
-      else if(!validIp||dirty())hint.textContent='请先在上方选择访问方式并保存桌面设置，再启用服务。';
+      else if(dirty()||invalidNetwork())hint.textContent='请先保存上方的网卡和桌面访问设置。';
+      else if(!validIp)hint.textContent='正在等待所选网卡连接网络。';
       else {
         const status=install?'长期访问需要安装服务。':state==='stopped'?'服务已停止。':'服务运行中。';
-        hint.textContent=status+(update&&saved.machine_ip&&saved.machine_ip!==saved.ip?'本机 IP 已改变，请更新服务配置。':
+        hint.textContent=status+(update&&needsNetworkUpdate(saved)?'监听网卡已改变，请更新服务配置。':
+          state==='ready'&&listeningIps(saved).length<candidates(saved).length?'部分地址未能监听，请检查 TCP 47321 端口占用。':
           !selected?'仅在桌面解锁且托盘运行时接受长期访问。':
           '点击「'+manage.textContent+'」并通过管理员验证后生效。');
       }
@@ -390,7 +432,8 @@ window.hostAccess=(()=>{
       const devices=deleting?[]:chosen(),password=!deleting&&machinePassword.checked;
       const methods=[password?'长期密码':'',devices.length?devices.length+' 台可信设备':''].filter(Boolean).join('和');
       const message=deleting?'卸载远控服务并停止长期访问。桌面绑定和密码会保留。':
-        (methods?'允许通过'+methods+'在登录前、锁屏和退出托盘后控制本机（'+saved.ip+'）。':'仅在桌面解锁且托盘运行时接受长期访问。')+
+        (methods?'允许通过'+methods+'在登录前、锁屏和退出托盘后控制本机。':'仅在桌面解锁且托盘运行时接受长期访问。')+
+        (initial.mode==='all'?'将监听所有 IPv4 网卡，包括新接入的网络。':'监听网卡为 '+initial.ids.map(id=>rows.get(id)?.name||id).join('、')+'。')+
         (install?'将安装开机服务。':'将替换整机授权并重启访问服务，已有连接会断开。')+
         (linuxDesktop?'':'防火墙规则适用于域、专用和公用网络。')+
         (restrict.checked?'仅允许本地子网和本次保存的直连地址。':'允许所有可达的 IPv4 地址发起认证，包括公网地址。');
@@ -416,7 +459,7 @@ window.hostAccess=(()=>{
       !accessBusy&&!sharing&&!connecting&&!hostPaused&&accessPolicy.enabled&&
       !document.querySelector('dialog[open]')&&!checking;
   }
-  const eligible=()=>canMaintain()&&accessPolicy.service==='ready';
+  const eligible=()=>canMaintain()&&accessPolicy.service==='ready'&&!needsNetworkUpdate(accessPolicy);
   let nextServiceCheck=0;
   const localAddressPresent=ip=>Array.from(addresses.options).some(o=>o.value===ip);
   async function maintain(){
@@ -442,12 +485,14 @@ window.hostAccess=(()=>{
       const available=await localInfo();
       if(!eligible()||ticket!==revision)return;
       if(available===undefined)return;
-      if(linuxDesktop&&(!accessPolicy.ip||!localAddressPresent(accessPolicy.ip)))await reload();
-      if(!available||!localAddressPresent(accessPolicy.ip)){
+      if(!listeningIps(accessPolicy).some(localAddressPresent))await reload();
+      if(!eligible())return;
+      const ip=listeningIps(accessPolicy).find(localAddressPresent);
+      if(!available||!ip){
         recovered();
         return;
       }
-      addresses.value=accessPolicy.ip;
+      addresses.value=ip;
       recovery.hidden=true;
       void beginHost(true);
     }finally{checkingAddress=false;retry.disabled=false}
@@ -459,5 +504,23 @@ window.hostAccess=(()=>{
     return maintain();
   });
   setInterval(maintain,1000);
-  return {localOnly:()=>guarded()||starting||editId!==undefined,open,reload,leave,clearSecrets,updateAvailability,change,retrySeconds,failed,recovered};
+  // Keep copyable IPs current without discarding a password or unsaved edits.
+  let refreshing=false;
+  setInterval(async()=>{
+    if(refreshing||accessBusy||host.hidden||document.hidden||!accessPolicy.adapters||
+       (sharing&&!hostSession?.standby))return;
+    refreshing=true;
+    try{
+      const snapshot=await invoke('access_status');
+      if(JSON.stringify(snapshot.adapters)===JSON.stringify(accessPolicy.adapters)&&
+        JSON.stringify(snapshot.bound_ips)===JSON.stringify(accessPolicy.bound_ips))return;
+      if(!$('#access-cancel')?.hidden||accessBusy||host.hidden)return;
+      await reload();
+      if(hostSession?.standby)hostSession.ip=listeningIps(accessPolicy)[0]||null;
+      await localInfo();
+      publishState();
+    }catch{/* A temporary enumeration failure must not clear edits. */}
+    finally{refreshing=false}
+  },3000);
+  return {localOnly:()=>guarded()||starting||editId!==undefined,open,reload,leave,clearSecrets,updateAvailability,change,retrySeconds,failed,recovered,listeningIps};
 })();

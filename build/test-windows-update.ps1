@@ -26,6 +26,21 @@ if ($helper.Contains('RunAs') -or $helper.Contains('HKLM:')) { throw 'Unsafe tes
 # Keep the deliberately unresponsive desktop case short.
 $helper=$helper.Replace('$i -ge 149', '$i -ge 4')
 $encoded=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($helper))
+$refusals=@{
+    denied=@(1,'service_exit')
+    legacy=@(6,'preflight_failed')
+    elevation=@(9,'uac_account_mismatch')
+    busy=@(30,'upgrade_busy')
+    missing=@(31,'service_unavailable')
+    path=@(32,'service_path_mismatch')
+    integrity=@(33,'service_digest_mismatch')
+    stopped=@(34,'service_stopped')
+    listener=@(35,'listener_missing')
+    stage=@(36,'service_stage_failed')
+    owner=@(37,'service_owner_mismatch')
+    unknownversion=@(38,'service_version_unreadable')
+    newer=@(39,'service_newer')
+}
 
 function New-Stub([string]$path,[string]$v) {
     $code=@"
@@ -48,7 +63,8 @@ class Stub {
       var go = EventWaitHandle.OpenExisting(prefix+"go");
       var live = EventWaitHandle.OpenExisting(prefix+"live");
       var commit = EventWaitHandle.OpenExisting(prefix+"commit");
-      if (Environment.GetEnvironmentVariable("TEST_CASE")=="denied") Environment.Exit(1);
+      var refusal = Environment.GetEnvironmentVariable("TEST_BROKER_EXIT");
+      if (!String.IsNullOrEmpty(refusal)) Environment.Exit(int.Parse(refusal));
       ready.Set();
       if (WaitHandle.WaitAny(new WaitHandle[]{abort,go}, 12000)!=1) Environment.Exit(2);
       if (Environment.GetEnvironmentVariable("TEST_CASE")=="rollback") Environment.Exit(5);
@@ -91,7 +107,7 @@ function New-PortableStage([string]$root) {
     [IO.File]::WriteAllText("$dir\plan.json",(@{install=$items;retire=$removed}|ConvertTo-Json -Depth 4 -Compress))
     return $dir
 }
-function Test-Handoff([string]$root,[string]$stage,[string]$kind,[string]$expected,[switch]$Tamper) {
+function Test-Handoff([string]$root,[string]$stage,[string]$kind,[string]$expected,[switch]$Tamper,[switch]$Manual) {
     $file=if($kind -eq 'zip'){"$stage\plan.json"}else{"$stage\mini-remote-update.exe"}
     $digest=Get-Digest $file
     if($Tamper){[IO.File]::AppendAllText($file,'changed')}
@@ -103,8 +119,10 @@ function Test-Handoff([string]$root,[string]$stage,[string]$kind,[string]$expect
     $info.RedirectStandardError=$true
     $info.RedirectStandardInput=$true
     $info.Arguments='-NoProfile -NonInteractive -Command "& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))))"'
-    $info.Environment['MINI_PID']=if($kind -eq 'setup' -and $expected -eq 'pass'){'0'}else{[string]$parent.Id}
+    $info.Environment['MINI_PID']=if($Manual){'0'}else{[string]$parent.Id}
     $info.Environment['TEST_CASE']=$expected
+    $refusal=$refusals[$expected]
+    $info.Environment['TEST_BROKER_EXIT']=if($refusal){[string]$refusal[0]}else{''}
     $info.Environment['TEST_ROOT']=$root
     $info.Environment['LOCALAPPDATA']="$stage-logs"
     $log="$stage-logs\mini-remote\logs\upgrade.jsonl"
@@ -137,8 +155,8 @@ function Test-Handoff([string]$root,[string]$stage,[string]$kind,[string]$expect
         $tail=$proc.StandardOutput.ReadToEnd()
         if ($expected -eq 'fail' -and $kind -eq 'setup') {
             if ($line -ne 'BUSY' -or $proc.ExitCode -eq 0) { throw "Expected busy [$line] $tail" }
-        }elseif ($expected -eq 'denied') {
-            if ($line -ne 'DENIED' -or $proc.ExitCode -eq 0) { throw "Expected denial [$line] $tail" }
+        }elseif ($refusal) {
+            if ($line -ne "DENIED $($refusal[1])" -or $proc.ExitCode -eq 0) { throw "Expected $expected refusal [$line] $tail" }
         }elseif ($expected -eq 'reject') {
             if($line -eq 'READY' -or $proc.ExitCode -eq 0){throw 'Unsafe package accepted'}
         }elseif($line -ne 'READY' -or (($expected -eq 'pass') -ne ($proc.ExitCode -eq 0))){
@@ -160,12 +178,20 @@ function Test-Handoff([string]$root,[string]$stage,[string]$kind,[string]$expect
             'startup' { 'desktop_exit' }
             'rollback' { 'service_exit' }
             'cancel' { 'no_commit' }
-            'denied' { 'service_prepare_failed' }
+            { $refusal } { $refusal[1] }
             'pass' { 'confirmed' }
             'fail' { if ($kind -eq 'setup') { 'file_busy' } else { 'operation_failed' } }
             'reject' { if ($Tamper) { if ($kind -eq 'setup') { 'setup_verification' } else { 'plan_digest' } } else { 'file_conflict' } }
         }
         if ($reason -notin $records.fields.reason) { throw "Missing $kind $expected reason $reason in $raw" }
+        if ($refusal) {
+            if ($records[-2].event -ne 'service_exit' -or $records[-1].event -ne 'upgrade_failed' -or
+                'await_commit' -in $records.fields.phase) { throw "Unexpected preflight result $raw" }
+            foreach ($item in $records[-2,-1]) {
+                if ($item.fields.phase -ne 'service_preflight' -or $item.fields.code -ne $refusal[0] -or
+                    $item.fields.reason -ne $refusal[1]) {throw "Lost broker exit during $expected preflight: $raw"}
+            }
+        }
         if ($expected -eq 'timeout' -and !($records | Where-Object { $_.fields.reason -eq 'desktop_timeout' -and $_.fields.phase -eq 'desktop_check' })) {
             throw 'Missing timeout phase'
         }
@@ -208,18 +234,18 @@ try {
     New-ItemProperty -Path $registered -Name InstallLocation -Value $install | Out-Null
     New-ItemProperty -Path $registered -Name DisplayVersion -Value $old | Out-Null
     New-Item -Path "HKCU:\$reg\NoService" | Out-Null
-    foreach($test in 'reject','denied','cancel','fail','rollback','startup','timeout','pass'){
+    foreach($test in @($refusals.Keys)+@('reject','cancel','fail','rollback','startup','timeout','pass')){
         $stage=(New-Item -ItemType Directory -Path "$install\.mini-update-$test").FullName
         Copy-Item -LiteralPath "$work\mini-remote-update.exe" -Destination $stage
         $lock=if($test -eq 'fail'){[IO.File]::OpenRead("$install\mrctl.exe")}
-        try{Test-Handoff $install $stage setup $test -Tamper:($test -eq 'reject')}
+        try{Test-Handoff $install $stage setup $test -Tamper:($test -eq 'reject') -Manual:($test -eq 'pass')}
         finally{if($lock){$lock.Dispose()}}
         if($test -ne 'pass' -and [Diagnostics.FileVersionInfo]::GetVersionInfo("$install\mini-remote.exe").ProductVersion -ne $old){throw 'Failed upgrade replaced old EXE'}
     }
     if (!(Test-Path "$install\uninstall.exe") -or !(Test-Path -LiteralPath $shortcut) -or
         (Get-ItemPropertyValue $registered DisplayVersion) -ne $version){throw 'NSIS did not refresh installation'}
     if ([IO.File]::ReadAllText("$install\service.ok") -ne (Get-Digest "$install\mini-remote.exe")) { throw 'Service did not commit' }
-    'NSIS: mock UAC denial, cancellation, service rollback, locked CLI, desktop timeout, redacted logs, legacy setup and service commit passed'
+    'NSIS: service preflight refusals, cancellation, service rollback, locked CLI, desktop timeout, redacted logs, legacy setup and service commit passed'
 
     Start-Sleep -Milliseconds 800
     foreach($file in 'datachannel.dll','obsolete.dll'){[IO.File]::WriteAllText("$portable\$file",'old')}
@@ -240,6 +266,22 @@ try {
     Start-Sleep -Milliseconds 800
     if ([IO.File]::ReadAllText("$portable\service.ok") -ne (Get-Digest "$portable\mini-remote.exe")) { throw 'Portable service did not commit' }
     'ZIP: integrity, conflict, rollback, new components, retirement and preservation passed'
+
+    # Rehearse the 0.30.2 recovery path after the owner has removed the
+    # mismatched service. A normal online Setup must not recreate it.
+    Remove-Item -LiteralPath "HKCU:\$reg\NoService"
+    Remove-Item -LiteralPath "$install\service.ok","$install\started.ok"
+    New-Stub "$install\mini-remote.exe" '0.30.2'
+    Set-ItemProperty -LiteralPath $registered -Name DisplayVersion -Value '0.30.2'
+    $stage=(New-Item -ItemType Directory -Path "$install\.mini-update-absent").FullName
+    Copy-Item -LiteralPath "$work\mini-remote-update.exe" -Destination $stage
+    Test-Handoff $install $stage setup pass
+    if ((Test-Path -LiteralPath "$install\service.ok") -or (Get-ItemPropertyValue $registered DisplayVersion) -ne $version -or
+        (Get-Content -LiteralPath "$stage-logs\mini-remote\logs\upgrade.jsonl" -Raw) -match 'service_payload|authorization|service_replace') {
+        throw 'Upgrade with no registered service unexpectedly entered the service path'
+    }
+    Start-Sleep -Milliseconds 800
+    'NSIS: online update from 0.30.2 with no registered service passed'
 }finally{
     if($reg -notmatch '^Software\\mini-remote-test-[0-9a-f]{32}$'){throw 'Unexpected test registry path'}
     if(Test-Path -LiteralPath "HKCU:\$reg"){Remove-Item -LiteralPath "HKCU:\$reg" -Recurse -Force}

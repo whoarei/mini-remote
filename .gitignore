@@ -1,4 +1,5 @@
 /.cache/
+/.codex-attachments/
 /target/
 /dist/
 *.log

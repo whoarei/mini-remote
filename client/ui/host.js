@@ -139,23 +139,32 @@ const deviceName = (() => {
   return {display, ready, get current() { return current; }};
 })();
 
+function showAddresses(ips) {
+  const previous=addresses.value;
+  if (Array.from(addresses.options,o=>o.value).join()!==ips.join()) {
+    addresses.replaceChildren(...ips.map(ip=>new Option(ip,ip)));
+    if(ips.includes(previous))addresses.value=previous;
+  }
+  addresses.classList.toggle('single',ips.length===1);
+  $('#copy-ip').disabled=!addresses.value;
+}
 async function localInfo() {
-  if (sharing) return;
+  if (sharing && !hostSession?.standby) return;
   const revision=++localRevision;
   try {
     const local = await invoke('local_desktop');
-    if (sharing || revision!==localRevision) return;
+    if (revision!==localRevision) return;
+    if(sharing){
+      if(hostSession?.standby)showAddresses(window.hostAccess.listeningIps(accessPolicy).filter(ip=>local.addresses.includes(ip)));
+      return;
+    }
     deviceName.display(local);
-    const previous = addresses.value;
-    addresses.replaceChildren(...local.addresses.map(ip => new Option(ip,ip)));
-    if (local.addresses.includes(previous)) addresses.value = previous;
-    addresses.classList.toggle('single', local.addresses.length === 1);
-    $('#copy-ip').disabled = !addresses.value;
+    showAddresses(local.addresses);
     share.hidden = !hostPaused;
     share.disabled = false;
     hostMessage.textContent = hostPaused ? '已暂停被控' :
       connecting ? '请先结束当前远控会话' : !addresses.value ? '未找到可用的 IPv4 地址' :
-      local.addresses.length > 1 ? '请选择对方能访问的网卡地址' : '临时协助需你确认，长期访问按下方设置生效。';
+      local.addresses.length > 1 ? '可在上方查看和复制本机地址，监听范围由下方网卡设置决定' : '临时协助需你确认，长期访问按下方设置生效。';
     return true;
   } catch {
     if (sharing || revision!==localRevision) return;
@@ -234,7 +243,11 @@ async function beginHost(standby=false, watch=null, request=null) {
   $('#host-recovery').hidden=true;
   let done = false, summary = '被控会话已结束';
   const peers = new Map();
-  hostSession = {peers, ip:addresses.value, standby,watch:!!watch,prefix:crypto.getRandomValues(new Uint32Array(1))[0].toString(16)};
+  hostSession = {peers,ip:addresses.value, standby,watch:!!watch,prefix:crypto.getRandomValues(new Uint32Array(1))[0].toString(16)};
+  if(standby&&accessPolicy.listen_ips){
+    showAddresses(window.hostAccess.listeningIps(accessPolicy));
+    addresses.disabled=false;
+  }
   publishState();
   lastHostError = null;
   const title = $('#host-title'), value = $('#host-detail');
@@ -378,7 +391,7 @@ async function beginHost(standby=false, watch=null, request=null) {
     }
   };
   try {
-    sessionTask = runHost({ip:addresses.value,clipboard:clipboardEnabled.checked,
+    sessionTask = runHost({ip:hostSession.ip,clipboard:clipboardEnabled.checked,
       access:standby?'standby':null,
       request:request?{remote:request.ip,expected:request.peer}:null,
       watch:watch?{remote:watch.remote,screen:watch.screen,source:watch.source}:null}, onStatus);

@@ -25,7 +25,8 @@ async function test() {
     page.setDefaultTimeout(3200);
     const $ = selector => page.locator(selector);
     assert.equal(await $('main section').count(),10);
-    assert.equal(await $('main img').count(),28);
+    assert.equal(await $('main img').count(),29);
+    assert.equal(await $('main img[alt*="只监听以太网和 Tailscale"]').count(),1);
     assert.equal(await $('.popular a[href="#direct"]').count(),1);
     assert.equal(await $('#direct').count(),1);
     assert.match(await $('main').textContent(),/仅填 IP/);

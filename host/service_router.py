@@ -41,16 +41,31 @@ def password_hint(version):
     return hashlib.sha256(version.encode()).hexdigest() if version else None
 
 
+def network(config):
+    # Old desktop, login and metadata files stored one interface name.
+    value = config.get('listen', {'mode': 'selected', 'ids': [config.get('interface')]})
+    if value == {'mode': 'all'}:
+        return value
+    if not isinstance(value, dict) or set(value) != {'mode', 'ids'} or value['mode'] != 'selected':
+        raise ValueError()
+    names = value['ids']
+    if (not isinstance(names, list) or not 1 <= len(names) <= 64
+            or not all(isinstance(n, str) and re.fullmatch(r'[a-zA-Z0-9_.-]{1,15}', n)
+                       and n not in ('lo', '.', '..') for n in names)
+            or len(names) != len(set(names))):
+        raise ValueError()
+    return dict(mode='selected', ids=sorted(names))
+
+
 def provision(api, request, owner):
-    if not owner or set(request) != {'action', 'interface', 'profile'}:
+    if not owner or set(request) not in ({'action', 'listen', 'profile'}, {'action', 'interface', 'profile'}):
         raise ValueError()
     account = pwd.getpwuid(owner)
     greeter_account = pwd.getpwnam('lightdm')
     if not account.pw_uid or owner == greeter_account.pw_uid:
         raise ValueError()
-    name, profile = request['interface'], request['profile']
-    if (not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,15}', name)
-            or name == 'lo' or not socket.if_nametoindex(name) or not api.address(name)):
+    listen, profile = network(request), request['profile']
+    if not api.addresses(listen):
         raise ValueError()
     data = json.dumps(profile, separators=(',', ':')).encode()
     subprocess.run([api.HOST, '--validate-service'], input=data+b'\n', check=True, timeout=8,
@@ -59,14 +74,14 @@ def provision(api, request, owner):
     keys = list(profile['permissions']['devices'])
     version = password_version(profile['password']) if profile['password'] else None
     selected = [hashlib.sha256(key.encode()).hexdigest()[:16] for key in keys]
-    status = dict(owner=owner, interface=name, devices=selected, password=password_hint(version),
+    status = dict(owner=owner, listen=listen, devices=selected, password=password_hint(version),
                   restricted=profile.get('scope') is not None, scope=profile.get('scope'))
     STATE.mkdir(mode=0o711, parents=True, exist_ok=True)
     STATE.chmod(0o711)
     api.CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     api.systemctl('stop')
     try:
-        write_record(api.CONFIG, dict(owner=owner, interface=name, profile=profile), 0o600)
+        write_record(api.CONFIG, dict(owner=owner, listen=listen, profile=profile), 0o600)
         write_record(STATE/'policy.json', status, 0o640, (0,account.pw_gid))
         write_record(STATE/'allowed.json', dict(devices=selected, password=version),
                      0o640, (owner, greeter_account.pw_gid))
@@ -122,7 +137,8 @@ def attach(sock, owner, ip):
         raise ValueError()
     sock.settimeout(.15)
     hello = sock.recv(5, socket.MSG_WAITALL)
-    if len(hello) != 5 or hello[0] not in (1,2) or socket.inet_ntoa(hello[1:]) != ip:
+    allowed = [ip] if isinstance(ip, str) else ip
+    if len(hello) != 5 or hello[0] not in (1,2) or socket.inet_ntoa(hello[1:]) not in allowed:
         raise ValueError()
     return hello[0]
 
@@ -135,8 +151,9 @@ def forward(channel, peer):
 
 class Handoff:
     """Renew a transport-only worker for one transition to the service owner."""
-    def __init__(self, child, route, ip, policy):
+    def __init__(self, child, route, ip, policy, previous_channel=None):
         self.child, self.route = child, route
+        self.previous_channel = previous_channel
         self.ip = ip
         self.allowed = self.methods(policy)
         self.session = None
@@ -201,12 +218,31 @@ class Handoff:
         return True
 
     def close(self, api):
+        if self.previous_channel:
+            self.previous_channel.close()
         self.route.close()
         try:
             self.child.stdin.close()
         except OSError:
             pass
         api.stop(self.child)
+
+
+def refresh_listeners(listeners, addresses, port=47321):
+    for ip in set(listeners).difference(addresses):
+        listeners.pop(ip).close()
+    for ip in addresses:
+        if ip in listeners:
+            continue
+        sock = socket.socket()
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((ip, port))
+            sock.listen(32)
+            sock.setblocking(False)
+            listeners[ip] = sock
+        except OSError:
+            sock.close()  # Retry this adapter without losing the other sockets.
 
 
 def supervise(api, bus, account, config):
@@ -216,7 +252,10 @@ def supervise(api, bus, account, config):
     server.bind(str(path))
     path.chmod(0o666)  # SO_PEERCRED and the active local seat gate admission.
     server.listen(4)
-    listener = child = channel = target = ip = None
+    listen = network(config)
+    listeners = {}
+    advertised = None
+    child = channel = target = None
     route = handoff = None
     ready_at = 0
     refresh = retry = 0
@@ -225,41 +264,34 @@ def supervise(api, bus, account, config):
             try:
                 now = time.monotonic()
                 if now >= refresh:
-                    selected = api.address(config['interface'])
-                    if ip != selected:
-                        if listener:
-                            listener.close()
-                        listener = None
-                        ip = selected
+                    refresh_listeners(listeners, api.addresses(listen))
+                    bound = sorted(listeners)
+                    if bound != advertised:
+                        write_record(RUNTIME/'listeners.json', bound, 0o644)
+                        advertised = bound
                     refresh = now + 1
-                if ip and not listener:
-                    listener = socket.socket()
-                    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    listener.bind((ip, 47321))
-                    listener.listen(32)
-                    listener.setblocking(False)
                 seat = api.greeter(bus, account.pw_uid)
                 uid = config['owner']
                 session = None if seat else active_user(api, bus, uid)
                 policy = narrow(config) if seat else None
-                wanted = (seat,session,ip,policy) if ip and (session or (seat and policy)) else None
+                # Keep one authenticated route when a different NIC changes.
+                wanted = (seat,session,listen,policy) if listeners and (session or (seat and policy)) else None
             except (GLib.Error, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
                 wanted = None
                 session = False
-                if listener:
-                    listener.close()
-                listener = None
+                refresh_listeners(listeners, [])
+                advertised = None
                 refresh = time.monotonic()+1
-                ip = None
             if wanted != target or (child and child.poll() is not None):
-                if channel:
-                    channel.close()
-                if child and route and target and ip == target[2] and not seat and session is not False:
+                if child and route and target and listeners and listen == target[2] and not seat and session is not False:
                     try:
-                        handoff = Handoff(child, route, ip, target[3])
-                        child = route = None
+                        # Do not signal EOF before the old worker reads HANDOFF.
+                        handoff = Handoff(child, route, listen, target[3], channel)
+                        child = route = channel = None
                     except OSError:
                         pass
+                if channel:
+                    channel.close()
                 api.stop(child)
                 if route:
                     route.close()
@@ -269,7 +301,7 @@ def supervise(api, bus, account, config):
                 retry = 0
             if handoff:
                 try:
-                    keep = (ip and not seat and handoff.renew(ip, session, narrow(config),
+                    keep = (listeners and not seat and handoff.renew(listen, session, narrow(config),
                                                               channel, ready_at))
                 except (OSError, ValueError, TypeError, KeyError):
                     keep = False
@@ -285,8 +317,11 @@ def supervise(api, bus, account, config):
                     if not auth.is_file():
                         auth = Path(account.pw_dir)/'.Xauthority'
                     route, tx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
-                    with tx:
-                        child = api.launch((*seat, ip), policy, auth, listener, tx)
+                    channel, child_input = socket.socketpair()
+                    channel.setblocking(False)
+                    with tx, child_input:
+                        child = api.launch((*seat, next(iter(listeners))), dict(policy, listen=listen),
+                                           auth, child_input, tx)
                 if child:
                     try:
                         child.stdin.write(b'ACTIVE\n')
@@ -295,18 +330,22 @@ def supervise(api, bus, account, config):
                         api.stop(child)
                         route.close()
                         route = None
-                        child = None
+                        channel.close()
+                        child = channel = None
                         retry = now+1
-                time.sleep(.15)
-                continue
-            ready = select.select([server,listener]+([channel] if channel else []),[],[],.1)[0]
+            watched = list(listeners.values())
+            if not seat:
+                watched.append(server)
+                if channel:
+                    watched.append(channel)
+            ready = select.select(watched, [], [], .1)[0]
             if channel and channel in ready:
                 channel.close()
                 channel = None
             if server in ready:
                 conn,_ = server.accept()
                 try:
-                    role = attach(conn, uid, ip)
+                    role = attach(conn, uid, listeners)
                     # A running session owns its route until it releases it.
                     if channel:
                         raise ValueError()
@@ -316,7 +355,9 @@ def supervise(api, bus, account, config):
                     ready_at = time.monotonic() + (5 if role == 2 else .5)
                 except (OSError, ValueError):
                     conn.close()
-            if listener in ready:
+            for listener in listeners.values():
+                if listener not in ready:
+                    continue
                 try:
                     peer, _ = listener.accept()
                     with peer:
@@ -330,6 +371,6 @@ def supervise(api, bus, account, config):
         if route:
             route.close()
         api.stop(child)
-        for sock in (server, listener, channel):
+        for sock in (server, *listeners.values(), channel):
             if sock:
                 sock.close()

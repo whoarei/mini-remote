@@ -142,6 +142,7 @@ impl MachineAccess {
 }
 
 pub trait PolicySource: Sync {
+    fn listening(&self, _addresses: &[Ipv4Addr]) {}
     fn live(&self) -> bool;
     fn permitted(&self) -> Result<MachineAccess>;
     fn suspend(&self, key: &str) -> Result<()>;
@@ -178,7 +179,7 @@ fn authenticate(
 }
 
 pub fn run(
-    ip: Ipv4Addr,
+    listen: mini_core::network::Listen,
     keys: Keys,
     grants: Permissions,
     password: Option<PasswordFile>,
@@ -201,7 +202,7 @@ pub fn run(
     let owner = mini_core::identity::current()?;
     let policy = Arc::new(policy);
     thread::scope(|threads| {
-        let mut service = Service::new(ip, scope, policy, owner);
+        let mut service = Service::new(listen, scope, policy, owner);
         let mut pending: Option<Pending<'_>> = None;
         while source.live() {
             service.refresh(source)?;
@@ -322,6 +323,7 @@ impl Authentication {
         ensure!(ui.active());
         if let Some(request) = self.once {
             ensure!(request.remote == remote && Instant::now() < request.until);
+            ensure!(socket.local_addr()?.ip() == IpAddr::V4(request.local));
             let link =
                 mini_core::chat::request::accept(socket, &request.ticket, &request.expected)?;
             ensure!(ui.active() && Instant::now() < request.until);
@@ -402,7 +404,8 @@ fn machine_method(machine: &Policy, desktop: &Policy, key: &str) -> bool {
 }
 
 struct Service {
-    ip: Ipv4Addr,
+    listen: mini_core::network::Listen,
+    bound: Vec<Ipv4Addr>,
     scope: direct::ControlScope,
     machine: Arc<Policy>,
     owner: String,
@@ -434,9 +437,15 @@ impl Drop for Service {
 }
 
 impl Service {
-    fn new(ip: Ipv4Addr, scope: direct::ControlScope, machine: Arc<Policy>, owner: String) -> Self {
+    fn new(
+        listen: mini_core::network::Listen,
+        scope: direct::ControlScope,
+        machine: Arc<Policy>,
+        owner: String,
+    ) -> Self {
         Self {
-            ip,
+            listen,
+            bound: vec![],
             scope,
             machine,
             owner,
@@ -470,38 +479,47 @@ impl Service {
         }
     }
     fn refresh(&mut self, source: &impl PolicySource) -> Result<()> {
-        let ip = self.ip;
         if self
             .last_check
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
         {
-            self.available = mini_core::desktop::local().addresses.contains(&ip);
+            let wanted = self.listen.current();
+            let listener = self.listener.get_or_insert_with(|| Listener {
+                socket: Endpoint::Group(Default::default(), Default::default()),
+                announcement: Announcement::access(
+                    &self.machine.keys.as_ref().unwrap().public,
+                    false,
+                    false,
+                    false,
+                )
+                .without_trust_status(),
+                discovery: None,
+            });
+            let bound = listener.socket.refresh_group(&wanted, 47321);
+            if self.last_check.is_none() || self.bound != bound {
+                source.listening(&bound);
+                if self.bound.is_empty() && !bound.is_empty() {
+                    log("host_ready", json!({}));
+                }
+                self.bound = bound;
+                listener.discovery = None;
+                self.advertised = None;
+                self.queue.retain(|(s, _, _)| {
+                    s.local_addr().is_ok_and(|a| match a.ip() {
+                        IpAddr::V4(ip) => self.bound.contains(&ip),
+                        _ => false,
+                    })
+                });
+            }
+            self.available = !self.bound.is_empty();
             self.last_check = Some(Instant::now());
         }
-        if self.available && self.listener.is_none() {
-            if let Ok(socket) = Endpoint::open(ip) {
-                self.listener = Some(Listener {
-                    socket,
-                    announcement: Announcement::access(
-                        &self.machine.keys.as_ref().unwrap().public,
-                        false,
-                        false,
-                        false,
-                    )
-                    .without_trust_status(),
-                    discovery: None,
-                });
-                log("host_ready", json!({}));
-            }
-        }
-        if !self.available || self.listener.is_none() {
+        if !self.available {
             self.bridge.close();
             self.listener = None;
-            self.queue.clear();
-            self.advertised = None;
         } else {
             self.bridge
-                .poll(ip, &self.machine, &self.owner, &self.sessions);
+                .poll(&self.bound, &self.machine, &self.owner, &self.sessions);
         }
         let allowed = source.permitted().unwrap_or_default();
         self.reap(source, &allowed)?;
@@ -531,7 +549,7 @@ impl Service {
                     ad = ad.without_trust_status();
                 }
                 listener.announcement = ad;
-                listener.discovery = listener.announcement.publish(&[IpAddr::V4(ip)], 47321).ok();
+                listener.announce_on(&self.bound);
             }
             self.advertised = publish;
         }
@@ -577,13 +595,16 @@ impl Service {
                 }
                 continue;
             }
-            let acceptable = if let Some(request) =
-                self.bridge.link.as_ref().and_then(|d| d.once.as_ref())
-            {
-                request.remote == ip && self.sessions.is_empty() && Instant::now() < request.until
-            } else {
-                self.advertised.is_some()
-            };
+            let acceptable =
+                if let Some(request) = self.bridge.link.as_ref().and_then(|d| d.once.as_ref()) {
+                    request.remote == ip
+                        && self.sessions.is_empty()
+                        && Instant::now() < request.until
+                        && s.local_addr()
+                            .is_ok_and(|a| a.ip() == IpAddr::V4(request.local))
+                } else {
+                    self.advertised.is_some()
+                };
             if acceptable && free && login.is_none() && self.sessions.len() < MAX_PEERS {
                 login = Some((s, ip));
             }
@@ -599,11 +620,13 @@ impl Service {
         } = verified;
         let key = &controller.method;
         let remote = controller.remote;
+        let ip = link.local_ipv4()?;
         ensure!(
             source.live()
                 && self.available
                 && !self.sessions.iter().any(|s| s.control.waiting())
-                && mini_core::desktop::local().addresses.contains(&self.ip)
+                && self.bound.contains(&ip)
+                && self.listen.current().contains(&ip)
         );
         ensure!(
             self.sessions.len() < MAX_PEERS
@@ -644,15 +667,7 @@ impl Service {
         self.serial += 1;
         let id = self.serial;
         let method = key.clone();
-        match Session::start(
-            id,
-            controller,
-            self.ip,
-            link,
-            displays,
-            desktop_state(),
-            machine,
-        ) {
+        match Session::start(id, controller, ip, link, displays, desktop_state(), machine) {
             Ok(session) => {
                 self.retries.remove(&method);
                 self.sessions.push(session);
@@ -705,9 +720,11 @@ impl Service {
                 s.control.lock_allowed.load(Ordering::Acquire),
                 s.control.ui.as_ref(),
             );
-            let revoked = self.bridge.stopped.remove(&s.id) || !self.available || !permitted;
+            let network_lost = !self.bound.contains(&s.local_ip);
+            let revoked = self.bridge.stopped.remove(&s.id) || !permitted;
             let manual = windows::locally_stopped() || s.control.cancelled.load(Ordering::Acquire);
             if !s.worker.is_finished()
+                && !network_lost
                 && !revoked
                 && !manual
                 && (windows::available() || s.control.login.is_some())
@@ -738,7 +755,7 @@ impl Service {
                     methods,
                     manual,
                     s.control.connected.load(Ordering::Acquire),
-                    failed,
+                    failed || network_lost,
                 ) {
                     AfterSession::Suspend => {
                         source.suspend(&key)?;
@@ -979,8 +996,14 @@ mod tests {
         grants.grant(&client.public, "Office")?;
         let policy = Arc::new(Policy::machine(host, grants, None)?);
         let ip = Ipv4Addr::LOCALHOST;
-        let mut service = Service::new(ip, Default::default(), policy, "owner".into());
+        let mut service = Service::new(
+            Default::default(),
+            Default::default(),
+            policy,
+            "owner".into(),
+        );
         service.available = true;
+        service.bound.push(ip);
         let source = Source {
             password_reads: AtomicUsize::new(0),
             device: Some(client.public.clone()),
@@ -1000,6 +1023,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         service.sessions.push(Session {
             id: 9001,
+            local_ip: ip,
             controller: Controller {
                 trace: None,
                 ui: None,

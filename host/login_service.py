@@ -89,17 +89,22 @@ def greeter(bus, uid):
     return None
 
 
-def address(interface):
+def addresses(listen):
+    """Exclude an ambiguous local IP if any of its adapters is unselected."""
     data = subprocess.check_output(['/usr/sbin/ip', '-j', '-4', 'addr', 'show', 'up'],
                                    timeout=.4)
+    allowed, excluded = set(), set()
     for dev in json.loads(data):
-        if dev['ifname'] == interface:
-            # Match the desktop's address ordering on multi-address interfaces.
-            addresses = sorted(ipaddress.IPv4Address(entry['local']) for entry in dev['addr_info'])
-            for ip in addresses:
-                if not (ip.is_unspecified or ip.is_loopback or ip.is_multicast or int(ip) == 0xffffffff):
-                    return str(ip)
-    return None
+        selected = listen['mode'] == 'all' or dev['ifname'] in listen['ids']
+        for entry in dev['addr_info']:
+            ip = ipaddress.IPv4Address(entry['local'])
+            if not (ip.is_unspecified or ip.is_loopback or ip.is_multicast or int(ip) == 0xffffffff):
+                (allowed if selected else excluded).add(ip)
+    return [str(ip) for ip in sorted(allowed - excluded)]
+
+
+def address(interface):
+    return next(iter(addresses(dict(mode='selected', ids=[interface]))), None)
 
 
 def launch(target, record, authority, listener=None, handoff=None):
@@ -107,7 +112,8 @@ def launch(target, record, authority, listener=None, handoff=None):
     env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority))
     inherited = ()
     if listener is not None:
-        env['MINI_REMOTE_LISTENER_FD'] = str(listener.fileno())
+        routed = listener.family == socket.AF_UNIX
+        env['MINI_REMOTE_ROUTE_FD' if routed else 'MINI_REMOTE_LISTENER_FD'] = str(listener.fileno())
         inherited = (listener.fileno(),)
     if handoff is not None:
         env['MINI_REMOTE_HANDOFF_FD'] = str(handoff.fileno())

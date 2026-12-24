@@ -4,6 +4,7 @@ use anyhow::{ensure, Context, Result};
 use mini_core::{
     access::{Keys, PasswordFile},
     host_policy::{fingerprint, Permissions},
+    network::{adapters, Listen},
     storage::crypto::dpapi,
 };
 use mini_host::system::{MachineAccess, PolicySource};
@@ -38,18 +39,28 @@ extern "C" {
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
+fn file_digest(path: &Path) -> Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
 fn digest() -> Result<&'static str> {
     static HASH: OnceLock<String> = OnceLock::new();
     if let Some(value) = HASH.get() {
         return Ok(value);
     }
-    let mut file = fs::File::open(std::env::current_exe()?)?;
-    let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash)?;
-    Ok(HASH.get_or_init(|| format!("{:x}", hash.finalize())))
+    let hash = file_digest(&std::env::current_exe()?)?;
+    Ok(HASH.get_or_init(|| hash))
 }
 pub fn status() -> &'static str {
     let Ok(hash) = digest() else { return "unknown" };
+    status_for_hash(hash)
+}
+pub(crate) fn status_for_file(exe: &Path) -> Result<&'static str> {
+    Ok(status_for_hash(&file_digest(exe)?))
+}
+fn status_for_hash(hash: &str) -> &'static str {
     match unsafe { win_service_status(wide(hash).as_ptr()) } {
         0 => "absent",
         1 => "ready",
@@ -96,11 +107,26 @@ pub fn provisioned(current: Option<&PasswordFile>) -> (&'static str, Option<Stri
     (state, key.get_value("ApprovedIp").ok())
 }
 
+pub fn approved_network() -> Option<Listen> {
+    let key = HKLM.open_subkey_with_flags(RULES, KEY_QUERY_VALUE).ok()?;
+    let raw: String = key.get_value("ApprovedListen").ok()?;
+    serde_json::from_str(&raw).ok()
+}
+// For the address picker only. Socket ownership and authorization are
+// independently enforced by the service and the elevated updater.
+pub fn listening() -> Option<Vec<Ipv4Addr>> {
+    let key = HKLM.open_subkey_with_flags(RULES, KEY_QUERY_VALUE).ok()?;
+    let raw: String = key.get_value("Listening").ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mask {
     host: String,
     ip: Option<Ipv4Addr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    listen: Option<Listen>,
     allow: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     password: Option<String>,
@@ -108,20 +134,25 @@ struct Mask {
 impl Mask {
     fn new(
         host: &str,
-        ip: Option<Ipv4Addr>,
+        listen: Listen,
         rules: &Permissions,
         password: Option<&PasswordFile>,
     ) -> Self {
         Self {
             host: host.to_owned(),
-            ip,
+            ip: None,
+            listen: Some(listen),
             allow: rules.allowed().into_iter().collect(),
             password: password.filter(|_| !rules.paused).map(password_version),
         }
     }
 
     fn restrict(&self, gate: &Gate) -> MachineAccess {
-        if self.host != gate.host || self.ip != Some(gate.ip) {
+        let matches = match &self.listen {
+            Some(listen) => listen == &gate.listen,
+            None => self.ip.is_some() && self.ip == gate.legacy_ip,
+        };
+        if self.host != gate.host || !matches || gate.listen == Listen::Pending {
             return MachineAccess::default();
         }
         MachineAccess {
@@ -158,7 +189,7 @@ pub fn suspended(peer: &str) -> bool {
 }
 pub fn sync_grants(
     host: &str,
-    ip: Option<Ipv4Addr>,
+    listen: Listen,
     rules: &Permissions,
     password: Option<&PasswordFile>,
 ) -> Result<()> {
@@ -173,7 +204,13 @@ pub fn sync_grants(
                     .and_then(|key| key.get_value::<String, _>("ApprovedPassword"))
                     .is_ok()
         });
-        let mask = Mask::new(host, ip, rules, password);
+        let mut mask = Mask::new(host, listen.clone(), rules, password);
+        if state == "outdated" && approved_network().is_none() {
+            // An old service only understands its originally provisioned IP.
+            let ip = provisioned(None).1.and_then(|a| a.parse().ok());
+            mask.ip = ip.filter(|ip| listen.current().contains(ip));
+            mask.listen = None;
+        }
         save_mask(&mask)?;
         let key = HKLM.open_subkey_with_flags(RULES, KEY_SET_VALUE)?;
         for peer in &mask.allow {
@@ -187,7 +224,9 @@ pub fn sync_grants(
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
     pub scope: mini_core::signaling::direct::ControlScope,
-    pub ip: Ipv4Addr,
+    pub ip: Option<Ipv4Addr>,
+    #[serde(default)]
+    pub listen: Option<Listen>,
     pub name: String,
     pub keys: Keys,
     pub grants: Permissions,
@@ -197,11 +236,20 @@ pub(crate) struct Profile {
 }
 struct Gate {
     host: String,
-    ip: Ipv4Addr,
+    legacy_ip: Option<Ipv4Addr>,
+    listen: Listen,
     approved: BTreeSet<String>,
     password: Option<String>,
 }
 impl PolicySource for Gate {
+    fn listening(&self, addresses: &[Ipv4Addr]) {
+        if let (Ok(key), Ok(value)) = (
+            HKLM.open_subkey_with_flags(RULES, KEY_SET_VALUE),
+            serde_json::to_string(addresses),
+        ) {
+            let _ = key.set_value("Listening", &value);
+        }
+    }
     fn live(&self) -> bool {
         unsafe { win_network_live() }
     }
@@ -226,16 +274,48 @@ impl PolicySource for Gate {
         Ok(())
     }
 }
+// A protected value, keyed by the sealed profile, survives DHCP changes and
+// service restarts. Never derive the authorization boundary from writable Rules.
+fn machine_network(profile: &Profile, sealed: &[u8]) -> Result<Listen> {
+    if let Some(listen) = &profile.listen {
+        listen.validate()?;
+        return Ok(listen.clone());
+    }
+    let ip = profile.ip.context("missing legacy address")?;
+    let key = HKLM.open_subkey_with_flags(
+        r"SYSTEM\CurrentControlSet\Services\MiniRemoteAccess\Network",
+        KEY_QUERY_VALUE | KEY_SET_VALUE,
+    )?;
+    let name = format!("{:x}", Sha256::digest(sealed));
+    match key.get_value::<String, _>(&name) {
+        Ok(id) => {
+            let listen = Listen::single(id);
+            listen.validate()?;
+            Ok(listen)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let listen = Listen::migrate(ip, &adapters());
+            if let Listen::Selected { ids } = &listen {
+                key.set_value(&name, ids.first().unwrap())?;
+            }
+            Ok(listen)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn serve() -> Result<()> {
     let data = HKLM
         .open_subkey_with_flags(VAULT, KEY_QUERY_VALUE)?
         .get_raw_value("Profile")?;
     ensure!(data.vtype == REG_BINARY && data.bytes.len() <= 2 * 1024 * 1024);
     let profile: Profile = serde_json::from_slice(&dpapi(&data.bytes, false)?)?;
+    let listen = machine_network(&profile, &data.bytes)?;
     mini_core::identity::use_service_snapshot(profile.identity)?;
     mini_core::device_name::set_service_name(profile.name)?;
     let gate = Gate {
-        ip: profile.ip,
+        legacy_ip: profile.ip,
+        listen: listen.clone(),
         host: profile.keys.public.clone(),
         approved: profile.grants.allowed().into_iter().collect(),
         password: profile.password.as_ref().map(password_version),
@@ -254,12 +334,14 @@ fn serve() -> Result<()> {
         .map(password_hint)
         .unwrap_or_default();
     rules.set_value("ApprovedPassword", &hint)?;
-    rules.set_value("ApprovedIp", &profile.ip.to_string())?;
+    rules.set_value("ApprovedListen", &serde_json::to_string(&listen)?)?;
+    rules.set_value("Listening", &"[]")?;
+    let _ = rules.delete_value("ApprovedIp");
     rules.set_value("Restricted", &(profile.scope.0.is_some() as u32))?;
     mini_core::telemetry::init("service");
     ensure!(unsafe { win_network_ready() });
     mini_host::system::run(
-        profile.ip,
+        listen,
         profile.keys,
         profile.grants,
         profile.password,
@@ -375,7 +457,10 @@ pub async fn remote_service_manage(
                 if let Some(profile) = profile {
                     let mask = Mask::new(
                         &profile.keys.public,
-                        Some(profile.ip),
+                        profile
+                            .listen
+                            .context("缺少网卡设置")
+                            .map_err(|e| e.to_string())?,
                         &profile.grants,
                         profile.password.as_ref(),
                     );
@@ -410,13 +495,15 @@ mod tests {
         let ip = Ipv4Addr::new(192, 168, 0, 8);
         let mut gate = Gate {
             host: "host".into(),
-            ip,
+            legacy_ip: Some(ip),
+            listen: Listen::single("ethernet".into()),
             approved: BTreeSet::from(["first".into(), "removed".into()]),
             password: None,
         };
         let mut mask = Mask {
             host: "host".into(),
             ip: Some(ip),
+            listen: None,
             allow: BTreeSet::from(["first".into(), "later".into()]),
             password: Some("ordinary".into()),
         };
@@ -433,6 +520,13 @@ mod tests {
         mask.ip = Some(ip);
         mask.allow.clear();
         assert!(mask.restrict(&gate).password && mask.restrict(&gate).devices.is_empty());
+        mask.ip = None;
+        mask.listen = Some(gate.listen.clone());
+        assert!(mask.restrict(&gate).password);
+        mask.listen = Some(Listen::All);
+        assert!(!mask.restrict(&gate).password);
+        mask.listen = Some(Listen::single("different".into()));
+        assert!(!mask.restrict(&gate).password);
         assert!(SERVICE.starts_with(b"MZ"));
         assert_eq!(digest().unwrap().len(), 64);
         assert!(matches!(
@@ -448,14 +542,15 @@ mod tests {
         let replacement = PasswordFile::register("test-password")?;
         let mut gate = Gate {
             host: "host".into(),
-            ip: Ipv4Addr::LOCALHOST,
+            legacy_ip: None,
+            listen: Listen::All,
             approved: BTreeSet::new(),
             password: Some(password_version(&original)),
         };
         let check = |paused, password| {
             Mask::new(
                 "host",
-                Some(Ipv4Addr::LOCALHOST),
+                Listen::All,
                 &Permissions {
                     paused,
                     ..Default::default()

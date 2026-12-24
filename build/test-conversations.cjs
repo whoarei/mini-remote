@@ -13,7 +13,7 @@ async function run(){
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(version=>{
-   window.__MINI_LINUX__=location.search==='?linux';
+   window.__MINI_LINUX__=location.search.startsWith('?linux');
    const ip='192.168.2.9',local='192.168.2.10';
    const rows=[{ip,name:'Office-PC',os:'windows',idle:true},{ip:'192.168.2.11',name:'RK3588-01',os:'linux',password:true,enroll_v2:true}];
    window.renamePeer=name=>{rows[0].name=name};
@@ -26,6 +26,24 @@ async function run(){
      window.setTimeout=(f,ms,...args)=>ms===15000?(window.retryListen=f):schedule(f,ms,...args);
     }
    let config={ip:local,password:false,confirm:true,enabled:false,devices:[]};
+   if(location.search.endsWith('nics')||location.search==='?unresolved'){
+     config.listen={mode:location.search.endsWith('nics')?'all':'pending'};
+     config.adapters=[{id:'ethernet',name:'以太网',addresses:[local]},
+       {id:'wifi',name:'Wi-Fi',addresses:['10.0.3.12']},
+       {id:'vpn',name:'Tailscale',addresses:['100.68.1.2']},
+       {id:'usb',name:'USB 以太网',addresses:['192.168.10.8']},
+       {id:'bridge',name:'虚拟网桥',addresses:['172.18.0.1']}];
+     if(location.search==='?nics'){
+       config.adapters[1].name='Hyper-V Virtual Ethernet Adapter (Default Switch)';
+       config.adapters[2].addresses.push('100.100.120.135','100.100.120.136');
+     }
+     window.networkTest=config;
+   }
+   if(location.search==='?outdated'||location.search==='?outdated-ip'){
+     const address=location.search==='?outdated'?local:'192.168.2.12';
+     config={...config,ip:address,machine_ip:address,password:true,enabled:true};
+     window.broker='outdated';
+   }
    if(location.search==='?paused-restart'){
      config={...config,password:true,enabled:true,service:'stopped'};
      window.broker='stopped';
@@ -73,6 +91,9 @@ async function run(){
        return window.broker;
      }
      if(cmd==='remote_input_active')return !!window.backgroundController;
+     if(cmd==='check_update'&&window.broker==='outdated'){
+       return {current:version,latest:window.currentOnly?version:'99.0.0',available:!window.currentOnly,package:'setup'};
+     }
      if(cmd==='begin_local_edit')return window.editor=91;
      if(cmd==='end_local_edit'){if(args.id===window.editor)window.editor=null;return}
      if(cmd==='access_change'){
@@ -80,12 +101,13 @@ async function run(){
       window.editedWith=args.editId;
       const c=args.change;
       window.lastSave=c;
+      if(c.listen)config.listen=c.listen;
       if(config.machine_password==='current'&&(!c.enabled||c.password))config.machine_password='stale';
       config={...config,trust_enabled:c.trust,password:c.enabled,enabled:c.enabled};return config;
      }
      if(cmd==='cli_publish')window.events.push(args.state);
      if(cmd==='check_update')return {available:false,current:version,latest:version};
-     if(cmd==='local_desktop')return {name:'Studio-PC',addresses:[local]};
+     if(cmd==='local_desktop')return {name:'Studio-PC',addresses:config.adapters?.flatMap(a=>a.addresses)||[local]};
      if(cmd==='receive_folder')return 'C:\\Users\\Lin\\Documents\\mini-remote\\received';
      if(cmd==='chat_save_as'){window.chooseName=args.name;return window.saveTarget||null}
      if(cmd==='reveal_chat_file'){window.reveal=args.path;return}
@@ -200,6 +222,79 @@ async function run(){
   assert.deepEqual(errors,[]);
   await page.evaluate(()=>localStorage.clear());
   console.log('Deepin shared pages, login service, password, host and lock transition passed');
+  for(const scenario of ['nics','linux-nics','unresolved']){
+    await page.goto(url+'?'+scenario);
+    await click('#in');
+    await get('#listen-all').waitFor();
+    assert.equal(await get('#listen-all').isChecked(),scenario.endsWith('nics'));
+    if(scenario==='unresolved')assert.match(await get('#listen-hint').textContent(),/旧 IP.*重新选择/);
+    else await get('#listen-selected').check();
+    assert(await get('#access-save').isDisabled());
+    await get('#listen-adapters input[value="ethernet"]').check();
+    await get('#listen-adapters input[value="vpn"]').check();
+    if(scenario==='nics'){
+      for(const [size,columns] of [[width,3],[690,2],[430,1]]){
+        await page.setViewportSize({width:size,height});
+        const layout=await get('#listen-adapters').evaluate(grid=>{
+          const pos=el=>{const {left,top}=el.getBoundingClientRect();return [Math.round(left),Math.round(top)]};
+          return {overflow:grid.scrollWidth>grid.clientWidth,rows:Array.from(grid.children,label=>
+            Array.from(label.children,pos))};
+        });
+        assert(!layout.overflow);
+        const rows=layout.rows;
+        assert.equal(new Set(rows.map(row=>row[0][0])).size,columns);
+        // Compare the checkbox, name and IP with the first cell in the same column and row.
+        rows.forEach((row,i)=>row.forEach(([x,y],part)=>{
+          assert.equal(x,rows[i%columns][part][0]);
+          assert.equal(y,rows[i-i%columns][part][1]);
+        }));
+      }
+      await page.setViewportSize({width,height});
+    }
+    if(scenario==='linux-nics'){
+      await page.evaluate(()=>{document.activeElement.blur();document.querySelector('main').scrollTop=0});
+      await shot('deepin-nics');
+    }
+    await click('#access-save');
+    await get('#access-policy:enabled').waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.lastSave.listen),{mode:'selected',ids:['ethernet','vpn']});
+    assert(!await page.evaluate(()=>Object.hasOwn(window.lastSave,'ip')));
+    await page.evaluate(async()=>{window.networkTest.adapters[0].addresses=['192.168.2.88'];await window.hostAccess.reload()});
+    assert.match(await get('#listen-adapters').textContent(),/192.168.2.88/);
+    assert.equal(await get('#listen-adapters input:checked').count(),2);
+    assert(await get('#access-save').isDisabled());
+    await get('#listen-all').check();
+    assert(await get('#listen-adapters').isHidden());
+    await click('#access-save');
+    await get('#access-policy:enabled').waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.lastSave.listen),{mode:'all'});
+    await page.evaluate(()=>localStorage.clear());
+  }
+  console.log('All adapters, explicit multi-selection, DHCP and unresolved migration passed');
+  for(const missingIp of [false,true]){
+    await page.goto(url+(missingIp?'?outdated-ip':'?outdated'));
+    await click('#in');
+    await get('#service-remove').waitFor();
+    assert(await get('#service-manage').isHidden());
+    const notice=await get('#service-status').textContent();
+    assert.match(notice,/版本不同.*一并升级.*无需先卸载服务.*备用连接/);
+    assert.equal(notice.includes('IP 已不可用'),missingIp);
+    page.once('dialog',d=>d.dismiss());await click('#service-remove');
+    await click('#version');
+    await get('#install-update').waitFor();
+    assert.match(await get('#update-message').textContent(),/一并升级.*保留原有授权/);
+    await click('#dismiss-update');
+    await page.evaluate(()=>window.currentOnly=true);
+    await click('#version');
+    await get('#update-message').filter({hasText:'已是最新版本'}).waitFor();
+    assert.match(await get('#update-message').textContent(),/同版或更高版本.*同步服务/);
+    assert(await get('#install-update').isHidden());
+    await click('#dismiss-update');
+    assert.equal(await page.evaluate(()=>window.serviceRequest),undefined);
+    assert.equal(await page.evaluate(()=>window.standbyStarts),undefined);
+    await page.evaluate(()=>localStorage.clear());
+  }
+  console.log('Windows service version drift with and without an unavailable address passed');
   await page.goto(url);
   await get('.chat-peer').first().waitFor();
   assert(await get('#draft').isEnabled());
@@ -652,7 +747,7 @@ async function run(){
   await get('#service-password').check();
   assert(await get('#service-manage').isEnabled());
   assert(await get('#access-policy').evaluate(el=>el.scrollWidth<=el.clientWidth));
-  await page.setViewportSize({width:width,height:Math.max(970,height)});
+  await page.setViewportSize({width:width,height:Math.max(1020,height)});
   await page.evaluate(()=>document.querySelector('main').scrollTop=0);
   if(process.env.MINI_UI_PREVIEW)await get('#toast').waitFor({state:'hidden'});
   await shot('windows-unattended');

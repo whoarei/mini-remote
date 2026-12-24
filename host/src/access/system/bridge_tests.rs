@@ -41,7 +41,12 @@ fn intro(policy: &Policy, password: Option<PasswordFile>) -> Intro {
     }
 }
 fn service(machine: Arc<Policy>) -> Service {
-    Service::new(IP, Default::default(), machine, OWNER.into())
+    Service::new(
+        Default::default(),
+        Default::default(),
+        machine,
+        OWNER.into(),
+    )
 }
 fn attach(service: &mut Service, password: Option<PasswordFile>) -> Result<Arc<Ui>> {
     let m = &service.machine;

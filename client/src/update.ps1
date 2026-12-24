@@ -38,8 +38,8 @@ function Enter-UpgradePhase([string]$name) {
     $script:phase = $name
     Write-UpgradeLog 'upgrade_phase' 'started'
 }
-function Stop-Upgrade([string]$reason, [string]$reply = '') {
-    Write-UpgradeLog 'upgrade_failed' $reason
+function Stop-Upgrade([string]$reason, [string]$reply = '', $code = $null) {
+    Write-UpgradeLog 'upgrade_failed' $reason $code
     if ($reply) { [Console]::WriteLine($reply) }
     exit 1
 }
@@ -183,11 +183,12 @@ function Start-LocalProcess($file, $arguments, $dir) {
     })
 }
 
-function Write-ServiceResult {
-    $reason = switch ($broker.ExitCode) {
+function Get-ServiceExitReason {
+    switch ($broker.ExitCode) {
         4  { 'invalid_payload' }
         6  { 'preflight_failed' }
         8  { 'restore_failed' }
+        9  { 'uac_account_mismatch' }
         20 { 'stop_failed' }
         21 { 'file_replace_failed' }
         22 { 'service_config_failed' }
@@ -197,9 +198,22 @@ function Write-ServiceResult {
         26 { 'listener_timeout' }
         27 { 'commit_cancelled' }
         28 { 'listener_lost' }
+        30 { 'upgrade_busy' }
+        31 { 'service_unavailable' }
+        32 { 'service_path_mismatch' }
+        33 { 'service_digest_mismatch' }
+        34 { 'service_stopped' }
+        35 { 'listener_missing' }
+        36 { 'service_stage_failed' }
+        37 { 'service_owner_mismatch' }
+        38 { 'service_version_unreadable' }
+        39 { 'service_newer' }
         default { 'service_exit' }
     }
-    Write-UpgradeLog 'service_exit' $reason $broker.ExitCode
+}
+
+function Write-ServiceResult {
+    Write-UpgradeLog 'service_exit' (Get-ServiceExitReason) $broker.ExitCode
 }
 
 function Wait-ServicePhase($phase, $seconds) {
@@ -285,10 +299,25 @@ if (Test-Path -LiteralPath $serviceKey) {
     try { Start-ServiceUpgrade }
     catch {
         if ($events.abort) { [void]$events.abort.Set() }
-        $reason = if ($script:phase -eq 'authorization' -and $_.Exception.NativeErrorCode -eq 1223) { 'uac_cancelled' } else { 'service_prepare_failed' }
-        Write-UpgradeLog 'upgrade_failed' $reason $_.Exception.HResult
-        [Console]::WriteLine('DENIED')
-        exit 1
+        # The wrapper exception for a broker exit has the same HRESULT for
+        # every refusal. Keep the broker's actual exit code in both log rows.
+        $code = $_.Exception.HResult
+        $reason = 'service_prepare_failed'
+        if ($script:phase -eq 'service_payload') {
+            $reason = 'service_payload_failed'
+        } elseif ($script:phase -eq 'authorization') {
+            $reason = 'authorization_failed'
+            if ($_.Exception.GetBaseException().NativeErrorCode -eq 1223) {
+                $reason = 'uac_cancelled'
+                $code = 1223
+            }
+        } elseif ($_.Exception.Message -eq 'Service upgrade failed') {
+            $reason = Get-ServiceExitReason
+            $code = $broker.ExitCode
+        } elseif ($_.Exception.Message -eq 'Service timeout') {
+            $reason = 'service_timeout'
+        }
+        Stop-Upgrade $reason "DENIED $reason" $code
     }
 }
 Enter-UpgradePhase 'await_commit'

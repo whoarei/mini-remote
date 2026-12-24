@@ -41,7 +41,7 @@ pub struct Session {
     clipboard_disabled: bool,
     pending: Option<Review>,
     closing: bool,
-    standby_ip: Option<std::net::Ipv4Addr>,
+    standby: bool,
     applying: Option<(u64, std::sync::mpsc::Sender<()>)>,
 }
 
@@ -54,7 +54,7 @@ impl Session {
             clipboard_disabled: false,
             pending: None,
             closing: false,
-            standby_ip: None,
+            standby: false,
             applying: None,
         }
     }
@@ -134,10 +134,10 @@ pub fn check_edit(
     sessions: &crate::Sessions,
     change: &crate::policy_edit::Change,
     edit_id: Option<u64>,
-) -> Result<Option<std::net::Ipv4Addr>, String> {
+) -> Result<bool, String> {
     crate::policy_edit::check(edit_id)?;
     let Some(host) = sessions.host.as_ref() else {
-        return Ok(None);
+        return Ok(false);
     };
     if host.activity == Activity::Hosting && edit_id.is_none() {
         return Err("请在本机修改远程访问设置".into());
@@ -151,27 +151,29 @@ pub fn check_edit(
     }
     match change {
         crate::policy_edit::Change::Reset => return Err("撤销全部授权前请先断开被控或分享".into()),
-        crate::policy_edit::Change::Save { ip, .. }
-            if host.standby_ip.is_some_and(|old| old != *ip) =>
+        crate::policy_edit::Change::Save { listen, .. }
+            if host.standby && !host_access::same_network(listen) =>
         {
-            return Err("切换监听地址前请先停止被控".into())
+            return Err("切换监听网卡前请先停止被控".into())
         }
         _ => {}
     }
-    Ok(host.standby_ip)
+    Ok(host.standby)
 }
 
 pub fn refresh(
     mut sessions: std::sync::MutexGuard<'_, crate::Sessions>,
-    ip: Option<std::net::Ipv4Addr>,
+    standby: bool,
 ) -> Result<(), String> {
     clear_retry();
-    let Some(ip) = ip else { return Ok(()) };
+    if !standby {
+        return Ok(());
+    }
     let serial = mini_core::host_policy::request_seed();
     let host = sessions.host.as_mut().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let mut send = || -> Result<()> {
-        let update = host_access::desktop_update(ip, serial)?;
+        let update = host_access::desktop_update(serial)?;
         let payload = serde_json::to_string(&update)?;
         writeln!(host.pipe().map_err(anyhow::Error::msg)?, "POLICY {payload}")?;
         Ok(())
@@ -250,7 +252,7 @@ pub fn share(
             return Err("请先结束当前会话或等待退出".into());
         }
         let mut host = Session::new(activity);
-        host.standby_ip = access.map(|_| ip);
+        host.standby = access.is_some();
         sessions.host = Some(host);
         GENERATION.fetch_add(1, Ordering::Release);
     }
@@ -428,7 +430,7 @@ fn share_worker(
                     .is_some_and(|p| id.parse().is_ok_and(|i| p.matches_grant(i, key, name)));
             let saved = expected
                 && matches!(worker.try_wait(), Ok(None))
-                && host_access::grant(ip, key, name).is_ok();
+                && host_access::grant(key, name).is_ok();
             let reply = if saved { "SAVED" } else { "NO" };
             if let Ok(pipe) = host.pipe() {
                 if writeln!(pipe, "{reply} {id}").is_err() {

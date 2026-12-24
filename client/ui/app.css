@@ -93,8 +93,22 @@ h2{font-size:14px}
 #access-policy input[type=checkbox]{margin:0;accent-color:var(--accent)}
 #access-policy h3{font-size:14px;margin:16px 0 4px}
 #access-policy small,#instructions,#access-note{font-size:13px;line-height:1.6;color:var(--sub)}
-#access-policy .policy-address{justify-content:space-between;flex-wrap:wrap;margin-top:0}
-#access-policy #policy-ip{width:auto;max-width:100%;margin:0}
+.network-policy{padding-bottom:14px;border-bottom:1px solid var(--border);margin-bottom:15px}
+#access-policy #network-heading{margin:0}
+.network-modes{display:flex;gap:20px;flex-wrap:wrap}
+.network-modes input{margin:0;accent-color:var(--accent)}
+#listen-adapters{
+ display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));column-gap:20px;
+ margin:0 -2px 8px;padding:0 2px;max-height:178px;overflow:auto
+}
+/* Share name and address rows so a wrapped adapter name keeps its neighbours aligned. */
+#access-policy #listen-adapters label{
+ display:grid;grid-template-columns:14px minmax(0,1fr);grid-row:span 2;grid-template-rows:subgrid;
+ align-content:start;align-items:start;gap:0 8px;min-width:0;margin:0;padding:5px 0
+}
+#access-policy #listen-adapters input{margin-top:4px}
+#listen-adapters label:has(input:enabled):hover{background:var(--hover);cursor:pointer}
+#listen-adapters small{grid-column:2;font-variant-numeric:tabular-nums}
 #access-policy #pass-tools{max-width:460px;gap:10px}
 #pass-tools .password-field{position:relative;flex:1;min-width:0}
 #access-policy #new-password{margin:0;padding-right:42px}

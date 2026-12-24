@@ -3,6 +3,7 @@ use anyhow::{ensure, Context, Result};
 use serde_json::json;
 #[cfg(unix)]
 pub mod relay;
+pub mod view;
 use std::{
     ffi::{c_char, CStr, CString},
     net::Ipv4Addr,

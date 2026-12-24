@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from service_router import STATE, RUNTIME, password_version, password_hint
+from service_router import STATE, RUNTIME, password_version, password_hint, network
 
 ROOT = Path(__file__).resolve().parent
 BRIDGE = ROOT/'desktop_bridge.py'
@@ -20,7 +20,7 @@ def fingerprint(key):
 
 
 def desktop_policy(config, meta, mask):
-    if config.get('paused') or config.get('interface') != meta['interface']:
+    if config.get('paused') or network(config) != network(meta):
         return None
     allowed = set(meta['devices']).intersection(mask['devices'])
     devices = {key: name for key, name in config.get('devices', {}).items()
@@ -34,7 +34,7 @@ def desktop_policy(config, meta, mask):
         return None
     return dict(keys=config['keys'], permissions=dict(trust=True, devices=devices), password=password,
                 locked_methods=list(devices)+(['password'] if password else []),
-                scope=meta.get('scope'))
+                scope=meta.get('scope'), listen=network(meta))
 
 
 def tray_running():
@@ -107,10 +107,10 @@ def run():
                         mask = json.loads((STATE/'allowed.json').read_bytes())
                         policy = desktop_policy(config, meta, mask)
                         if policy:
-                            from login_service import address
-                            ip = address(meta['interface'])
-                            if ip:
-                                target = (ip, state['session'], policy)
+                            from login_service import addresses
+                            ips = addresses(network(meta))
+                            if ips:
+                                target = (state['session'], policy)
             except (KeyError, OSError, ValueError, subprocess.SubprocessError):
                 target = None
             if child and (child.poll() is not None or target != active):
@@ -118,7 +118,8 @@ def run():
                 child = active = None
                 members.clear()
             if target and not child:
-                ip, sid, policy = target
+                sid, policy = target
+                ip = ips[0]
                 child = subprocess.Popen([sys.executable, '-I', '-u', BRIDGE, '--host', ip,
                                            '--access', '--routed', '--background'],
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)

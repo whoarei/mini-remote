@@ -393,6 +393,7 @@ fn view_loop(
                 .map_err(|_| anyhow::anyhow!("主窗口已关闭"))?;
             let ip = request.resolve()?.0;
             let start = Instant::now();
+            let mut discover_at = Duration::from_secs(5);
             loop {
                 for _ in 0..10 {
                     if cancelled.load(Ordering::SeqCst) {
@@ -404,13 +405,38 @@ fn view_loop(
                     start.elapsed() < Duration::from_secs(120),
                     "等待对方升级超时，请手动连接"
                 );
-                if start.elapsed() >= Duration::from_secs(3)
-                    && mini_core::signaling::direct::desktop_ready(ip, &request.id)
+                if start.elapsed() < Duration::from_secs(3) {
+                    continue;
+                }
+                let mut ready =
+                    mini_core::signaling::direct::desktop_ready(ip, &request.id).then_some(ip);
+                if ready.is_none() && start.elapsed() >= discover_at {
+                    discover_at = start.elapsed() + Duration::from_secs(6);
+                    if let Ok(devices) = desktop::nearby() {
+                        ready = devices
+                            .iter()
+                            .find(|d| {
+                                d.ip != ip
+                                    && d.id.as_deref() == Some(&request.id)
+                                    && mini_core::signaling::direct::desktop_ready(
+                                        d.ip,
+                                        &request.id,
+                                    )
+                            })
+                            .map(|d| d.ip);
+                    }
+                }
+                if cancelled.load(Ordering::SeqCst) {
+                    return Ok("closed".into());
+                }
+                if let Some(address) = ready.filter(|_| start.elapsed() < Duration::from_secs(120))
                 {
                     ensure!(
                         !mini_core::storage::binding::Binding::load(&request.id)?.paused,
                         "设备授权已暂停"
                     );
+                    request.ip = address.to_string();
+                    let _ = status.send(format!("TARGET {address}"));
                     break;
                 }
             }

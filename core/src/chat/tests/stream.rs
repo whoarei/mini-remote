@@ -134,6 +134,9 @@ fn virtual_file_batches_retain_order_across_windows() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+mod android;
+
 struct Endpoint {
     send: SyncSender<Event>,
     events: Receiver<Value>,

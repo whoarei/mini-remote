@@ -6,7 +6,7 @@
 
 | 阅读目的 | 入口 |
 | --- | --- |
-| 系统学习当前设计 | [软件设计说明书 · 全 15 篇](design/README.md) |
+| 系统学习当前设计 | [软件设计说明书 · 全 16 篇](design/README.md) |
 | 快速了解进程与代码分工 | [系统总体架构](design/02-architecture.md) · [源码导读](development/README.md) |
 | 理解关键取舍 | [架构决策记录](adr/README.md) |
 | 验证实现 | [按模块查找测试](testing/README.md) · [运行与验收记录](operations.md) |

@@ -43,7 +43,7 @@ fn modify<T>(dir: &Path, action: impl FnOnce() -> Result<T>) -> Result<T> {
         .create(true)
         .truncate(false)
         .open(dir.with_extension("lock"))?;
-    guard.lock()?;
+    super::lock_exclusive(&guard)?;
     action()
 }
 
@@ -63,6 +63,8 @@ impl Binding {
         let bytes = fs::read(dir.join(id))?;
         #[cfg(windows)]
         let bytes = super::crypto::dpapi(&bytes, false)?;
+        #[cfg(target_os = "android")]
+        let bytes = super::android::protect(id.as_bytes(), &bytes, false)?;
         let record: Self = serde_json::from_slice(&bytes)?;
         #[cfg(unix)]
         let record = Self {
@@ -78,6 +80,8 @@ impl Binding {
         let bytes = serde_json::to_vec(self)?;
         #[cfg(windows)]
         let bytes = super::crypto::dpapi(&bytes, true)?;
+        #[cfg(target_os = "android")]
+        let bytes = super::android::protect(self.id.as_bytes(), &bytes, true)?;
         atomic(&dir.join(&self.id), &bytes, true)
     }
 

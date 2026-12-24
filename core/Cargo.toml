@@ -2,6 +2,8 @@
 name = "mini-core"
 version.workspace = true
 edition.workspace = true
+[features]
+android-lab = []
 [dependencies]
 anyhow.workspace = true
 argon2 = "0.5"
@@ -34,3 +36,5 @@ opus-head-sys = { version = "=0.3.3", default-features = false }
 [target.'cfg(unix)'.dependencies]
 libloading = "0.9"
 libc = "0.2"
+[target.'cfg(target_os = "android")'.dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }

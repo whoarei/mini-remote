@@ -376,6 +376,13 @@ pub struct Signal {
     server: bool,
 }
 impl Signal {
+    /// The accepted socket selects the media interface, never the peer or UI.
+    pub fn local_ipv4(&self) -> Result<Ipv4Addr> {
+        let IpAddr::V4(ip) = self.socket.local_addr()?.ip() else {
+            anyhow::bail!("IPv4 required")
+        };
+        Ok(ip)
+    }
     /// Interrupt a blocked SDP exchange from the local session controls.
     pub fn interrupt_handle(&self) -> std::io::Result<TcpStream> {
         self.socket.try_clone()

@@ -40,6 +40,7 @@ pub(super) fn revoke() {
 #[derive(Clone, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Origin {
+    local: Ipv4Addr,
     remote: Ipv4Addr,
     host: String,
     device: Option<String>,
@@ -61,11 +62,12 @@ fn registration(policy: &Policy, method: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
-pub(super) fn origin(c: &Controller, policy: &Policy) -> Result<Option<Origin>> {
+pub(super) fn origin(c: &Controller, local: Ipv4Addr, policy: &Policy) -> Result<Option<Origin>> {
     if ROUTE.get().is_none() {
         return Ok(None);
     }
     Ok(Some(Origin {
+        local,
         remote: c.remote,
         host: policy.keys.as_ref().context("host absent")?.public.clone(),
         device: c.device.clone(),
@@ -215,7 +217,7 @@ impl Origin {
 }
 pub(super) fn admit(
     mut socket: UnixStream,
-    ip: Ipv4Addr,
+    ips: &[Ipv4Addr],
     policy: &Policy,
     sessions: &mut Vec<Session>,
     next: &mut u64,
@@ -231,6 +233,7 @@ pub(super) fn admit(
     socket.read_exact(&mut bytes)?;
     let (origin, time, trace): (Origin, Timeline, Option<String>) = serde_json::from_slice(&bytes)?;
     origin.validate(policy)?;
+    ensure!(ips.contains(&origin.local));
     ensure!(time.epoch > 0 && time.epoch < u32::MAX);
     let controller = Controller {
         remote: origin.remote,
@@ -245,7 +248,7 @@ pub(super) fn admit(
     sessions.push(Session::start(
         *next,
         controller,
-        ip,
+        origin.local,
         Connection::Desktop(Attached {
             socket,
             time,

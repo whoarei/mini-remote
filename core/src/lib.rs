@@ -8,6 +8,7 @@ pub mod diagnostics;
 pub mod host_policy;
 pub mod identity;
 pub mod local_edit;
+pub mod network;
 pub mod rtc;
 pub mod signaling;
 pub mod storage;

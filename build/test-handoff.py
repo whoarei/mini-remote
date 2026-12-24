@@ -46,7 +46,7 @@ trusted = helper('--keys')
 profile = dict(keys=helper('--keys'), password=helper('--password',password),
                permissions=dict(devices={trusted['public']:'Lab viewer'},trust=True),
                identity=json.loads((root/'mini-remote/identity/device.bin').read_bytes()), scope=None)
-config = dict(owner=os.getuid(),interface='mr1',profile=profile)
+config = dict(owner=os.getuid(),listen={'mode':'all'},profile=profile)
 mask = root/'allowed.json'
 device = resident.fingerprint(trusted['public'])
 mask.write_text(json.dumps(dict(devices=[device],password=router.password_version(profile['password']))))
@@ -58,7 +58,7 @@ with (bindings/profile['keys']['public']).open('x') as binding:
 def launch(target, record, authority, listener, handoff):
     return login.launch(target,record,os.environ['XAUTHORITY'],listener,handoff)
 
-api = types.SimpleNamespace(address=lambda _:ip, launch=launch, stop=login.stop,
+api = types.SimpleNamespace(addresses=lambda _:[ip], launch=launch, stop=login.stop,
     greeter=lambda *_:None if (root/'signin').exists() else ('lab-seat',os.environ['DISPLAY']))
 router.active_user = lambda *_:'c2'
 threading.Thread(target=router.supervise,args=(api,None,types.SimpleNamespace(pw_uid=99,pw_dir=root),config),

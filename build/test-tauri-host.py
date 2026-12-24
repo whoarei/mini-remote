@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
         import service_router as router
         router.RUNTIME = router.STATE = root
         router.active_user = lambda *_:'lab-seat'
-        api = types.SimpleNamespace(address=lambda iface:ip, greeter=lambda *_:None,
+        api = types.SimpleNamespace(addresses=lambda listen:[ip], greeter=lambda *_:None,
                                     stop=lambda child:None)
         profile = dict(owner=os.getuid(),interface=name,password=router.password_hint(router.password_version(policy['password'])),
                        devices=[],restricted=False)

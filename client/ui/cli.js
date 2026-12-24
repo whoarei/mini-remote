@@ -74,7 +74,13 @@ async function cliCommand(q) {
     };
     case 'host.password.status': return {supported:true,enabled:!!accessPolicy.password};
     case 'host.trust.list': return accessPolicy.devices;
-    case 'host.status': return host;
+    case 'host.status': {
+      if(!hostSession?.standby)return host;
+      const current=await invoke('access_status');
+      if(!current?.listen_ips)return host;
+      const ips=window.hostAccess.listeningIps(current);
+      return {...host,ip:ips[0]||null,ips};
+    }
     case 'host.sessions': return host.peers;
     case 'host.requests': return host.requests;
   }

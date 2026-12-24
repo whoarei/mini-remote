@@ -4,7 +4,6 @@ use mini_core::{
 };
 use serde::Deserialize;
 use std::{
-    net::Ipv4Addr,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -13,7 +12,7 @@ use std::{
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     Save {
-        ip: Ipv4Addr,
+        listen: mini_core::network::Listen,
         enabled: bool,
         trust: Option<bool>,
         #[serde(default)]

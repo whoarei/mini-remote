@@ -6,7 +6,9 @@ use std::{net::Ipv4Addr, path::PathBuf, time::Duration};
 pub fn config_dir() -> Result<PathBuf> {
     #[cfg(windows)]
     let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(unix)]
+    #[cfg(target_os = "android")]
+    let dir = Some(crate::storage::android::root()?);
+    #[cfg(all(unix, not(target_os = "android")))]
     let dir = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
@@ -42,7 +44,7 @@ pub fn local() -> DesktopInfo {
         name: crate::device_name::custom().unwrap_or_else(|| hostname.clone()),
         hostname,
         addresses,
-        controller: cfg!(any(windows, target_os = "linux")),
+        controller: cfg!(any(windows, target_os = "linux", target_os = "android")),
         host: cfg!(any(windows, target_os = "linux")),
     }
 }
@@ -58,5 +60,64 @@ pub fn nearby() -> Result<Vec<Device>> {
         }
     }
     let _ = crate::identity::hints(&mut devices);
+    // Probe every candidate first. A multi-homed host may only be reachable
+    // through one of the addresses advertised for the same control identity.
+    deduplicate(&mut devices);
     Ok(devices)
+}
+
+fn deduplicate(devices: &mut Vec<Device>) {
+    let mut best = std::collections::BTreeMap::new();
+    for d in devices.iter() {
+        if let Some(id) = d.id.as_ref() {
+            let score = (
+                d.control_reachable != Some(false),
+                d.control_reachable == Some(true),
+                d.chat_reachable == Some(true),
+                d.expected.is_some(),
+            );
+            let candidate = best.entry(id.clone()).or_insert((score, d.ip));
+            if score > candidate.0 {
+                *candidate = (score, d.ip);
+            }
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    devices.retain(|d| {
+        d.id.as_ref()
+            .is_none_or(|id| best[id].1 == d.ip && seen.insert(id.clone()))
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn multi_adapter_discovery_prefers_reachable_control_without_merging_by_name() {
+    let device = |id: Option<&str>, n, reachable| Device {
+        probe: true,
+        control_reachable: Some(reachable),
+        chat_reachable: None,
+        identity: false,
+        expected: None,
+        ip: Ipv4Addr::new(10, 0, 0, n),
+        idle: id.is_none(),
+        enroll_v2: false,
+        utf8_name: true,
+        id: id.map(str::to_owned),
+        password: true,
+        trusted: false,
+        trust_status: false,
+        trust_paused: false,
+        name: Some("same".to_owned()),
+        os: None,
+    };
+    let mut rows = vec![
+        device(Some("a"), 1, false),
+        device(Some("a"), 2, true),
+        device(Some("b"), 3, true),
+        device(None, 4, true),
+        device(None, 5, true),
+    ];
+    deduplicate(&mut rows);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].ip, Ipv4Addr::new(10, 0, 0, 2));
 }

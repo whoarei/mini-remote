@@ -150,6 +150,8 @@ fn store(path: &Path, v: &Vault, replace: bool) -> Result<()> {
     let data = serde_json::to_vec(v)?;
     #[cfg(windows)]
     let data = crate::storage::crypto::dpapi(&data, true)?;
+    #[cfg(target_os = "android")]
+    let data = crate::storage::android::protect(b"identity", &data, true)?;
     publish(path, &data, replace)
 }
 fn with<T>(
@@ -186,7 +188,7 @@ fn with<T>(
         .create(create)
         .truncate(false)
         .open(&lock)?;
-    guard.lock()?;
+    crate::storage::lock_exclusive(&guard)?;
     let path = dir.join("device.bin");
     let anchor = dir.parent().context("身份目录")?.join("identity-id");
     if create && !path.try_exists()? {
@@ -211,6 +213,8 @@ fn with<T>(
     let data = fs::read(&path)?;
     #[cfg(windows)]
     let data = crate::storage::crypto::dpapi(&data, false)?;
+    #[cfg(target_os = "android")]
+    let data = crate::storage::android::protect(b"identity", &data, false)?;
     let mut v: Vault = serde_json::from_slice(&data)?;
     v.signing()?;
     if create && !anchor.try_exists()? {

@@ -5,7 +5,7 @@ use mini_core::{
     access::{Keys, PasswordFile},
     desktop,
     host_policy::{fingerprint, Permissions},
-    signaling::is_device_ipv4,
+    network::{adapters, Listen},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,6 +23,8 @@ static STORE: Mutex<()> = Mutex::new(());
 #[derive(Serialize, Deserialize, Default)]
 struct Store {
     interface: Option<String>,
+    #[serde(default)]
+    listen: Option<Listen>,
     keys: Option<Keys>,
     password: Option<PasswordFile>,
     #[serde(flatten)]
@@ -31,24 +33,14 @@ struct Store {
     confirm: bool,
 }
 
-pub fn addresses() -> Vec<(Ipv4Addr, String)> {
-    let mut rows: Vec<_> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|a| match a.ip() {
-            std::net::IpAddr::V4(ip) if is_device_ipv4(ip) => Some((ip, a.name)),
-            _ => None,
-        })
-        .collect();
-    rows.sort();
-    rows
-}
-fn interface(ip: Ipv4Addr) -> Result<String> {
-    addresses()
-        .into_iter()
-        .find(|a| a.0 == ip)
-        .map(|a| a.1)
-        .context("请重新选择本机 IP")
+fn network_of(meta: &Value) -> Option<Listen> {
+    if let Some(listen) = meta.get("listen") {
+        serde_json::from_value(listen.clone()).ok()
+    } else {
+        meta["interface"]
+            .as_str()
+            .map(|name| Listen::single(name.into()))
+    }
 }
 fn path() -> Result<PathBuf> {
     Ok(desktop::config_dir()?.join("access.json"))
@@ -92,8 +84,20 @@ fn version(password: &PasswordFile) -> String {
     format!("{:x}", Sha256::digest(serde_json::to_vec(&sorted).unwrap()))
 }
 impl Store {
+    fn new() -> Self {
+        Self {
+            listen: Some(Listen::All),
+            ..Self::default()
+        }
+    }
+    fn network(&self) -> Listen {
+        self.listen
+            .clone()
+            .or_else(|| self.interface.clone().map(Listen::single))
+            .unwrap_or_default()
+    }
     fn mask(&self, meta: &Value) -> Value {
-        if self.rules.paused || json!(self.interface) != meta["interface"] {
+        if self.rules.paused || Some(self.network()) != network_of(meta) {
             return json!({"devices":[],"password":null});
         }
         let devices: Vec<_> = self
@@ -140,11 +144,23 @@ impl Store {
             .open(file)
         {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::new()),
             Err(e) => return Err(e.into()),
         };
         ensure!(f.metadata()?.len() < 4 * 1024 * 1024);
-        let s: Self = serde_json::from_reader(f)?;
+        let mut s: Self = serde_json::from_reader(f)?;
+        // Pre-multi-NIC profiles already carried an interface name.
+        if s.listen.is_none()
+            && s.interface.is_none()
+            && (s.password.is_some() || !s.rules.devices.is_empty())
+        {
+            s.listen = Some(Listen::Pending);
+        } else {
+            s.listen = Some(s.network());
+            if s.listen != Some(Listen::Pending) {
+                s.network().validate()?;
+            }
+        }
         s.rules.validate()?;
         Ok(s)
     }
@@ -162,34 +178,36 @@ impl Store {
         tmp.persist(file)?;
         Ok(())
     }
-    fn ip(&self) -> Option<Ipv4Addr> {
-        let name = self.interface.as_ref()?;
-        addresses()
-            .into_iter()
-            .find(|(_, i)| i == name)
-            .map(|(ip, _)| ip)
-    }
     fn snapshot(&self) -> Value {
+        let listen = self.network();
+        let rows = adapters();
+        let ips = listen.addresses(&rows);
         let meta = metadata().ok().flatten().filter(mine).unwrap_or_default();
         let (_, password) = self.authorized(&meta);
         let devices = self.rules.devices.iter().map(|(key,name)| {
             json!({"id":fingerprint(key),"name":name,"suspended":self.rules.blocked.contains(key),"machine":meta["devices"].as_array().is_some_and(|a|a.contains(&json!(fingerprint(key))))})
         }).collect::<Vec<_>>();
-        json!({"devices":devices,"service":service_status(),"restricted":meta["restricted"],"machine_ip":if json!(self.interface)==meta["interface"] {self.ip()} else {None},
-            "machine_password":if password {"current"} else if meta["password"].is_null() {"off"} else {"stale"},"ip":self.ip(),"interface":self.interface,"interfaces":addresses(),
+        json!({"devices":devices,"service":service_status(),"restricted":meta["restricted"], "listen":listen,"adapters":rows,"listen_ips":ips,"machine_listen":network_of(&meta),
+            "bound_ips":mini_core::network::routed_addresses(),
+            "machine_password":if password {"current"} else if meta["password"].is_null() {"off"} else {"stale"},"ip":ips.first(),
             "trust_enabled":self.rules.trust,"paused":self.rules.paused,"password":self.password.is_some(),
-            "enabled":!self.rules.paused && self.interface.is_some() && (self.password.is_some()||!self.rules.allowed().is_empty())})
+            "enabled":!self.rules.paused && listen!=Listen::Pending && (self.password.is_some()||!self.rules.allowed().is_empty())})
     }
     fn update(&mut self, change: Change) -> Result<()> {
         match change {
             Change::Save {
-                ip,
+                listen,
                 enabled,
                 trust,
                 password,
                 edits,
             } => {
-                self.interface = Some(interface(ip)?);
+                listen.validate_change(&self.network(), &adapters())?;
+                self.interface = match &listen {
+                    Listen::Selected { ids } if ids.len() == 1 => ids.first().cloned(),
+                    _ => None,
+                };
+                self.listen = Some(listen);
                 self.rules = self.rules.clone().edited(edits)?;
                 if let Some(t) = trust {
                     self.rules.trust = t
@@ -206,7 +224,7 @@ impl Store {
                 }
             }
             Change::Device { id, action } => self.rules.edit(&id, action)?,
-            Change::Reset => *self = Self::default(),
+            Change::Reset => *self = Self::new(),
         }
         Ok(())
     }
@@ -233,7 +251,7 @@ pub async fn access_change(change: Change, edit_id: Option<u64>) -> Result<Value
         let _lock = STORE.lock().unwrap();
         let path = path().map_err(|_| "找不到配置目录")?;
         let mut s = if matches!(change, Change::Reset) {
-            Store::default()
+            Store::new()
         } else {
             Store::read(&path).map_err(|_| "原配置损坏，未覆盖")?
         };
@@ -258,13 +276,19 @@ pub fn check_request_source(request: &Value) -> Result<()> {
     Ok(())
 }
 
+pub fn same_network(listen: &Listen) -> bool {
+    path()
+        .and_then(|p| Store::read(&p))
+        .is_ok_and(|s| s.network() == *listen)
+}
 pub fn use_service(ip: Ipv4Addr) -> Result<bool> {
+    let listen = Store::read(&path()?)?.network();
+    ensure!(listen.current().contains(&ip), "当前网卡未启用远控监听");
     match service_status() {
         "absent" | "legacy" => Ok(false),
         "ready" => {
-            let name = interface(ip)?;
             ensure!(
-                metadata()?.is_some_and(|m| m["interface"] == name),
+                metadata()?.is_some_and(|m| network_of(&m) == Some(listen)),
                 "请更新服务网卡"
             );
             Ok(true)
@@ -275,7 +299,9 @@ pub fn use_service(ip: Ipv4Addr) -> Result<bool> {
 pub fn profile(selected: &[String], password: bool, restricted: bool) -> Result<Value> {
     let _lock = STORE.lock().unwrap();
     let s = Store::read(&path()?)?;
-    ensure!(s.ip().is_some(), "请先选择本机 IPv4 地址");
+    let listen = s.network();
+    listen.validate()?;
+    ensure!(!listen.current().is_empty(), "请先连接选中的网卡");
     let keys = s.keys.context("请先保存桌面访问设置")?;
     let permissions = if selected.is_empty() && !password {
         ensure!(
@@ -289,12 +315,10 @@ pub fn profile(selected: &[String], password: bool, restricted: bool) -> Result<
     ensure!(!password || s.password.is_some(), "请先设置长期密码");
     let identity = mini_core::identity::service_snapshot(&keys.public, &permissions.allowed())?;
     let scope = mini_core::signaling::direct::ControlScope::snapshot(restricted)?;
-    Ok(
-        json!({"action":"provision","interface":s.interface,"profile":{
-            "permissions":permissions,"keys":keys,"identity":identity,
-            "password":s.password.filter(|_|password),"scope":scope
-        }}),
-    )
+    Ok(json!({"action":"provision","listen":listen,"profile":{
+        "permissions":permissions,"keys":keys,"identity":identity,
+        "password":s.password.filter(|_|password),"scope":scope
+    }}))
 }
 pub fn check_enabled() -> Result<()> {
     ensure!(!Store::read(&path()?)?.rules.paused, "远控已暂停");
@@ -304,20 +328,20 @@ pub fn policy(ip: Ipv4Addr) -> Result<Value> {
     let _lock = STORE.lock().unwrap();
     let path = path()?;
     let mut s = Store::read(&path)?;
-    ensure!(s.ip() == Some(ip) && !s.rules.paused);
+    ensure!(s.network().current().contains(&ip) && !s.rules.paused);
     if s.keys.is_none() {
         s.keys = Some(Keys::new()?);
         s.save(&path)?;
     }
     let (scope, locked_methods) = effective_methods(&s)?;
     Ok(
-        json!({"keys":s.keys,"permissions":s.rules,"password":s.password,"scope":scope,"locked_methods":locked_methods}),
+        json!({"listen":s.network(),"keys":s.keys,"permissions":s.rules,"password":s.password,"scope":scope,"locked_methods":locked_methods}),
     )
 }
-pub fn desktop_update(ip: Ipv4Addr, serial: u64) -> Result<mini_core::host_policy::DesktopUpdate> {
+pub fn desktop_update(serial: u64) -> Result<mini_core::host_policy::DesktopUpdate> {
     let _lock = STORE.lock().unwrap();
     let s = Store::read(&path()?)?;
-    ensure!(s.ip() == Some(ip) && !s.rules.paused);
+    ensure!(!s.network().current().is_empty() && !s.rules.paused);
     let (_, locked_methods) = effective_methods(&s)?;
     Ok(mini_core::host_policy::DesktopUpdate {
         serial,
@@ -354,10 +378,10 @@ pub fn pause(key: &str) -> Result<()> {
         Ok(())
     })
 }
-pub fn grant(ip: Ipv4Addr, key: &str, name: &str) -> Result<()> {
+pub fn grant(key: &str, name: &str) -> Result<()> {
     ensure!(super::desktop_available());
     modify(|s| {
-        s.interface = Some(interface(ip)?);
+        ensure!(!s.network().current().is_empty());
         s.rules.grant(key, name)
     })
 }
@@ -393,6 +417,13 @@ mod tests {
             "devices":{(peer.clone()):"测试设备"},"blocked":[],"keys":keys,"password":password});
         fs::write(&file, legacy.to_string())?;
         let mut s = Store::read(&file)?;
+        assert_eq!(s.network(), Listen::single("eth0".into()));
+        assert_eq!(Store::default().network(), Listen::All);
+        assert_eq!(network_of(&json!({"interface":"eth0"})), Some(s.network()));
+        assert!(s.mask(&json!({"listen":{"mode":"all"}}))["devices"]
+            .as_array()
+            .unwrap()
+            .is_empty());
         assert_eq!(s.rules.allowed(), std::slice::from_ref(&peer));
         let status = s.snapshot();
         assert_eq!(status["password"], true);
@@ -401,6 +432,7 @@ mod tests {
         s.rules.suspend(&peer);
         s.save(&file)?;
         let saved: Value = serde_json::from_slice(&fs::read(&file)?)?;
+        assert_eq!(saved["listen"], json!({"mode":"selected","ids":["eth0"]}));
         for field in ["keys", "password", "interface", "devices"] {
             assert_eq!(saved[field], legacy[field]);
         }

@@ -77,5 +77,6 @@ fn main(){
 }
 RS
 xvfb-run -a /usr/bin/python3 build/test-login.py --worker
+unshare -n xvfb-run -a /usr/bin/python3 build/test-listeners.py
 dbus-run-session -- xvfb-run -a /usr/bin/python3 build/test-access.py
 xvfb-run -a /usr/bin/python3 build/test-direct.py

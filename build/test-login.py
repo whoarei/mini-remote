@@ -185,6 +185,12 @@ def worker():
 
 
 def shared_profile():
+    assert router.network({'interface':'eth0'}) == {'mode':'selected', 'ids':['eth0']}
+    assert router.network({'listen':{'mode':'all'}}) == {'mode':'all'}
+    assert router.network({'listen':{'mode':'selected','ids':['vpn0','eth0']}})['ids']==['eth0','vpn0']
+    for value in (None, {}, {'mode':'all','ids':['eth0']}, {'mode':'selected','ids':[]},
+                  {'mode':'selected','ids':['lo']}, {'mode':'selected','ids':['eth0','eth0']}):
+        refused(router.network, {'listen':value})
     # Exercise the stored upper bound and its writable restriction separately.
     with tempfile.TemporaryDirectory() as tmp, patch.object(router, 'STATE', Path(tmp)):
         key = '01'*32
@@ -214,6 +220,10 @@ def shared_profile():
         assert check([],version)['password'] == record
         assert check(meta['devices'],None)['password'] is None
         assert check(meta['devices'],version)['permissions']['devices'] == {key:'Office'}
+        with patch.dict(user,listen={'mode':'all'}):
+            assert resident.desktop_policy(user,meta,dict(devices=meta['devices'],password=version)) is None
+        with patch.dict(user,listen={'mode':'selected','ids':['test0']}):
+            assert check(meta['devices'],version)['password']==record
         server,client=socket.socketpair()
         with server,client:
             client.sendall(b'\x01'+socket.inet_aton('192.168.88.1'))

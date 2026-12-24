@@ -163,6 +163,7 @@ impl Controller {
 
 struct Session {
     id: u64,
+    local_ip: Ipv4Addr,
     controller: Controller,
     control: Arc<Control>,
     revoked: bool,
@@ -259,6 +260,7 @@ impl Session {
         });
         Ok(Self {
             id,
+            local_ip: ip,
             controller,
             control,
             revoked: false,
@@ -274,8 +276,19 @@ struct Listener {
     discovery: Option<Discovery>,
 }
 impl Listener {
-    fn open(ip: Ipv4Addr, policy: &Policy, first: bool, locked: bool) -> Result<Self> {
-        Self::bind(ip, Self::announce(policy, locked)?, first)
+    fn open(ips: &[Ipv4Addr], policy: &Policy, first: bool, locked: bool) -> Result<Self> {
+        let mut listener = Self::bind(ips[0], Self::announce(policy, locked)?, first)?;
+        listener.announce_on(ips);
+        Ok(listener)
+    }
+    fn announce_on(&mut self, ips: &[Ipv4Addr]) {
+        self.discovery = None;
+        let addresses: Vec<_> = ips.iter().copied().map(IpAddr::V4).collect();
+        self.discovery = self
+            .announcement
+            .publish(&addresses, 47321)
+            .map_err(|_| log("discovery_unavailable", json!({})))
+            .ok();
     }
     fn announce(policy: &Policy, locked: bool) -> Result<Announcement> {
         let keys = policy.keys.as_ref().context("no host identity")?;
@@ -303,14 +316,10 @@ impl Listener {
             println!("READY");
         }
 
-        let discovery = announcement
-            .publish(&[IpAddr::V4(ip)], 47321)
-            .map_err(|_| log("discovery_unavailable", json!({})))
-            .ok();
         Ok(Self {
             socket,
             announcement,
-            discovery,
+            discovery: None,
         })
     }
 
@@ -486,12 +495,32 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
     let mut next_id = 0;
     let mut listener: Option<Listener> = None;
     let mut last_network_check = Instant::now();
+    #[cfg(unix)]
+    let selection = policy.listen.clone();
+    let network = || -> Vec<Ipv4Addr> {
+        #[cfg(unix)]
+        if let Some(listen) = &selection {
+            let mut addresses = listen.current();
+            if let Some(bound) = mini_core::network::routed_addresses() {
+                addresses.retain(|ip| bound.contains(ip));
+            }
+            return addresses;
+        }
+        vec![ip]
+            .into_iter()
+            .filter(|addr| mini_core::desktop::local().addresses.contains(addr))
+            .collect()
+    };
+    let mut ips = network();
+    ensure!(!ips.is_empty(), "interface unavailable");
     let result = (|| -> Result<()> {
         let mut exclusive = None;
         if let Some(request) = request {
             let desktop = desktop_state();
             ensure!(!desktop.locked);
             let (link, remote, endpoint) = receive_request(ip, request)?;
+            let local_ip = link.local_ipv4()?;
+            ensure!(local_ip == ip, "request arrived on a different interface");
             // Keep the desktop route for the entire one-use session. Otherwise
             // a background login could enter before this controller leaves.
             exclusive = Some(endpoint);
@@ -520,8 +549,7 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
                 } else if let Some(l) = listener.as_mut() {
                     // Keep the routed socket (and its exclusive desktop lease).
                     l.announcement = Listener::announce(&policy, desktop_state().locked)?;
-                    l.discovery = None;
-                    l.discovery = l.announcement.publish(&[IpAddr::V4(ip)], 47321).ok();
+                    l.announce_on(&ips);
                 }
                 for s in &mut sessions {
                     let method = &s.controller.method;
@@ -541,7 +569,19 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
             }
             if last_network_check.elapsed() >= Duration::from_secs(2) {
                 let desktop = mini_core::desktop::local();
-                ensure!(desktop.addresses.contains(&ip), "interface changed");
+                let current = network();
+                ensure!(!current.is_empty(), "interface changed");
+                if ips != current {
+                    ips = current;
+                    for session in &sessions {
+                        if !ips.contains(&session.local_ip) {
+                            session.control.interrupt(false);
+                        }
+                    }
+                    if let Some(l) = listener.as_mut() {
+                        l.announce_on(&ips);
+                    }
+                }
                 if let Some(listener) = listener.as_mut() {
                     listener.announcement.rename(&desktop.name);
                     if let Some(service) = &mut listener.discovery {
@@ -633,7 +673,7 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
                 continue;
             }
             if listener.is_none() {
-                match Listener::open(ip, &policy, sessions.is_empty(), desktop.locked) {
+                match Listener::open(&ips, &policy, sessions.is_empty(), desktop.locked) {
                     Ok(socket) => listener = Some(socket),
                     Err(e) if !sessions.is_empty() => {
                         // Port contention must not disconnect an existing controller.
@@ -651,7 +691,7 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
             #[cfg(unix)]
             if let Some(pipe) = incoming.socket.take_handoff() {
                 if let Err(e) =
-                    handoff::admit(pipe, ip, &policy, &mut sessions, &mut next_id, desktop)
+                    handoff::admit(pipe, &ips, &policy, &mut sessions, &mut next_id, desktop)
                 {
                     mini_core::telemetry::failure("handoff_refused", &e);
                 }
@@ -661,6 +701,12 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
                 thread::sleep(Duration::from_millis(40));
                 continue;
             };
+            if !s
+                .local_addr()
+                .is_ok_and(|a| matches!(a.ip(),IpAddr::V4(local) if ips.contains(&local)))
+            {
+                continue;
+            }
             // Pause new trusted logins even while the selected session is still
             // releasing held keys or waiting for its video subscription to close.
             for s in &sessions {
@@ -793,15 +839,21 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
             next_id += 1;
             let id = next_id;
             retries.remove(kind);
+            // One routed worker serves every selected interface. Pin media to
+            // the accepted socket even if the worker started on another NIC.
+            let local_ip = link.local_ipv4()?;
+            if !network().contains(&local_ip) {
+                continue;
+            }
             let lock_allowed = policy.allows_locked_method(kind);
             #[cfg(unix)]
             if greeter && !policy.legacy_greeter() && lock_allowed && link.modern {
-                controller.origin = handoff::origin(&controller, &policy)?;
+                controller.origin = handoff::origin(&controller, local_ip, &policy)?;
             }
             sessions.push(Session::start(
                 id,
                 controller,
-                ip,
+                local_ip,
                 link,
                 displays,
                 desktop,

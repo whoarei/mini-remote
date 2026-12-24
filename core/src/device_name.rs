@@ -90,7 +90,9 @@ pub fn suggest(taken: &HashSet<String>) -> Result<String> {
 pub(crate) fn hostname() -> String {
     #[cfg(windows)]
     let name = std::env::var("COMPUTERNAME").unwrap_or_default();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    let name = String::from("Android");
+    #[cfg(not(any(windows, target_os = "android")))]
     let name = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     name.trim().to_owned()
 }

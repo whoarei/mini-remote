@@ -1,8 +1,15 @@
-# mini-remote 0.30.4
+# mini-remote 0.31.0
 
 [文档中心](docs/README.md) · **[软件设计说明书](docs/design/README.md)** · [使用指南](docs/usage.md) · [源码导读](docs/development/README.md) · [待办清单](TODO.md)
 
 mini-remote 支持 Windows 和 Deepin 通过 IPv4 直连远控。每台被控电脑最多同时接受 16 名控制者，共用当前桌面和键鼠焦点。
+
+## 0.31.0 多网卡监听与 Windows 服务升级
+
+- 新配置默认监听所有可用的 IPv4 网卡，包括新接入的虚拟网卡。按 **Ctrl+3** 打开「本机 → 远程访问设置 → 监听网卡」，可改为只监听选中的一张或多张网卡。网卡地址变化后服务自动跟随。
+- 旧配置沿用原网卡范围。Windows 无法从旧 IP 唯一识别网卡时会提示重新选择。更改范围后请保存桌面设置，核对授权与来源限制，再点「更新服务配置」。服务重启会断开连接，请保留备用登录方式。
+- Windows 主程序和远控服务版本不同也能一并升级。助手分别校验两者，阻止服务降级，失败时尝试分别恢复。旧服务已失去监听时，请先[恢复网络并检查服务](docs/updates.md#windows-提示未开始安装)。
+- 可信设备收到升级通知后会尝试重新发现被控机，并用原绑定重新认证。密码连接仍需手动登录。
 
 ## 0.30.4 修复 Windows 控制端移入远控画面时光标消失
 
@@ -175,10 +182,10 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.30.4_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.30.4_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Windows x64 | 运行 `mini-remote_0.31.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.31.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
 
-**Windows 0.13.0 及更高版本均可在线升级到 0.30.4。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
+**Windows 0.13.0 及更高版本均可在线升级到 0.31.0。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 
 ## 第一次连接
 
@@ -204,7 +211,7 @@ Windows 和 Deepin 均附带 [mrctl](docs/cli.md)。启动 mini-remote 后，在
 
 ## 设计与开发
 
-从 [01　项目目标与设计原则](docs/design/01-overview.md) 开始，跟随一次远控，了解两端如何发现设备、核对身份、协商画面并确认输入目标。完整的 [15 篇设计说明](docs/design/README.md) 按主题组织，正文附设计图和源码入口。
+从 [01　项目目标与设计原则](docs/design/01-overview.md) 开始，跟随一次远控，了解两端如何发现设备、核对身份、协商画面并确认输入目标。完整的 [16 篇设计说明](docs/design/README.md) 按主题组织，正文附设计图和源码入口。
 
 [系统总体架构](docs/design/02-architecture.md) · [架构决策记录](docs/adr/README.md) · [构建与发布](docs/linux-arm64-build.md) · [测试与验收](docs/testing/README.md)
 

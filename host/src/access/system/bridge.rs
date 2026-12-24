@@ -111,6 +111,7 @@ pub(super) enum Command {
 
 #[derive(Clone)]
 pub(super) struct Once {
+    pub local: Ipv4Addr,
     pub remote: Ipv4Addr,
     pub expected: String,
     pub ticket: String,
@@ -251,6 +252,7 @@ impl DesktopLink {
                 (
                     None,
                     Some(Once {
+                        local: ip,
                         remote,
                         expected,
                         ticket: mini_core::watch::token(),
@@ -371,18 +373,18 @@ impl Bridge {
         self.waiting = None;
         self.pipe.take();
     }
-    pub fn poll(&mut self, ip: Ipv4Addr, policy: &Policy, owner: &str, sessions: &[Session]) {
+    pub fn poll(&mut self, bound: &[Ipv4Addr], policy: &Policy, owner: &str, sessions: &[Session]) {
         if self.retry.is_some_and(|t| t > Instant::now()) {
             return;
         }
-        if self.step(ip, policy, owner, sessions).is_err() {
+        if self.step(bound, policy, owner, sessions).is_err() {
             self.close();
             self.retry = Some(Instant::now() + Duration::from_millis(80));
         }
     }
     fn step(
         &mut self,
-        ip: Ipv4Addr,
+        bound: &[Ipv4Addr],
         policy: &Policy,
         owner: &str,
         sessions: &[Session],
@@ -401,6 +403,8 @@ impl Bridge {
                 );
                 return Ok(());
             };
+            let ip = hello.ip;
+            ensure!(bound.contains(&ip));
             let mut link = DesktopLink::new(hello, ip, session as u32, policy, owner)?;
             if let Some(once) = &link.once {
                 ensure!(sessions.is_empty());

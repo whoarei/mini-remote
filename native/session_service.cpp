@@ -106,8 +106,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     if (count == 6 && !wcscmp(args[1], L"--configure") && machine::currentUser() == args[5] &&
         selectSources(args[4]) && SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
         return configure(args[2], args[3]);
-    if (count == 6 && !wcscmp(args[1], L"--upgrade") && machine::currentUser() == args[5])
-        return upgrade(args[2], args[3], args[4]);
+    if (count == 6 && !wcscmp(args[1], L"--upgrade"))
+        return machine::currentUser() == args[5] ? upgrade(args[2], args[3], args[4]) : 9;
     if (count == 3 && !wcscmp(args[1], L"--remove"))
         return machine::currentUser() == args[2] ? uninstall() : 9;
     if (count == 2 && !wcscmp(args[1], L"--desktop"))

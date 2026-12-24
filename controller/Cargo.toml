@@ -1,0 +1,19 @@
+[package]
+name = "mini-controller"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["staticlib","rlib"]
+
+[features]
+test-peer = ["mini-core/android-lab"]
+
+[dependencies]
+mini-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os="android")'.dependencies]
+jni = "0.21.1"
