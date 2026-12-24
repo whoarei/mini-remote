@@ -88,21 +88,33 @@ static void checkCursorShapes() {
     assert(!pointerInView({250, 17}, bounds, 2));
     allow = false;
     assert(!pointerInView({250, 50}, bounds, 2));
-    area = saved;
-    view = oldView;
-    selected = oldSelected;
-    allow = oldAllow;
+    allow = true;
+    view = selected = 1;
+    const POINT inside{250, 50};
+    const auto arrow = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    assert(arrow);
     for (int id : {32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649,
                    32650, 32651}) {
         viewer_shape(1, id, 0, 0, 0, 0, nullptr);
         auto cursor = viewer_cursor_state::snapshot();
         auto entry = cursor_capture::standard(cursor->handle);
         assert(cursor->handle && entry && entry->id == id);
+        assert(localPointer(inside, bounds, *cursor) == cursor->handle);
         assert(!cursor->owned);
     }
-    viewer_shape(1, 0, 0, 0, 0, 0, nullptr);
-    assert(!viewer_cursor_state::snapshot()->handle);
     std::vector<BYTE> pixels(32 * 32 * 4);
+    // A hidden shape or a transparent bitmap suppresses only the remote echo.
+    for (bool bitmap : {false, true}) {
+        if (bitmap)
+            viewer_shape(1, 32512, 32, 32, 0, 0, pixels.data());
+        else
+            viewer_shape(1, 0, 0, 0, 0, 0, nullptr);
+        auto cursor = viewer_cursor_state::snapshot();
+        assert(!cursor->handle);
+        assert(localPointer(inside, bounds, *cursor) == arrow);
+    }
+    view = 0;
+    selected = 2;
     pixels[0] = 255;
     pixels[3] = 128;
     pixels[6] = pixels[7] = 255;
@@ -111,6 +123,8 @@ static void checkCursorShapes() {
         viewer_shape(2, 32512, 32, 32, 11, 17, pixels.data());
         auto cursor = viewer_cursor_state::snapshot();
         assert(cursor->owned && cursor->screen == 2 && cursor->x == 11 && cursor->y == 17);
+        assert(localPointer(inside, bounds, *cursor) == cursor->handle);
+        assert(localPointer({150, 50}, bounds, *cursor) == arrow);
         BYTE image[4 + 128 * 128 * 4]{};
         assert(cursor_capture::raster(cursor->handle, image) == 4 + 32 * 32 * 4);
         assert(image[0] == 32 && image[1] == 32 && image[2] == 11 && image[3] == 17);
@@ -119,6 +133,10 @@ static void checkCursorShapes() {
     }
     viewer_shape(0, 32512, 0, 0, 0, 0, nullptr);
     assert(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) <= before + 2);
+    area = saved;
+    view = oldView;
+    selected = oldSelected;
+    allow = oldAllow;
 }
 
 int main() {

@@ -323,6 +323,13 @@ bool pointerInView(POINT p, const RECT &bounds, int screen) {
     const int id = view ? view : 1 + int(p.x - area.left >= (area.right - area.left) / 2);
     return id == selected && id == screen;
 }
+HCURSOR localPointer(POINT p, const RECT &bounds, const viewer_cursor_state::Pointer &remote) {
+    // A null handle hides the remote echo. Passing it to SetCursor would
+    // also hide the operator's own pointer until a new shape arrives.
+    if (remote.handle && pointerInView(p, bounds, remote.screen))
+        return remote.handle;
+    return LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+}
 bool applyPointer(bool client = false) {
     auto next = viewer_cursor_state::snapshot();
     POINT p{};
@@ -340,9 +347,7 @@ bool applyPointer(bool client = false) {
             GetClientRect(viewport, &bounds);
             OffsetRect(&bounds, 0, top());
             if (PtInRect(&bounds, p) || captured) {
-                SetCursor(pointerInView(p, bounds, next->screen)
-                              ? next->handle
-                              : LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
+                SetCursor(localPointer(p, bounds, *next));
                 handled = true;
             }
         }
