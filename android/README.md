@@ -49,7 +49,7 @@ pwsh -NoProfile -File android/build-native.ps1
 adb -s emulator-5556 install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-脚本校验 libdatachannel 0.25.0、Mbed TLS 3.6.8、Opus 1.6.1 的源包摘要，下载缓存放在仓库的 .cache。Gradle 使用构建好的 JNI 库。更改 Rust、C++ 或 ABI 后重新执行原生构建。开发包使用本机调试签名。仅正式包声明请求安装更新的权限。
+云端在 Ubuntu x64 上使用同一份 PowerShell 7 构建脚本，以及 Android SDK 的 Linux 版工具。脚本校验 libdatachannel 0.25.0、Mbed TLS 3.6.8、Opus 1.6.1 的源包摘要，下载缓存放在仓库的 .cache。下载超时会重试，Opus 的备用下载源也要通过相同摘要校验。使用 SDK 配套的 CMake 解压。每次切换正式和测试构建都重新链接所选的 Rust 静态库，避免复用另一种构建的 JNI 文件。Gradle 使用构建好的 JNI 库。更改 Rust、C++ 或 ABI 后重新执行原生构建。开发包使用本机调试签名。仅正式包声明请求安装更新的权限。
 
 ## 正式签名
 

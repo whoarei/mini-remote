@@ -52,7 +52,7 @@ jobs:
 
   android:
     needs: version
-    runs-on: windows-2022
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -60,20 +60,16 @@ jobs:
           persist-credentials: false
       - name: Set up Android SDK and Rust targets
         run: |
-          $env:JAVA_HOME=$env:JAVA_HOME_17_X64
-          $env:PATH="$env:JAVA_HOME/bin;$env:PATH"
-          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target aarch64-linux-android,x86_64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android,x86_64-linux-android
       - name: Build both JNI libraries
-        run: ./android/build-native.ps1
+        run: pwsh -NoProfile -File android/build-native.ps1
       - name: Test and assemble unsigned release
         run: |
-          $env:JAVA_HOME=$env:JAVA_HOME_17_X64
-          ./android/gradlew.bat -p android --no-daemon --console=plain :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:PATH="$env:JAVA_HOME/bin;$env:PATH"
-          python build/test-android-signing.py
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          bash android/gradlew -p android --no-daemon --console=plain :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+          python3 build/test-android-signing.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: android-unsigned
