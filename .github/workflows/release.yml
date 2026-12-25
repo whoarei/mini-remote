@@ -68,7 +68,7 @@ jobs:
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
-          bash android/gradlew -p android --no-daemon --console=plain :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+          bash android/gradlew -p android --no-daemon --console=plain -PciUnsigned=true :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
           python3 build/test-android-signing.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

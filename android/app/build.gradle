@@ -3,6 +3,46 @@ plugins {
     id 'org.jetbrains.kotlin.android'
     id 'org.jetbrains.kotlin.plugin.compose'
 }
+// The private UTF-8 file is local to this checkout. CI only builds unsigned
+// release candidates; the isolated signing job owns the production secrets.
+def ciUnsigned = providers.gradleProperty('ciUnsigned').orNull == 'true' ||
+        providers.environmentVariable('CI').orNull == 'true'
+def signingFile = rootProject.file('.local/signing.properties')
+def signingValues = new Properties()
+if (!ciUnsigned && signingFile.isFile()) {
+    signingFile.withReader('UTF-8') { signingValues.load(it) }
+}
+def keyPath = signingValues.getProperty('storeFile', '').trim()
+def keyStoreFile = keyPath ? rootProject.file(keyPath) : null
+def keyName = signingValues.getProperty('keyAlias', '').trim()
+def storePass = signingValues.getProperty('storePassword', '')
+def keyPass = signingValues.getProperty('keyPassword', '') ?: storePass
+def pin = rootProject.file('release-cert.sha256').getText('UTF-8').trim().toUpperCase(Locale.ROOT)
+if (!(pin ==~ /[A-F0-9]{64}/)) throw new GradleException('Invalid release certificate fingerprint')
+def fingerprint = { certificate ->
+    java.security.MessageDigest.getInstance('SHA-256').digest(certificate.encoded)
+        .encodeHex().toString().toUpperCase(Locale.ROOT)
+}
+def verifyLocalSigning = tasks.register('verifyLocalSigning') {
+    group = 'verification'
+    description = 'Check the selected signing certificate against the public release fingerprint.'
+    doLast {
+        if (ciUnsigned) throw new GradleException('Local signing is disabled for CI')
+        if (!keyStoreFile?.isFile() || !keyName || !storePass) {
+            throw new GradleException('Configure android/.local/signing.properties using signing.properties.example')
+        }
+        def certificate
+        try {
+            def store = java.security.KeyStore.getInstance(keyStoreFile, storePass.toCharArray())
+            if (store.isKeyEntry(keyName)) certificate = store.getCertificate(keyName)
+        } catch (Exception ignored) {
+            throw new GradleException('Cannot open the local Android keystore. Check the file and password.')
+        }
+        if (!certificate || fingerprint(certificate) != pin) {
+            throw new GradleException('Local signing certificate does not match the mini-remote release certificate')
+        }
+    }
+}
 // The release name is the Rust workspace version. Reserve three digits for each minor and patch.
 def manifest = rootProject.file('../Cargo.toml').getText('UTF-8')
 def match = manifest =~ /(?m)^version = "(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"$/
@@ -32,10 +72,22 @@ android {
     }
     kotlinOptions { jvmTarget = '17' }
     buildFeatures { compose true; buildConfig true }
+    signingConfigs {
+        localUser {
+            storeFile keyStoreFile
+            storePassword storePass
+            keyAlias keyName
+            keyPassword keyPass
+        }
+    }
     buildTypes {
         debug {
+            signingConfig ciUnsigned ? null : signingConfigs.localUser
             applicationIdSuffix '.dev'
             versionNameSuffix '-dev'
+        }
+        release {
+            signingConfig ciUnsigned ? null : signingConfigs.localUser
         }
         // A local-only bridge for historical debug installs which used org.miniremote.
         migration {
@@ -46,6 +98,7 @@ android {
         }
         lab {
             initWith debug
+            signingConfig signingConfigs.debug
             applicationIdSuffix '.lab'
             versionNameSuffix '-lab'
             matchingFallbacks = ['debug']
@@ -67,6 +120,22 @@ android {
     }
 }
 tasks.configureEach { task ->
+    if (!ciUnsigned && task.name ==~ /(?:validateSigning|package|sign)(?:Debug|Release)(?:Bundle)?/) {
+        task.dependsOn(verifyLocalSigning)
+    }
+    if (!ciUnsigned && task.name in ['packageDebug', 'packageRelease']) {
+        task.inputs.property('expectedSigningCertificate', pin)
+        task.doLast {
+            def apk = new File(task.outputDirectory.get().asFile,
+                    task.name == 'packageDebug' ? 'app-debug.apk' : 'app-release.apk')
+            def result = new com.android.apksig.ApkVerifier.Builder(apk).build().verify()
+            if (!result.verified || result.signerCertificates.size() != 1 ||
+                    fingerprint(result.signerCertificates.first()) != pin) {
+                throw new GradleException('Signed APK failed release certificate verification')
+            }
+            logger.lifecycle("Verified ${apk.name} certificate SHA-256 $pin")
+        }
+    }
     if (task.name in ['mergeLabNativeLibs','mergeDebugNativeLibs','mergeMigrationNativeLibs','mergeReleaseNativeLibs']) {
         def lab = task.name == 'mergeLabNativeLibs'
         def root = file(lab ? 'src/lab/jniLibs' : 'src/main/jniLibs')

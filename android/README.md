@@ -49,15 +49,30 @@ pwsh -NoProfile -File android/build-native.ps1
 adb -s emulator-5556 install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-云端在 Ubuntu x64 上使用同一份 PowerShell 7 构建脚本，以及 Android SDK 的 Linux 版工具。脚本校验 libdatachannel 0.25.0、Mbed TLS 3.6.8、Opus 1.6.1 的源包摘要，下载缓存放在仓库的 .cache。下载超时会重试，Opus 的备用下载源也要通过相同摘要校验。使用 SDK 配套的 CMake 解压。每次切换正式和测试构建都重新链接所选的 Rust 静态库，避免复用另一种构建的 JNI 文件。Gradle 使用构建好的 JNI 库。更改 Rust、C++ 或 ABI 后重新执行原生构建。开发包使用本机调试签名。仅正式包声明请求安装更新的权限。
+云端在 Ubuntu x64 上使用同一份 PowerShell 7 构建脚本，以及 Android SDK 的 Linux 版工具。脚本校验 libdatachannel 0.25.0、Mbed TLS 3.6.8、Opus 1.6.1 的源包摘要，下载缓存放在仓库的 .cache。下载超时会重试，Opus 的备用下载源也要通过相同摘要校验。使用 SDK 配套的 CMake 解压。每次切换正式和测试构建都重新链接所选的 Rust 静态库，避免复用另一种构建的 JNI 文件。Gradle 使用构建好的 JNI 库。更改 Rust、C++ 或 ABI 后重新执行原生构建。本地开发和正式 APK 均由 Gradle 使用正式证书直接签名。仅正式包声明请求安装更新的权限。
+
+## 本机签名配置
+
+使用 UTF-8 将 [signing.properties.example](signing.properties.example) 另存为 `android/.local/signing.properties`。填写 `storeFile`、`storePassword`、`keyAlias`。Windows 路径建议使用正斜杠并指向仓库外的密钥库。库密码和私钥密码相同时，`keyPassword` 留空即可。此文件以明文保存凭据，已在 Git 中排除。不要提交、打包或发送它，也不要将密码写进示例文件。仅在可信的工作区执行构建。
+
+Android Studio 选择 debug 后直接点 Run，命令行也可运行 `./android/gradlew.bat -p android :app:assembleDebug`。无需额外签名脚本或弹窗。Gradle 在打包前核对密钥别名对应的[正式证书指纹](release-cert.sha256)，打包后再次验签。配置缺失或指纹不符会停止打包。旧版 Windows 开发签名配置不再使用。
+
+| 构建类型 | 包名 | 本地签名 |
+| --- | --- | --- |
+| debug | `org.miniremote.dev` | 正式证书，保留调试能力，仅供本机开发 |
+| release | `org.miniremote` | 正式证书 |
+| lab | `org.miniremote.lab` | 原调试证书，隔离测试用 |
+| migration | `org.miniremote` | 旧测试包的调试证书，仅用于迁移 |
+
+开发版与正式版可并存，数据互相独立。已用旧调试证书安装的同名开发版不能直接被正式证书覆盖，先确认所需数据已备份。无私有配置时，使用 `-PciUnsigned=true` 运行单元测试或生成未签名检查包。CI 显式使用这个参数，不读取本地签名文件。
 
 ## 正式签名
 
 - 在仓库根目录修改 Cargo.toml 的产品版本，执行 `python build/version.py --write` 同步桌面版本，再运行 `cargo update --workspace` 同步锁文件并检查差异。Gradle 直接读取工作区版本。主版本、次版本、修订号对应的倍率为 1,000,000、1,000 和 1。0.32.0 的 versionCode 为 32000。
 - 首次发布由密钥所有者在 PowerShell 7.4+ 运行 `pwsh -NoProfile -File android/setup-signing.ps1`。默认密钥库位于用户目录下的 `.android/mini-remote-release.p12`，别名为 `mini-remote`。已有库请加 `-Path` 与 `-Alias`。妥善离线备份签名库与密码，切勿提交它们。脚本通过已登录的 gh 配置 whoarei/mini-remote 仓库。
 - 手动配置 GitHub Actions Secrets 时需要 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。私钥密码不同才需要 `ANDROID_KEY_PASSWORD`。把公开证书的 SHA-256 指纹写入仓库变量 `ANDROID_CERT_SHA256`。首次未配置时需在首次正式签名后立即固定，后续发布拒绝不同证书。
-- 本地执行 `pwsh -NoProfile -File android/release.ps1 -Configure -Path "D:\签名库\release.jks" -Alias "正式别名"` 保存路径、别名和证书指纹。私钥密码不同再加 `-SeparateKeyPassword`。使用默认路径和别名时可直接运行 `-Configure`。设置文件为用户目录下的 `.android/mini-remote-signing.json`。以后用 `pwsh -NoProfile -File android/release.ps1` 运行测试、构建并签名，密码在构建结束时交互输入。输出位于 dist。日常开发测试无需正式密钥。
-- CI 在普通构建中通过 `build/test-android-signing.py` 用临时证书验证正反例。发布时在独立任务使用 `build/android_release.py` 签名并核对包名、版本、双 ABI、16 KiB 对齐及证书。正式签名不会用于开发包、迁移包或隔离测试包。
+- 本地运行 `pwsh -NoProfile -File android/release.ps1` 时，默认复用上述 Gradle 配置，完成测试、打包和验证。结果保存到 `dist/local`，避免覆盖从 GitHub 下载的同版本 APK。未保存本地密码时仍可在脚本中显式使用 `-Path` 和 `-Alias`，走手动输入密码的流程。
+- CI 在普通构建中通过 `build/test-android-signing.py` 用临时证书验证正反例。发布时在独立任务使用 `build/android_release.py` 签名并核对包名、版本、双 ABI、16 KiB 对齐及证书。云端只发布正式 APK，开发包、迁移包和隔离测试包不上传到 Release。
 
 ## 分阶段测试
 

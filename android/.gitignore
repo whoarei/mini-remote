@@ -3,4 +3,6 @@
 **/build/
 **/jniLibs/
 local.properties
+/.local/
+signing.properties
 .idea/

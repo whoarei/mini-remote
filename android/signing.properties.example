@@ -1,0 +1,6 @@
+# Copy to .local/signing.properties. Use an absolute path with forward slashes.
+storeFile=
+storePassword=
+keyAlias=
+# If the key password is the same as the keystore password, leave it blank.
+keyPassword=
