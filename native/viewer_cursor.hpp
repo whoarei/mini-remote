@@ -14,6 +14,17 @@ struct Pointer {
             DestroyCursor(handle);
     }
 
+    void draw(HWND canvas, int atX, int atY) const {
+        if (!handle)
+            return;
+        // STATIC uses CS_PARENTDC. Skip that style so the echo is clipped to the
+        // canvas, the only region the next video frame will repaint.
+        if (HDC dc = GetDCEx(canvas, nullptr, DCX_CACHE)) {
+            DrawIconEx(dc, atX - x, atY - y, handle, 0, 0, 0, nullptr, DI_NORMAL);
+            ReleaseDC(canvas, dc);
+        }
+    }
+
     void load(int kind, int w, int h, int hotX, int hotY, const BYTE *rgba) {
         if (!rgba) {
             handle = kind ? LoadCursorW(nullptr, MAKEINTRESOURCEW(kind)) : nullptr;

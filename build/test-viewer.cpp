@@ -71,6 +71,35 @@ static void checkMonitorMoves() {
     checkLayout(restored, restored);
 }
 
+static void checkCursorClipping() {
+    // A transparent window lets us sample both the STATIC canvas and its surrounding margins.
+    HWND frame =
+        CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"MiniViewport", L"",
+                        WS_POPUP, 0, 0, 64, 64, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    assert(frame && SetLayeredWindowAttributes(frame, 0, 0, LWA_ALPHA));
+    HWND video = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_DISABLED, 16, 16, 32, 32, frame,
+                               nullptr, nullptr, nullptr);
+    assert(video);
+    ShowWindow(frame, SW_SHOWNOACTIVATE);
+    UpdateWindow(frame);
+    HDC dc = GetDC(frame);
+    assert(dc && PatBlt(dc, 0, 0, 64, 64, BLACKNESS));
+    viewer_cursor_state::Pointer pointer;
+    std::vector<BYTE> white(16 * 16 * 4, 255);
+    pointer.load(32512, 16, 16, 8, 8, white.data());
+    assert(pointer.owned);
+    for (int x : {0, 31}) {
+        for (int y : {0, 31}) {
+            pointer.draw(video, x, y);
+            assert(GetPixel(dc, 16 + x, 16 + y) == RGB(255, 255, 255));
+            assert(GetPixel(dc, x == 0 ? 15 : 48, 16 + y) == RGB(0, 0, 0));
+            assert(GetPixel(dc, 16 + x, y == 0 ? 15 : 48) == RGB(0, 0, 0));
+        }
+    }
+    ReleaseDC(frame, dc);
+    DestroyWindow(frame);
+}
+
 static void checkCursorShapes() {
     auto saved = area;
     int oldView = view, oldSelected = selected;
@@ -153,6 +182,7 @@ int main() {
     preferences.y = room.top + 30;
     assert(createWindow(2, 1) == 0);
     checkCursorShapes();
+    checkCursorClipping();
     RECT bounds;
     assert(GetWindowRect(window, &bounds));
     assert(bounds.left == preferences.x && bounds.top == preferences.y);
@@ -281,5 +311,5 @@ int main() {
     Gdiplus::GdiplusShutdown(token);
     CoUninitialize();
     puts("Viewer: cross-monitor maximize/restore, zoom menu, sharpening, shortcuts, anchored Ctrl+wheel, "
-         "input mapping, dual-screen crop passed");
+         "input mapping, dual-screen crop, cursor clipping passed");
 }

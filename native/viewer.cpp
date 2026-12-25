@@ -257,13 +257,7 @@ struct Decoder {
         if (!hidden && cursorX >= 0) {
             int x = MulDiv(cursorX, crop.width - 1, 65535) - int(crop.left);
             int y = MulDiv(cursorY, crop.height - 1, 65535) - int(crop.top);
-            auto pointer = viewer_cursor_state::snapshot();
-            if (pointer->handle) {
-                HDC dc = GetDC(canvas);
-                DrawIconEx(dc, x - pointer->x, y - pointer->y, pointer->handle, 0, 0, 0, nullptr,
-                           DI_NORMAL);
-                ReleaseDC(canvas, dc);
-            }
+            viewer_cursor_state::snapshot()->draw(canvas, x, y);
         }
     }
     int feed(const unsigned char *data, int n) {
