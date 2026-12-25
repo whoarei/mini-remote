@@ -14,6 +14,17 @@ use std::{
     time::{Duration, Instant},
 };
 const CHART: &[u8] = include_bytes!("../../.cache/android/chart.h264");
+const HEVC: &[u8] = include_bytes!("../../.cache/android/chart.h265");
+const HD: &[u8] = include_bytes!("../../.cache/android/hd.h264");
+
+struct Scenario {
+    hevc: bool,
+    hd: bool,
+    disconnect: bool,
+    revoke: bool,
+    stop: bool,
+    seconds: u64,
+}
 
 pub fn start(v: &Value) -> Result<Value> {
     let ip = *mini_core::desktop::local()
@@ -27,10 +38,26 @@ pub fn start(v: &Value) -> Result<Value> {
     let keys = Keys::new()?;
     let id = keys.public.clone();
     let trust = v["trust"] == true;
+    let scenario = Scenario {
+        hevc: v["hevc"] == true,
+        hd: v["hd"] == true,
+        disconnect: v["disconnect"] == true,
+        revoke: v["revoke"] == true,
+        stop: v["stop"] == true,
+        seconds: v["seconds"].as_u64().unwrap_or(80).min(2100),
+    };
     thread::spawn(move || {
         let mut allowed = Vec::new();
-        for attempt in 0..if trust { 2 } else { 1 } {
-            if let Err(e) = serve(&listener, ip, &password, &keys, &mut allowed) {
+        for attempt in 0..if trust {
+            if scenario.disconnect {
+                3
+            } else {
+                2
+            }
+        } else {
+            1
+        } {
+            if let Err(e) = serve(&listener, ip, &password, &keys, &mut allowed, &scenario) {
                 // Closing a Peer can arrive ahead of the final Stop data packet.
                 if trust && attempt == 0 && !allowed.is_empty() {
                     continue;
@@ -49,6 +76,7 @@ fn serve(
     password: &PasswordFile,
     keys: &Keys,
     allowed: &mut Vec<String>,
+    scenario: &Scenario,
 ) -> Result<()> {
     let start = Instant::now();
     let mut stream = loop {
@@ -70,15 +98,30 @@ fn serve(
             Ok(Approval::Trust)
         })?,
         access::TRUSTED => keys.accept(stream, allowed, false)?.0,
+        access::RETRY if scenario.disconnect => {
+            notify(json!({"t":"retry_login"}));
+            keys.accept_device(stream, true, false, |key| {
+                ensure!(allowed.iter().any(|k| k == key));
+                Ok(scenario.revoke.then_some(access::TrustDenied::Removed))
+            })?
+            .0
+        }
         _ => bail!("unexpected authentication"),
     };
     let peer = Peer::connect(signal, true, ip, ip)?;
+    let (width, height, fps) = if scenario.hd {
+        (1920, 1080, 30)
+    } else {
+        (320, 180, 10)
+    };
+    let mut hevc = false;
+    let mut selected_at = None;
     let display = |id| Display {
         id,
         x: 0,
         y: 0,
-        w: 320,
-        h: 180,
+        w: width,
+        h: height,
         primary: id == 1,
     };
     peer.send(&Msg::Displays {
@@ -89,7 +132,8 @@ fn serve(
     let mut epoch = 0;
     let mut screen = 0;
     let mut active = false;
-    let mut tick = Instant::now();
+    let interval = Duration::from_nanos(1_000_000_000 / fps);
+    let mut next_frame = Instant::now();
     let mut audio = 0u32;
     let mut sound = false;
     peer.send(&Msg::AudioState {
@@ -97,10 +141,36 @@ fn serve(
         current: "实验室".into(),
         epoch: 1,
     })?;
-    while start.elapsed().as_secs() < 80 {
+    while start.elapsed().as_secs() < scenario.seconds {
+        if selected_at.is_some_and(|t: Instant| t.elapsed() > Duration::from_millis(650)) {
+            if scenario.stop {
+                peer.send(&Msg::Stop)?;
+                thread::sleep(Duration::from_millis(100));
+                return Ok(());
+            }
+            if scenario.disconnect && matches!(tag[0], access::TRUSTED | access::PASSWORD) {
+                return Ok(());
+            }
+        }
         peer.pump()?;
         while let Some(m) = peer.receive()? {
             match m {
+                Msg::Capabilities { hevc: supported } => hevc = supported && scenario.hevc,
+                Msg::Fallback { epoch: e } if hevc && epoch == e => {
+                    notify(json!({"t":"fallback"}));
+                    epoch += 1;
+                    active = false;
+                    hevc = false;
+                    peer.send(&Msg::Ready {
+                        epoch,
+                        id: screen,
+                        w: width,
+                        h: height,
+                        quality: mini_core::Quality::Standard,
+                        first: stamp,
+                        hevc,
+                    })?;
+                }
                 Msg::View { id, quality } => {
                     epoch += 1;
                     screen = id;
@@ -108,16 +178,17 @@ fn serve(
                     peer.send(&Msg::Ready {
                         epoch,
                         id,
-                        w: 320,
-                        h: 180,
+                        w: width,
+                        h: height,
                         quality,
                         first: stamp,
-                        hevc: false,
+                        hevc,
                     })?;
                 }
                 Msg::Stop => return Ok(()),
                 Msg::Ack { epoch: e } if e == epoch => {
                     active = true;
+                    selected_at = Some(Instant::now());
                     peer.send(&Msg::Selected { epoch, id: screen })?;
                 }
                 Msg::Ping { ms } => peer.send(&Msg::Pong { ms })?,
@@ -139,10 +210,21 @@ fn serve(
                 _ => {}
             }
         }
-        if epoch > 0 && tick.elapsed() >= Duration::from_millis(100) {
-            peer.video(CHART, stamp, false)?;
-            stamp += 9000;
-            tick = Instant::now();
+        if epoch > 0 && Instant::now() >= next_frame {
+            let chart = if hevc {
+                HEVC
+            } else if scenario.hd {
+                HD
+            } else {
+                CHART
+            };
+            peer.video(chart, stamp, hevc)?;
+            stamp = stamp.wrapping_add(if scenario.hd { 3000 } else { 9000 });
+            // Use deadlines so encoding and the 3 ms control loop don't add drift each frame.
+            next_frame += interval;
+            if next_frame < Instant::now() {
+                next_frame = Instant::now() + interval;
+            }
             if sound {
                 // Opus DTX silence. This test does not record or generate sound.
                 let mut packet = 1u32.to_le_bytes().to_vec();

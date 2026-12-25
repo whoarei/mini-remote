@@ -33,37 +33,68 @@ pub(super) fn incoming(
     }
     emit(json!({"t":"control_request","local":local,"peer":peer.id,"verified":peer.verified}));
     // Any network frame, cancellation, stale decision or timeout fails closed.
-    if let Ok(Event::Local(reply)) = rx.recv_timeout(APPROVAL_TTL) {
-        if reply["op"] == "permit_control" && start.elapsed() < APPROVAL_TTL {
+    let decision = match rx.recv_timeout(APPROVAL_TTL) {
+        Ok(Event::Closed) => return Ok(()),
+        Ok(Event::Local(reply))
+            if reply["op"] == "permit_control" && start.elapsed() < APPROVAL_TTL =>
+        {
             let key = super::string(&reply, "key")?;
             ensure!(valid_key(key));
-            return channel.send(json!({"ticket":key}));
+            json!({"ticket":key})
         }
-    }
-    channel.send(json!({"denied":true}))
+        _ => json!({"denied":true}),
+    };
+    channel.send(decision)?;
+    // Give the requester a chance to read the final encrypted frame before
+    // Channel::drop shuts down both directions. A pending reader plus an
+    // immediate Windows close can lose this frame on a forwarded TCP path.
+    // Nothing received here can change the decision or trigger another reply.
+    let _ = rx.recv_timeout(Duration::from_millis(500));
+    Ok(())
 }
 
 pub fn connect(ip: Ipv4Addr, expected: &str) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
-    ensure!(
-        remote(ip),
-        "请选择其他电脑，跨网段时请在「设备」页点「＋」发送添加请求"
-    );
+    connect_watched(ip, expected, |_, _| Ok(()))
+}
+
+/// A controller may interrupt blocking approval and authentication reads via
+/// a cloned socket. Always recheck cancellation before redeeming the ticket.
+pub fn connect_watched(
+    ip: Ipv4Addr,
+    expected: &str,
+    watch: impl Fn(&TcpStream, bool) -> Result<()>,
+) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
+    ensure!(remote(ip), "{}", super::other_device_hint());
     let socket = TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(5))
         .context("无法发送控制请求，请确认对方已打开软件并解锁")?;
+    watch(&socket, false)?;
     let mut channel = open_channel(socket, true, Some(expected), true)
         .context("无法核对设备身份，请检查对方版本和设备 ID")?;
     channel
         .socket
         .set_read_timeout(Some(APPROVAL_TTL + Duration::from_secs(5)))?;
+    watch(&channel.socket, true)?;
     let frame = read_frame(&mut channel.socket).context("请求已结束或对方未响应")?;
     let reply = channel.decode(&frame)?;
     let ticket = reply["ticket"]
         .as_str()
         .context("对方拒绝、忙碌或确认超时")?;
-    let peer = channel.peer.as_ref().context("missing host identity")?;
-    let stream = TcpStream::connect_timeout(&(ip, 47321).into(), Duration::from_secs(5))?;
+    let expected = channel
+        .peer
+        .as_ref()
+        .context("missing host identity")?
+        .id
+        .clone();
+    watch(&channel.socket, false)?;
+    drop(channel);
+    #[cfg(all(target_os = "android", feature = "android-lab"))]
+    let control = 58421;
+    #[cfg(not(all(target_os = "android", feature = "android-lab")))]
+    let control = 47321;
+    let stream = TcpStream::connect_timeout(&(ip, control).into(), Duration::from_secs(5))?;
+    watch(&stream, false)?;
     let local = addr(stream.local_addr()?)?;
-    Ok((exchange(stream, false, ticket, &peer.id)?, local, ip))
+    Ok((exchange(stream, false, ticket, &expected)?, local, ip))
 }
 
 pub fn accept(stream: TcpStream, ticket: &str, expected: &str) -> Result<Signal> {

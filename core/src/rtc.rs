@@ -198,9 +198,15 @@ impl Peer {
         }
         match unsafe { mini_ready() } {
             1 => Ok(()),
-            0 => anyhow::bail!("远端通道已关闭"),
-            -2 => anyhow::bail!("WebRTC 传输失败"),
-            -3 => anyhow::bail!("WebRTC 连接已关闭"),
+            status @ (0 | -2 | -3) => Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                match status {
+                    0 => "远端通道已关闭",
+                    -2 => "WebRTC 传输失败",
+                    _ => "WebRTC 连接已关闭",
+                },
+            )
+            .into()),
             -4 => anyhow::bail!("接收消息长度无效"),
             -5 => anyhow::bail!("控制消息队列已满"),
             -6 => anyhow::bail!("视频轨初始化失败"),

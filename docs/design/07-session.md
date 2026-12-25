@@ -58,6 +58,7 @@ Windows 和 Deepin 在每次控制连接通过认证后、协商 WebRTC 前，�
 | [被控端](../../host/src/lib.rs) | 5 秒未收 Ping | 4 秒无新帧 |
 | [Windows 控制端](../../client/src/viewer.rs) | 6 秒未收 Pong | 5 秒 |
 | [Deepin 控制端](../../host/src/view.rs) | 6 秒未收 Pong | 8 秒 |
+| [Android 控制端](16-android.md) | 6 秒未收 Pong | 普通桌面 8 秒，登录接续 45 秒 |
 
 任意一侧都可能先结束。收到 `Stop`、用户主动断开和异常掉线的后果也不同。[after_session](../../core/src/host_policy.rs)只为曾经连通、异常失败且授权仍有效的可信连接保留短暂重试资格，上限 30 秒。手动断开可信控制者会走暂停分支。定位问题可依次寻找 `rtc_connected`、`view`、`first_frame_ack` 和 `input_paused`，再对照[运行日志](../operations.md#日志与排障)。
 

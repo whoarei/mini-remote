@@ -2,6 +2,10 @@
 
 [设计目录](design/README.md) · [15　构建、发布与在线升级](design/15-update.md)
 
+## 升级到 0.32.0
+
+三端共用一个正式版本标签。Android 只接受当前项目中与标签同版本的正式 APK，已安装的正式版还要匹配原签名。调试版与正式版分别安装。早期使用相同包名的旧调试版须先完成[本地加密备份与迁移](../android/README.md#旧调试版迁移)。Android 的检查周期、下载校验与系统安装步骤见[手机设计](design/16-android.md)。
+
 ## 升级到 0.31.0
 
 请先完成文件传输，保留备用登录方式。更新被控机后，在「本机」确认[监听网卡](#监听网卡与升级迁移)和后台授权。要使用升级后自动查找新地址的功能，请同时更新控制端。Windows 安装版、便携版支持[分别校验主程序与远控服务](#windows-远控服务)，原服务可正常监听时无需先卸载。
@@ -50,11 +54,11 @@ Windows 和 Deepin 的主窗口左上角均显示当前版本。默认在每个�
 
 ## 发布与客户端约定
 
-[GitHub Actions](../.github/workflows/release.yml) 按同一提交构建两个平台。PR 和默认分支推送只检查并打包。推送 `vX.Y.Z` 标签或手动运行才进入发布步骤。标签与 Cargo 工作区、Tauri 配置、DEB 版本必须一致。手动发布可以省略标签，缺失的标签在两个构建都成功后创建。发布任务验证标签指向本次提交，拒绝覆盖已有 Release。
+[GitHub Actions](../.github/workflows/release.yml) 按同一提交构建三个平台。PR 和默认分支推送只检查并打包。推送 `vX.Y.Z` 标签或手动运行才进入发布步骤。标签与 Cargo 工作区、Tauri 配置、DEB 版本必须一致。手动发布可以省略标签，缺失的标签在三端测试和 Android 签名都成功后创建。发布任务验证标签指向本次提交，拒绝覆盖已有 Release。
 
 | 项目 | 约定 |
 | --- | --- |
-| 版本来源 | Windows 编译期 Cargo 版本，Deepin 包内 `VERSION` 由 DEB control 生成 |
+| 版本来源 | Windows 编译期 Cargo 版本，Deepin 包内 `VERSION` 由 DEB control 生成，Android 由 Gradle 读取 Cargo 版本 |
 | 查询 | HTTPS GET `https://api.github.com/repos/whoarei/mini-remote/releases/latest` |
 | 版本比较 | 只接受正式版 `v主版本.次版本.修订号`，按三个整数比较，同版、旧版均不安装 |
 | Windows 安装版 | `mini-remote_X.Y.Z_windows-x64-setup.exe`，供手动安装、修复与在线更新，最大 64 MiB |

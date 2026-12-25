@@ -78,9 +78,9 @@ const version = JSON.parse(read(join(root, 'client/tauri.conf.json'))).version;
 const spec = {
   project: 'mini-remote', title: 'mini-remote 设计说明书',
   subtitle: '软件设计说明书', documentId: 'mini-remote-design-book', version,
-  eyebrow: 'Windows x64 / Deepin ARM64',
+  eyebrow: 'Windows x64 / Deepin ARM64 / Android',
   introHtml: '<p class="lead">从发现同事的电脑到第一次点击远端桌面，沿一次双屏协助读懂两端的实现。</p>' +
-    '<p class="small">本文对应 v' + version + '，包含双平台远控服务、后台授权和跨网段访问。正文与插图可离线阅读，源码和专题链接需保留仓库目录。</p>',
+    '<p class="small">本文对应 v' + version + '，包含双平台远控服务、Android 控制端、后台授权和跨网段访问。正文与插图可离线阅读，源码和专题链接需保留仓库目录。</p>',
   sections
 };
 const input = join(root, '.cache/help/design.json');

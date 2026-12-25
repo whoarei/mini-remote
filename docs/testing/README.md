@@ -6,6 +6,7 @@
 
 | 设计 | 测试入口 | 重点核对 |
 | --- | --- | --- |
+| [Android 控制端](../design/16-android.md) | [模拟器与 Windows 测试](../../android/test.ps1) · [ARM64 隔离测试](../../android/test-phone.ps1) · [真机远控记录与构建](../../android/README.md) | 原生发现、二维码解析、审批取消、虚拟鼠标、快捷切屏、原样输入、草稿回执、H.264 与 H.265、弱网与撤权、批量文件与只读分享 |
 | [发现](../design/04-discovery.md) | [地址与探测单测](../../core/src/signaling/direct.rs) · [直连联调](../../build/test-direct.py) | 旧版探测跳过、取消添加、回执丢失后重试 |
 | [身份与授权](../design/06-authentication.md) | [身份测试](../../core/src/identity/tests.rs) · [权限测试](../../build/test-access.py) | 换地址、身份冲突、暂停和撤销 |
 | [会话与输入](../design/07-session.md) | [持键测试](../../host/src/input.rs) · [会话测试](../../build/test-session.py) · [文本测试](../../build/test-text.py) | 切屏、丢失首帧、共享按键释放 |

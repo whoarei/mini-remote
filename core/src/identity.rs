@@ -269,11 +269,44 @@ pub(crate) fn unverify(peer: &str) -> Result<()> {
 }
 /// Generated locally only on demand. No address or proof of access is encoded.
 pub(crate) fn qr() -> Result<String> {
-    use base64::prelude::*;
     let public = with(&local()?, false, false, |v| {
         Ok(hex::encode(v.signing()?.verifying_key().as_bytes()))
     })?;
-    let code = qrcode::QrCode::new(format!("mini-remote:identity:1:{public}"))?;
+    qr_png(&format!("mini-remote:identity:1:{public}"))
+}
+
+pub(crate) fn connect_qr(ip: std::net::Ipv4Addr) -> Result<String> {
+    ensure!(
+        crate::desktop::local().addresses.contains(&ip),
+        "请选择本机地址"
+    );
+    qr_png(&format!("mini-remote:connect:1:{ip}:{}", current()?))
+}
+
+/// Only return a proposed destination. An independent identity check is still mandatory.
+pub fn read_connection_code(value: &str) -> Result<(Option<std::net::Ipv4Addr>, String)> {
+    if let Some(raw) = value.strip_prefix("mini-remote:identity:1:") {
+        ensure!(crate::access::valid_key(raw));
+        let bytes: [u8; 32] = hex::decode(raw)?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("无效的公钥"))?;
+        return Ok((None, id(&bytes)));
+    }
+    let (address, device) = value
+        .strip_prefix("mini-remote:connect:1:")
+        .and_then(|v| v.split_once(':'))
+        .context("请扫描 mini-remote 连接码")?;
+    let ip = address.parse()?;
+    ensure!(
+        crate::signaling::is_device_ipv4(ip) && valid(device),
+        "设备地址或身份无效"
+    );
+    Ok((Some(ip), device.to_owned()))
+}
+
+fn qr_png(payload: &str) -> Result<String> {
+    use base64::prelude::*;
+    let code = qrcode::QrCode::new(payload)?;
     let side = code.width() + 8;
     let mut pixels =
         image::GrayImage::from_pixel((side * 6) as u32, (side * 6) as u32, image::Luma([255]));

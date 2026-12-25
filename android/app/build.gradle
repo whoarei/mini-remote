@@ -3,6 +3,17 @@ plugins {
     id 'org.jetbrains.kotlin.android'
     id 'org.jetbrains.kotlin.plugin.compose'
 }
+// The release name is the Rust workspace version. Reserve three digits for each minor and patch.
+def manifest = rootProject.file('../Cargo.toml').getText('UTF-8')
+def match = manifest =~ /(?m)^version = "(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"$/
+if (match.count != 1) throw new GradleException('Expected one stable workspace version')
+def parts = match[0].drop(1).collect { it.toInteger() }
+def productVersion = parts.join('.')
+def buildNumber = parts[0]*1000000L + parts[1]*1000L + parts[2]
+if (parts[1] >= 1000 || parts[2] >= 1000 || buildNumber < 1 || buildNumber > 2100000000L)
+    throw new GradleException('Version out of Android range')
+def testAbi = providers.gradleProperty('testAbi').orElse('x86_64').get()
+if (!(testAbi in ['x86_64','arm64-v8a'])) throw new GradleException("Unsupported Android lab ABI")
 android {
     namespace 'org.miniremote'
     compileSdk 36
@@ -10,8 +21,9 @@ android {
         applicationId 'org.miniremote'
         minSdk 29
         targetSdk 36
-        versionCode 1
-        versionName '0.1.0-dev'
+        versionCode buildNumber.toInteger()
+        versionName productVersion
+        buildConfigField 'boolean', 'LOCAL_LAB', 'false'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     compileOptions {
@@ -19,25 +31,58 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = '17' }
-    buildFeatures { compose true }
+    buildFeatures { compose true; buildConfig true }
     buildTypes {
+        debug {
+            applicationIdSuffix '.dev'
+            versionNameSuffix '-dev'
+        }
+        // A local-only bridge for historical debug installs which used org.miniremote.
+        migration {
+            debuggable true
+            signingConfig signingConfigs.debug
+            versionNameSuffix '-migration'
+            matchingFallbacks = ['debug']
+        }
         lab {
             initWith debug
             applicationIdSuffix '.lab'
+            versionNameSuffix '-lab'
             matchingFallbacks = ['debug']
-            ndk { abiFilters 'x86_64' }
+            ndk { abiFilters testAbi }
+            buildConfigField 'boolean', 'LOCAL_LAB', (testAbi == 'arm64-v8a').toString()
         }
+    }
+    // Refuse 32-bit installs and never advertise an ABI just because Compose
+    // happens to ship a helper .so for it.
+    ['debug', 'migration', 'release'].each { name ->
+        buildTypes[name].ndk.abiFilters.addAll(['arm64-v8a', 'x86_64'])
     }
     testBuildType 'lab'
     sourceSets {
         main.jniLibs.srcDirs = []
         debug.jniLibs.srcDirs = ['src/main/jniLibs']
+        migration.jniLibs.srcDirs = ['src/main/jniLibs']
         release.jniLibs.srcDirs = ['src/main/jniLibs']
+    }
+}
+tasks.configureEach { task ->
+    if (task.name in ['mergeLabNativeLibs','mergeDebugNativeLibs','mergeMigrationNativeLibs','mergeReleaseNativeLibs']) {
+        def lab = task.name == 'mergeLabNativeLibs'
+        def root = file(lab ? 'src/lab/jniLibs' : 'src/main/jniLibs')
+        task.doFirst {
+            (lab ? [testAbi] : ['x86_64','arm64-v8a']).each { abi ->
+                if (!new File(root, "$abi/libmini.so").isFile()) {
+                    throw new GradleException("Missing $abi JNI library. Run android/build-native.ps1" + (lab ? " -Abi $testAbi -WithTestPeer" : ''))
+                }
+            }
+        }
     }
 }
 dependencies {
     implementation platform('androidx.compose:compose-bom:2025.08.01')
     implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'com.google.zxing:core:3.5.3'
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.compose.material:material-icons-core'
     testImplementation 'junit:junit:4.13.2'

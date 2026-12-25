@@ -14,6 +14,7 @@
 #include <codecapi.h>
 #include <wrl/client.h>
 #include <atomic>
+#include <chrono>
 #include <algorithm>
 #include <thread>
 #include <string>
@@ -201,6 +202,8 @@ struct Encoder {
     int x, y, sw, sh, w, h;
     unsigned fps, profileMbps = 0, bitratePercent = 100;
     LONGLONG frame = 0;
+    long long captureUs = 0, encodeUs = 0;
+    unsigned timedFrames = 0;
     bool com = false, mf = false;
     ~Encoder() {
         if (old)
@@ -376,12 +379,32 @@ extern "C" void win_video_adjust(unsigned percent, bool refresh) {
 }
 extern "C" int win_frame(BYTE *dest, int capacity) {
     auto &v = *video;
+    using namespace std::chrono;
+    const auto started = steady_clock::now();
     if (!win_available() ||
         !StretchBlt(v.mem, 0, 0, v.w, v.h, v.screen, v.x, v.y, v.sw, v.sh, SRCCOPY | CAPTUREBLT))
         return -1;
     GdiFlush();
     int len = 0;
-    return v.encode(dest, capacity, len) ? len : -1;
+    const auto captured = steady_clock::now();
+    if (!v.encode(dest, capacity, len))
+        return -1;
+    v.captureUs += duration_cast<microseconds>(captured - started).count();
+    v.encodeUs += duration_cast<microseconds>(steady_clock::now() - captured).count();
+    ++v.timedFrames;
+    return len;
+}
+// Called by the desktop encoder worker, on its owning thread.
+extern "C" unsigned win_frame_times(double *captureMs, double *encodeMs) {
+    auto &v = *video;
+    const unsigned count = v.timedFrames;
+    if (count) {
+        *captureMs = static_cast<double>(v.captureUs) / (1000.0 * count);
+        *encodeMs = static_cast<double>(v.encodeUs) / (1000.0 * count);
+        v.timedFrames = 0;
+        v.captureUs = v.encodeUs = 0;
+    }
+    return count;
 }
 extern "C" void win_video_stop() { video.reset(); }
 #ifdef MR_DESKTOP_AGENT

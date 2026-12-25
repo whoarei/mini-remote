@@ -61,16 +61,22 @@
  panel.onclose=()=>{$('#store-pass').value='';$('#records').replaceChildren();$('#history-search').value='';generation++};
  devices.onchange=device;
  bind('open-root',()=>invoke('open_data_directory'));
- bind('identity-qr',async()=>{
-  const data=await call('identity_qr');
+ async function showCode(ip){
+  const data=ip?await call('connect_qr',{ip}):await call('identity_qr');
   const popup=document.createElement('dialog'),img=document.createElement('img'),close=document.createElement('button');
-  popup.className='box';img.alt='本机身份公钥二维码';
+  popup.className='box';img.alt=ip?'手机连接码':'本机身份公钥二维码';
   const url=URL.createObjectURL(window.chatTransfers.png(data));
   img.src=url;img.style.cssText='display:block;max-width:100%;margin:auto';
   close.textContent='关闭';close.onclick=()=>popup.close();
   popup.onclose=()=>{URL.revokeObjectURL(url);popup.remove()};
-  popup.append(img,'仅包含本机身份公钥，不授予访问权限。',close);
+  popup.append(img,ip?'用手机连接页扫码。包含本机地址 '+ip+' 和设备 ID，连接仍需授权。':'仅包含本机身份公钥，不授予访问权限。',close);
   document.body.append(popup);popup.showModal();
+ }
+ bind('identity-qr',()=>showCode(''));
+ bind('connect-qr',()=>{
+  const ip=$('#addresses').value;
+  if(!ip)throw Error('请在本机页选择一个可用地址');
+  return showCode(ip);
  });
  bind('rotate-owner',async()=>{
   const rotate=!state.identity.rotate;

@@ -20,3 +20,6 @@ __pycache__/
 *.key
 *.pfx
 *.p12
+*.jks
+*.keystore
+**/key.properties

@@ -16,6 +16,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Only loss of the data path is retryable. A remote Stop, revocation, or
+/// malformed control message must never become a new login.
+#[derive(Debug)]
+pub struct LinkLost(pub String);
+impl std::fmt::Display for LinkLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for LinkLost {}
+
 #[derive(Deserialize)]
 pub struct Login {
     ip: Ipv4Addr,
@@ -31,13 +42,24 @@ pub struct Login {
     #[serde(default)]
     utf8: bool,
     quality: Quality,
+    #[serde(default)]
+    retry: bool,
+    #[serde(default)]
+    hevc: bool,
     #[cfg(feature = "test-peer")]
     port: Option<u16>,
 }
 
 impl Login {
-    fn authenticate(&self) -> Result<(Signal, Ipv4Addr, Ipv4Addr, Option<String>)> {
+    fn authenticate(
+        &self,
+        attempt: &crate::android::Attempt,
+    ) -> Result<(Signal, Ipv4Addr, Ipv4Addr, Option<String>)> {
         let ip = self.ip;
+        ensure!(
+            !self.retry || (self.mode == "trusted" && self.secret.is_empty()),
+            "此连接需要重新授权"
+        );
         let port = 47321;
         #[cfg(feature = "test-peer")]
         let port = self.port.unwrap_or(port);
@@ -48,11 +70,18 @@ impl Login {
         );
         let target = (self.identity || !self.expected.is_empty()).then_some(self.expected.as_str());
         if self.mode == "request" {
-            let (s, local, remote) = chat::request::connect(ip, &self.expected)?;
+            let (s, local, remote) =
+                chat::request::connect_watched(ip, &self.expected, |s, waiting| {
+                    attempt.track(s, waiting)
+                })?;
             return Ok((s, local, remote, None));
         }
-        let socket = TcpStream::connect_timeout(&(ip, port).into(), Duration::from_secs(5))
-            .context("无法访问远控端口")?;
+        let socket = TcpStream::connect_timeout(
+            &(ip, port).into(),
+            Duration::from_secs(if self.retry { 2 } else { 5 }),
+        )
+        .context("无法访问远控端口")?;
+        attempt.track(&socket, false)?;
         let IpAddr::V4(local) = socket.local_addr()?.ip() else {
             bail!("需要 IPv4")
         };
@@ -60,9 +89,18 @@ impl Login {
         let signal = match self.mode.as_str() {
             "password" => access::password_login_for(socket, &self.secret, target)
                 .context("密码验证失败，请检查凭据和设备身份")?,
-            "trusted" => Binding::load(&self.host)?
-                .login(socket, false, target)
-                .context("可信设备认证失败，请检查授权")?,
+            "trusted" => {
+                let binding =
+                    Binding::load(&self.host).context("本机绑定已失效，请重新申请信任")?;
+                ensure!(!binding.paused, "可信设备授权已暂停");
+                binding.login(socket, self.retry, target).map_err(|e| {
+                    if e.is::<access::TrustDenied>() {
+                        e
+                    } else {
+                        e.context("可信设备认证失败，请检查授权")
+                    }
+                })?
+            }
             "enroll" => {
                 let name = mini_core::device_name::enrollment(self.utf8, "Android");
                 let old = if self.host.is_empty() {
@@ -80,6 +118,7 @@ impl Login {
                     keys.reapply(socket, &self.host, &self.secret, &name, target)
                 }
                 .context("未能申请信任，请检查密码和电脑端审批")?;
+                ensure!(attempt.running(), "申请已取消");
                 if let Some(id) = id {
                     let record = Binding {
                         id: id.clone(),
@@ -105,6 +144,9 @@ pub enum Command {
         epoch: u32,
     },
     Release,
+    Fallback {
+        epoch: u32,
+    },
     View {
         id: u32,
         quality: Quality,
@@ -146,18 +188,22 @@ pub struct Session {
     rtt: u32,
     switch: Instant,
     pub event: Option<Value>,
+    bytes: u64,
 }
 impl Session {
-    pub fn connect(request: Login, running: impl Fn() -> bool) -> Result<(Self, Value)> {
-        let (link, local, ip, enrolled) = request.authenticate()?;
-        let peer = Peer::connect_while(link, false, local, ip, running)
+    pub fn connect(request: Login, attempt: &crate::android::Attempt) -> Result<(Self, Value)> {
+        ensure!(attempt.running(), "连接已取消");
+        let (link, local, ip, enrolled) = request.authenticate(attempt)?;
+        let identity = link.identity().map(|(peer, _)| peer);
+        let peer = Peer::connect_while(link, false, local, ip, || attempt.running())
             .context("视频连接失败，请检查两端网卡和双向 UDP")?;
         let now = Instant::now();
         let mut audio = Player::default();
         audio.set("follow".into(), 0);
         let mut view = View::default();
         view.quality = request.quality;
-        let result = json!({"text":peer.text,"enrolled":enrolled,"once":request.mode=="enroll" && enrolled.is_none()});
+        view.allow_hevc = request.hevc;
+        let result = json!({"peer":identity,"text":peer.text,"enrolled":enrolled,"once":request.mode=="enroll" && enrolled.is_none()});
         Ok((
             Self {
                 peer,
@@ -172,6 +218,7 @@ impl Session {
                 rtt: 0,
                 switch: now,
                 event: None,
+                bytes: 0,
             },
             result,
         ))
@@ -190,6 +237,14 @@ impl Session {
         let msg = match c {
             Command::Rendered { epoch } => self.view.rendered(epoch),
             Command::Release => Some(Msg::Release),
+            Command::Fallback { epoch } => {
+                let msg = self.view.fallback(epoch);
+                if msg.is_some() {
+                    self.peer.send(&Msg::Release)?;
+                    self.video = Instant::now();
+                }
+                msg
+            }
             Command::View { id, quality, epoch } if self.view.active(epoch) => {
                 ensure!(
                     self.switch.elapsed() >= Duration::from_millis(150),
@@ -265,7 +320,9 @@ impl Session {
                 if let Some(ack) = self.view.layout(list)? {
                     self.peer.send(&ack)?;
                 }
-                self.peer.send(&Msg::Capabilities { hevc: false })?;
+                self.peer.send(&Msg::Capabilities {
+                    hevc: self.view.allow_hevc,
+                })?;
                 self.peer
                     .send(&self.view.request(self.view.id, self.view.quality)?)?;
                 self.switch = Instant::now();
@@ -306,10 +363,13 @@ impl Session {
     pub fn poll(&mut self, buf: &mut [u8]) -> Result<i32> {
         self.peer.pump()?;
         if self.pong.elapsed() > Duration::from_secs(6) {
-            bail!("心跳超时，请检查网络并重新连接")
+            return Err(LinkLost("心跳超时，请检查网络".into()).into());
         }
         if self.video.elapsed() > Duration::from_secs(if self.view.switching() { 45 } else { 8 }) {
-            bail!("等待远端画面超时")
+            if self.view.switching() {
+                bail!("等待桌面切换超时")
+            }
+            return Err(LinkLost("等待远端画面超时".into()).into());
         }
         if self.ping.elapsed() >= Duration::from_millis(350) {
             self.peer.send(&Msg::Ping {
@@ -319,13 +379,19 @@ impl Session {
         }
         self.audio.pump(&self.peer);
         if self.stats.elapsed() >= Duration::from_secs(1) {
+            let kbps = self.bytes * 8 / self.stats.elapsed().as_millis().max(1) as u64;
             self.stats = Instant::now();
+            self.bytes = 0;
             let (drops, _) = self.peer.video_drops();
+            let network = self.peer.network(self.view.hevc);
             self.peer.send(&Msg::Feedback {
                 rtt_ms: self.rtt,
                 drops,
-                network: self.peer.network(false),
+                network,
             })?;
+            self.event = Some(json!({"t":"stats","kbps":kbps,"drops":drops,"rtt":self.rtt,
+                "loss":network.map(|n|n.loss_per_mille)}));
+            return Ok(-1);
         }
         for _ in 0..32 {
             let Some(m) = self.peer.receive()? else { break };
@@ -334,9 +400,10 @@ impl Session {
                 return Ok(-1);
             }
         }
-        if let Some((size, ts)) = self.peer.frame(buf, false)? {
+        if let Some((size, ts)) = self.peer.frame(buf, self.view.hevc)? {
             if self.view.frame(ts, &buf[..size]) {
                 self.video = Instant::now();
+                self.bytes += size as u64;
                 return Ok(size as i32);
             }
         }

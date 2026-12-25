@@ -15,14 +15,53 @@ use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     collections::VecDeque,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, LazyLock, Mutex,
-    },
+    net::{Shutdown, TcpStream},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 thread_local! { static SESSION:RefCell<Option<Session>>=const { RefCell::new(None) }; }
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+// Only the current attempt may replace or close the pending TCP socket.
+// Peer ownership remains thread-local after the handshake completes.
+#[derive(Default)]
+struct Pending {
+    owner: u64,
+    socket: Option<TcpStream>,
+    waiting: bool,
+}
+static PENDING: LazyLock<Mutex<Pending>> = LazyLock::new(Default::default);
+
+impl Pending {
+    fn advance(&mut self) -> u64 {
+        self.owner = self.owner.wrapping_add(1);
+        self.waiting = false;
+        if let Some(s) = self.socket.take() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+        self.owner
+    }
+}
+pub(crate) struct Attempt(u64);
+impl Attempt {
+    pub fn running(&self) -> bool {
+        PENDING.lock().unwrap().owner == self.0
+    }
+    pub fn track(&self, socket: &TcpStream, waiting: bool) -> Result<()> {
+        let mut p = PENDING.lock().unwrap();
+        ensure!(p.owner == self.0, "连接已取消");
+        p.socket = Some(socket.try_clone()?);
+        p.waiting = waiting;
+        Ok(())
+    }
+}
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        let mut p = PENDING.lock().unwrap();
+        if p.owner == self.0 {
+            p.socket = None;
+            p.waiting = false;
+        }
+    }
+}
 static HUB: LazyLock<Arc<Hub>> = LazyLock::new(Default::default);
 static PRESENCE: Mutex<Option<Presence>> = Mutex::new(None);
 static EVENTS: Mutex<VecDeque<Value>> = Mutex::new(VecDeque::new());
@@ -38,8 +77,33 @@ pub(super) fn notify(v: Value) {
 fn app(v: Value) -> Result<Value> {
     let op = v["op"].as_str().context("缺少操作")?.to_owned();
     match op.as_str() {
+        "read_code" => {
+            let (ip, id) = mini_core::identity::read_connection_code(
+                v["code"].as_str().context("缺少连接码")?,
+            )?;
+            return Ok(json!({"ip":ip,"id":id}));
+        }
+        "route" => {
+            let ip = v["ip"].as_str().context("缺少地址")?.parse()?;
+            ensure!(
+                mini_core::signaling::is_device_ipv4(ip),
+                "请填写对方的 IPv4 单播地址"
+            );
+            ensure!(
+                !desktop::local().addresses.contains(&ip),
+                "这是手机本机地址，请输入电脑的地址"
+            );
+            return Ok(json!({"add": direct::needs_setup(ip)}));
+        }
         "scan" => {
-            let mut devices = serde_json::to_value(desktop::nearby()?)?;
+            let hints: Vec<_> = v["hints"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(16)
+                .filter_map(|s| s.as_str()?.parse().ok())
+                .collect();
+            let mut devices = serde_json::to_value(desktop::nearby_with_hints(&hints)?)?;
             for device in devices.as_array_mut().context("设备列表无效")? {
                 if let Some(id) = device["id"].as_str() {
                     if let Ok(b) = storage::binding::Binding::load(id) {
@@ -49,6 +113,10 @@ fn app(v: Value) -> Result<Value> {
                 }
             }
             return Ok(json!({"devices":devices,"addresses":desktop::local().addresses}));
+        }
+        "history_policy" | "history_set" | "history_clear" | "history_list" | "devices"
+        | "export" | "restore" | "organize" => {
+            return Ok(json!({"result":storage::request(v)?}));
         }
         "forget" => storage::binding::forget(v["host"].as_str().context("请选择设备")?)?,
         "remove" => direct::remove(v["ip"].as_str().context("请选择地址")?.parse()?)?,
@@ -71,19 +139,37 @@ fn app(v: Value) -> Result<Value> {
                 }
             }
         }
+        "begin" => return Ok(json!({"owner": PENDING.lock().unwrap().advance()})),
+        "waiting" => {
+            let p = PENDING.lock().unwrap();
+            return Ok(json!({"waiting":p.waiting && v["owner"].as_u64()==Some(p.owner)}));
+        }
         "cancel" => {
-            GENERATION.fetch_add(1, Ordering::SeqCst);
+            let mut p = PENDING.lock().unwrap();
+            if v["owner"].as_u64() == Some(p.owner) {
+                p.advance();
+            }
         }
         #[cfg(feature = "test-peer")]
         "fixture" => return crate::fixture::start(&v),
+        #[cfg(feature = "test-peer")]
+        "ticket" => {
+            let (signal, _, _) = mini_core::chat::request::connect("10.0.2.2".parse()?, "")?;
+            return Ok(json!({"verified":signal.identity().is_some()}));
+        }
         "open" => {
-            let generation = GENERATION.load(Ordering::SeqCst);
-            let (session, result) = Session::connect(serde_json::from_value(v)?, || {
-                generation == GENERATION.load(Ordering::SeqCst)
-            })?;
+            let owner = v["owner"]
+                .as_u64()
+                .unwrap_or_else(|| PENDING.lock().unwrap().advance());
+            let attempt = Attempt(owner);
+            let (session, result) = Session::connect(serde_json::from_value(v)?, &attempt)?;
+            ensure!(attempt.running(), "连接已取消");
             SESSION.with(|slot| slot.replace(Some(session)));
             return Ok(result);
         }
+        "lost" => SESSION.with(|slot| {
+            slot.take();
+        }),
         "close" => SESSION.with(|slot| {
             if let Some(s) = slot.take() {
                 s.stop()
@@ -108,11 +194,23 @@ fn boundary<T: Default>(mut env: JNIEnv<'_>, f: impl FnOnce(&mut JNIEnv<'_>) -> 
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut env))) {
         Ok(Ok(result)) => result,
         result => {
+            let network = matches!(&result, Ok(Err(e)) if e.is::<crate::session::LinkLost>() ||
+                e.downcast_ref::<std::io::Error>().is_some_and(|e| matches!(e.kind(),
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionReset |
+                std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::TimedOut | std::io::ErrorKind::UnexpectedEof |
+                std::io::ErrorKind::HostUnreachable | std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::NetworkDown)));
             let msg = match result {
                 Ok(Err(e)) => e.to_string(),
                 _ => "本机组件异常".into(),
             };
-            let _ = env.throw_new("java/lang/IllegalStateException", msg);
+            let _ = env.throw_new(
+                if network {
+                    "java/net/SocketException"
+                } else {
+                    "java/lang/IllegalStateException"
+                },
+                msg,
+            );
             T::default()
         }
     }
@@ -131,11 +229,12 @@ pub extern "system" fn Java_org_miniremote_Native_init(
         };
         storage::android::install(path.into(), key)?;
         storage::initialize()?;
-        // The phone only exposes in-session conversations. Don't silently
-        // accumulate an archive that has no management UI.
-        storage::request(
-            json!({"op":"history_set","policy":{"chat":false,"transfer":false,"connection":false,"days":0}}),
-        )?;
+        // The desktop archive defaults to on. Phone history is an explicit opt-in.
+        if storage::value("history").is_none() {
+            storage::request(
+                json!({"op":"history_set","policy":{"chat":false,"transfer":false,"connection":false,"days":30}}),
+            )?;
+        }
         Ok(())
     })
 }

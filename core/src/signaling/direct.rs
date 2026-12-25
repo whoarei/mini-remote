@@ -320,12 +320,32 @@ fn check(ip: Ipv4Addr, mut rows: Vec<Device>, explicit: bool, end: Instant) -> V
     rows
 }
 
-pub(crate) fn peers(timeout: Duration) -> Result<Vec<Device>> {
+fn candidates(
+    mut saved: BTreeSet<Ipv4Addr>,
+    local: &[Ipv4Addr],
+    hints: &[Ipv4Addr],
+    on_lan: impl Fn(Ipv4Addr) -> bool,
+) -> BTreeSet<Ipv4Addr> {
+    // System discovery is an untrusted source. Keep the explicit peer list separate.
+    for &ip in hints.iter().take(16) {
+        if is_device_ipv4(ip) && on_lan(ip) {
+            saved.insert(ip);
+        }
+    }
+    saved.retain(|ip| !local.contains(ip));
+    saved
+}
+
+pub(crate) fn peers(timeout: Duration, hints: &[Ipv4Addr]) -> Result<Vec<Device>> {
     let multicast = super::scan(CONTROL, timeout)
         .inspect_err(|e| crate::telemetry::failure("discovery_failed", e));
     let addresses = crate::desktop::local().addresses;
-    let mut direct = configured().unwrap_or_default();
-    direct.retain(|ip| !addresses.contains(ip));
+    let direct = candidates(
+        configured().unwrap_or_default(),
+        &addresses,
+        hints,
+        local_peer,
+    );
     let mut devices = match multicast {
         Ok(devices) => devices,
         Err(e) if direct.is_empty() => return Err(e),
@@ -375,6 +395,43 @@ fn verify(devices: Vec<Device>, direct: &BTreeSet<Ipv4Addr>) -> Vec<Device> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn discovery_hint_is_transient_and_lan_only() {
+        let own = Ipv4Addr::new(192, 168, 1, 1);
+        let other = Ipv4Addr::new(192, 168, 1, 2);
+        let saved = BTreeSet::from([Ipv4Addr::new(10, 0, 0, 2)]);
+        let addresses = |hint: Option<Ipv4Addr>| {
+            candidates(saved.clone(), &[own], hint.as_slice(), |ip| {
+                ip.octets()[0] == 192
+            })
+        };
+        let too_many: Vec<_> = (2..=33).map(|n| Ipv4Addr::new(192, 168, 1, n)).collect();
+        assert_eq!(
+            candidates(saved.clone(), &[own], &too_many, |_| true).len(),
+            17
+        );
+        assert_eq!(
+            candidates(
+                saved.clone(),
+                &[own],
+                &[own, other, other, Ipv4Addr::BROADCAST],
+                |_| true
+            )
+            .len(),
+            2
+        );
+        let found = addresses(Some(other));
+        assert!(found.contains(&other) && found.is_superset(&saved));
+        for hint in [
+            None,
+            Some(own),
+            Some(Ipv4Addr::LOCALHOST),
+            Some(Ipv4Addr::new(10, 0, 0, 3)),
+        ] {
+            assert_eq!(addresses(hint), saved);
+        }
+    }
 
     #[test]
     fn individual_addresses_can_use_any_network() {

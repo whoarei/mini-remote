@@ -1,0 +1,107 @@
+package org.miniremote
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class InteractionTest {
+    private fun picture() = Geometry().apply {
+        imageWidth = 1920
+        imageHeight = 1080
+        viewport(720,1440)
+    }
+
+    @Test fun directWheelAnchorsToNewMidpointAndIgnoresPointerEcho() {
+        val map = picture()
+        val gesture = TwoFingers(2f)
+        map.direct(180f,720f)
+        gesture.begin(map,true,498f,780f,582f,780f)
+        assertEquals(-3,gesture.move(map,498f,670f,582f,670f))
+        val x=map.remoteX
+        val y=map.remoteY
+        assertEquals(49151,x)
+        map.x = 0f
+        assertEquals(-1,gesture.move(map,498f,628f,582f,628f))
+        assertEquals(x,map.remoteX)
+        assertEquals(y,map.remoteY)
+        gesture.cancel()
+        assertEquals(0,gesture.move(map,500f,432f,580f,432f))
+    }
+    @Test fun trackpadWheelStaysAtPointerAndDirectBarsDoNothing() {
+        val map = picture()
+        val gesture = TwoFingers(2f)
+        map.direct(180f,720f)
+        gesture.begin(map,false,498f,780f,582f,780f)
+        assertEquals(-3,gesture.move(map,498f,670f,582f,670f))
+        assertEquals(16384,map.remoteX)
+        gesture.begin(map,true,240f,140f,330f,140f)
+        assertEquals(0,gesture.move(map,240f,330f,330f,330f))
+        assertEquals(16384,map.remoteX)
+    }
+    @Test fun pinchAndTiltCannotSendWheelSteps() {
+        val g=picture()
+        val fingers=TwoFingers(2f)
+        fingers.begin(g,true,210f,700f,390f,700f)
+        assertEquals(0,fingers.move(g,140f,760f,460f,760f))
+        assertTrue(g.w>720f)
+        assertEquals(0,fingers.move(g,140f,910f,460f,910f))
+        fingers.begin(g,true,210f,700f,390f,700f)
+        assertEquals(0,fingers.move(g,210f,600f,390f,700f))
+    }
+    @Test fun focusFollowsCursorAndRestoresPreKeyboardTransform() {
+        val g=picture()
+        g.viewport(1260,720)
+        g.resize(1.6f,740f,340f)
+        val left=g.left
+        val top=g.top
+        val w=g.w
+        g.x=.76f
+        g.y=.85f
+        g.typingFocus(true)
+        g.viewport(1260,107)
+        assertTrue(g.w>=1920f && g.h>=1080f)
+        assertTrue(g.cursorX in 0f..1260f && g.cursorY in 0f..107f)
+        g.viewport(1260,720)
+        g.typingFocus(false)
+        assertEquals(w,g.w,.01f)
+        assertEquals(left,g.left,.01f)
+        assertEquals(top,g.top,.01f)
+    }
+    @Test fun draftsSurviveFailureAndLateAckCannotClearAnEdit() {
+        val d=Draft()
+        d.text="一段文字"
+        assertTrue(d.submit(1))
+        assertFalse(d.submit(2))
+        assertFalse(d.resolve(2,true))
+        assertTrue(d.resolve(1,false))
+        assertEquals("一段文字",d.text)
+        assertTrue(d.submit(3))
+        d.text="一段文字，加上新内容"
+        d.resolve(3,true)
+        assertEquals("一段文字，加上新内容",d.text)
+        d.submit(4)
+        d.cancel(false)
+        assertFalse(d.resolve(4,true))
+        assertTrue(d.text.isNotBlank())
+        d.submit(5)
+        d.resolve(5,true)
+        assertTrue(d.text.isEmpty())
+        d.text="仅本屏"
+        d.cancel(true)
+        assertTrue(d.text.isEmpty())
+    }
+    @Test fun addressAndPasswordRulesRejectAmbiguousInput() {
+        val local=setOf("10.0.2.15")
+        for (ip in listOf("10.0.2.15","127.0.0.1","01.2.3.4","1.2.3.256","192.168.100.100:47321",
+            "224.0.0.1","0.0.0.0","1.2.3.4.5","10.1.0.","10.2.3.-1")) {
+            assertNotNull(ip,addressError(ip,local))
+        }
+        assertNull(addressError("192.168.0.1",local))
+        assertFalse(passwordValid(""))
+        assertFalse(passwordValid("      "))
+        assertFalse(passwordValid("abcde"))
+        assertFalse(passwordValid("abcde\t"))
+        assertTrue(passwordValid("汉字a123"))
+        assertTrue(passwordValid("😀".repeat(128)))
+        assertFalse(passwordValid("a".repeat(129)))
+    }
+}

@@ -1,4 +1,27 @@
 use super::*;
+
+#[test]
+fn mobile_connection_codes_are_only_address_and_identity() -> Result<()> {
+    let device = id(&[0x23; 32]);
+    let public = format!("mini-remote:identity:1:{}", "23".repeat(32));
+    assert_eq!(read_connection_code(&public)?, (None, device.clone()));
+    let code = format!("mini-remote:connect:1:192.168.1.9:{device}");
+    assert_eq!(
+        read_connection_code(&code)?,
+        (Some("192.168.1.9".parse()?), device)
+    );
+    assert!(!qr_png(&code)?.is_empty());
+    for bad in [
+        code.replace("192.168.1.9", "127.0.0.1"),
+        code.replace("mr1-", "mr2-"),
+        format!("{code}:secret"),
+        public.replace(":1:", ":2:"),
+        "https://localhost".into(),
+    ] {
+        assert!(read_connection_code(&bad).is_err());
+    }
+    Ok(())
+}
 use std::{sync::mpsc, thread};
 #[cfg(windows)]
 #[test]

@@ -405,6 +405,9 @@ pub fn request(q: Value) -> Result<Value> {
         }
         "identity" => crate::identity::status(),
         "identity_qr" => Ok(json!(crate::identity::qr()?)),
+        "connect_qr" => Ok(json!(crate::identity::connect_qr(
+            q["ip"].as_str().context("请选择本机地址")?.parse()?
+        )?)),
         "identity_rotate" => {
             crate::identity::schedule(
                 q["owner"].as_str().context("身份标识")?,

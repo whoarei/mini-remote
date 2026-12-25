@@ -1,6 +1,6 @@
 # 局域网直连实现与历史方案
 
-> 初次阅读请从[软件设计说明书](design/README.md)开始。本页保留局域网实现细节、旧版本行为和早期选型。当前工作区版本为 0.31.0，实测记录见[运行与验收](operations.md)。
+> 初次阅读请从[软件设计说明书](design/README.md)开始。本页保留局域网实现细节、旧版本行为和早期选型。当前工作区版本为 0.32.0，实测记录见[运行与验收](operations.md)。
 
 [系统总体架构](design/02-architecture.md) · [网络协议](design/03-network.md) · [设备发现](design/04-discovery.md) · [历史资料](archive/README.md)
 

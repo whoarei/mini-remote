@@ -36,6 +36,10 @@ Get-AndroidSource 'opus-1.6.1.tar.gz' 'https://downloads.xiph.org/releases/opus/
 if ($WithTestPeer) {
     ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=10 -frames:v 1 -c:v libx264 -profile:v baseline -tune zerolatency -preset veryfast -f h264 -y "$cache/chart.h264"
     Confirm-AndroidBuild 'test video'
+    ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=10 -frames:v 1 -c:v libx265 -preset ultrafast -x265-params "log-level=error:pools=2" -f hevc -y "$cache/chart.h265"
+    Confirm-AndroidBuild 'test HEVC'
+    ffmpeg -hide_banner -loglevel error -f lavfi -i smptebars=size=1920x1080:rate=30 -frames:v 1 -c:v libx264 -profile:v high -tune zerolatency -preset veryfast -f h264 -y "$cache/hd.h264"
+    Confirm-AndroidBuild 'test 1080p'
 }
 foreach ($arch in $Abi) {
     $target = if ($arch -eq 'x86_64') {'x86_64-linux-android'} else {'aarch64-linux-android'}

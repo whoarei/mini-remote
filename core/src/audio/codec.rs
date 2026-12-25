@@ -1,4 +1,4 @@
-//! The Windows build links the vendored codec; Linux uses the distribution's libopus0.
+//! Windows and Android link Opus statically. Linux uses the distribution's libopus0.
 #[cfg(windows)]
 use opus_head_sys as _;
 use std::{ffi::c_void, ptr, sync::OnceLock};

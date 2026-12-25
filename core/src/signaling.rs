@@ -239,7 +239,7 @@ fn parse_device(info: &ServiceInfo, port: u16) -> Vec<Device> {
                 name: name.clone(),
                 os: info
                     .get_property_val_str("os")
-                    .filter(|os| matches!(*os, "windows" | "linux"))
+                    .filter(|os| matches!(*os, "windows" | "linux" | "android"))
                     .map(str::to_owned),
             }),
             _ => None,

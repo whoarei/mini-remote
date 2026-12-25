@@ -51,7 +51,13 @@ pub fn local() -> DesktopInfo {
 
 /// Both shells list peers only, even when advertising access locally.
 pub fn nearby() -> Result<Vec<Device>> {
-    let mut devices = direct::peers(Duration::from_millis(1800))?;
+    nearby_with_hints(&[])
+}
+
+/// A filled-in LAN address can still answer when Wi-Fi filters multicast.
+/// This never stores a direct peer or grants access to it.
+pub fn nearby_with_hints(hints: &[Ipv4Addr]) -> Result<Vec<Device>> {
+    let mut devices = direct::peers(Duration::from_millis(1800), hints)?;
     #[cfg(unix)]
     for device in &mut devices {
         if let Some(id) = &device.id {

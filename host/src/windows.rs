@@ -33,6 +33,7 @@ extern "C" {
     fn win_video_start(rect: *const i32, fps: u32, mbps: u32) -> bool;
     fn win_video_adjust(percent: u32, refresh: bool);
     fn win_frame(buf: *mut u8, len: i32) -> i32;
+    fn win_frame_times(capture_ms: *mut f64, encode_ms: *mut f64) -> u32;
     fn win_video_stop();
 }
 
@@ -403,6 +404,7 @@ impl VideoBackend for Backend {
                 return;
             }
 
+            let mut timing = Instant::now();
             'encode: while !end.load(Ordering::Acquire) && active() {
                 let interval = Duration::from_secs_f64(1. / rate.load(Ordering::Acquire) as f64);
                 let now = Instant::now();
@@ -421,6 +423,17 @@ impl VideoBackend for Backend {
                 };
                 if n < 0 {
                     break;
+                }
+                if !machine && timing.elapsed() >= Duration::from_secs(5) {
+                    timing = Instant::now();
+                    let (mut capture, mut encode) = (0.0, 0.0);
+                    let frames = unsafe { win_frame_times(&mut capture, &mut encode) };
+                    mini_core::telemetry::log(
+                        "video_pipeline",
+                        serde_json::json!({
+                            "view":id,"frames":frames,"capture_ms":capture,"encode_ms":encode
+                        }),
+                    );
                 }
                 if n > 0 {
                     let mut frame = buf[..n as usize].to_vec();

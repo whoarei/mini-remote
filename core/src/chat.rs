@@ -61,6 +61,13 @@ fn addr(a: std::net::SocketAddr) -> Result<Ipv4Addr> {
         _ => bail!("IPv4 only"),
     }
 }
+fn other_device_hint() -> &'static str {
+    if cfg!(target_os = "android") {
+        "请使用其他设备的地址，跨网段请先点「跨网段添加」"
+    } else {
+        "请选择其他电脑，跨网段时请在「设备」页点「＋」发送添加请求"
+    }
+}
 fn remote(ip: Ipv4Addr) -> bool {
     crate::signaling::direct::allowed(ip) && !crate::desktop::local().addresses.contains(&ip)
 }
@@ -127,10 +134,7 @@ impl Hub {
             "direct_add" => self.start_introduction(&v, emit)?,
             "connect" => {
                 let ip = string(&v, "ip")?.parse()?;
-                ensure!(
-                    remote(ip),
-                    "请选择其他电脑，跨网段时请在「设备」页点「＋」发送添加请求"
-                );
+                ensure!(remote(ip), "{}", other_device_hint());
                 let expected = v["expected"].as_str().unwrap_or("");
                 ensure!(expected.is_empty() || crate::identity::valid(expected));
                 let target = if v["identity"] == false && expected.is_empty() {
@@ -539,6 +543,19 @@ fn run(
                 }
                 if v["op"].as_str().is_some_and(|s| s.starts_with("verify_")) {
                     verify.step(true, &v, peer.as_mut().context("旧版无法核验")?, emit)?
+                } else if v["op"] == "text" && v["request"].is_u64() {
+                    // A local UI receipt is issued only after the encrypted write succeeds.
+                    // Never serialize the receipt number onto the peer channel.
+                    let request = v["request"].clone();
+                    let local = std::cell::RefCell::new(None);
+                    if let Some(frame) = flow.local(v, &|e| *local.borrow_mut() = Some(e))? {
+                        channel.send(frame)?;
+                    }
+                    if let Some(mut e) = local.into_inner() {
+                        e["request"] = request;
+                        capture(e);
+                    }
+                    None
                 } else {
                     flow.local(v, &capture)?
                 }

@@ -19,6 +19,8 @@ pub struct View {
     pub epoch: u32,
     pub id: u32,
     pub quality: Quality,
+    pub hevc: bool,
+    pub allow_hevc: bool,
     count: usize,
     first: u32,
     phase: Phase,
@@ -70,21 +72,33 @@ impl View {
             return Ok(false);
         }
         ensure!(
-            !hevc && (2..=1920).contains(&w) && (2..=1080).contains(&h),
+            (!hevc || self.allow_hevc) && (2..=1920).contains(&w) && (2..=1080).contains(&h),
             "不支持的视频格式"
         );
         self.epoch = epoch;
+        self.hevc = hevc;
         self.first = first;
         self.quality = quality;
         self.phase = Phase::Keyframe;
         Ok(true)
     }
+    /// Revoke input immediately. Until the next Ready, no old frame or callback can authorize it.
+    pub fn fallback(&mut self, epoch: u32) -> Option<Msg> {
+        if self.epoch != epoch || !self.hevc || !self.allow_hevc || self.switching() {
+            return None;
+        }
+        self.allow_hevc = false;
+        self.hevc = false;
+        self.phase = Phase::Format;
+        Some(Msg::Fallback { epoch })
+    }
+
     pub fn frame(&mut self, ts: u32, bytes: &[u8]) -> bool {
         if ts.wrapping_sub(self.first) > i32::MAX as u32 {
             return false;
         }
         match self.phase {
-            Phase::Keyframe if keyframe(bytes, false) => {
+            Phase::Keyframe if keyframe(bytes, self.hevc) => {
                 self.phase = Phase::Rendering;
                 true
             }
@@ -172,6 +186,31 @@ mod tests {
         assert!(v.ready(&ready(2, 1)).unwrap());
         assert!(!v.active(1));
     }
+    #[test]
+    fn hevc_is_negotiated_and_fallback_is_a_one_way_barrier() {
+        let mut v = setup();
+        let mut hevc = ready(1, 2);
+        if let Msg::Ready { hevc: flag, .. } = &mut hevc {
+            *flag = true;
+        }
+        assert!(v.ready(&hevc).is_err());
+        v.allow_hevc = true;
+        assert!(v.ready(&hevc).unwrap());
+        assert!(!v.frame(5, &[0, 0, 1, 5]));
+        assert!(v.frame(6, &[0, 0, 1, 38, 1]));
+        assert!(v.fallback(0).is_none());
+        assert!(matches!(v.fallback(1), Some(Msg::Fallback { epoch: 1 })));
+        assert!(v.rendered(1).is_none());
+        assert!(!v.select(1, 2));
+        assert!(v.fallback(1).is_none());
+        assert!(!v.frame(7, &[0, 0, 1, 5]));
+        assert!(v.ready(&ready(2, 2)).unwrap());
+        assert!(v.frame(8, &[0, 0, 1, 5]));
+        assert!(v.rendered(2).is_some());
+        assert!(v.select(2, 2));
+        assert!(!v.allow_hevc);
+    }
+
     #[test]
     fn handoff_revokes_frames_and_checks_layout() {
         let mut v = setup();

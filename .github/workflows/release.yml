@@ -47,7 +47,40 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               print(f'tag={tag}', file=output)
           PY
+      - run: python3 build/version.py
       - run: python3 build/test-update.py
+
+  android:
+    needs: version
+    runs-on: windows-2022
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Android SDK and Rust targets
+        run: |
+          $env:JAVA_HOME=$env:JAVA_HOME_17_X64
+          $env:PATH="$env:JAVA_HOME/bin;$env:PATH"
+          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target aarch64-linux-android,x86_64-linux-android
+      - name: Build both JNI libraries
+        run: ./android/build-native.ps1
+      - name: Test and assemble unsigned release
+        run: |
+          $env:JAVA_HOME=$env:JAVA_HOME_17_X64
+          ./android/gradlew.bat -p android --no-daemon --console=plain :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PATH="$env:JAVA_HOME/bin;$env:PATH"
+          python build/test-android-signing.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: android-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
 
   windows:
     needs: version
@@ -118,9 +151,52 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  sign_android:
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted)
+    needs: [version, windows, arm64, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: android-unsigned
+          path: unsigned
+      - name: Check source and Android tools before accessing signing credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)" = "$GITHUB_SHA"
+          if [ -z "$ANDROID_CERT_SHA256" ]; then
+            prior=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.draft==false and .prerelease==false) | .assets[] | select(.name|test("^mini-remote-android-.*\\.apk$"))] | length')
+            test "$prior" = 0 || { echo '::error::Missing ANDROID_CERT_SHA256 pin after first Android release'; exit 1; }
+          fi
+          if [ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'build-tools;36.0.0'
+          fi
+          python3 build/android_release.py inspect unsigned/app-release-unsigned.apk
+      - name: Sign and verify Android release
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: python3 build/android_release.py sign unsigned/app-release-unsigned.apk
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: android-release
+          path: |
+            dist/mini-remote-android-*.apk
+            dist/ANDROID-CERT-SHA256.txt
+          if-no-files-found: error
+          compression-level: 0
+
   release:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted)
-    needs: [version, windows, arm64]
+    needs: [version, windows, arm64, sign_android]
     runs-on: ubuntu-24.04
     concurrency: release-${{ needs.version.outputs.tag }}
     permissions:
@@ -128,7 +204,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          merge-multiple: true
+          name: windows
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: arm64
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: android-release
           path: dist
       - name: Publish all packages together
         working-directory: dist
@@ -148,7 +232,12 @@ jobs:
           help=mini-remote-help.html
           test -s "$help"
           dpkg-deb --fsys-tarfile "$deb" | tar -xOf - ./usr/share/doc/mini-remote/help.html | cmp - "$help"
-          sha256sum "$setup" "$zip" "$deb" "$help" > SHA256SUMS
+          apk=mini-remote-android-${version}.apk
+          test -s "$apk"
+          unzip -tq "$apk"
+          grep -Ex '[A-F0-9]{64}' ANDROID-CERT-SHA256.txt
+          sha256sum "$setup" "$zip" "$deb" "$apk" "$help" ANDROID-CERT-SHA256.txt > SHA256SUMS
+          sha256sum -c SHA256SUMS
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::Release $TAG already exists. Refusing to overwrite it."
             exit 1
@@ -158,5 +247,25 @@ jobs:
             gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
           fi
           test "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$GITHUB_SHA"
-          gh release create "$TAG" --verify-tag --title "mini-remote $TAG" --generate-notes \
-            "$setup" "$zip" "$deb" "$help" SHA256SUMS
+          gh release create "$TAG" --verify-tag --draft --title "mini-remote $TAG" --generate-notes \
+            --notes 'Windows x64、Deepin ARM64 和 Android 10+ 统一发行。Android 正式包使用独立发布证书。旧调试版用户请先阅读迁移说明，勿直接卸载。详见仓库 android/README.md。' \
+            "$setup" "$zip" "$deb" "$apk" "$help" ANDROID-CERT-SHA256.txt SHA256SUMS
+          release_id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          gh api "repos/$GH_REPO/releases/$release_id" > "$RUNNER_TEMP/assets.json"
+          python3 - "$RUNNER_TEMP/assets.json" <<'PY'
+          import hashlib, json, pathlib, sys
+          data = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          if not data["draft"]:
+              raise SystemExit("Expected a draft")
+          assets = data["assets"]
+          files = [s.split('  ', 1)[1] for s in pathlib.Path("SHA256SUMS").read_text().splitlines()] + ["SHA256SUMS"]
+          if sorted(a["name"] for a in assets) != sorted(files):
+              raise SystemExit("Unexpected draft assets")
+          for asset in assets:
+              file = pathlib.Path(asset["name"])
+              with file.open("rb") as stream:
+                  digest = hashlib.file_digest(stream,"sha256").hexdigest()
+              if asset["size"] != file.stat().st_size or asset["digest"] != "sha256:"+digest:
+                  raise SystemExit(f"Uploaded file mismatch: {file}")
+          PY
+          gh release edit "$TAG" --draft=false --latest
