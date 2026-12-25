@@ -30,7 +30,8 @@ try {
     if (!$Configure) {
         python build/version.py
         if (!$SkipNative) { & "$PSScriptRoot/build-native.ps1" }
-        $flags = if ($Offline) { @('--offline') } else { @() }
+        $flags = @()
+        if ($Offline) { $flags += '--offline' }
         & "$PSScriptRoot/gradlew.bat" -p android --console=plain @flags :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
     }
     $env:ANDROID_KEYSTORE_PASSWORD = Read-Host '签名库密码' -MaskInput
