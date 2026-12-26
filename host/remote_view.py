@@ -174,9 +174,17 @@ class Viewer:
         for name, label in [('smooth','流畅'),('standard','标准'),('high','高清'),('ultra','极清')]:
             self.quality.append(name, label)
         self.quality.set_active_id('high')
+        self.video_modes = self.extended = False
+        self.native_video = Gtk.CheckButton(label='原画', tooltip_text='按远端分辨率传输，最高 4K')
+        self.fast_video = Gtk.CheckButton(label='60 fps', tooltip_text='最高 60 fps，流畅档仍为 15 fps')
         for widget in (self.screens, self.quality):
             widget.set_can_focus(False)
             widget.connect('changed', self.switch)
+            bar.pack_start(widget, False, False, 0)
+        for widget in (self.native_video, self.fast_video):
+            widget.set_no_show_all(True)
+            widget.set_can_focus(False)
+            widget.connect('toggled', self.switch)
             bar.pack_start(widget, False, False, 0)
         self.audio = AudioMenu(self)
         bar.pack_start(self.audio.button, False, False, 0)
@@ -243,7 +251,7 @@ class Viewer:
                     if len(header) != 5:
                         break
                     tag, n = struct.unpack('<cI', header)
-                    if n > 4194304:
+                    if n > 8 * 1024 * 1024:
                         break
                     data = pipe.read(n)
                     if len(data) != n:
@@ -379,7 +387,10 @@ class Viewer:
         if self.pipeline:
             self.pipeline.set_state(self.gst.State.NULL)
             self.pipeline = None
-        self.send('view', id=self.view, quality=self.quality.get_active_id())
+        for widget in (self.native_video, self.fast_video):
+            widget.set_sensitive(False)
+        self.send('view', id=self.view, quality=self.quality.get_active_id(),
+                  video=dict(native=self.native_video.get_active(), fps60=self.fast_video.get_active()) if self.video_modes else None)
 
     def event(self, m):
         kind = m['t']
@@ -387,6 +398,10 @@ class Viewer:
             self.app.remote_hint.set_text('对方仅允许本次控制，未绑定')
         elif kind == 'text_capability':
             self.text_supported = m['supported']
+            self.video_modes = m.get('video_modes',False)
+            for widget in (self.native_video, self.fast_video):
+                widget.set_visible(self.video_modes)
+                widget.set_sensitive(False)
         elif kind == 'text_result':
             clipboard_text.finish(self, m['request'], m['status'], m['value'])
         elif kind == 'audio_state':
@@ -442,6 +457,9 @@ class Viewer:
             self.w, self.h, self.epoch = m['w'], m['h'], m['epoch']
             self.last = time.monotonic()
             self.hevc = m.get('hevc',False)
+            limits = m.get('video') or {}
+            self.extended = self.view != 0 and (self.w > 1920 or self.h > 1080 or limits.get('fps') == 60)
+            self.target_info = f" · {limits['fps']} fps / {limits['mbps']} Mbps" if limits else ''
             codec = 'h265' if self.hevc else 'h264'
             decoder_name = self.hevc_decoder if self.hevc else self.decoder
             self.pipeline = self.gst.parse_launch(
@@ -461,7 +479,7 @@ class Viewer:
             self.enabled = True
             codec = 'H.265' if self.hevc else 'H.264'
             target = f'  ·  控制屏幕 {self.target}' if self.view == 0 else ''
-            self.label.set_text(f'{self.w} × {self.h}  ·  {codec}{target}')
+            self.label.set_text(f'{self.w} × {self.h}  ·  {codec}{self.target_info}{target}')
             GLib.timeout_add(160, self.unlock_controls)
         elif kind == 'cursor_shape' and self.enabled and m['epoch'] == self.epoch:
             self.set_shape(m)
@@ -524,6 +542,8 @@ class Viewer:
         if not self.closed and not self.busy:
             self.screens.set_sensitive(True)
             self.quality.set_sensitive(True)
+            for widget in (self.native_video,self.fast_video):
+                widget.set_sensitive(self.view != 0)
         return False
 
     def move_cursor(self):
@@ -623,7 +643,7 @@ class Viewer:
                     if not self.received:
                         self.received = True
                         self.send('ack',epoch=self.epoch)
-                if time.monotonic()-self.last > (2 if self.hevc else 5):
+                if time.monotonic()-self.last > (2 if self.hevc or self.extended else 5):
                     raise RuntimeError()
             elif time.monotonic()-self.last > (45 if self.switching else 8 if self.busy else 90):
                 raise TimeoutError()
@@ -638,8 +658,9 @@ class Viewer:
                 self.frames = 0
                 self.sample_start = now
         except (GLib.Error,RuntimeError,ValueError,KeyError,TypeError,TimeoutError):
-            if self.hevc:
-                self.hevc = self.enabled = self.received = False
+            if self.hevc or self.extended:
+                was_hevc = self.hevc
+                self.hevc = self.extended = self.enabled = self.received = False
                 self.busy = True
                 if self.pipeline:
                     self.pipeline.set_state(self.gst.State.NULL)
@@ -647,7 +668,7 @@ class Viewer:
                 self.last = time.monotonic()
                 self.release()
                 self.send('fallback', epoch=self.epoch)
-                self.label.set_text('正在切换到 H.264…')
+                self.label.set_text('正在切换到 H.264…' if was_hevc else '正在降低视频规格…')
                 return True
             self.close(message='连接超时或无法播放画面，请检查网络和 GStreamer 解码器')
             return False

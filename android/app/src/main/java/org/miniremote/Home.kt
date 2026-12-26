@@ -492,6 +492,10 @@ internal class Home(private val context: Context) {
         }
         val login = command("open", "mode" to mode, "ip" to ip, "label" to device?.name,
             "secret" to if (mode in listOf("password","enroll")) password else "",
+            "video" to fields(
+                "native" to (expectedPeer.isNotEmpty() && controls.getBoolean("native/$expectedPeer", false)),
+                "fps60" to (expectedPeer.isNotEmpty() && controls.getBoolean("fps60/$expectedPeer", false))
+            ),
             "quality" to quality, "allowHevc" to allowHevc, "identity" to (device?.identity == true || expectedPeer.isNotBlank()),
             "host" to device?.takeIf { it.bound }?.host.orEmpty(),
             "utf8" to (device?.utf8 == true), "expected" to expectedPeer)

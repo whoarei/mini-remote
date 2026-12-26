@@ -1,3 +1,5 @@
+// A 3840 x 2160 RGB snapshot takes 33,177,600 bytes in base64 plus JSON.
+const MAX_REPLY_BYTES: usize = 34 * 1024 * 1024;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, IsTerminal, Read, Write};
@@ -163,7 +165,7 @@ fn exchange(request: Value) -> Result<Value> {
     #[cfg(windows)]
     pipe::wait_readable(&stream, Duration::from_secs(10))?;
     let mut line = String::new();
-    std::io::BufReader::new(stream.take(20 * 1024 * 1024)).read_line(&mut line)?;
+    std::io::BufReader::new(stream.take(MAX_REPLY_BYTES as u64)).read_line(&mut line)?;
     ensure!(line.ends_with('\n'), "本机接口未返回完整结果");
     Ok(serde_json::from_str(&line)?)
 }

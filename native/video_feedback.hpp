@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <chrono>
 #include <map>
-#include <set>
 
 namespace video_rtp {
 using Clock = std::chrono::steady_clock;
@@ -19,9 +18,15 @@ class Feedback {
     uint64_t lastReport = 0;
     uint32_t totalMissing = 0, previousMissing = 0;
     std::map<uint64_t, std::vector<uint8_t>> pending;
-    std::set<uint64_t> requested;
-    Clock::time_point gap{}, lastPli{};
-    unsigned attempts = 0;
+    struct Gap {
+        Clock::time_point detected;
+        Clock::time_point lastRequest{};
+        unsigned attempts = 0;
+    };
+    // A burst can expose several unrelated gaps in one large frame. Each
+    // packet has its own deadline and two attempts within the reorder window.
+    std::map<uint64_t, Gap> holes;
+    Clock::time_point nextNack{}, lastPli{};
     uint32_t media = 0;
 
     static uint32_t word(Packet p, size_t i) {
@@ -48,10 +53,8 @@ class Feedback {
             emit(Packet(it->second));
             pending.erase(it);
         }
-        if (pending.empty()) {
-            attempts = 0;
-            requested.clear();
-        }
+        if (pending.empty())
+            holes.clear();
     }
 
   public:
@@ -88,51 +91,68 @@ class Feedback {
         if (pending.contains(seq))
             return;
         ++stats.received;
-        if (requested.erase(seq))
-            ++stats.recovered;
+        if (auto it = holes.find(seq); it != holes.end()) {
+            if (it->second.attempts)
+                ++stats.recovered;
+            holes.erase(it);
+        }
         if (delta == 0) {
             ++next;
             emit(p);
             drain(false, emit);
         } else {
-            if (pending.empty())
-                gap = now;
+            if (delta < video_limits::ReorderPackets) {
+                auto start = pending.empty() ? next : pending.rbegin()->first + 1;
+                for (auto missing = start; missing < seq; ++missing)
+                    holes.emplace_hint(holes.end(), missing, Gap{now});
+            }
             pending.emplace(seq, std::vector<uint8_t>(p.begin(), p.end()));
-            if (delta >= 1024)
+            if (delta >= video_limits::ReorderPackets)
                 drain(true, emit);
         }
     }
     template <class Emit> std::vector<uint8_t> poll(Clock::time_point now, Emit emit) {
         using namespace std::chrono_literals;
-        if (pending.empty())
-            return {};
-        if (now - gap >= 35ms) {
-            drain(true, emit);
-            return {};
+        // Expire only the old holes. A new gap at the tail may still be repairable.
+        while (!holes.empty() && now - holes.begin()->second.detected >= 35ms) {
+            holes.erase(holes.begin());
+            ++totalMissing;
+            ++stats.missing;
+            ++next;
+            drain(false, emit);
         }
-        if (attempts >= 2 || now - gap < (attempts ? 17ms : 2ms))
+        if (holes.empty() || now < nextNack)
             return {};
-        ++attempts;
-        auto nack = report(205);
-        // RFC 4585 Generic NACK. A PID and 16-bit mask identify up to 17 packets.
+
+        // RFC 4585 Generic NACK. Continue in the next batch instead of using
+        // both attempts on the first 32 gaps and ignoring the rest.
+        std::vector<uint8_t> nack;
         unsigned count = 0;
-        for (auto seq = next; seq < pending.rbegin()->first && count < 32; ++seq) {
-            if (pending.contains(seq))
+        uint64_t pid = 0;
+        uint16_t mask = 0;
+        for (auto &[seq, gap] : holes) {
+            if (gap.attempts >= 2 || now - gap.detected < 2ms ||
+                (gap.attempts && now - gap.lastRequest < 15ms))
                 continue;
-            const auto pid = seq;
-            uint16_t mask = 0;
-            requested.insert(seq);
-            ++count;
-            while (seq + 1 < pending.rbegin()->first && seq - pid < 16 && count < 32) {
-                ++seq;
-                if (!pending.contains(seq)) {
-                    mask |= uint16_t(1u << (seq - pid - 1));
-                    requested.insert(seq);
-                    ++count;
-                }
+            if (!count) {
+                nack = report(205);
+                pid = seq;
+            } else if (seq - pid > 16) {
+                append(nack, uint32_t(uint16_t(pid)) << 16 | mask);
+                pid = seq;
+                mask = 0;
+            } else {
+                mask |= uint16_t(1u << (seq - pid - 1));
             }
-            append(nack, uint32_t(uint16_t(pid)) << 16 | mask);
+            gap.lastRequest = now;
+            ++gap.attempts;
+            if (++count == 32)
+                break;
         }
+        if (!count)
+            return {};
+        nextNack = now + 2ms;
+        append(nack, uint32_t(uint16_t(pid)) << 16 | mask);
         stats.requested += count;
         nack[3] = uint8_t(nack.size() / 4 - 1);
         return nack;

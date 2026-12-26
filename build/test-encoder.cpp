@@ -4,12 +4,37 @@
 #include <future>
 #include <io.h>
 #include <fcntl.h>
-int encodeTest(int width) {
-    int height = width == 640 ? 480 : 1080;
+static bool testCaptureQoS() {
+    auto state = [] {
+        THREAD_POWER_THROTTLING_STATE s{THREAD_POWER_THROTTLING_CURRENT_VERSION, 0, 0};
+        GetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &s, sizeof(s));
+        return s;
+    };
+    const auto before = state();
+    {
+        CaptureQoS first;
+        first.start();
+        if (!first.active)
+            return !CaptureQoS::users;
+        if (before.ControlMask || CaptureQoS::users != 1 || !state().ControlMask)
+            return false;
+        {
+            CaptureQoS second;
+            second.start();
+            if (!second.active || CaptureQoS::users != 2)
+                return false;
+        }
+        if (CaptureQoS::users != 1 || !state().ControlMask)
+            return false;
+    }
+    return !CaptureQoS::users && state().ControlMask == before.ControlMask;
+}
+
+int encodeTest(int width, int height, unsigned fps, unsigned mbps) {
     int rect[] = {0, 0, width, height, width, height};
-    if (!win_video_start(rect, 30, 16))
+    if (!win_video_start(rect, fps, mbps))
         return 1;
-    std::vector<BYTE> out(4194304);
+    std::vector<BYTE> out(video_limits::MaxFrame);
     int count = 0;
     bool refreshed = false;
     for (int i = 0; i < 45; i++) {
@@ -19,7 +44,7 @@ int encodeTest(int width) {
             VARIANT target{};
             if (FAILED(video->codec.As(&api)) ||
                 FAILED(api->GetValue(&CODECAPI_AVEncCommonMeanBitRate, &target)) ||
-                target.ulVal != (i == 12 ? 8000000u : 16000000u))
+                target.ulVal != mbps * (i == 12 ? 500000u : 1000000u))
                 return 5;
         }
         std::fill_n(reinterpret_cast<unsigned *>(video->pixels), width * height, 0x004589bf + i);
@@ -38,7 +63,7 @@ int encodeTest(int width) {
             ++count;
         }
     }
-    fprintf(stderr, "%dx%d: %d frames\n", width, height, count);
+    fprintf(stderr, "%dx%d @%u, %u Mbps: %d frames\n", width, height, fps, mbps, count);
     win_video_stop();
     if (!refreshed)
         return 6;
@@ -49,9 +74,16 @@ int encodeTest(int width) {
 
 int main() {
     _setmode(_fileno(stdout), _O_BINARY);
-    if (int rc = encodeTest(640))
+    if (!testCaptureQoS())
+        return 7;
+    if (int rc = encodeTest(640, 480, 30, 16))
         return rc;
-    auto other = std::async(std::launch::async, encodeTest, 1920);
-    int rc = encodeTest(3840);
-    return rc ? rc : other.get();
+    auto other = std::async(std::launch::async, encodeTest, 1920, 1080, 60u, 16u);
+    if (int rc = encodeTest(3840, 1080, 30, 16))
+        return rc;
+    if (int rc = other.get())
+        return rc;
+    if (int rc = encodeTest(3840, 2160, 30, 60))
+        return rc;
+    return encodeTest(3840, 2160, 60, 60);
 }

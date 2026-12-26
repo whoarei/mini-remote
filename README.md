@@ -1,8 +1,14 @@
-# mini-remote 0.32.1
+# mini-remote 0.33.0
 
 [文档中心](docs/README.md) · **[软件设计说明书](docs/design/README.md)** · [使用指南](docs/usage.md) · [源码导读](docs/development/README.md) · [待办清单](TODO.md)
 
 mini-remote 支持 Windows 和 Deepin 通过 IPv4 直连远控。每台被控电脑最多同时接受 16 名控制者，共用当前桌面和键鼠焦点。
+
+## 0.33.0 单屏原画和 60 fps
+
+- 双方升级后，可在画质菜单里分别开启「原画 · 最高 4K」和「60 fps」。保留远端显示器的实际尺寸，最高 3840 × 2160。默认仍为最高 1080p、30 fps。
+- 极清档在 3840 × 2160 下的目标码率为 60 Mbps。机器或网络跟不上时会跳帧。流畅档仍为 15 fps，双屏并排最高 30 fps。
+- 改进 Windows 采集转码和大画面的丢包恢复。多位控制者观看同一屏幕时，以大家都支持且开启的规格为准。详见[画质设置](docs/usage.md#windows-控制端的画质与显示比例)和[测试记录](docs/operations.md)。
 
 ## 0.32.1 修复 Windows 远控服务重装失败
 
@@ -196,11 +202,11 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.32.1_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.32.1_arm64.deb`。被控时，登录用户需属于 `video` 组 |
-| Android 10+ | 下载 `mini-remote-android-0.32.1.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
+| Windows x64 | 运行 `mini-remote_0.33.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.33.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Android 10+ | 下载 `mini-remote-android-0.33.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
 
-**Windows 0.13.0 及更高版本均可在线升级到 0.32.1。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
+**Windows 0.13.0 及更高版本均可在线升级到 0.33.0。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 
 ## 第一次连接
 

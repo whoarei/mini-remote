@@ -28,9 +28,11 @@ struct Packet {
 };
 struct Connection {
 #ifdef _WIN32
-    bool preciseTimer = false;
+    // The receive loop and NACK poll both need sub-frame sleeps. Scope the
+    // timer request to active peers, independently of video transmission.
+    const bool fineTimer = timeBeginPeriod(1) == TIMERR_NOERROR;
     ~Connection() {
-        if (preciseTimer)
+        if (fineTimer)
             timeEndPeriod(1);
     }
 #endif
@@ -228,14 +230,6 @@ extern "C" int mini_init(const char *ip, int sender, uint32_t ssrc) {
     TRY(rtcSetGatheringStateChangeCallback(current->pc, gather));
     TRY(rtcSetStateChangeCallback(current->pc, state));
     if (sender) {
-        int interval = 2;
-#ifdef _WIN32
-        // A default Windows timer tick can otherwise stretch a 2 ms pacer
-        // interval to 16 ms, below even the high profile's throughput.
-        current->preciseTimer = timeBeginPeriod(1) == TIMERR_NOERROR;
-        if (!current->preciseTimer)
-            interval = 10;
-#endif
         for (int i = 0; i < sender; ++i) {
             rtcTrackInit media{};
             media.direction = RTC_DIRECTION_SENDONLY;
@@ -246,8 +240,8 @@ extern "C" int mini_init(const char *ip, int sender, uint32_t ssrc) {
             media.name = "desktop";
             media.msid = "mini";
             media.trackId = i ? "display-hevc" : "display";
-            media.profile = i ? "profile-id=1"
-                              : "profile-level-id=640032;packetization-mode=1;level-asymmetry-allowed=1";
+            media.profile = i ? "profile-id=1;tier-flag=1;level-id=153"
+                              : "profile-level-id=640034;packetization-mode=1;level-asymmetry-allowed=1";
             int tr = rtcAddTrackEx(current->pc, &media);
             TRY(tr);
             current->track[i] = tr;
@@ -260,11 +254,9 @@ extern "C" int mini_init(const char *ip, int sender, uint32_t ssrc) {
             p.nalSeparator = RTC_NAL_SEPARATOR_START_SEQUENCE;
             TRY(i ? rtcSetH265Packetizer(tr, &p) : rtcSetH264Packetizer(tr, &p));
             TRY(rtcChainRtcpSrReporter(tr));
-            TRY(rtcChainRtcpNackResponder(tr, 1024));
+            // A single large IDR can span thousands of RTP packets.
+            TRY(rtcChainRtcpNackResponder(tr, video_limits::RetransmitPackets));
             TRY(rtcChainPliHandler(tr, requestRefresh));
-            // Leave headroom above the 30 Mbps profile for large IDRs. RTCP
-            // feedback and the independent data channels bypass this pacer.
-            TRY(rtcChainPacingHandler(tr, 72000000, interval));
         }
     } else {
         current->feedback[0].local = ssrc;
@@ -318,6 +310,10 @@ extern "C" int mini_refresh() {
         if (current->refresh[i].exchange(false))
             return i + 1;
     return 0;
+}
+extern "C" bool mini_video_pending(bool hevc) {
+    std::lock_guard guard(current->lock);
+    return !current->queue[2 + hevc].empty();
 }
 extern "C" int mini_next(int stream, char *dst, int cap, uint32_t *ts) {
     if (stream == 2 || stream == 3)

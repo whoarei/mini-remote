@@ -322,7 +322,7 @@ fn size(s: &Value) -> Result<(u32, u32)> {
         s["height"].as_u64().context("缺少高度")?,
     );
     ensure!(
-        (2..=3840).contains(&w) && (2..=1080).contains(&h),
+        (2..=3840).contains(&w) && (2..=if s["view"] == 0 { 1080 } else { 2160 }).contains(&h),
         "无效画面尺寸"
     );
     Ok((w as u32, h as u32))
@@ -622,6 +622,18 @@ mod tests {
             json!({"x":65535,"y":65535,"button":1,"down":true})
         );
         assert_eq!(input[1]["down"], false);
+    }
+    #[test]
+    fn uhd_single_screen_preserves_the_far_corner() {
+        let mut s = json!({"width":3840,"height":2160,"view":1,"selected":1});
+        let g = Geometry::new(&Value::Null, 3840, 2160).unwrap();
+        let input = events(&parse(&["click", "3839", "2159"]).unwrap(), &s, g).unwrap();
+        assert_eq!(
+            input[0],
+            json!({"x":65535,"y":65535,"button":1,"down":true})
+        );
+        s["view"] = 0.into();
+        assert!(size(&s).is_err());
     }
     #[test]
     fn shortcuts_and_typing_are_balanced() {

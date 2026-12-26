@@ -273,7 +273,7 @@ fn handle(file: &mut File, dispatch: &impl Fn(Value) -> Value) -> Result<()> {
     }
     let response = dispatch(serde_json::from_slice(&request)?);
     let mut data = serde_json::to_vec(&response)?;
-    if data.len() >= 20 * 1024 * 1024 {
+    if data.len() >= crate::MAX_REPLY_BYTES {
         data = serde_json::to_vec(&json!({"error":"too_large","message":"结果过大"}))?;
     }
     data.push(b'\n');

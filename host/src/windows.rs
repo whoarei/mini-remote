@@ -3,7 +3,7 @@ mod input;
 use super::active;
 use anyhow::{ensure, Result};
 use input::{Event, Failure, Input};
-use mini_core::{Display, Quality, MAX_VIDEO};
+use mini_core::{Display, Quality, VideoOptions, MAX_VIDEO};
 use std::{
     net::Ipv4Addr,
     sync::{
@@ -353,6 +353,7 @@ pub trait VideoBackend {
         quality: Quality,
         hevc: bool,
         fps: u32,
+        options: VideoOptions,
     ) -> Result<Video>;
 }
 pub struct Backend;
@@ -364,10 +365,11 @@ impl VideoBackend for Backend {
         quality: Quality,
         hevc: bool,
         fps: u32,
+        options: VideoOptions,
     ) -> Result<Video> {
         ensure!(!hevc);
         let d = &list[id.saturating_sub(1) as usize];
-        let (w, h) = mini_core::output_size(d.w, d.h, id == 0);
+        let (w, h) = options.size(d.w, d.h, id == 0);
         ensure!(w >= 64 && h >= 64);
         let rect = [
             d.x,
@@ -395,19 +397,19 @@ impl VideoBackend for Backend {
                 command[9] = id as i32;
                 command[1..7].copy_from_slice(&rect);
                 command[7] = fps as i32;
-                command[8] = quality.mbps() as i32;
+                command[8] = quality.target_mbps(w, h) as i32;
                 call(&command, &mut []) == 0
             } else {
-                unsafe { win_video_start(rect.as_ptr(), fps, quality.mbps()) }
+                unsafe { win_video_start(rect.as_ptr(), fps, quality.target_mbps(w, h)) }
             };
             if !started {
                 return;
             }
 
             let mut timing = Instant::now();
+            let mut deadline = std::time::Instant::now();
             'encode: while !end.load(Ordering::Acquire) && active() {
                 let interval = Duration::from_secs_f64(1. / rate.load(Ordering::Acquire) as f64);
-                let now = Instant::now();
                 let percent = target.load(Ordering::Acquire);
                 let idr = force.swap(false, Ordering::AcqRel);
                 let n = if machine {
@@ -450,7 +452,11 @@ impl VideoBackend for Backend {
                         }
                     }
                 }
-                thread::sleep(interval.saturating_sub(now.elapsed()));
+                // Missed slots are skipped before capture. Never burst to catch up or
+                // discard an encoded reference picture from the bounded channel.
+                let now = Instant::now();
+                deadline = (deadline + interval).max(now);
+                thread::sleep(deadline.saturating_duration_since(now));
             }
             if machine {
                 call(&[6, 0, 0, 0, 0, 0, 0, 0, 0, id as i32], &mut []);

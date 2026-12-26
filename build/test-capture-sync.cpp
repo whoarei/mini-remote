@@ -12,6 +12,8 @@ int main() {
     // An unfinished frame must be skipped. A later frame can still succeed.
     assert(!sync.ready(source));
     assert(sync.waits == 1 && sync.skips == 1);
+    CaptureSync fast;
+    assert(!fast.ready(source, 60) && fast.skips == 1);
     assert(write(producer, "x", 1) == 1);
     assert(sync.ready(source));
     assert(sync.waits == 1 && sync.skips == 1);

@@ -13,13 +13,15 @@ pub mod rtc;
 pub mod signaling;
 pub mod storage;
 pub mod telemetry;
+pub mod video;
 pub mod watch;
 use serde::{Deserialize, Serialize};
+pub use video::{VideoFormat, VideoOptions};
 
 pub const CONTROL: i32 = 0;
 pub const POINTER: i32 = 1;
 pub const VIDEO: i32 = 2;
-pub const MAX_VIDEO: usize = 4 * 1024 * 1024;
+pub const MAX_VIDEO: usize = 8 * 1024 * 1024;
 pub const CURSOR_ECHO_WINDOW: std::time::Duration = std::time::Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,12 +53,9 @@ impl Quality {
     }
 }
 
-/// Each side of a two-monitor view keeps its own 1080p pixel budget.
+/// The legacy profile always fits each monitor inside 1080p.
 pub fn output_size(width: u32, height: u32, dual: bool) -> (u32, u32) {
-    let screens = if dual { 2 } else { 1 };
-    let scale = (1920.0 / width as f64).min(1080.0 / height as f64).min(1.0);
-    let w = (width as f64 * scale) as u32 & !1;
-    (w * screens, (height as f64 * scale) as u32 & !1)
+    VideoOptions::default().size(width, height, dual)
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Display {
@@ -132,6 +131,8 @@ pub enum Msg {
         id: u32,
         #[serde(default)]
         quality: Quality,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        video: Option<VideoOptions>,
     }, // zero is a side-by-side composite
     Capabilities {
         hevc: bool,
@@ -158,6 +159,8 @@ pub enum Msg {
         w: u32,
         h: u32,
         quality: Quality,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        video: Option<VideoFormat>,
     },
     Ack {
         epoch: u32,
@@ -269,9 +272,14 @@ mod tests {
         );
         assert!(serde_json::from_str::<Msg>(r#"{"t":"view","id":1,"quality":"unknown"}"#).is_err());
         for quality in Quality::ALL {
-            let request = serde_json::to_vec(&Msg::View { id: 0, quality }).unwrap();
+            let request = serde_json::to_vec(&Msg::View {
+                id: 0,
+                quality,
+                video: None,
+            })
+            .unwrap();
             assert!(
-                matches!(serde_json::from_slice::<Msg>(&request),Ok(Msg::View{id:0,quality:q}) if q==quality)
+                matches!(serde_json::from_slice::<Msg>(&request),Ok(Msg::View{id:0,quality:q,video:None}) if q==quality)
             );
         }
     }

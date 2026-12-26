@@ -138,6 +138,7 @@ impl Peer {
             audio: false,
             handoff: false,
             cursor_shape: false,
+            video_modes: false,
             relay: Some(Channel::new(socket, true)?),
             _private: std::marker::PhantomData,
         })

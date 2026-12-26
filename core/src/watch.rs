@@ -114,6 +114,7 @@ mod tests {
         let view = |id| Msg::View {
             id,
             quality: Quality::High,
+            video: None,
         };
         assert!(allowed(&view(1)) && allowed(&Msg::Stop));
         for m in [

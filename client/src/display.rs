@@ -20,6 +20,8 @@ pub struct Preferences {
     pub volume: i32,
     pub x: i32,
     pub y: i32,
+    pub native_video: i32,
+    pub fps60: i32,
 }
 
 impl Default for Preferences {
@@ -35,6 +37,8 @@ impl Default for Preferences {
             volume: 70,
             x: i32::MIN,
             y: i32::MIN,
+            native_video: 0,
+            fps60: 0,
         }
     }
 }
@@ -64,6 +68,8 @@ impl Preferences {
         self.maximized = i32::from(self.maximized == 1);
         self.pinned = i32::from(self.pinned == 1);
         self.quality = self.profile() as i32;
+        self.native_video = i32::from(self.native_video == 1);
+        self.fps60 = i32::from(self.fps60 == 1);
         self.volume = self.volume.clamp(0, 100);
         self
     }
@@ -131,6 +137,8 @@ mod tests {
             volume: 64,
             x: -1024,
             y: 45,
+            native_video: 1,
+            fps60: 1,
         };
         let folder =
             std::env::temp_dir().join(format!("mini-remote-display-test-{}", std::process::id()));

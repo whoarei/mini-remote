@@ -21,6 +21,8 @@ pub struct View {
     pub quality: Quality,
     pub hevc: bool,
     pub allow_hevc: bool,
+    pub options: Option<crate::VideoOptions>,
+    extended: bool,
     count: usize,
     first: u32,
     phase: Phase,
@@ -53,7 +55,11 @@ impl View {
         self.id = id;
         self.quality = quality;
         self.phase = Phase::Format;
-        Ok(Msg::View { id, quality })
+        Ok(Msg::View {
+            id,
+            quality,
+            video: self.options,
+        })
     }
     pub fn ready(&mut self, m: &Msg) -> Result<bool> {
         let Msg::Ready {
@@ -64,6 +70,7 @@ impl View {
             h,
             quality,
             hevc,
+            video,
         } = *m
         else {
             return Ok(false);
@@ -72,11 +79,16 @@ impl View {
             return Ok(false);
         }
         ensure!(
-            (!hevc || self.allow_hevc) && (2..=1920).contains(&w) && (2..=1080).contains(&h),
+            (!hevc || self.allow_hevc)
+                && self
+                    .options
+                    .unwrap_or_default()
+                    .accepts(id, w, h, quality, video),
             "不支持的视频格式"
         );
         self.epoch = epoch;
         self.hevc = hevc;
+        self.extended = w > 1920 || h > 1080 || video.is_some_and(|v| v.fps == 60);
         self.first = first;
         self.quality = quality;
         self.phase = Phase::Keyframe;
@@ -84,10 +96,13 @@ impl View {
     }
     /// Revoke input immediately. Until the next Ready, no old frame or callback can authorize it.
     pub fn fallback(&mut self, epoch: u32) -> Option<Msg> {
-        if self.epoch != epoch || !self.hevc || !self.allow_hevc || self.switching() {
+        if self.epoch != epoch || !(self.hevc || self.extended) || self.switching() {
             return None;
         }
-        self.allow_hevc = false;
+        if self.hevc {
+            self.allow_hevc = false;
+        }
+        self.extended = false;
         self.hevc = false;
         self.phase = Phase::Format;
         Some(Msg::Fallback { epoch })
@@ -163,6 +178,7 @@ mod tests {
             w: 1920,
             h: 1080,
             quality: Quality::Standard,
+            video: None,
             hevc: false,
         }
     }
@@ -211,6 +227,36 @@ mod tests {
         assert!(!v.allow_hevc);
     }
 
+    #[test]
+    fn extended_avc_failure_revokes_input_until_new_ready() {
+        let mut v = setup();
+        let mut m = ready(1, 2);
+        if let Msg::Ready {
+            w,
+            h,
+            quality,
+            video,
+            ..
+        } = &mut m
+        {
+            *w = 3840;
+            *h = 2160;
+            *quality = Quality::Ultra;
+            *video = Some(crate::VideoFormat { fps: 60, mbps: 60 });
+        }
+        assert!(v.ready(&m).is_err());
+        v.options = Some(crate::VideoOptions {
+            native: true,
+            fps60: true,
+        });
+        assert!(v.ready(&m).unwrap());
+        assert!(v.frame(1, &[0, 0, 1, 5]));
+        assert!(matches!(v.fallback(1), Some(Msg::Fallback { epoch: 1 })));
+        assert!(v.rendered(1).is_none());
+        assert!(v.fallback(1).is_none());
+        assert!(v.ready(&ready(2, 2)).unwrap());
+        assert!(v.fallback(2).is_none());
+    }
     #[test]
     fn handoff_revokes_frames_and_checks_layout() {
         let mut v = setup();

@@ -1,4 +1,4 @@
-# mini-remote 0.32.1 使用指南
+# mini-remote 0.33.0 使用指南
 
 [返回项目首页](../README.md) · [文档中心](README.md) · [设计说明书](design/README.md)
 
@@ -24,10 +24,10 @@
 
 从 [GitHub Releases](https://github.com/whoarei/mini-remote/releases/latest) 下载对应平台的安装包。0.5.0 及更早版本需要手动升级一次。
 
-- **Android**　从同一 GitHub Release 下载 `mini-remote-android-0.32.1.apk`，安装前核对包名与签名。旧调试版用户先阅读[迁移说明](../android/README.md#旧调试版迁移)。
-- **Windows 安装版**　双击 `mini-remote_0.32.1_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`。首次安装应用无需管理员权限，更新已有远控服务需要管理员授权。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
-- **Windows 便携版**　解压 `mini-remote_0.32.1_windows-x64.zip` 到可写目录，保留同目录的 `mrctl.exe`、`datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
-- **Deepin**　退出旧托盘程序。在安装包所在目录执行 `sudo apt install ./mini-remote_0.32.1_arm64.deb` 后，从菜单打开「mini-remote 远程控制」。安装包依赖 WebKitGTK 4.1、Ayatana AppIndicator、libsqlite3-0、libpulse0、libopus0、GStreamer、H.264 解析和解码组件，离线环境请提前准备相应软件包。被控仍需原有 RK3588 驱动和 video 组权限。此 DEB 仅适用于支持的 ARM64 设备。
+- **Android**　从同一 GitHub Release 下载 `mini-remote-android-0.33.0.apk`，安装前核对包名与签名。旧调试版用户先阅读[迁移说明](../android/README.md#旧调试版迁移)。
+- **Windows 安装版**　双击 `mini-remote_0.33.0_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`。首次安装应用无需管理员权限，更新已有远控服务需要管理员授权。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
+- **Windows 便携版**　解压 `mini-remote_0.33.0_windows-x64.zip` 到可写目录，保留同目录的 `mrctl.exe`、`datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
+- **Deepin**　退出旧托盘程序。在安装包所在目录执行 `sudo apt install ./mini-remote_0.33.0_arm64.deb` 后，从菜单打开「mini-remote 远程控制」。安装包依赖 WebKitGTK 4.1、Ayatana AppIndicator、libsqlite3-0、libpulse0、libopus0、GStreamer、H.264 解析和解码组件，离线环境请提前准备相应软件包。被控仍需原有 RK3588 驱动和 video 组权限。此 DEB 仅适用于支持的 ARM64 设备。
 
 两种 Windows 包均需要 WebView2、Visual C++ x64 运行库、系统 Media Foundation H.264 编码器及支持 D3D11 视频处理的驱动。安装包不附带这些系统组件。
 
@@ -47,9 +47,9 @@
 - **Windows 便携版**　继续下载 ZIP，按包内清单更新程序目录。旧组件仅在新版不再提供且其内容与旧清单一致时才会移除。个人文件、已修改的废弃组件都会保留。仍在新版清单中的程序文件会被替换，请勿直接编辑。请保留 `licenses/mini-remote-files.txt`。遇到新增组件与个人文件同名时，先移走冲突文件或完整解压至新目录。
 - **Deepin**　检查和下载期间保留常驻访问。从 0.30.1 开始，安装前一并下载当前版本的恢复包，由 systemd 独立完成安装及服务检查。旧版在线升级可能先断开再请求授权，请在现场或通过备用通道首次升级。取消授权或安装失败时保留托盘。**从 0.11.0 或更早版本升级建议先手动安装一次**，旧版可能在调起系统安装器后退出。
 
-**从 Windows 0.13.0 升级**　可直接在设置中更新到 0.32.1。这一次由旧更新器使用 ZIP 完成，下一次更新才按安装方式选择对应的包。两种方式都需要系统自带的 curl 和 Windows PowerShell。更新前请退出其他实例并结束正在运行的 mrctl 命令。
+**从 Windows 0.13.0 升级**　可直接在设置中更新到 0.33.0。这一次由旧更新器使用 ZIP 完成，下一次更新才按安装方式选择对应的包。两种方式都需要系统自带的 curl 和 Windows PowerShell。更新前请退出其他实例并结束正在运行的 mrctl 命令。
 
-**从 Windows 0.11.2 或更早版本升级**　旧更新器的文件白名单不含新增的 `mrctl.exe`。请先从托盘退出旧程序，再用 0.32.1 安装程序覆盖安装，或将新版 ZIP 完整解压到新目录。之后可继续在线更新。
+**从 Windows 0.11.2 或更早版本升级**　旧更新器的文件白名单不含新增的 `mrctl.exe`。请先从托盘退出旧程序，再用 0.33.0 安装程序覆盖安装，或将新版 ZIP 完整解压到新目录。之后可继续在线更新。
 
 离线环境可手动复制发布包和 `SHA256SUMS`。详见[发布与在线更新设计](updates.md)。
 
@@ -259,12 +259,14 @@ Windows 和 Deepin 都可按 **Ctrl+3** 进入「本机」。也可在「设置 
 
 视图首次启动时默认高清。点击 Dock 的画质按钮可切换档位，切换时会短暂等待新关键帧，无需重新连接。客户端会在下次连接时恢复上次的画质。
 
-| 画质 | 请求帧率 | 档位目标码率 |
+双方都更新后，单屏画质菜单中可以独立切换「分辨率上限」和「帧率上限」。默认最高 1080p、30 fps。选择「原画 · 最高 4K」后按远端实际分辨率传输，最高 3840 × 2160。选择 60 fps 后，采集、编码或显示跟不上时会跳帧。流畅档仍为 15 fps。并排视图保持 3840 × 1080、30 fps 以内。多人观看时按同屏所有人的共同上限发送。
+
+| 画质 | 默认请求帧率 | 档位目标码率 |
 | --- | ---: | ---: |
 | 流畅 | 15 fps | 4 Mbps |
 | 标准 | 30 fps | 8 Mbps |
 | 高清 | 30 fps | 16 Mbps |
-| 极清 | 30 fps | 30 Mbps |
+| 极清 | 30 fps | 30 Mbps，4K 原画为 60 Mbps |
 
 标题栏显示视频分辨率、渲染帧率、每秒实收视频码率和心跳往返时间。静态画面的实际码率可能远低于目标。两台水平相邻的 1080p 显示器合成一条 3840×1080 视频流，表中码率为整条流的目标。
 

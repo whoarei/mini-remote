@@ -1,5 +1,5 @@
 use anyhow::{ensure, Result};
-use mini_core::{output_size, Display, Quality, MAX_VIDEO};
+use mini_core::{Display, Quality, VideoOptions, MAX_VIDEO};
 use std::{
     io::{Read, Write},
     net::Shutdown,
@@ -40,6 +40,7 @@ pub trait VideoBackend {
         quality: Quality,
         hevc: bool,
         fps: u32,
+        options: VideoOptions,
     ) -> Result<Video>;
 }
 pub struct Rockchip;
@@ -51,10 +52,11 @@ impl VideoBackend for Rockchip {
         quality: Quality,
         hevc: bool,
         fps: u32,
+        options: VideoOptions,
     ) -> Result<Video> {
         let d = &list[id.saturating_sub(1) as usize];
         let sw = if id == 0 { d.w * 2 } else { d.w };
-        let (w, h) = output_size(d.w, d.h, id == 0);
+        let (w, h) = options.size(d.w, d.h, id == 0);
         ensure!(
             d.x >= 0 && d.y >= 0 && w >= 64 && h >= 64,
             "layout unsupported"
@@ -79,7 +81,7 @@ impl VideoBackend for Rockchip {
             w,
             h,
             fps,
-            quality.mbps(),
+            quality.target_mbps(w, h),
             flags,
         ] {
             socket.write_all(&u.to_le_bytes())?;

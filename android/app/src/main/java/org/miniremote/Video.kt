@@ -18,6 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
+private const val MAX_FRAME_SIZE = 8 * 1024 * 1024
+
 /** The same worker owns the Peer, the decoder, and the direct input buffer. */
 internal class Video(
     private val decoders: Decoders = Decoders(),
@@ -38,6 +40,7 @@ internal class Video(
     private var firstFrameMs = 0L
     private var hevc = false
     private var epoch = 0L
+    private var extended = false
     private var preferHevc = false
     private val info = MediaCodec.BufferInfo()
     @Volatile private var attempt = 0
@@ -90,7 +93,7 @@ internal class Video(
     }
     private fun runSession(surface: Surface, login: JSONObject) {
         try {
-            val frame = ByteBuffer.allocateDirect(4 * 1024 * 1024)
+            val frame = ByteBuffer.allocateDirect(MAX_FRAME_SIZE)
             preferHevc = login.optBoolean("allowHevc", true) && decoders.supportsHevc()
             val request = JSONObject(login.toString()).put("owner", owner)
             var canResume = false
@@ -111,7 +114,7 @@ internal class Video(
                     frames.set(0)
                     pending.clear()
                     while (!stopped.get()) {
-                        dispatch()
+                        dispatch(request)
                         decoding { drain() }
                         when (val n = Native.poll(frame)) {
                             -1 -> {
@@ -183,11 +186,12 @@ internal class Video(
         }
     }
 
-    private fun dispatch() {
+    private fun dispatch(request: JSONObject) {
         for (i in 0 until 32) {
             val action = pending.poll() ?: break
             try {
                 Native.run(action)
+                if (action.optString("op") == "view") request.put("video", action.optJSONObject("video"))
             } catch (e: IllegalStateException) {
                 if (action.optString("op") !in listOf("view", "text")) throw e
                 emit(fields("t" to "notice", "message" to e.message, "request" to action.optLong("request",-1L)))
@@ -200,14 +204,16 @@ internal class Video(
             block()
             return true
         } catch (e: Exception) {
-            if (!hevc) throw e
+            if (!hevc && !extended) throw e
+            val wasHevc = hevc
             accepting = false
-            preferHevc = false
+            if (wasHevc) preferHevc = false
+            extended = false
             hevc = false
             pending.clear()
             release()
             Native.run("fallback", "epoch" to epoch)
-            emit(fields("t" to "fallback"))
+            emit(fields("t" to "fallback", "avc" to wasHevc))
             return false
         }
     }
@@ -215,7 +221,12 @@ internal class Video(
         release()
         epoch = m.getLong("epoch")
         hevc = m.optBoolean("hevc")
-        val decoder = decoders.open(hevc, m.getInt("w"), m.getInt("h"), surface)
+        val width = m.getInt("w")
+        val height = m.getInt("h")
+        val fps = m.optJSONObject("video")?.optInt("fps",30) ?: 30
+        extended = width > 1920 || height > 1080 || fps > 30
+        val decoder = if (extended) decoders.openExtended(hevc, width, height, fps, surface)
+            else decoders.open(hevc, width, height, surface)
         codec = decoder
         m.put("hardware", decoder.codecInfo.isHardwareAccelerated)
         m.put("decoder", decoder.name)
@@ -256,7 +267,7 @@ internal class Video(
             decoder.releaseOutputBuffer(newest, pts * 1000)
         }
         val now = SystemClock.elapsedRealtime()
-        val timeout = if (hevc) 2200L else 6000L
+        val timeout = if (hevc || extended) 2200L else 6000L
         check(awaiting == null || now - awaitSince < timeout) { "等待首帧显示超时" }
         check(queuedSince == 0L || now - queuedSince < timeout) { "解码器未能输出画面" }
     }
@@ -291,15 +302,26 @@ internal open class Decoders {
 
     open fun supportsHevc() = candidates("video/hevc", 1920, 1080).any { it.isHardwareAccelerated }
 
-    open fun open(hevc: Boolean, width: Int, height: Int, surface: Surface): MediaCodec {
+    open fun open(hevc: Boolean, width: Int, height: Int, surface: Surface): MediaCodec =
+        openCodec(hevc, width, height, null, surface)
+
+    open fun openExtended(hevc: Boolean, width: Int, height: Int, fps: Int, surface: Surface): MediaCodec =
+        openCodec(hevc, width, height, fps, surface)
+
+    private fun openCodec(hevc: Boolean, width: Int, height: Int, fps: Int?, surface: Surface): MediaCodec {
         val type = if (hevc) "video/hevc" else "video/avc"
         val codecs = candidates(type, width, height)
         for (info in codecs) {
-            if (hevc && !info.isHardwareAccelerated) continue
+            if ((hevc || fps != null) && !info.isHardwareAccelerated) continue
+            if (fps != null && !runCatching {
+                    info.getCapabilitiesForType(type).videoCapabilities
+                        ?.areSizeAndRateSupported(width, height, fps.toDouble()) == true
+                }.getOrDefault(false)) continue
             val decoder = runCatching { MediaCodec.createByCodecName(info.name) }.getOrNull() ?: continue
             try {
                 val format = MediaFormat.createVideoFormat(type, width, height)
-                format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 * 1024 * 1024)
+                format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_FRAME_SIZE)
+                if (fps != null) format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 if (Build.VERSION.SDK_INT >= 30 && info.getCapabilitiesForType(type)
                         .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
                     format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)

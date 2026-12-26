@@ -121,7 +121,7 @@ struct Decoder {
                 continue;
             check(mft->SetOutputType(0, type.Get(), 0));
             check(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &ow, &oh));
-            if (ow < UINT(w) || oh < UINT(h) || ow > 4096 || oh > 2160)
+            if (ow < UINT(w) || oh < UINT(h) || ow > 4096 || oh > ((UINT(h) + 127u) & ~127u))
                 throw E_INVALIDARG;
             upload.Reset();
             return;
@@ -260,7 +260,7 @@ struct Decoder {
             viewer_cursor_state::snapshot()->draw(canvas, x, y);
         }
     }
-    int feed(const unsigned char *data, int n) {
+    int feed(const unsigned char *data, int n, bool display) {
         ComPtr<IMFMediaBuffer> b;
         check(MFCreateMemoryBuffer(n, &b));
         BYTE *dst;
@@ -301,8 +301,10 @@ struct Decoder {
             }
             check(hr);
             if (owned) {
-                present(owned.Get());
-                frames++;
+                if (display) {
+                    present(owned.Get());
+                    frames++;
+                }
             }
         }
         return frames ? (dxva ? 2 : 1) : 0;
@@ -456,7 +458,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     }
     if (m == ChangeView) {
         layoutWidth = std::clamp(int(LOWORD(wp)), 1, 3840);
-        layoutHeight = std::clamp(int(HIWORD(wp)), 1, 1080);
+        layoutHeight = std::clamp(int(HIWORD(wp)), 1, 2160);
         int next = LOWORD(lp);
         if (!viewReady || next != view) {
             panX =
@@ -775,6 +777,8 @@ extern "C" int viewer_init(int count, int dual, int headless, const desktop::Pre
     }
     return hr;
 }
+// Called on the session thread before the UI thread starts.
+extern "C" void viewer_video_modes(bool supported) { videoModes = supported; }
 extern "C" bool viewer_hevc() { return hevcDecoder() != nullptr; }
 extern "C" void viewer_desktop(int count, bool dual) {
     PostMessageW(window, UpdateDesktop, count, dual);
@@ -808,9 +812,9 @@ extern "C" int viewer_size(int width, int height, int fps, int view, int quality
         return hr;
     }
 }
-extern "C" int viewer_frame(const unsigned char *b, int n) {
+extern "C" int viewer_frame(const unsigned char *b, int n, bool display = true) {
     try {
-        return dec->feed(b, n);
+        return dec->feed(b, n, display);
     } catch (HRESULT hr) {
         return hr;
     }

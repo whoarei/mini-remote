@@ -125,8 +125,7 @@ async function cliCommand(q) {
       if(!await window.hostAccess.change({kind:'device',id:q.id,action:cmd.endsWith('revoke')?'remove':'pause'}))return busy;
       break;
     case 'client.connect': {
-      if(standbyIdle)await stopIdle();
-      if (sharing) return busy;
+      if (sharing && !standbyIdle) return busy;
       const {mode,ip,secret} = q;
       if (typeof ip !== 'string' || !ip || !modes.includes(mode) ||
           (mode==='password' && (typeof secret!=='string' || !secret))) return fail('invalid_args','连接参数无效');
@@ -138,7 +137,13 @@ async function cliCommand(q) {
         if (matches.length !== 1) return fail('not_found','找不到唯一的已绑定在线设备');
         id = matches[0].id;identity=matches[0].identity;
       }
-      if (!cliEnabled.checked || sharing || checking || updateDialog.open) return busy;
+      // Discovery can take longer than the standby restart interval. Resolve
+      // the binding first and only release an idle listener at the handoff.
+      const blocked=()=>!cliEnabled.checked || checking || updateDialog.open || audioDialog.open ||
+        (sharing && !standbyIdle) || hostSession?.stopPending;
+      if (blocked() || findControl({ip})) return busy;
+      if (standbyIdle) await stopIdle();
+      if (blocked() || sharing) return busy;
       const session=startClient({mode,ip,identity,secret:mode==='trusted' ? '' : secret,id,name:''},true);
       if (!session) return duplicate;
       activate($('#out'));

@@ -29,7 +29,8 @@ class ProtocolTest {
         }
     }
 
-    private fun remote(fixture: JSONObject, mode: String, hd: Boolean = false, block: (JSONObject) -> Unit) {
+    private fun remote(fixture: JSONObject, mode: String, hd: Boolean = false, uhd: Boolean = false,
+                       block: (JSONObject) -> Unit) {
         val inst = InstrumentationRegistry.getInstrumentation()
         val activity = inst.startActivitySync(Intent(context, LabActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as LabActivity
@@ -37,6 +38,10 @@ class ProtocolTest {
         val surface = checkNotNull(activity.surface.poll(6, TimeUnit.SECONDS))
         val login = command("open", "mode" to mode, "ip" to fixture.getString("ip"),
             "port" to fixture.getInt("port"), "secret" to password, "quality" to "standard")
+        if (uhd) {
+            login.put("quality", "ultra")
+            login.put("video", JSONObject().put("native", true).put("fps60", true))
+        }
         if (mode == "trusted") login.put("host", fixture.getString("host"))
         val worker = video.start(surface, login)
         try {
@@ -83,6 +88,26 @@ class ProtocolTest {
             } while (android.os.SystemClock.elapsedRealtime() - start < seconds * 1000L)
             assertTrue(samples.any { it > 0 })
             assertTrue(samples.takeLast(3).any { it > 0 })
+        }
+    }
+
+    @Test fun unavailable4kDecoderFallsBackWithoutEnablingInputEarly() {
+        val attempts = mutableListOf<Triple<Int, Int, Int>>()
+        val decoder = object : Decoders() {
+            override fun supportsHevc() = false
+            override fun openExtended(hevc: Boolean, width: Int, height: Int, fps: Int,
+                                      surface: android.view.Surface): android.media.MediaCodec {
+                attempts.add(Triple(width, height, fps))
+                error("4K unavailable in this fixture")
+            }
+        }
+        video = Video(decoder) { results.offer(it) }
+        val host = Native.run("fixture", "secret" to password, "uhd" to true)
+        remote(host, "password", hd = true, uhd = true) {
+            assertEquals(listOf(Triple(3840, 2160, 60), Triple(3840, 2160, 30)), attempts)
+            assertEquals(3, it.getInt("epoch"))
+            val fallbacks = observed().filter { event -> event.optString("t") == "fallback" }
+            assertEquals(listOf(1, 2), fallbacks.map { event -> event.getInt("epoch") })
         }
     }
 

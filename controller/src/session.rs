@@ -43,6 +43,8 @@ pub struct Login {
     utf8: bool,
     quality: Quality,
     #[serde(default)]
+    video: mini_core::VideoOptions,
+    #[serde(default)]
     retry: bool,
     #[serde(default)]
     hevc: bool,
@@ -150,6 +152,8 @@ pub enum Command {
     View {
         id: u32,
         quality: Quality,
+        #[serde(default)]
+        video: mini_core::VideoOptions,
         epoch: u32,
     },
     Sound {
@@ -203,7 +207,8 @@ impl Session {
         let mut view = View::default();
         view.quality = request.quality;
         view.allow_hevc = request.hevc;
-        let result = json!({"peer":identity,"text":peer.text,"enrolled":enrolled,"once":request.mode=="enroll" && enrolled.is_none()});
+        view.options = peer.video_modes.then_some(request.video);
+        let result = json!({"peer":identity,"videoModes":peer.video_modes,"text":peer.text,"enrolled":enrolled,"once":request.mode=="enroll" && enrolled.is_none()});
         Ok((
             Self {
                 peer,
@@ -245,7 +250,12 @@ impl Session {
                 }
                 msg
             }
-            Command::View { id, quality, epoch } if self.view.active(epoch) => {
+            Command::View {
+                id,
+                quality,
+                video,
+                epoch,
+            } if self.view.active(epoch) => {
                 ensure!(
                     self.switch.elapsed() >= Duration::from_millis(150),
                     "切换过快，请稍候"
@@ -253,6 +263,7 @@ impl Session {
                 self.peer.send(&Msg::Release)?;
                 self.switch = Instant::now();
                 self.video = self.switch;
+                self.view.options = self.peer.video_modes.then_some(video);
                 Some(self.view.request(id, quality)?)
             }
             Command::Sound { volume } => {

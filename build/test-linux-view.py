@@ -2,6 +2,7 @@
 import os
 import sys
 import socket
+import re
 import runpy
 import time
 from pathlib import Path
@@ -54,9 +55,11 @@ app.target_ip.set_text(os.environ['LAB_IP'])
 if os.getenv('LAB_LOCAL_EDIT'):
     password = next(line.split()[1] for line in sys.stdin if line.startswith('LAB_ACCESS '))
     assert len(password)==32
-    app.remote_identity=True
 else:
-    password = next(sys.stdin).strip()
+    # Xvfb helpers may print diagnostics before the lab host reports readiness.
+    password = next(line.strip() for line in sys.stdin if re.fullmatch(r'[A-Za-z0-9_-]{32}', line.strip()))
+# Both controllers share an IP. Authenticate both device identities for admission.
+app.remote_identity = True
 app.secret.set_text(password)
 app.start_remote.clicked()
 first_id = app.selected_client
@@ -108,9 +111,9 @@ try:
         app.start_viewer(dict(mode='password',ip=os.environ['LAB_IP'],secret=password))
         wait(lambda: len(app.viewers)==1)
         present.assert_called_once()
-    if os.getenv('LAB_LOCAL_EDIT'):
-        start = time.monotonic()
-        wait(lambda: time.monotonic() - start > 1.1)
+    # Respect the existing same-address login interval even on a fast local machine.
+    start = time.monotonic()
+    wait(lambda: time.monotonic() - start > 1.1)
     second = join(password, 'second-controller')
     if os.environ.get('LAB_CLI'):
         # Mount the independent viewer in the routing fixture to exercise
@@ -137,6 +140,13 @@ try:
     wait(lambda: ' FPS · ' in app.session_info.get_text(), 4)
     assert app.session_info.get_text().endswith(' ms')
     print('Two authenticated viewers are receiving video', flush=True)
+    assert v.video_modes and second.video_modes
+    wait(lambda: v.fast_video.get_sensitive())
+    epoch = v.epoch
+    v.fast_video.set_active(True)
+    wait(lambda: v.enabled and v.epoch > epoch)
+    assert '30 fps' in v.target_info and not second.fast_video.get_active()
+    print('Shared video respects the second controller’s 30 fps ceiling', flush=True)
     # Only the isolated lab harness supplies an Xvfb peer for input.
     test_input = os.environ.get('LAB_INPUT') == 'xvfb' and os.environ['LAB_IP'] == '192.168.88.1'
     if test_input:

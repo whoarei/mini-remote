@@ -20,6 +20,7 @@ const HD: &[u8] = include_bytes!("../../.cache/android/hd.h264");
 struct Scenario {
     hevc: bool,
     hd: bool,
+    uhd: bool,
     disconnect: bool,
     revoke: bool,
     stop: bool,
@@ -40,7 +41,8 @@ pub fn start(v: &Value) -> Result<Value> {
     let trust = v["trust"] == true;
     let scenario = Scenario {
         hevc: v["hevc"] == true,
-        hd: v["hd"] == true,
+        hd: v["hd"] == true || v["uhd"] == true,
+        uhd: v["uhd"] == true,
         disconnect: v["disconnect"] == true,
         revoke: v["revoke"] == true,
         stop: v["stop"] == true,
@@ -120,8 +122,8 @@ fn serve(
         id,
         x: 0,
         y: 0,
-        w: width,
-        h: height,
+        w: if scenario.uhd { 3840 } else { width },
+        h: if scenario.uhd { 2160 } else { height },
         primary: id == 1,
     };
     peer.send(&Msg::Displays {
@@ -130,6 +132,24 @@ fn serve(
     })?;
     let mut stamp = 0;
     let mut epoch = 0;
+    // The lab decoder deliberately rejects both 4K configurations. Do not
+    // submit 1080p bytes under a 4K declaration while awaiting Fallback.
+    let uhd_format = |epoch: u32, id: u32| {
+        let large = epoch <= 2;
+        Msg::Ready {
+            epoch,
+            id,
+            first: 0,
+            hevc: false,
+            quality: mini_core::Quality::Ultra,
+            w: if large { 3840 } else { width },
+            h: if large { 2160 } else { height },
+            video: Some(mini_core::VideoFormat {
+                fps: if epoch == 1 { 60 } else { 30 },
+                mbps: if large { 60 } else { 30 },
+            }),
+        }
+    };
     let mut screen = 0;
     let mut active = false;
     let interval = Duration::from_nanos(1_000_000_000 / fps);
@@ -156,6 +176,18 @@ fn serve(
         while let Some(m) = peer.receive()? {
             match m {
                 Msg::Capabilities { hevc: supported } => hevc = supported && scenario.hevc,
+                Msg::View { id, quality, video } if scenario.uhd => {
+                    ensure!(peer.video_modes && video.is_some_and(|v| v.native && v.fps60));
+                    ensure!(epoch == 0 && quality == mini_core::Quality::Ultra);
+                    epoch = 1;
+                    screen = id;
+                    peer.send(&uhd_format(epoch, screen))?;
+                }
+                Msg::Fallback { epoch: e } if scenario.uhd && e == epoch && epoch <= 2 => {
+                    notify(json!({"t":"fallback","epoch":epoch}));
+                    epoch += 1;
+                    peer.send(&uhd_format(epoch, screen))?;
+                }
                 Msg::Fallback { epoch: e } if hevc && epoch == e => {
                     notify(json!({"t":"fallback"}));
                     epoch += 1;
@@ -168,10 +200,11 @@ fn serve(
                         h: height,
                         quality: mini_core::Quality::Standard,
                         first: stamp,
+                        video: None,
                         hevc,
                     })?;
                 }
-                Msg::View { id, quality } => {
+                Msg::View { id, quality, .. } => {
                     epoch += 1;
                     screen = id;
                     active = false;
@@ -182,11 +215,13 @@ fn serve(
                         h: height,
                         quality,
                         first: stamp,
+                        video: None,
                         hevc,
                     })?;
                 }
                 Msg::Stop => return Ok(()),
                 Msg::Ack { epoch: e } if e == epoch => {
+                    ensure!(!scenario.uhd || epoch == 3);
                     active = true;
                     selected_at = Some(Instant::now());
                     peer.send(&Msg::Selected { epoch, id: screen })?;
@@ -210,7 +245,7 @@ fn serve(
                 _ => {}
             }
         }
-        if epoch > 0 && Instant::now() >= next_frame {
+        if epoch > 0 && (!scenario.uhd || epoch == 3) && Instant::now() >= next_frame {
             let chart = if hevc {
                 HEVC
             } else if scenario.hd {

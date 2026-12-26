@@ -9,7 +9,7 @@ use anyhow::{ensure, Context, Result};
 use mini_core::{
     rtc::Peer,
     telemetry::{init_version, log},
-    Msg, Quality, MAX_VIDEO,
+    Msg, Quality, VideoOptions, MAX_VIDEO,
 };
 use serde_json::json;
 use std::{
@@ -62,7 +62,9 @@ extern "C" {
     fn viewer_hevc() -> bool;
     fn viewer_size(w: i32, h: i32, fps: i32, view: i32, quality: i32, hevc: bool) -> i32;
     fn viewer_poll(e: *mut i32) -> i32;
-    fn viewer_frame(b: *const u8, n: i32) -> i32;
+    fn viewer_frame(b: *const u8, n: i32, display: bool) -> i32;
+    fn mini_video_pending(hevc: bool) -> bool;
+    fn viewer_video_modes(supported: bool);
     fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32);
     fn viewer_desktop(count: i32, dual: bool);
     fn viewer_cursor(x: i32, y: i32);
@@ -144,6 +146,12 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             }
         }
     }
+    let mut options = VideoOptions {
+        native: prefs.native_video == 1
+            || (smoke && std::env::var_os("MINI_SMOKE_NATIVE").is_some()),
+        fps60: prefs.fps60 == 1 || (smoke && std::env::var_os("MINI_SMOKE_60").is_some()),
+    };
+    unsafe { viewer_video_modes(peer.video_modes) };
     native(unsafe { viewer_init(list.len() as i32, dual as i32, hidden as i32, &prefs) })?;
     let _v = Viewer {
         prefs,
@@ -177,12 +185,20 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     log("decoder_caps", json!({"hevc":supported}));
     peer.send(&Msg::Capabilities { hevc: supported })?;
     let mut hevc = false;
+    let mut extended = false;
+    let mut target_fps = 30;
+    let mut target_mbps = prefs.profile().mbps();
     let mut current = primary;
     let mut selected = primary;
-    let mut quality = prefs.profile();
+    let mut quality = if smoke && options.native {
+        Quality::Ultra
+    } else {
+        prefs.profile()
+    };
     peer.send(&Msg::View {
         id: primary,
         quality,
+        video: peer.video_modes.then_some(options),
     })?;
     let check_rate = smoke && std::env::var_os("MINI_SMOKE_QOS").is_some();
     let check_quality = smoke && std::env::var_os("MINI_SMOKE_QUALITY").is_some();
@@ -207,6 +223,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let mut video_bytes = 0u64;
     let mut kbps = 0;
     let mut dropped = 0;
+    let mut skipped_output = 0;
     let mut incomplete = 0;
     let mut mode = 0;
     let mut phase = 0;
@@ -253,7 +270,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         if pong.elapsed() >= Duration::from_secs(6) {
             return Err(anyhow::anyhow!("设备心跳超时").context(Lost { switching }));
         }
-        if hevc && !pending && last.elapsed() > Duration::from_secs(2) {
+        if (hevc || extended) && !pending && last.elapsed() > Duration::from_secs(2) {
             log("decoder_fallback", json!({"stage":"timeout"}));
             peer.send(&Msg::Release)?;
             peer.send(&Msg::Fallback { epoch })?;
@@ -314,6 +331,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     peer.send(&Msg::View {
                         id: current,
                         quality,
+                        video: peer.video_modes.then_some(options),
                     })?;
                     switching = false;
                     last_switch = Instant::now();
@@ -339,6 +357,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     w,
                     h,
                     quality: actual,
+                    video,
                     hevc: codec,
                 } => {
                     if switching || id != current || e <= epoch {
@@ -350,9 +369,13 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     last = Instant::now();
                     recovering = false;
                     ensure!(
-                        w > 0 && w <= (if id == 0 { 3840 } else { 1920 }) && h > 0 && h <= 1080,
+                        (peer.video_modes || video.is_none())
+                            && options.accepts(id, w, h, quality, video),
                         "unexpected format"
                     );
+                    target_fps = video.map_or(quality.fps(), |f| f.fps);
+                    target_mbps = video.map_or(quality.mbps(), |f| f.mbps);
+                    extended = target_fps > 30 || h > 1080 || (id != 0 && w > 1920);
                     if check_quality && id == 0 {
                         ensure!(
                             w == list[0].w * 2 && h == list[0].h,
@@ -373,13 +396,13 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         viewer_size(
                             w as i32,
                             h as i32,
-                            quality.fps() as i32,
+                            target_fps as i32,
                             id as i32,
                             quality as i32,
                             hevc,
                         )
                     };
-                    if setup < 0 && hevc {
+                    if setup < 0 && (hevc || extended) {
                         log("decoder_fallback", json!({"stage":"setup","hr":setup}));
                         peer.send(&Msg::Fallback { epoch })?;
                         pending = true;
@@ -390,13 +413,14 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     received = 0;
                     presented = 0;
                     dropped = 0;
+                    skipped_output = 0;
                     incomplete = 0;
                     fps = 0;
                     kbps = 0;
                     stat = Instant::now();
                     log(
                         "format",
-                        json!({"epoch":epoch,"id":id,"width":w,"height":h,"hevc":hevc,"quality":quality,"target_fps":quality.fps(),"target_mbps":quality.mbps()}),
+                        json!({"epoch":epoch,"id":id,"width":w,"height":h,"hevc":hevc,"quality":quality,"target_fps":target_fps,"target_mbps":target_mbps}),
                     );
                 }
                 Msg::Selected { epoch: e, id } if e >= epoch && !pending => {
@@ -485,8 +509,18 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 continue;
             }
             visible += 1;
-            let rc = unsafe { viewer_frame(buffer.as_ptr(), n as i32) };
-            if rc < 0 && hevc {
+            // Never drop compressed references. During a burst, decode older pictures
+            // without presenting them. Keep the first picture and at least one every 33 ms.
+            let display = target_fps <= 30
+                || need_ack
+                || recovering
+                || last.elapsed() >= Duration::from_millis(33)
+                || !unsafe { mini_video_pending(hevc) };
+            if !display {
+                skipped_output += 1;
+            }
+            let rc = unsafe { viewer_frame(buffer.as_ptr(), n as i32, display) };
+            if rc < 0 && (hevc || extended) {
                 log("decoder_fallback", json!({"stage":"frame","hr":rc}));
                 peer.send(&Msg::Release)?;
                 peer.send(&Msg::Fallback { epoch })?;
@@ -529,7 +563,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             }
             log(
                 "render_stats",
-                json!({"epoch":epoch,"fps":fps,"kbps":kbps,"quality":quality,"rtt_ms":rtt,"received":received,"discarded":dropped,"incomplete":incomplete,"dxgi":mode==2,"cursor_seen":last_cursor.is_some()}),
+                json!({"epoch":epoch,"fps":fps,"kbps":kbps,"quality":quality,"rtt_ms":rtt,"received":received,"discarded":dropped+skipped_output,"skipped_output":skipped_output,"incomplete":incomplete,"dxgi":mode==2,"cursor_seen":last_cursor.is_some()}),
             );
             peer.send(&Msg::Feedback {
                 // Exercise the actual capture pacing path without touching the LAN configuration.
@@ -547,6 +581,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             video_bytes = 0;
             received = 0;
             dropped = 0;
+            skipped_output = 0;
             incomplete = 0;
         }
         #[cfg(debug_assertions)]
@@ -642,6 +677,14 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             }
             let [kind, a, b, c, d] = event;
             match kind {
+                12 if peer.video_modes && enabled && current != 0 => {
+                    options = VideoOptions {
+                        native: a == 1,
+                        fps60: b == 1,
+                    };
+                    change = Some(current);
+                    break;
+                }
                 10 => sound.select(a, b),
                 11 => sound.volume(a),
                 3 if enabled && last_switch.elapsed() > Duration::from_millis(250) => {
@@ -732,7 +775,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 && last.elapsed() < Duration::from_secs(1);
             let stats = json!({"view":current,"selected":selected,"input_ready":ready,
                 "fps":fps,"rtt_ms":rtt,"kbps":kbps,"codec":if hevc{"h265"}else{"h264"},
-                "quality":quality,"frame_age_ms":last.elapsed().as_millis()});
+                "quality":quality,"target_fps":target_fps,"target_mbps":target_mbps,"frame_age_ms":last.elapsed().as_millis()});
             let mut ctx = viewer_cli::Context {
                 peer: &peer,
                 epoch,
@@ -753,7 +796,11 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     Duration::from_millis(120).saturating_sub(last_switch.elapsed()),
                 );
             }
-            peer.send(&Msg::View { id, quality })?;
+            peer.send(&Msg::View {
+                id,
+                quality,
+                video: peer.video_modes.then_some(options),
+            })?;
             current = id;
             pending = true;
             enabled = false;

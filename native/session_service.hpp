@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include "video_limits.hpp"
 #include <wtsapi32.h>
 #include <sddl.h>
 #include <memory>
@@ -14,7 +15,7 @@ constexpr auto Channel = L"\\\\.\\pipe\\MiniRemote.Console.v2";
 constexpr auto Program = L"\\MiniRemoteSession.exe";
 constexpr auto Worker = L"\\MiniRemoteAccess.exe";
 constexpr auto Library = L"\\datachannel.dll";
-constexpr DWORD MaxVideo = 4 * 1024 * 1024;
+constexpr DWORD MaxVideo = video_limits::MaxFrame;
 
 struct Close {
     void operator()(HANDLE h) const {
@@ -123,8 +124,10 @@ inline bool write(HANDLE h, const void *data, DWORD size) {
 }
 inline bool validVideo(const Request &r) {
     return r[3] > 0 && r[3] <= 65536 && r[4] > 0 && r[4] <= 32768 && r[5] >= 64 && r[5] <= 3840 &&
-           r[6] >= 64 && r[6] <= 1080 && !(r[5] & 1) && !(r[6] & 1) && r[7] > 0 && r[7] <= 60 &&
-           r[8] > 0 && r[8] <= 30 && r[1] >= -65536 && r[1] <= 65536 && r[2] >= -32768 && r[2] <= 32768;
+           r[6] >= 64 && r[6] <= (r[9] ? 2160 : 1080) && !(r[5] & 1) && !(r[6] & 1) &&
+           r[5] <= r[3] && r[6] <= r[4] && r[7] > 0 && r[7] <= (r[9] ? 60 : 30) &&
+           ((r[8] > 0 && r[8] <= 30) || (r[8] == 60 && r[5] == 3840 && r[6] == 2160)) &&
+           r[1] >= -65536 && r[1] <= 65536 && r[2] >= -32768 && r[2] <= 32768;
 }
 inline bool validInput(const Request &r) {
     const int code = r[2];

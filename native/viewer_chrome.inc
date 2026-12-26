@@ -23,6 +23,8 @@ enum {
     Show,
     More,
     Profile = 300,
+    NativeVideo = 304,
+    FastVideo,
     SharpLevel = 310,
     FitView = 320,
     NativeView,
@@ -46,8 +48,7 @@ constexpr const wchar_t *names[] = {L"流畅", L"标准", L"高清", L"极清"};
 constexpr const wchar_t *sharpNames[] = {L"关", L"低", L"中", L"高"};
 constexpr const wchar_t *zoomNames[] = {L"适应窗口", L"原始比例", L"缩小", L"放大"};
 constexpr const wchar_t *zoomHints[] = {L"Ctrl + 0", L"Ctrl + 1", L"Ctrl + 滚轮 ↓", L"Ctrl + 滚轮 ↑"};
-constexpr const wchar_t *rates[] = {L"15 fps    4 Mbps", L"30 fps    8 Mbps", L"30 fps   16 Mbps",
-                                    L"30 fps   30 Mbps"};
+bool videoModes = false;
 int count = 0, view = 1, quality = 2, selected = 0, hover = 0, titleHover = 0, menu = 0, barWidth = 0,
     popupX = 0;
 int fps = 0, rtt = 0, panX = 0, panY = 0;
@@ -307,7 +308,13 @@ template <class F> void paint(HWND hwnd, int height, F draw) {
 int options() {
     if (menu == Sound)
         return 5;
+    if (menu == Preset && videoModes && view != 0)
+        return 6;
     return menu == More ? count + (dual ? 1 : 0) : 4;
+}
+int rowStep() {
+    // Fit the two additional video controls in a minimum-height window.
+    return menu == Preset && options() > 4 ? 30 : 36;
 }
 int optionId(int i) {
     if (menu == Sound)
@@ -331,8 +338,8 @@ int hitDock(int x, int y) {
             return Mute;
         return x >= popupX + 40 && x < popupX + 169 ? Gain : 0;
     }
-    if (menu && x >= popupX && x < popupX + 222 && y >= 62 && y < 62 + options() * 36)
-        return optionId((y - 62) / 36);
+    if (menu && x >= popupX && x < popupX + 222 && y >= 62 && y < 62 + options() * rowStep())
+        return optionId((y - 62) / rowStep());
     return 0;
 }
 void drawSound(Graphics &g) {
@@ -395,26 +402,41 @@ void drawDock(Graphics &g, int width) {
         drawSound(g);
     } else if (menu) {
         for (int i = 0; i < options(); ++i) {
-            int id = optionId(i), y = 62 + i * 36;
+            int id = optionId(i), y = 62 + i * rowStep();
+            if (menu == Preset && i >= 4) {
+                const bool original = id == NativeVideo;
+                const bool on = original ? preferences.nativeVideo : preferences.fps60;
+                if (hover == id)
+                    roundRect(g, Hover, popupX + 6, y, 210, rowStep() - 2, 6);
+                label(g, original ? L"分辨率上限" : L"帧率上限", popupX + 18, y, 92, rowStep() - 2, Light, 13, true);
+                const wchar_t *choice = original ? (on ? L"原画 · 最高 4K" : L"1080p")
+                                                 : (on ? L"60 fps" : L"30 fps");
+                label(g, choice, popupX + 112, y, 101, rowStep() - 2, on ? accent : Muted, 13);
+                continue;
+            }
             bool active = menu == Sharpen  ? i == sharpness
                           : menu == Zoom   ? (i == 0 && !zoomPermille) || (i == 1 && zoomPermille == 1000)
                           : menu == Preset ? i == quality
                                            : id == Monitor + view;
             if (active || hover == id)
-                roundRect(g, active ? (accent & 0x30ffffff) : Hover, popupX + 6, y, 210, 34, 6);
+                roundRect(g, active ? (accent & 0x30ffffff) : Hover, popupX + 6, y, 210, rowStep() - 2, 6);
             std::wstring text = menu == Sharpen  ? sharpNames[i]
                                 : menu == Zoom   ? zoomNames[i]
                                 : menu == Preset ? names[i]
                                                  : displayName(id - Monitor);
-            label(g, text, popupX + 18, y, 90, 34, active ? accent : Light, 13, true);
-            if (menu == Preset)
-                label(g, rates[i], popupX + 77, y, 137, 34, Muted, 12);
+            label(g, text, popupX + 18, y, 90, rowStep() - 2, active ? accent : Light, 13, true);
+            if (menu == Preset) {
+                int hz = i == 0 ? 15 : (videoModes && view && preferences.fps60) ? 60 : 30;
+                int mbps = i == 3 ? (layoutWidth == 3840 && layoutHeight == 2160 ? 60 : 30) : (4 << i);
+                auto rate = std::to_wstring(hz) + L" fps    " + std::to_wstring(mbps) + L" Mbps";
+                label(g, rate, popupX + 77, y, 137, rowStep() - 2, Muted, 12);
+            }
             if (menu == Zoom)
-                label(g, zoomHints[i], popupX + 108, y, 105, 34, Muted, 12);
+                label(g, zoomHints[i], popupX + 108, y, 105, rowStep() - 2, Muted, 12);
             if (menu == Sharpen) {
                 constexpr const wchar_t *detail[] = {L"只做缩放", L"轻微增强", L"平衡 · 默认",
                                                      L"强调细节"};
-                label(g, pixelPerfect() && active ? L"1:1 时不锐化" : detail[i], popupX + 85, y, 130, 34,
+                label(g, pixelPerfect() && active ? L"1:1 时不锐化" : detail[i], popupX + 85, y, 130, rowStep() - 2,
                       Muted, 12);
             }
         }
@@ -463,7 +485,7 @@ void positionDock() {
     barWidth = x + 6;
     popupX = std::clamp(popupX, 0, barWidth - 222);
     int width = px(collapsed ? 62 : barWidth), height = px(collapsed ? 12
-                                                           : menu    ? 68 + 36 * options()
+                                                           : menu    ? 68 + rowStep() * options()
                                                                      : 50);
     HRGN bar = CreateRoundRectRgn(0, 0, width + 1, px(collapsed ? 12 : 50) + 1, px(22), px(22));
     if (menu && !collapsed) {
@@ -781,6 +803,11 @@ void action(int id) {
         emit({3, id - Monitor});
     if (id >= Profile && id < Profile + 4 && allow && id - Profile != quality)
         emit({7, id - Profile});
+    if (videoModes && view && allow && (id == NativeVideo || id == FastVideo)) {
+        auto &choice = id == NativeVideo ? preferences.nativeVideo : preferences.fps60;
+        choice = !choice;
+        emit({12, preferences.nativeVideo, preferences.fps60});
+    }
     if (id >= SharpLevel && id < SharpLevel + 4) {
         sharpness = id - SharpLevel;
         layout();

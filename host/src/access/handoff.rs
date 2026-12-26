@@ -191,6 +191,7 @@ impl Attached {
         }
         let mut peer = Peer::desktop(self.socket)?;
         peer.cursor_shape = self.time.cursor_shape;
+        peer.video_modes = self.time.video_modes;
         let desktop = crate::open_desktop()?;
         crate::check_layout(&layout, &desktop.list, "handoff")?;
         ensure!(active() && !live.cancelled.load(Ordering::Acquire));

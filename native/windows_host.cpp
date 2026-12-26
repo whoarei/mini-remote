@@ -19,9 +19,13 @@
 #include <thread>
 #include <string>
 #include <memory>
+#include <mutex>
+#include <wrl/implements.h>
 #include <vector>
 #include <cstdio>
 #include "session_bar.hpp"
+#include "desktop_nv12.hpp"
+#include "video_limits.hpp"
 #include "session_lock.hpp"
 #include "cursor_capture.hpp"
 #ifndef MR_DESKTOP_AGENT
@@ -193,7 +197,79 @@ namespace {
             return false;                                                                                \
         }                                                                                                \
     } while (0)
+// The encoder may retain an input sample after ProcessInput. Reuse at most
+// one NV12 buffer, and only after Media Foundation releases that sample.
+// Getting the next frame never waits for a buffer to come back.
+class InputBufferCache final
+    : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+                                          IMFAsyncCallback> {
+    std::mutex lock;
+    ComPtr<IMFMediaBuffer> idle;
+
+  public:
+    STDMETHODIMP GetParameters(DWORD *, DWORD *) override { return E_NOTIMPL; }
+    STDMETHODIMP Invoke(IMFAsyncResult *result) override {
+        ComPtr<IUnknown> object;
+        ComPtr<IMFSample> sample;
+        ComPtr<IMFMediaBuffer> buffer;
+        if (SUCCEEDED(result->GetObject(&object)) && SUCCEEDED(object.As(&sample)) &&
+            SUCCEEDED(sample->GetBufferByIndex(0, &buffer))) {
+            std::lock_guard guard(lock);
+            idle.Swap(buffer);
+        }
+        return S_OK;
+    }
+    bool acquire(DWORD size, ComPtr<IMFSample> &sample, ComPtr<IMFMediaBuffer> &buffer) {
+        ComPtr<IMFTrackedSample> tracked;
+        if (FAILED(MFCreateTrackedSample(&tracked)) || FAILED(tracked.As(&sample)) ||
+            FAILED(tracked->SetAllocator(this, nullptr)))
+            return false;
+        {
+            std::lock_guard guard(lock);
+            idle.Swap(buffer);
+        }
+        return buffer || SUCCEEDED(MFCreateMemoryBuffer(size, &buffer));
+    }
+};
+
+// A background desktop agent can be scheduled as non-interactive work on
+// hybrid CPUs. Request HighQoS only on a thread capturing high resolution
+// or 60 fps. Multiple console views share that thread and release it last.
+struct CaptureQoS {
+    static inline thread_local unsigned users = 0;
+    bool active = false;
+    CaptureQoS() = default;
+    CaptureQoS(const CaptureQoS &) = delete;
+    CaptureQoS &operator=(const CaptureQoS &) = delete;
+
+    void start() {
+        if (active)
+            return;
+        if (!users) {
+            THREAD_POWER_THROTTLING_STATE state{THREAD_POWER_THROTTLING_CURRENT_VERSION, 0, 0};
+            auto thread = GetCurrentThread();
+            if (!GetThreadInformation(thread, ThreadPowerThrottling, &state, sizeof(state)) ||
+                state.ControlMask)
+                return; // Respect an existing explicit thread policy.
+            state.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+            state.StateMask = 0;
+            if (!SetThreadInformation(thread, ThreadPowerThrottling, &state, sizeof(state)))
+                return;
+        }
+        active = true;
+        ++users;
+    }
+    ~CaptureQoS() {
+        if (active && --users == 0) {
+            THREAD_POWER_THROTTLING_STATE state{THREAD_POWER_THROTTLING_CURRENT_VERSION, 0, 0};
+            SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &state, sizeof(state));
+        }
+    }
+};
+
 struct Encoder {
+    CaptureQoS scheduling;
+    ComPtr<InputBufferCache> inputCache;
     ComPtr<IMFTransform> codec;
     HDC screen = nullptr, mem = nullptr;
     HBITMAP bmp = nullptr;
@@ -201,7 +277,9 @@ struct Encoder {
     BYTE *pixels = nullptr;
     int x, y, sw, sh, w, h;
     unsigned fps, profileMbps = 0, bitratePercent = 100;
-    LONGLONG frame = 0;
+    LONGLONG frame = 0, nextKey = 0;
+    unsigned gop = 0;
+    video_limits::Recovery recovery;
     long long captureUs = 0, encodeUs = 0;
     unsigned timedFrames = 0;
     bool com = false, mf = false;
@@ -215,6 +293,7 @@ struct Encoder {
         if (screen)
             ReleaseDC(nullptr, screen);
         codec.Reset();
+        inputCache.Reset();
         if (mf)
             MFShutdown();
         if (com)
@@ -249,7 +328,19 @@ struct Encoder {
                                IID_PPV_ARGS(&codec)));
         option(CODECAPI_AVLowLatencyMode, 1, true);
         option(CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-        option(CODECAPI_AVEncMPVGOPSize, rate);
+        // Large text-heavy IDRs can exceed the UDP send buffer. Preserve
+        // the bitrate target, but avoid spending it all on a single refresh.
+        const bool large = w > 1920 && h > 1080;
+        if (large || rate > 30)
+            scheduling.start();
+        gop = large ? rate * 3 : rate;
+        if (large) {
+            inputCache = Microsoft::WRL::Make<InputBufferCache>();
+            option(CODECAPI_AVEncCommonQualityVsSpeed, 30);
+            option(CODECAPI_AVEncH264CABACEnable, 1, true);
+            option(CODECAPI_AVEncVideoMinQP, w == 3840 && h == 2160 ? 26 : 22);
+        }
+        option(CODECAPI_AVEncMPVGOPSize, gop);
         for (bool output : {true, false}) {
             ComPtr<IMFMediaType> type;
             CHECK(MFCreateMediaType(&type));
@@ -288,36 +379,28 @@ struct Encoder {
         SetStretchBltMode(mem, COLORONCOLOR);
         return old != nullptr;
     }
-    void nv12(BYTE *dst) {
-        auto uv = dst + w * h;
-        for (int j = 0; j < h; j++) {
-            const auto src = pixels + j * w * 4;
-            for (int i = 0; i < w; i++) {
-                int b = src[i * 4], g = src[i * 4 + 1], r = src[i * 4 + 2];
-                *dst++ = BYTE(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
-                if (((i | j) & 1) == 0) {
-                    *uv++ = BYTE(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
-                    *uv++ = BYTE(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
-                }
-            }
-        }
-    }
     bool encode(BYTE *dest, int capacity, int &len) {
         const DWORD size = w * h * 3 / 2;
         ComPtr<IMFSample> in;
         ComPtr<IMFMediaBuffer> buf;
-        CHECK(MFCreateSample(&in));
-        CHECK(MFCreateMemoryBuffer(size, &buf));
+        if (!inputCache || !inputCache->acquire(size, in, buf)) {
+            inputCache.Reset();
+            in.Reset();
+            CHECK(MFCreateSample(&in));
+            CHECK(MFCreateMemoryBuffer(size, &buf));
+        }
         BYTE *p;
         CHECK(buf->Lock(&p, nullptr, nullptr));
-        nv12(p);
+        desktop_nv12::convert(pixels, p, w, h);
         CHECK(buf->Unlock());
         CHECK(buf->SetCurrentLength(size));
         CHECK(in->AddBuffer(buf.Get()));
         CHECK(in->SetSampleTime(frame * 10000000 / fps));
         CHECK(in->SetSampleDuration(10000000 / fps));
-        if (frame % fps == 0)
+        if (frame >= nextKey) {
             option(CODECAPI_AVEncVideoForceKeyFrame, 1);
+            nextKey = frame + gop;
+        }
         ++frame;
         CHECK(codec->ProcessInput(0, in.Get(), 0));
         MFT_OUTPUT_STREAM_INFO info{};
@@ -340,11 +423,18 @@ struct Encoder {
         CHECK(hr);
         DWORD bytes = 0;
         CHECK(data->GetCurrentLength(&bytes));
-        if (bytes > DWORD(capacity))
-            return false;
         CHECK(data->Lock(&p, nullptr, nullptr));
-        memcpy(dest, p, bytes);
+        const auto outcome = recovery.check(p, bytes, false, size_t(capacity));
+        if (outcome == video_limits::Recovery::Send)
+            memcpy(dest, p, bytes);
         CHECK(data->Unlock());
+        if (outcome == video_limits::Recovery::Failed)
+            return false;
+        if (outcome == video_limits::Recovery::Refresh) {
+            option(CODECAPI_AVEncVideoForceKeyFrame, 1);
+            len = 0;
+            return true;
+        }
         len = bytes;
         return true;
     }
@@ -375,7 +465,7 @@ extern "C" void win_video_adjust(unsigned percent, bool refresh) {
         v.bitratePercent = percent;
     }
     if (refresh)
-        v.option(CODECAPI_AVEncVideoForceKeyFrame, 1);
+        v.nextKey = v.frame;
 }
 extern "C" int win_frame(BYTE *dest, int capacity) {
     auto &v = *video;

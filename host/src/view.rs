@@ -159,7 +159,9 @@ fn connect() -> Result<()> {
     packet(b'I', remote.to_string().as_bytes())?;
     packet(
         b'J',
-        &serde_json::to_vec(&serde_json::json!({"t":"text_capability","supported":peer.text}))?,
+        &serde_json::to_vec(
+            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes}),
+        )?,
     )?;
     let (tx, rx) = sync_channel(64);
     thread::spawn(move || {
@@ -183,6 +185,7 @@ fn connect() -> Result<()> {
     let mut cursor_epoch = 0;
     let mut shapes = mini_core::cursor::Receiver::default();
     let mut hevc = false;
+    let mut options = mini_core::VideoOptions::default();
     let mut audio = mini_core::audio::Player::default();
     loop {
         peer.pump().context("远端连接已关闭")?;
@@ -199,7 +202,7 @@ fn connect() -> Result<()> {
             ping = Instant::now();
         }
         for _ in 0..32 {
-            let m = match rx.try_recv() {
+            let mut m = match rx.try_recv() {
                 Ok(m) => m,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => Msg::Stop,
@@ -216,7 +219,11 @@ fn connect() -> Result<()> {
                     thread::sleep(Duration::from_millis(100));
                     return Ok(());
                 }
-                Msg::View { .. } => {
+                Msg::View { ref mut video, .. } => {
+                    if !peer.video_modes {
+                        *video = None;
+                    }
+                    options = video.unwrap_or_default();
                     first = None;
                     waiting = true;
                 }
@@ -291,11 +298,13 @@ fn connect() -> Result<()> {
                     first: ts,
                     hevc: codec,
                     id,
+                    quality,
+                    video,
                     ..
                 } => {
                     ensure!(
-                        (2..=if *id == 0 { 3840 } else { 1920 }).contains(w)
-                            && (2..=1080).contains(h),
+                        (peer.video_modes || video.is_none())
+                            && options.accepts(*id, *w, *h, *quality, *video),
                         "视频尺寸无效"
                     );
                     hevc = *codec;

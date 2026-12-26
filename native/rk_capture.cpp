@@ -24,6 +24,7 @@
 #include <csignal>
 #include <ctime>
 #include "capture_sync.hpp"
+#include "video_limits.hpp"
 using namespace std::chrono;
 namespace {
 void require(bool ok, const char *stage) {
@@ -43,13 +44,14 @@ struct View {
 };
 struct Encoder {
     CaptureSync sync;
+    video_limits::Recovery recovery;
     MppCtx ctx = nullptr;
     MppApi *api = nullptr;
     MppBufferGroup group = nullptr;
     MppBuffer buf = nullptr;
     MppEncCfg cfg = nullptr;
     MppFrame frame = nullptr;
-    int w, h, stride, rows, fps;
+    int w, h, stride, rows, fps, baseFps;
     int percent = 100, targetKbps = 0;
     ~Encoder() {
         if (ctx && api)
@@ -68,7 +70,7 @@ struct Encoder {
     void init(const View &v) {
         w = v.width;
         h = v.height;
-        fps = v.fps;
+        fps = baseFps = v.fps;
         targetKbps = int(v.mbps) * 1000;
         stride = (w + 15) & ~15;
         rows = (h + 15) & ~15;
@@ -102,7 +104,13 @@ struct Encoder {
         set("codec:type", coding);
         if (!v.hevc) {
             set("h264:profile", 100);
-            set("h264:level", w > 1920 ? 50 : 41);
+            const int blocks = ((w + 15) / 16) * ((h + 15) / 16);
+            const int perSecond = blocks * baseFps;
+            const int level = blocks <= 8192 && perSecond <= 245760 ? 41 :
+                              blocks <= 8704 && perSecond <= 522240 ? 42 :
+                              blocks <= 22080 && perSecond <= 589824 ? 50 :
+                              perSecond <= 983040 ? 51 : 52;
+            set("h264:level", level);
             set("h264:cabac_en", 1);
         }
         ok(api->control(ctx, MPP_ENC_SET_CFG, cfg), "set_cfg");
@@ -120,9 +128,8 @@ struct Encoder {
     }
     void rate(const View &v) {
         fps = v.fps;
-        int base = v.mbps == 4 ? 15 : 30;
-        const int ceiling = int(v.mbps) * 1000000;
-        const int bps = std::min(ceiling * std::min(fps, base) / base, ceiling / 100 * percent);
+        const int64_t ceiling = int64_t(v.mbps) * 1000000;
+        const int bps = int(std::min(ceiling * std::min(fps, baseFps) / baseFps, ceiling / 100 * percent));
         targetKbps = bps / 1000;
         auto set = [&](const char *key, int val) { ok(mpp_enc_cfg_set_s32(cfg, key, val), key); };
         set("rc:fps_in_num", fps);
@@ -150,7 +157,7 @@ struct Encoder {
             drmCloseBufferHandle(drm, fb->handles[0]);
         drmModeFreeFB2(fb);
         ok(ret, "unsupported_framebuffer");
-        if (!sync.ready(source.fd))
+        if (!sync.ready(source.fd, v.fps))
             return false;
         auto src = wrapbuffer_fd(source.fd, int(width), int(height), RK_FORMAT_BGRA_8888, int(pitch / 4),
                                  int(height));
@@ -176,7 +183,15 @@ struct Encoder {
             }
             return true;
         };
-        bool sent = size > 0 && size <= 4194304 && push(&n, 4) && push(mpp_packet_get_pos(pkt), n);
+        auto bytes = static_cast<const uint8_t *>(mpp_packet_get_pos(pkt));
+        auto outcome = recovery.check(bytes, size, v.hevc != 0);
+        if (outcome != video_limits::Recovery::Send) {
+            mpp_packet_deinit(&pkt);
+            require(outcome != video_limits::Recovery::Failed, "frame_size");
+            ok(api->control(ctx, MPP_ENC_SET_IDR_FRAME, nullptr), "request_idr");
+            return false;
+        }
+        bool sent = push(&n, 4) && push(bytes, n);
         mpp_packet_deinit(&pkt);
         require(sent, "consumer_gone");
         return true;
@@ -273,12 +288,13 @@ int main() {
         }
         require(!locked || lock_view, "session_locked");
         require(v.w >= 64 && v.h >= 64 && v.w <= 8192 && v.h <= 4320 && v.x <= 8192 && v.y <= 4320 &&
-                    v.width >= 64 && v.width <= 3840 && v.height >= 64 && v.height <= 1080 &&
+                    v.width >= 64 && v.width <= 3840 && v.height >= 64 && v.height <= 2160 &&
                     v.width <= v.w && v.height <= v.h &&
                     !((v.x | v.y | v.w | v.h | v.width | v.height) & 1),
                 "invalid_geometry");
-        require(v.hevc <= 1 && v.fps >= 10 && v.fps <= 30 &&
-                    (v.mbps == 4 || v.mbps == 8 || v.mbps == 16 || v.mbps == 30),
+        require(v.hevc <= 1 && v.fps >= 10 && v.fps <= 60 &&
+                    (v.mbps == 4 || v.mbps == 8 || v.mbps == 16 || v.mbps == 30 ||
+                     (v.mbps == 60 && v.width == 3840 && v.height == 2160)),
                 "invalid_quality");
         FD drm{open("/dev/dri/card0", O_RDWR | O_CLOEXEC)};
         require(drm.fd >= 0, "open_drm");
@@ -306,7 +322,7 @@ int main() {
                         require(percent >= 25 && percent <= 100, "invalid_bitrate");
                         enc.percent = percent;
                     } else {
-                        require(rate >= 10 && rate <= 30, "invalid_rate");
+                        require(rate >= 10 && rate <= enc.baseFps, "invalid_rate");
                         v.fps = rate;
                     }
                     enc.rate(v);

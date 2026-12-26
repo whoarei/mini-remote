@@ -25,7 +25,7 @@ static void menuSelect(int item, int entry) {
     int x = px(it->x + 10), y = px(20);
     dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(x, y));
     assert(menu == item);
-    dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(px(popupX + 20), px(75 + 36 * entry)));
+    dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(px(popupX + 20), px(75 + rowStep() * entry)));
     assert(!menu);
 }
 static std::wstring property(HWND hwnd, REFPROPERTYKEY key) {
@@ -250,6 +250,27 @@ int main() {
     proc(window, ChangeView, MAKEWPARAM(1920, 1080), MAKELPARAM(1, 2));
     proc(window, UpdateStatus, MAKEWPARAM(1, 30), MAKELPARAM(9, 0));
     assert(zoomPermille == 0 && shownWidth <= 1920);
+    action(Preset);
+    assert(options() == 4);
+    action(Preset);
+    viewer_video_modes(true);
+    menuSelect(Preset,4);
+    assert(preferences.nativeVideo == 1);
+    menuSelect(Preset,5);
+    assert(preferences.fps60 == 1);
+    Event opt{};
+    int changed=0;
+    while (viewer_poll(&opt)>0) {
+        if(opt.type==12) {
+            assert(opt.a==1 && opt.b==changed);
+            ++changed;
+        }
+    }
+    assert(changed==2);
+    proc(window, ChangeView, MAKEWPARAM(3840,2160), MAKELPARAM(1,3));
+    assert(layoutWidth==3840 && layoutHeight==2160);
+    proc(window, ChangeView, MAKEWPARAM(1920,1080), MAKELPARAM(1,2));
+    proc(window, UpdateStatus, MAKEWPARAM(1,60), MAKELPARAM(9,0));
     menuSelect(Zoom, 1);
     assert(zoomPermille == 1000 && pixelPerfect());
     for (int i = 0; i < 4; i++) {

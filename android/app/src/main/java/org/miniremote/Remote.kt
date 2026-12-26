@@ -135,6 +135,23 @@ internal class Remote(
     var pipeline by mutableStateOf("")
     var adaptive by mutableStateOf(prefs.getBoolean("adaptive",false))
         private set
+    var videoModes by mutableStateOf(false)
+        private set
+    var nativeVideo by mutableStateOf(login.optJSONObject("video")?.optBoolean("native") == true)
+        private set
+    var fps60 by mutableStateOf(login.optJSONObject("video")?.optBoolean("fps60") == true)
+        private set
+    fun videoMode(native: Boolean, fast: Boolean) {
+        if (!videoModes || !enabled) return
+        nativeVideo = native
+        fps60 = fast
+        if (profile.isNotEmpty()) prefs.edit {
+            putBoolean("native/$profile", native)
+            putBoolean("fps60/$profile", fast)
+        }
+        governor.reset(12)
+        view(screen, quality, automatic = true, modeChanged = true)
+    }
     private val governor = QualityGovernor()
     private var preferred = login.getString("quality")
     fun setFlag(key: String, value: Boolean) {
@@ -260,7 +277,7 @@ internal class Remote(
                 }
                 status = when (m.optString("t")) {
                     "retry" -> "网络中断，正在重连 · ${m.getInt("attempt")}/5"
-                    "fallback" -> "正在切换到 H.264"
+                    "fallback" -> if (m.optBoolean("avc",true)) "正在切换到 H.264" else "正在降低视频规格"
                     else -> "正在切换登录桌面"
                 }
             }
@@ -280,6 +297,7 @@ internal class Remote(
             }
             "connected" -> {
                 val id = if (m.isNull("peer")) "" else m.getString("peer")
+                videoModes = m.optBoolean("videoModes")
                 restoreProfile(id)
                 onConnected(id)
                 opening = false
@@ -309,7 +327,9 @@ internal class Remote(
                 quality = m.getString("quality")
                 val format = if (m.optBoolean("hevc")) "H.265" else "H.264"
                 val decoder = if (m.optBoolean("hardware")) "硬解" else "软解"
-                details = "$width × $height   $format · $decoder"
+                val limits = m.optJSONObject("video")
+                val target = if (limits != null) " · 最高 ${limits.getInt("fps")} fps · ${limits.getInt("mbps")} Mbps" else ""
+                details = "$width × $height   $format · $decoder$target"
                 status = "正在显示首帧"
             }
             "selected" -> { firstMs = m.optLong("firstMs"); enabled = true; status = "" }
@@ -329,18 +349,19 @@ internal class Remote(
             }
         }
     }
-    fun view(id: Int, value: String, automatic: Boolean = false) {
+    fun view(id: Int, value: String, automatic: Boolean = false, modeChanged: Boolean = false) {
         if (!enabled || value !in qualities || id !in 1..count) return
         if (!automatic && id == screen) {
             preferred = value
             if (profile.isNotEmpty()) prefs.edit { putString("quality/$profile",value) }
             governor.reset(12)
         }
-        if (id == screen && value == quality) return
+        if (id == screen && value == quality && !modeChanged) return
         release()
         status = "切换画面中"
         enabled = false
-        video.post(command("view", "epoch" to epoch, "id" to id, "quality" to value))
+        video.post(command("view", "epoch" to epoch, "id" to id, "quality" to value,
+            "video" to fields("native" to nativeVideo, "fps60" to fps60)))
     }
     fun key(vararg scans: Int) {
         if (!enabled) return
@@ -607,6 +628,10 @@ internal class Remote(
                     Choices(qualities.values.toList(), qualities.keys.indexOf(r.quality)) {
                         r.settings = false
                         r.view(r.screen, qualities.keys.elementAt(it))
+                    }
+                    if (r.videoModes) {
+                        Option("原画分辨率（最高 4K）", r.nativeVideo) { r.videoMode(it, r.fps60) }
+                        Option("最高 60 fps（流畅档仍为 15 fps）", r.fps60) { r.videoMode(r.nativeVideo, it) }
                     }
                     Text("触控板指针速度   %.2f ×".format(r.sensitivity), fontSize = 14.sp)
                     Slider(r.sensitivity, r::speed, valueRange = .5f..3f, steps = 49, colors = sliderColors())

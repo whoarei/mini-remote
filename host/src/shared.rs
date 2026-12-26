@@ -2,7 +2,9 @@
 //! Subscribers poll independently. No network send occurs under a view lock.
 use super::{Backend, Video, VideoBackend};
 use anyhow::{bail, ensure, Result};
-use mini_core::{keyframe, rtc::Network, telemetry::log, Display, Quality};
+use mini_core::{
+    keyframe, rtc::Network, telemetry::log, Display, Quality, VideoFormat, VideoOptions,
+};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -16,6 +18,7 @@ const HISTORY: usize = 6;
 
 struct Viewer {
     hevc: bool,
+    options: VideoOptions,
     requested: u32,
     report: Option<(Instant, u32, u32)>,
     network: Option<Network>,
@@ -27,6 +30,8 @@ struct Stream {
     quality: Quality,
     hevc: bool,
     failed_hevc: bool,
+    active: VideoOptions,
+    failed: VideoOptions,
     upgrade_since: Option<Instant>,
     video: Option<Video>,
     generation: u64,
@@ -116,9 +121,19 @@ struct Rate {
     good: u32,
 }
 impl Rate {
-    fn step(&mut self, viewers: &BTreeMap<u64, Viewer>) -> u32 {
-        let min = viewers.values().map(|v| v.requested).min().unwrap_or(15);
-        let max = viewers.values().map(|v| v.requested).max().unwrap_or(30);
+    fn step(&mut self, viewers: &BTreeMap<u64, Viewer>, ceiling: u32) -> u32 {
+        let min = viewers
+            .values()
+            .map(|v| v.requested)
+            .min()
+            .unwrap_or(15)
+            .min(ceiling);
+        let max = viewers
+            .values()
+            .map(|v| v.requested)
+            .max()
+            .unwrap_or(30)
+            .min(ceiling);
         let mut bad = 0;
         let mut severe = 0;
         for v in viewers.values() {
@@ -172,6 +187,8 @@ impl Stream {
             quality,
             hevc: false,
             failed_hevc: false,
+            active: VideoOptions::default(),
+            failed: VideoOptions::default(),
             upgrade_since: None,
             video: None,
             generation: 0,
@@ -184,6 +201,31 @@ impl Stream {
             last_refresh: None,
         }
     }
+    fn common_options(&self) -> VideoOptions {
+        if self.id == 0 || self.viewers.is_empty() {
+            return VideoOptions::default();
+        }
+        let d = &self.displays[self.id as usize - 1];
+        VideoOptions {
+            native: !self.failed.native
+                && (d.w > 1920 || d.h > 1080)
+                && self.viewers.values().all(|v| v.options.native),
+            fps60: !self.failed.fps60
+                && self.quality != Quality::Smooth
+                && self.viewers.values().any(|v| v.requested == 60)
+                && self.viewers.values().all(|v| v.options.fps60),
+        }
+    }
+    fn can_upgrade(&self) -> bool {
+        self.active != self.common_options()
+            || (!self.hevc
+                && cfg!(unix)
+                && !self.failed_hevc
+                && self.viewers.values().all(|v| v.hevc))
+    }
+    fn can_fallback(&self) -> bool {
+        self.hevc || self.active.fps60 || self.active.native
+    }
     fn restart(&mut self) -> Result<()> {
         self.upgrade_since = None;
         self.video = None;
@@ -192,13 +234,15 @@ impl Stream {
         self.bitrate = Bitrate::default();
         self.last_refresh = None;
         self.hevc = cfg!(unix) && !self.failed_hevc && self.viewers.values().all(|v| v.hevc);
+        self.active = self.common_options();
         self.rate = Rate {
             fps: self
                 .viewers
                 .values()
                 .map(|v| v.requested)
                 .max()
-                .unwrap_or(30),
+                .unwrap_or(30)
+                .min(self.active.fps(self.quality)),
             ..Default::default()
         };
         self.tick = Instant::now();
@@ -209,8 +253,9 @@ impl Stream {
             self.quality,
             self.hevc,
             self.rate.fps,
+            self.active,
         );
-        if self.hevc && result.is_err() {
+        if self.can_fallback() && result.is_err() {
             return self.fallback("start");
         }
         self.video = Some(result?);
@@ -221,8 +266,24 @@ impl Stream {
         Ok(())
     }
     fn fallback(&mut self, reason: &str) -> Result<()> {
-        log("avc_fallback", json!({"view":self.id,"reason":reason}));
-        self.failed_hevc = true;
+        if self.hevc {
+            log("avc_fallback", json!({"view":self.id,"reason":reason}));
+            self.failed_hevc = true;
+        } else if self.active.fps60 {
+            self.failed.fps60 = true;
+            log(
+                "video_fallback",
+                json!({"view":self.id,"reason":reason,"max_fps":30}),
+            );
+        } else if self.active.native {
+            self.failed.native = true;
+            log(
+                "video_fallback",
+                json!({"view":self.id,"reason":reason,"max_height":1080}),
+            );
+        } else {
+            bail!("no compatible video profile");
+        }
         self.restart()
     }
     fn pump(&mut self) -> Result<()> {
@@ -231,10 +292,11 @@ impl Stream {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
         {
             self.upgrade_since = None;
-            if self.viewers.values().all(|v| v.hevc) {
+            if self.can_upgrade() {
                 self.restart()?;
             }
         }
+        let recoverable = self.can_fallback();
         let v = self
             .video
             .as_mut()
@@ -244,17 +306,22 @@ impl Stream {
             let previous = self.bitrate.percent;
             let percent = self.bitrate.step(&self.viewers);
             if previous != percent {
-                v.set_bitrate(percent)?;
+                if let Err(e) = v.set_bitrate(percent) {
+                    if recoverable {
+                        return self.fallback("bitrate");
+                    }
+                    return Err(e);
+                }
                 log(
                     "video_bitrate",
                     json!({"view":self.id, "percent":percent,
-                    "profile_mbps":self.quality.mbps(), "users":self.viewers.len()}),
+                    "profile_mbps":self.quality.target_mbps(v.w,v.h), "users":self.viewers.len()}),
                 );
             }
-            let next = self.rate.step(&self.viewers);
+            let next = self.rate.step(&self.viewers, self.active.fps(self.quality));
             if next != self.rate.fps {
                 if let Err(e) = v.set_fps(next) {
-                    if self.hevc {
+                    if recoverable {
                         return self.fallback("rate");
                     }
                     return Err(e);
@@ -279,10 +346,10 @@ impl Stream {
                 }
             }
             Err(TryRecvError::Empty) => (),
-            Err(_) if self.hevc => return self.fallback("encoder"),
+            Err(_) if recoverable => return self.fallback("encoder"),
             Err(_) => bail!("capture disconnected"),
         }
-        if self.hevc && self.last_frame.elapsed() > Duration::from_secs(2) {
+        if recoverable && self.last_frame.elapsed() > Duration::from_secs(2) {
             return self.fallback("no video");
         }
         Ok(())
@@ -301,6 +368,7 @@ pub enum Update {
         hevc: bool,
         quality: Quality,
         fps: u32,
+        format: VideoFormat,
     },
     Frame(Arc<Vec<u8>>, bool),
     Wait,
@@ -320,6 +388,7 @@ impl Subscription {
         user: u64,
         quality: Quality,
         hevc: bool,
+        options: VideoOptions,
     ) -> Result<Self> {
         let stream = {
             let mut registry = VIEWS.lock().unwrap();
@@ -344,12 +413,13 @@ impl Subscription {
                 user,
                 Viewer {
                     hevc,
-                    requested: quality.fps(),
+                    options,
+                    requested: options.fps(quality),
                     report: None,
                     network: None,
                 },
             );
-            if s.video.is_none() || (s.hevc && !hevc) {
+            if s.video.is_none() || (s.hevc && !hevc) || s.active != s.common_options() {
                 s.restart()?;
             }
             log(
@@ -359,11 +429,14 @@ impl Subscription {
         }
         Ok(sub)
     }
-    pub fn change(&mut self, quality: Quality) -> Result<()> {
+    pub fn change(&mut self, quality: Quality, options: VideoOptions) -> Result<()> {
         let mut s = self.stream.lock().unwrap();
-        s.viewers.get_mut(&self.user).unwrap().requested = quality.fps();
-        if quality != s.quality {
-            s.quality = quality;
+        let member = s.viewers.get_mut(&self.user).unwrap();
+        member.requested = options.fps(quality);
+        member.options = options;
+        let changed = quality != s.quality;
+        s.quality = quality;
+        if changed || s.active != s.common_options() {
             s.restart()?;
         }
         self.generation = 0;
@@ -395,8 +468,10 @@ impl Subscription {
     }
     pub fn fallback(&self) -> Result<()> {
         let mut s = self.stream.lock().unwrap();
-        if s.hevc && s.generation == self.generation {
-            s.viewers.get_mut(&self.user).unwrap().hevc = false;
+        if s.can_fallback() && s.generation == self.generation {
+            if s.hevc {
+                s.viewers.get_mut(&self.user).unwrap().hevc = false;
+            }
             s.fallback("decoder")?;
         }
         Ok(())
@@ -407,6 +482,8 @@ impl Subscription {
         let first = s.sequence - s.frames.len() as u64;
         if self.generation != s.generation {
             self.generation = s.generation;
+            // A viewer joining mid-GOP must not wait for the next periodic keyframe.
+            // Defer the request until the encoder has actually emitted video.
             self.next = first;
             self.waiting = true;
             let v = s.video.as_ref().unwrap();
@@ -416,6 +493,10 @@ impl Subscription {
                 hevc: s.hevc,
                 quality: s.quality,
                 fps: s.rate.fps,
+                format: VideoFormat {
+                    fps: s.active.fps(s.quality),
+                    mbps: s.quality.target_mbps(v.w, v.h),
+                },
             });
         }
         if self.next < first {
@@ -431,6 +512,10 @@ impl Subscription {
             self.waiting = false;
             return Ok(Update::Frame(bytes.clone(), s.hevc));
         }
+        if self.waiting && !s.frames.is_empty() {
+            drop(s);
+            self.refresh()?;
+        }
         Ok(Update::Wait)
     }
 }
@@ -438,12 +523,7 @@ impl Drop for Subscription {
     fn drop(&mut self) {
         let mut s = self.stream.lock().unwrap();
         s.viewers.remove(&self.user);
-        if !s.viewers.is_empty()
-            && !s.hevc
-            && cfg!(unix)
-            && !s.failed_hevc
-            && s.viewers.values().all(|v| v.hevc)
-        {
+        if !s.viewers.is_empty() && s.can_upgrade() {
             s.upgrade_since = Some(Instant::now());
         }
     }
@@ -452,6 +532,79 @@ impl Drop for Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn single_screen_options_need_every_viewer_and_allow_fallback() {
+        let d = Display {
+            id: 1,
+            primary: true,
+            x: 0,
+            y: 0,
+            w: 3840,
+            h: 2160,
+        };
+        let mut s = Stream::new(1, &[d], Quality::Ultra);
+        let both = VideoOptions {
+            native: true,
+            fps60: true,
+        };
+        let viewer = |options: VideoOptions| Viewer {
+            hevc: true,
+            requested: options.fps(Quality::Ultra),
+            options,
+            report: None,
+            network: None,
+        };
+        s.viewers.insert(1, viewer(both));
+        assert_eq!(s.common_options(), both);
+        s.viewers.insert(2, viewer(VideoOptions::default()));
+        assert_eq!(s.common_options(), VideoOptions::default());
+        s.viewers.remove(&2);
+        s.failed.fps60 = true;
+        assert_eq!(
+            s.common_options(),
+            VideoOptions {
+                native: true,
+                fps60: false
+            }
+        );
+        s.failed = VideoOptions::default();
+        s.quality = Quality::Smooth;
+        assert!(!s.common_options().fps60);
+        s.id = 0;
+        assert_eq!(s.common_options(), VideoOptions::default());
+    }
+    #[test]
+    fn sixty_fps_has_a_hard_cap_and_can_slow_down() {
+        let mut viewers = BTreeMap::new();
+        viewers.insert(
+            1,
+            Viewer {
+                options: VideoOptions {
+                    fps60: true,
+                    native: true,
+                },
+                hevc: false,
+                requested: 60,
+                report: Some((Instant::now(), 500, 9)),
+                network: None,
+            },
+        );
+        let mut rate = Rate {
+            fps: 60,
+            ..Default::default()
+        };
+        assert_eq!(rate.step(&viewers, 60), 60);
+        rate.fps = rate.step(&viewers, 60);
+        assert_eq!(rate.fps, 55);
+        // Sustained congestion can reduce the result further than the cap.
+        assert_eq!(rate.step(&viewers, 30), 25);
+        viewers.get_mut(&1).unwrap().report = None;
+        assert_eq!(rate.step(&viewers, 30), 30);
+        for _ in 0..9 {
+            rate.fps = rate.step(&viewers, 60);
+        }
+        assert_eq!(rate.fps, 60);
+    }
     #[test]
     fn bitrate_requires_new_reports_and_respects_opt_out() {
         let mut rate = Bitrate::default();
@@ -462,6 +615,7 @@ mod tests {
             viewers.insert(
                 id,
                 Viewer {
+                    options: VideoOptions::default(),
                     requested: 30,
                     hevc: true,
                     report: Some((at, 8, 0)),
@@ -509,29 +663,30 @@ mod tests {
                 id,
                 Viewer {
                     hevc: false,
+                    options: VideoOptions::default(),
                     requested,
                     report: Some((Instant::now(), rtt, 0)),
                     network: None,
                 },
             );
         }
-        assert_eq!(rate.step(&users), 30);
+        assert_eq!(rate.step(&users, 30), 30);
         for _ in 0..5 {
-            rate.fps = rate.step(&users);
+            rate.fps = rate.step(&users, 30);
         }
         assert_eq!(rate.fps, 22);
         for v in users.values_mut() {
             v.report = Some((Instant::now(), 600, 0));
         }
         for _ in 0..5 {
-            rate.fps = rate.step(&users);
+            rate.fps = rate.step(&users, 30);
         }
         assert_eq!(rate.fps, 10);
         for v in users.values_mut() {
             v.report = Some((Instant::now(), 10, 0));
         }
         for _ in 0..3 {
-            rate.fps = rate.step(&users);
+            rate.fps = rate.step(&users, 30);
         }
         assert_eq!(rate.fps, 13);
         for v in users.values_mut() {
@@ -540,7 +695,7 @@ mod tests {
         }
         rate.fps = 30;
         for _ in 0..4 {
-            rate.fps = rate.step(&users);
+            rate.fps = rate.step(&users, 30);
         }
         assert_eq!(rate.fps, 25);
     }

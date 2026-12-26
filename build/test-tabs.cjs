@@ -131,6 +131,7 @@ async function run() {
             }
             if (cmd === 'list_devices') {
               window.scans++;
+              if(window.labTrusted)return [{ip:'192.168.1.91',saved:true,trusted:true,id:'lab-id'}];
               if(window.scanFailed)throw '模拟查找失败';
               if(window.missing)return [{...rows[0],offline:true},...rows.slice(1)];
               if(window.blocked)return [{...rows[0],control_reachable:false},...rows.slice(1)];
@@ -837,6 +838,7 @@ async function run() {
     await page.evaluate(()=>window.eventFromWorker('APPROVE once 192.168.1.36 password 1'));
     const [pending] = await cli('host.requests');
     assert.equal(pending.ip,'192.168.1.36');
+    assert.equal((await cli('client.connect',{ip:'192.168.1.91',mode:'trusted'})).error,'busy');
     assert.equal((await cli('host.reject',{id:'r0'})).error,'not_found');
     await click('#allow');
     const [session] = await cli('host.sessions');
@@ -905,6 +907,15 @@ async function run() {
     for (const ip of ['192.168.1.52','192.168.1.53']) await cli('client.connect',{ip,mode:'password',secret:'test-password-0'});
     assert.equal((await cli('client.disconnect_all')).accepted,true);
     assert.deepEqual(await cli('client.sessions'),[]);
+    // A trusted lookup must not leave a hole for the periodic standby restart.
+    await startHost();
+    await page.evaluate(()=>{window.labTrusted=true;window.eventFromWorker('READY')});
+    assert.equal((await cli('client.connect',{ip:'192.168.1.92',mode:'trusted'})).error,'not_found');
+    assert.equal((await cli('host.status')).state,'standby');
+    const trusted=await cli('client.connect',{ip:'192.168.1.91',mode:'trusted'});
+    assert.equal(trusted.accepted,true);
+    assert.equal((await route(trusted.session,'client.disconnect')).accepted,true);
+    await page.evaluate(()=>{window.labTrusted=false});
     await page.setViewportSize({width:430,height:440});
     await click('#in');
     await click('#edit-device-name');

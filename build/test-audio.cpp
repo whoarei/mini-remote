@@ -201,6 +201,130 @@ void checkBacklog() {
             "audio backlog must discard stale packets without affecting video or control");
 }
 
+void checkVideoLimits() {
+    static_assert(video_limits::MaxFrame == 8 * 1024 * 1024);
+    static_assert(video_limits::RetransmitPackets == 8192);
+    video_limits::Recovery recovery;
+    const uint8_t predicted[]{0, 0, 1, 0x41}, idr[]{0, 0, 1, 0x65};
+    require(recovery.check(idr, video_limits::MaxFrame + 1, false) == video_limits::Recovery::Refresh,
+            "too big");
+    require(recovery.check(predicted, sizeof predicted, false) == video_limits::Recovery::Refresh,
+            "predicted after oversize");
+    require(recovery.check(idr, sizeof idr, false) == video_limits::Recovery::Send, "restart at IDR");
+    const uint8_t cra[] = {0, 0, 0, 1, 0x2a, 1};
+    require(recovery.check(cra, sizeof cra, true, sizeof cra - 1) == video_limits::Recovery::Refresh,
+            "HEVC too big");
+    require(recovery.check(cra, sizeof cra, true) == video_limits::Recovery::Send, "restart at HEVC CRA");
+    for (int i = 0; i < 4; ++i)
+        require(recovery.check(idr, sizeof idr, false, 3) ==
+                    (i == 3 ? video_limits::Recovery::Failed : video_limits::Recovery::Refresh),
+                "give up after three failed refreshes");
+    for (bool hevc : {false, true}) {
+        for (int over : {0, 1}) {
+            // A single IDR fragmented into more than 4096 packets still fits the
+            // reassembly limit. Reordering distance is separate from frame size.
+            video_rtp::Receiver r;
+            size_t left = video_limits::MaxFrame - (hevc ? 6 : 5) + over;
+            uint16_t seq = 0;
+            int lost = 0, complete = 0;
+            while (left) {
+                auto n = std::min<size_t>(hevc ? 1097 : 1098, left);
+                std::vector<uint8_t> b((hevc ? 15 : 14) + n, 42);
+                b[0] = 0x80;
+                b[1] = uint8_t((hevc ? 104 : 102) | (left == n ? 128 : 0));
+                b[2] = uint8_t(seq >> 8);
+                b[3] = uint8_t(seq);
+                b[12] = hevc ? 0x62 : 0x7c;
+                if (hevc)
+                    b[13] = 1;
+                b[hevc ? 14 : 13] = uint8_t((hevc ? 19 : 5) | (!seq ? 128 : 0) | (left == n ? 64 : 0));
+                r.push(
+                    b, hevc, [&] { ++lost; },
+                    [&](auto bytes, uint32_t) {
+                        require(bytes.size() == video_limits::MaxFrame, "exact video limit");
+                        ++complete;
+                    });
+                ++seq;
+                left -= n;
+            }
+            require(lost == over && complete == 1 - over, "video limit handling");
+        }
+    }
+    video_rtp::Feedback f;
+    std::vector<uint8_t> packet(14, 0);
+    packet[0] = 0x80;
+    packet[1] = 102;
+    int delivered = 0;
+    auto send = [&](unsigned seq) {
+        packet[2] = uint8_t(seq >> 8);
+        packet[3] = uint8_t(seq);
+        f.push(packet, false, video_rtp::Clock::now(), [&](auto) { ++delivered; });
+    };
+    send(4095);
+    require(!delivered, "do not expire inside reorder window");
+    send(4096);
+    require(delivered == 2 && f.stats.missing == 4095, "expire at reorder boundary");
+}
+
+void checkRetransmissions() {
+    using Clock = video_rtp::Clock;
+    auto start = Clock::time_point{} + 1s;
+    video_rtp::Feedback f;
+    std::vector<uint16_t> seen;
+    auto emit = [&](video_rtp::Packet p) { seen.push_back(uint16_t(p[2] << 8 | p[3])); };
+    auto push = [&](uint16_t seq, auto when) {
+        uint8_t p[13]{0x80, 102, uint8_t(seq >> 8), uint8_t(seq)};
+        f.push(p, false, start + when, emit);
+    };
+    auto nack = [&](auto when) {
+        std::vector<uint16_t> missing;
+        auto msg = f.poll(start + when, emit);
+        if (!msg.empty()) {
+            require(msg.size() >= 16 && msg[1] == 205 && (unsigned(msg[3]) + 1) * 4 == msg.size(),
+                    "NACK length");
+            for (size_t i = 12; i < msg.size(); i += 4) {
+                auto seq = uint16_t(msg[i] << 8 | msg[i + 1]);
+                auto flags = uint16_t(msg[i + 2] << 8 | msg[i + 3]);
+                missing.push_back(seq);
+                for (int bit = 0; bit != 16; ++bit)
+                    if (flags & (1 << bit))
+                        missing.push_back(uint16_t(seq + bit + 1));
+            }
+        }
+        return missing;
+    };
+
+    push(40, 0ms);
+    require(nack(1ms).empty(), "allow reordering");
+    auto first = nack(2ms);
+    require(first.size() == 32 && first.front() == 0 && first.back() == 31 && nack(3ms).empty(),
+            "bounded NACK batch");
+    auto tail = nack(4ms);
+    require(tail.size() == 8 && tail.front() == 32 && tail.back() == 39, "request later holes");
+    for (uint16_t seq = 40; seq > 0; --seq)
+        if (seq != 5)
+            push(seq - 1, 6ms);
+    require(nack(16ms).empty() && nack(17ms) == std::vector<uint16_t>{4} && nack(32ms).empty(),
+            "only retry still-missing packets once");
+    push(42, 33ms);
+    require(nack(35ms) == std::vector<uint16_t>{41} && f.stats.missing == 1 && seen.back() == 40,
+            "newer hole must retain its own deadline");
+    push(41, 36ms);
+    push(41, 37ms);
+    push(4, 38ms);
+    require(seen.size() == 42 && seen.back() == 42 && f.stats.recovered == 40 &&
+                f.stats.requested == 42 && f.stats.missing == 1 && nack(80ms).empty(),
+            "late and duplicate repairs");
+    for (uint32_t i = 43; i < 65534; ++i)
+        push(uint16_t(i), 90ms);
+    push(1, 91ms);
+    require(nack(93ms) == std::vector<uint16_t>{65534, 65535, 0}, "NACK across sequence wrap");
+    for (auto seq : {0, 65535, 65534})
+        push(uint16_t(seq), 94ms);
+    require(seen.back() == 1 && f.stats.recovered == 43 && nack(160ms).empty(),
+            "repair across sequence wrap");
+}
+
 void checkReassembly() {
     Connection peer;
     auto send = [&](uint32_t ts, uint16_t seq, bool end, std::initializer_list<uint8_t> data) {
@@ -256,6 +380,8 @@ void checkReassembly() {
 } // namespace
 
 int main(int argc, char **argv) {
+    checkVideoLimits();
+    checkRetransmissions();
     checkBacklog();
     checkReassembly();
     const char *ip = argc > 1 ? argv[1] : "127.0.0.1";

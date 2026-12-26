@@ -1,4 +1,4 @@
-# mini-remote Android 控制端 0.32.1
+# mini-remote Android 控制端 0.33.0
 
 Android 10 起可用，正式包支持 arm64-v8a 和 x86_64。手机连接 Windows 或 Deepin，使用同一套认证、选屏、输入、设备会话和文件协议。手机不接受远程键鼠，不提供手机屏幕分享。参见[设计说明](../docs/design/16-android.md)。
 
@@ -33,6 +33,7 @@ Android 10 起可用，正式包支持 arm64-v8a 和 x86_64。手机连接 Windo
 
 - **适应屏幕** 保持整幅画面可见。**原始比例** 将一个视频像素映射为一个设备像素。**跟随鼠标** 在指针接近边缘时移动放大后的视口。旋转和分屏保留中心位置，点「复位」可恢复适应屏幕。
 - 触控板速度范围 0.5 至 3 倍。可使用系统识别的蓝牙或 USB 键鼠。硬件键盘转发物理扫描码，系统拦截的组合键需要改用应用快捷键。
+- 远控设置可独立开启「原画分辨率（最高 4K）」和「最高 60 fps」。需要新版电脑和对应硬解支持。流畅档保持最高 15 fps。4K 超清在 30、60 fps 下均以 60 Mbps 为目标。实际帧率会随设备性能和网络变化。
 - 手机默认优先协商 H.265，需硬件和电脑共同支持。初始化或解码失败会回退 H.264。「显示统计」提供帧率、码率、往返时间和丢包估算。软硬解分类来自系统报告。
 - 仅曾经进入可操作状态的免码会话在网络异常时自动重试，最多 5 次。手动断开、后台退出、授权被暂停或撤销均不会自动恢复。连接恢复后重新选择主屏，声音保持静音。
 
@@ -68,7 +69,7 @@ Android Studio 选择 debug 后直接点 Run，命令行也可运行 `./android/
 
 ## 正式签名
 
-- 在仓库根目录修改 Cargo.toml 的产品版本，执行 `python build/version.py --write` 同步桌面版本，再运行 `cargo update --workspace` 同步锁文件并检查差异。Gradle 直接读取工作区版本。主版本、次版本、修订号对应的倍率为 1,000,000、1,000 和 1。0.32.1 的 versionCode 为 32001。
+- 在仓库根目录修改 Cargo.toml 的产品版本，执行 `python build/version.py --write` 同步桌面版本，再运行 `cargo update --workspace` 同步锁文件并检查差异。Gradle 直接读取工作区版本。主版本、次版本、修订号对应的倍率为 1,000,000、1,000 和 1。0.33.0 的 versionCode 为 33000。
 - 首次发布由密钥所有者在 PowerShell 7.4+ 运行 `pwsh -NoProfile -File android/setup-signing.ps1`。默认密钥库位于用户目录下的 `.android/mini-remote-release.p12`，别名为 `mini-remote`。已有库请加 `-Path` 与 `-Alias`。妥善离线备份签名库与密码，切勿提交它们。脚本通过已登录的 gh 配置 whoarei/mini-remote 仓库。
 - 手动配置 GitHub Actions Secrets 时需要 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。私钥密码不同才需要 `ANDROID_KEY_PASSWORD`。把公开证书的 SHA-256 指纹写入仓库变量 `ANDROID_CERT_SHA256`。首次未配置时需在首次正式签名后立即固定，后续发布拒绝不同证书。
 - 本地运行 `pwsh -NoProfile -File android/release.ps1` 时，默认复用上述 Gradle 配置，完成测试、打包和验证。结果保存到 `dist/local`，避免覆盖从 GitHub 下载的同版本 APK。未保存本地密码时仍可在脚本中显式使用 `-Path` 和 `-Alias`，走手动输入密码的流程。

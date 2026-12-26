@@ -211,12 +211,15 @@ fn session(
 struct Timeline {
     #[serde(default)]
     cursor_shape: bool,
+    #[serde(default)]
+    video_modes: bool,
     epoch: u32,
     timestamp: u32,
 }
 impl Timeline {
     fn pause(&mut self, peer: &Peer) -> Result<()> {
         self.cursor_shape = peer.cursor_shape;
+        self.video_modes = peer.video_modes;
         self.epoch = self
             .epoch
             .checked_add(1)
@@ -276,6 +279,8 @@ fn stream(
     let mut requested = mini_core::Quality::High;
     let mut format_pending = false;
     let mut hevc_active = false;
+    let mut extended = false;
+    let mut negotiated = false;
     let mut ack_start = None::<Instant>;
     let mut view = u32::MAX;
     let mut epoch = timeline.epoch;
@@ -430,13 +435,23 @@ fn stream(
                         v.refresh()?;
                     }
                 }
-                Msg::Fallback { epoch: e } if modern && e == epoch && hevc_active => {
-                    hevc_ok = false;
+                Msg::Fallback { epoch: e }
+                    if modern && e == epoch && !format_pending && (hevc_active || extended) =>
+                {
+                    if hevc_active {
+                        hevc_ok = false;
+                    }
                     if let Some(v) = &video {
                         v.fallback()?;
                     }
                 }
-                Msg::View { id, quality } => {
+                Msg::View {
+                    id,
+                    quality,
+                    video: options,
+                } => {
+                    negotiated = peer.video_modes && options.is_some();
+                    let options = options.filter(|_| negotiated).unwrap_or_default();
                     ensure!(
                         if id == 0 {
                             dual
@@ -456,12 +471,12 @@ fn stream(
                     enabled = false;
                     requested = quality;
                     if view == id {
-                        video.as_mut().unwrap().change(quality)?;
+                        video.as_mut().unwrap().change(quality, options)?;
                     } else {
                         drop(video.take());
                         let capture = screen.as_ref().map_or(id, |m| m.id);
                         video = Some(Subscription::join(
-                            &d.list, capture, user, quality, hevc_ok,
+                            &d.list, capture, user, quality, hevc_ok, options,
                         )?);
                     }
                     format_pending = true;
@@ -548,11 +563,13 @@ fn stream(
             }
         }
         if let Some(v) = &mut video {
-            if hevc_active
+            if (hevc_active || extended)
                 && !format_pending
                 && ack_start.is_some_and(|t| t.elapsed() > Duration::from_millis(2800))
             {
-                hevc_ok = false;
+                if hevc_active {
+                    hevc_ok = false;
+                }
                 v.fallback()?;
             }
             match v.poll()? {
@@ -562,7 +579,9 @@ fn stream(
                     hevc,
                     quality,
                     fps,
+                    format,
                 } => {
+                    extended = format.fps == 60 || h > 1080 || (view != 0 && w > 1920);
                     d.release();
                     enabled = false;
                     format_pending = false;
@@ -582,7 +601,7 @@ fn stream(
                     bytes = 0;
                     log(
                         "view",
-                        json!({"epoch":epoch,"display":view,"width":w,"height":h,"quality":quality,"hevc":hevc,"target_fps":fps,"target_mbps":quality.mbps()}),
+                        json!({"epoch":epoch,"display":view,"width":w,"height":h,"quality":quality,"hevc":hevc,"target_fps":fps,"target_mbps":format.mbps}),
                     );
                     // Old viewers reject a profile different from their last request.
                     peer.send(&Msg::Ready {
@@ -593,6 +612,7 @@ fn stream(
                         h,
                         hevc,
                         quality: if modern { quality } else { requested },
+                        video: negotiated.then_some(format),
                     })?;
                 }
                 Update::Frame(b, hevc) => {

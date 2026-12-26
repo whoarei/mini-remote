@@ -584,6 +584,12 @@ int main(int argc, char **argv) {
         return 1;
     Request stream = {StartVideo, -1920, 0, 3840, 1080, 3840, 1080, 30, 16};
     assert(validVideo(stream));
+    assert(validVideo({StartVideo,0,0,3840,2160,3840,2160,60,60,1}));
+    assert(validVideo({StartVideo,0,0,3840,2160,3840,2160,30,60,1}));
+    assert(!validVideo({StartVideo,0,0,3840,2160,3840,2160,60,60,0}));
+    assert(!validVideo({StartVideo,0,0,1920,1080,1920,1080,60,60,1}));
+    assert(!validVideo({StartVideo,0,0,3840,2160,3840,2160,61,60,1}));
+    assert(!validVideo({StartVideo,0,0,3840,2160,3840,2160,60,61,1}));
     for (auto bad : {-1, 1, 3841, 65536, INT_MAX}) {
         stream[5] = bad;
         assert(!validVideo(stream));
