@@ -3,6 +3,7 @@
 #include <wincrypt.h>
 #include <winver.h>
 #include <netfw.h>
+#include <aclapi.h>
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "version.lib")
 #pragma comment(lib, "oleaut32.lib")
@@ -17,6 +18,26 @@
 namespace {
 using namespace machine;
 constexpr auto ConfigRoot = L"SYSTEM\\CurrentControlSet\\Services\\MiniRemoteAccess";
+// Component names and stages are constants, never paths from a directory
+// enumeration, user input, policy data or command lines.
+void setupEvent(PCWSTR stage, PCWSTR component, DWORD error, int result = 0) {
+    HANDLE source = RegisterEventSourceW(nullptr, Service);
+    if (!source)
+        return;
+    wchar_t message[256]{};
+    swprintf_s(message, L"service_setup stage=%ls file=%ls win32=%lu result=%d", stage,
+               *component ? component + 1 : L"MiniRemoteSession", error, result);
+    PCWSTR strings[]{message};
+    ReportEventW(source, error || result ? EVENTLOG_ERROR_TYPE : EVENTLOG_INFORMATION_TYPE, 0, 1002,
+                 nullptr, 1, 0, strings, nullptr);
+    DeregisterEventSource(source);
+}
+bool trustedPrincipal(PSID value) {
+    return IsWellKnownSid(value, WinLocalSystemSid) || IsWellKnownSid(value, WinBuiltinAdministratorsSid) ||
+           // Windows Modules Installer owns Program Files and inherits full access.
+           sid(value) == L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+}
+#include "session_files.inc"
 constexpr auto DllHash = L"2c80edaf1900e09d62a8cc71c5495f91c2a2b4606565a49b4c0c248ddf5bf2bc";
 // Use the numeric version embedded by Tauri, never the localized version string.
 ULONGLONG productVersion(const std::wstring &path) {
@@ -168,42 +189,18 @@ bool firewall(const std::wstring &exe, bool enable) {
     }
     return true;
 }
-bool stopService(SC_HANDLE handle) {
-    if (!handle)
-        return true;
-    SERVICE_STATUS state{};
-    ControlService(handle, SERVICE_CONTROL_STOP, &state);
-    for (int i = 0; i < 300; ++i) {
-        if (!QueryServiceStatus(handle, &state))
-            return false;
-        if (state.dwCurrentState == SERVICE_STOPPED)
-            return true;
-        Sleep(100);
-    }
-    return false;
-}
-bool removeService(SC_HANDLE handle) {
-    return !handle || (stopService(handle) && DeleteService(handle));
-}
-bool removeFiles(const std::wstring &dir) {
-    for (auto component : {Program, Worker, Library}) {
-        const auto path = dir + component;
-        for (int i = 0; i < 30; ++i) {
-            if (DeleteFileW(path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND)
-                break;
-            Sleep(50);
-        }
-    }
-    return RemoveDirectoryW(dir.c_str()) != FALSE;
-}
-bool start(SC_HANDLE service) {
-    if (!StartServiceW(service, 0, nullptr))
+#include "session_stop.inc"
+bool start(SC_HANDLE service, PCWSTR component = Worker) {
+    if (!StartServiceW(service, 0, nullptr)) {
+        setupEvent(L"start", component, GetLastError());
         return false;
+    }
     for (int i = 0; i < 240; ++i) {
         if (pid(service))
             return true;
         Sleep(50);
     }
+    setupEvent(L"start", component, ERROR_TIMEOUT);
     return false;
 }
 void retryOnFailure(SC_HANDLE service) {
@@ -223,77 +220,35 @@ bool desktopReady() {
     }
     return false;
 }
-int install(const std::wstring &hash, const std::wstring &profileHash) {
-    const auto dir = imageDir(), account = currentUser(), source = self();
-    if (dir.empty() || account.empty() || source.empty() ||
-        FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
-        return 2;
-    const auto base = source.substr(0, source.rfind(L'\\') + 1);
-    std::vector<BYTE> helper, app, dll, profile;
-    if (!payload(source, helper, 8 << 20) || !payload(base + L"access.bin", app, 256 << 20) ||
-        !digestOk(app, hash) || !payload(base + L"channel.bin", dll, 8 << 20) ||
-        !digestOk(dll, DllHash) || !payload(base + L"policy.bin", profile, 2 << 20) ||
-        !digestOk(profile, profileHash))
-        return 4;
-    Sc manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE));
-    if (!manager || !CreateDirectoryW(dir.c_str(), nullptr))
-        return 3;
-    const auto broker = L"\"" + dir + Program + L"\" --service " + account + L" " + hash;
-    const auto network = L"\"" + dir + Worker + L"\" --access-service";
-    const DWORD rights =
-        SERVICE_START | SERVICE_STOP | DELETE | SERVICE_QUERY_STATUS | SERVICE_CHANGE_CONFIG;
-    Sc desk, access;
-    int result = 5;
-    if (stage(dir + Program, helper) && stage(dir + Worker, app) && stage(dir + Library, dll)) {
-        desk.reset(CreateServiceW(manager.get(), Service, L"mini-remote · 控制台桌面", rights,
-                                  SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
-                                  broker.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr));
-        if (desk)
-            access.reset(CreateServiceW(manager.get(), Access, L"mini-remote · 远程访问", rights,
-                                        SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
-                                        SERVICE_ERROR_NORMAL, network.c_str(), nullptr, nullptr,
-                                        L"MiniRemoteSession\0", L"NT AUTHORITY\\LocalService", nullptr));
-        SERVICE_SID_INFO serviceInfo{SERVICE_SID_TYPE_UNRESTRICTED};
-        if (access &&
-            ChangeServiceConfig2W(access.get(), SERVICE_CONFIG_SERVICE_SID_INFO, &serviceInfo) &&
-            storePolicy(profile, account)) {
-            retryOnFailure(desk.get());
-            retryOnFailure(access.get());
-            if (!firewall(dir + Worker, true))
-                result = 10;
-            else if (start(desk.get())) {
-                if (!desktopReady())
-                    result = 11;
-                else if (start(access.get()))
-                    return 0;
-            }
-            firewall(dir + Worker, false);
-        }
-    }
-    removeService(access.get());
-    removeService(desk.get());
-    removeFiles(dir);
-    return result;
-}
 #include "session_configure.inc"
 #include "session_upgrade.inc"
-int uninstall() {
-    const auto dir = imageDir();
-    if (dir.empty() || FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
-        return 2;
-    const DWORD rights = SERVICE_STOP | SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | DELETE;
-    auto desk = machine::open(Service, rights);
-    auto access = machine::open(Access, rights);
-    if (!desk ||
-        !command(desk.get()).starts_with(L"\"" + dir + Program + L"\" --service " + currentUser() + L" "))
-        return 6;
-    if (access && command(access.get()) != L"\"" + dir + Worker + L"\" --access-service")
-        return 6;
-    if (!removeService(access.get()) || !removeService(desk.get()))
-        return 7;
-    access.reset();
-    desk.reset();
-    firewall(dir + Worker, false);
-    return removeFiles(dir) ? 0 : 8;
+
+// An access-only remnant has no broker command line carrying the owner.
+// Require the explicit account ACE created by storePolicy, not membership
+// in Administrators or the caller-writable contents of Rules.
+bool ownsAccessRules(const std::wstring &account) {
+    HKEY key{};
+    const auto path = std::wstring(ConfigRoot) + L"\\Rules";
+    if (account.empty() || RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), 0, READ_CONTROL, &key))
+        return false;
+    PACL acl{};
+    PSECURITY_DESCRIPTOR sd{};
+    const auto result = GetSecurityInfo(key, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION,
+                                        nullptr, nullptr, &acl, nullptr, &sd);
+    RegCloseKey(key);
+    Local storage(sd);
+    if (result || !acl || !IsValidAcl(acl))
+        return false;
+    for (DWORD i = 0; i < acl->AceCount; ++i) {
+        void *entry = nullptr;
+        if (!GetAce(acl, i, &entry))
+            return false;
+        auto ace = static_cast<ACCESS_ALLOWED_ACE *>(entry);
+        if (ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE && !ace->Header.AceFlags &&
+            ace->Mask == 0x20003 && sid(&ace->SidStart) == account)
+            return true;
+    }
+    return false;
 }
+#include "session_lifecycle.inc"
 } // namespace

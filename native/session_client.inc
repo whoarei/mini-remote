@@ -1,5 +1,5 @@
 // User application setup and LocalService side of the console channel.
-#include "session_service.hpp"
+#include "session_registration.hpp"
 #include <shellapi.h>
 #include <mutex>
 namespace {
@@ -72,16 +72,8 @@ extern "C" bool win_network_ready() {
     return SetServiceStatus(networkControl, &status) != FALSE;
 }
 extern "C" int win_service_status(const wchar_t *hash) {
-    auto broker = machine::open(Service, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS);
-    if (!broker)
-        return GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST ? 0 : -1;
-    const auto user = currentUser(), cmd = command(broker.get());
-    if (user.empty() || cmd.find(L"\" --service " + user + L" ") == std::wstring::npos)
-        return 3;
-    if (!cmd.ends_with(std::wstring(L" ") + hash))
-        return 4;
-    auto network = machine::open(Access, SERVICE_QUERY_STATUS);
-    return pid(broker.get()) && pid(network.get()) ? 1 : 2;
+    const Registration services(SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS);
+    return registrationStatus(services, imageDir(), currentUser(), hash);
 }
 extern "C" int win_service_setup(const wchar_t *path, const wchar_t *args) {
     const auto user = currentUser();
@@ -98,7 +90,8 @@ extern "C" int win_service_setup(const wchar_t *path, const wchar_t *args) {
         return GetLastError() == ERROR_CANCELLED ? -2 : -1;
     Handle process(info.hProcess);
     DWORD code;
-    if (!process || WaitForSingleObject(process.get(), 60000) != WAIT_OBJECT_0 ||
+    // Two SCM stops, process exit, cleanup retries and a failed-start rollback.
+    if (!process || WaitForSingleObject(process.get(), 150000) != WAIT_OBJECT_0 ||
         !GetExitCodeProcess(process.get(), &code))
         return -1;
     return int(code);

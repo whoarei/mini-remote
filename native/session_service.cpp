@@ -3,7 +3,7 @@
 #define MR_DESKTOP_AGENT
 static bool bindIndicatorThread();
 #include "windows_host.cpp"
-#include "session_service.hpp"
+#include "session_registration.hpp"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <bcrypt.h>
@@ -20,14 +20,6 @@ std::atomic<bool> stopping{false}, changed{false};
 HANDLE wake;
 SERVICE_STATUS_HANDLE control;
 
-std::wstring imageDir() {
-    PWSTR path = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr, &path)))
-        return {};
-    std::wstring dir = std::wstring(path) + L"\\MiniRemoteSession";
-    CoTaskMemFree(path);
-    return dir;
-}
 std::wstring self() {
     wchar_t path[32768];
     DWORD n = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
@@ -101,15 +93,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     if (!args)
         return 1;
     machine::Local storage(args);
-    if (count == 6 && machine::currentUser() == args[5] && selectSources(args[4]) && !wcscmp(args[1], L"--install"))
-        return install(args[2], args[3]);
-    if (count == 6 && !wcscmp(args[1], L"--configure") && machine::currentUser() == args[5] &&
-        selectSources(args[4]) && SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
-        return configure(args[2], args[3]);
     if (count == 6 && !wcscmp(args[1], L"--upgrade"))
         return machine::currentUser() == args[5] ? upgrade(args[2], args[3], args[4]) : 9;
-    if (count == 3 && !wcscmp(args[1], L"--remove"))
-        return machine::currentUser() == args[2] ? uninstall() : 9;
+    if ((count == 6 && (!wcscmp(args[1], L"--install") || !wcscmp(args[1], L"--configure"))) ||
+        (count == 3 && !wcscmp(args[1], L"--remove"))) {
+        if (machine::currentUser() != args[count - 1])
+            return 9;
+        // Share the upgrade helper's lock, across all sessions and user accounts.
+        Handle lock(CreateMutexW(nullptr, TRUE, L"Global\\MiniRemoteSessionUpgrade"));
+        if (!lock || GetLastError() == ERROR_ALREADY_EXISTS)
+            return 30;
+        if (count == 6 && !selectSources(args[4]))
+            return 1;
+        const bool installing = !wcscmp(args[1], L"--install");
+        const auto action = count == 3 ? L"remove" : installing ? L"install" : L"configure";
+        setupEvent(L"begin", L"", 0);
+        int result = 2;
+        if (count == 3)
+            result = uninstall();
+        else if (installing)
+            result = install(args[2], args[3]);
+        else if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
+            result = configure(args[2], args[3]);
+        setupEvent(action, L"", 0, result);
+        return result;
+    }
     if (count == 2 && !wcscmp(args[1], L"--desktop"))
         return agent();
     if (count != 4 || wcscmp(args[1], L"--service") || machine::currentUser() != L"S-1-5-18")

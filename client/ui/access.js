@@ -384,12 +384,13 @@ window.hostAccess=(()=>{
       $('#access-cancel').hidden=!edited()&&!serviceEdited();
       $('#revoke-all').hidden=saved.readable!==false&&!saved.password&&!saved.devices.length;
       state=value;
-      const install=state==='absent', update=state==='ready'||state==='stopped'||state==='legacy';
+      const install=state==='absent'||state==='residual', update=state==='ready'||state==='stopped'||state==='legacy';
       const available=install||update;
       const validIp=candidates(saved).some(ip=>local.addresses.includes(ip));
       manage.textContent=install?'安装服务':'更新服务配置';
       manage.hidden=!available;
-      remove.hidden=install||(!update&&state!=='outdated');
+      remove.hidden=!update&&state!=='outdated'&&state!=='incomplete';
+      remove.textContent=state==='incomplete'?'清理剩余服务':'卸载服务';
       pause.hidden=!update;
       pause.textContent=hostPaused?'恢复访问':'暂停访问';
       options.hidden=!available||hostPaused;
@@ -401,7 +402,8 @@ window.hostAccess=(()=>{
         '勾选后，知道密码的人无需绑定即可控制整机。';
       if(!available){
         const missingIp=saved.machine_ip&&local.addresses.length&&!local.addresses.includes(saved.machine_ip);
-        hint.textContent=state==='outdated'?'服务与当前程序版本不同。'+
+        hint.textContent=state==='incomplete'?'远控服务安装不完整。请用原管理账户清理剩余服务，再点「安装服务」。':
+          state==='outdated'?'服务与当前程序版本不同。'+
           (missingIp?'服务保存的 IP 已不可用，请先恢复原网卡或组网连接。':'')+
           '可在「设置 → 软件更新」中一并升级，无需先卸载服务。升级前请保留备用连接。':
           state==='other_user'?'由其他系统账户管理。':'暂时无法读取服务状态。';
@@ -410,7 +412,8 @@ window.hostAccess=(()=>{
       else if(dirty()||invalidNetwork())hint.textContent='请先保存上方的网卡和桌面访问设置。';
       else if(!validIp)hint.textContent='正在等待所选网卡连接网络。';
       else {
-        const status=install?'长期访问需要安装服务。':state==='stopped'?'服务已停止。':'服务运行中。';
+        const status=state==='residual'?'发现旧目录，安装服务时会检查并隔离残留文件。':
+          install?'长期访问需要安装服务。':state==='stopped'?'服务已停止。':'服务运行中。';
         hint.textContent=status+(update&&needsNetworkUpdate(saved)?'监听网卡已改变，请更新服务配置。':
           state==='ready'&&listeningIps(saved).length<candidates(saved).length?'部分地址未能监听，请检查 TCP 47321 端口占用。':
           !selected?'仅在桌面解锁且托盘运行时接受长期访问。':
@@ -431,7 +434,9 @@ window.hostAccess=(()=>{
       if(!deleting&&(manage.disabled||dirty()))return;
       const devices=deleting?[]:chosen(),password=!deleting&&machinePassword.checked;
       const methods=[password?'长期密码':'',devices.length?devices.length+' 台可信设备':''].filter(Boolean).join('和');
-      const message=deleting?'卸载远控服务并停止长期访问。桌面绑定和密码会保留。':
+      const message=deleting?(state==='incomplete'?'清理剩余的远控服务。桌面绑定和密码会保留，清理后需重新安装服务。':
+        '卸载远控服务并停止长期访问。桌面绑定和密码会保留。'):
+        (state==='residual'?'将检查旧目录，安装成功后清理旧版服务文件。':'')+
         (methods?'允许通过'+methods+'在登录前、锁屏和退出托盘后控制本机。':'仅在桌面解锁且托盘运行时接受长期访问。')+
         (initial.mode==='all'?'将监听所有 IPv4 网卡，包括新接入的网络。':'监听网卡为 '+initial.ids.map(id=>rows.get(id)?.name||id).join('、')+'。')+
         (install?'将安装开机服务。':'将替换整机授权并重启访问服务，已有连接会断开。')+
@@ -442,9 +447,13 @@ window.hostAccess=(()=>{
         if(await write(async()=>{
           result=await invoke('remote_service_manage',{action,devices,password,restricted:restrict.checked,...protectedArgs()});
         },message))showToast(result==='ready'?(install?'远控服务已启用':'服务配置已更新'):result==='absent'?'已卸载远控服务':'请检查服务状态');
-      }catch(e){hint.textContent=String(e)}
+      }catch(e){
+        // The helper may already have removed a registration before a cleanup error.
+        if(!linuxDesktop)showService(await invoke('remote_service_status').catch(()=>state));
+        hint.textContent=String(e);
+      }
     }
-    manage.onclick=()=>configure(state==='absent'?'install':'update');
+    manage.onclick=()=>configure(state==='absent'||state==='residual'?'install':'update');
     remove.onclick=()=>configure('remove');
 
   }

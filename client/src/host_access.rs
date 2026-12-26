@@ -290,7 +290,7 @@ pub fn use_service(ip: Ipv4Addr) -> Result<bool> {
     let listen = Store::load()?.network();
     ensure!(listen.current().contains(&ip), "当前网卡未启用远控监听");
     match crate::session_service::status() {
-        "absent" => Ok(false),
+        "absent" | "residual" => Ok(false),
         "ready" => {
             ensure!(
                 crate::session_service::approved_network().as_ref() == Some(&listen),

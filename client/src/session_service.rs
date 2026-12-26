@@ -67,6 +67,8 @@ fn status_for_hash(hash: &str) -> &'static str {
         2 => "stopped",
         3 => "other_user",
         4 => "outdated",
+        5 => "residual",
+        6 => "incomplete",
         _ => "unknown",
     }
 }
@@ -380,6 +382,22 @@ pub enum ServiceAction {
 }
 
 fn setup(action: ServiceAction, profile: Option<&Profile>) -> Result<i32> {
+    let phase = match action {
+        ServiceAction::Install => "install",
+        ServiceAction::Update => "configure",
+        ServiceAction::Remove => "remove",
+    };
+    let result = run_setup(action, profile);
+    let (reason, code) = match &result {
+        Ok(0) => ("completed", Some(0)),
+        Ok(code) => ("helper_failed", Some(*code)),
+        Err(_) => ("prepare_failed", None),
+    };
+    mini_core::telemetry::upgrade("service_setup", phase, reason, code);
+    result
+}
+
+fn run_setup(action: ServiceAction, profile: Option<&Profile>) -> Result<i32> {
     let dir = tempfile::Builder::new()
         .prefix("mini-remote-setup-")
         .tempdir()?;
@@ -420,10 +438,23 @@ fn setup(action: ServiceAction, profile: Option<&Profile>) -> Result<i32> {
 }
 pub fn remove_for_uninstall() -> bool {
     match status() {
-        "ready" | "stopped" | "outdated" => matches!(setup(ServiceAction::Remove, None), Ok(0)),
-        "absent" | "other_user" => true,
+        "ready" | "stopped" | "outdated" | "incomplete" => {
+            matches!(setup(ServiceAction::Remove, None), Ok(0))
+        }
+        "absent" | "residual" | "other_user" => true,
         _ => false,
     }
+}
+fn permits(action: ServiceAction, state: &str) -> bool {
+    matches!(
+        (action, state),
+        (ServiceAction::Install, "absent" | "residual")
+            | (ServiceAction::Update, "ready" | "stopped")
+            | (
+                ServiceAction::Remove,
+                "ready" | "stopped" | "outdated" | "incomplete"
+            )
+    )
 }
 #[tauri::command]
 pub async fn remote_service_manage(
@@ -440,11 +471,8 @@ pub async fn remote_service_manage(
             return Err("请先结束被控或分享会话".to_owned());
         }
         let state = status();
-        match (action, state) {
-            (ServiceAction::Install, "absent")
-            | (ServiceAction::Update, "ready" | "stopped")
-            | (ServiceAction::Remove, "ready" | "stopped" | "outdated") => {}
-            _ => return Err("服务状态或版本已变化，请刷新本机页后重试".into()),
+        if !permits(action, state) {
+            return Err("服务状态或版本已变化，请刷新本机页后重试".into());
         }
         let profile = (action != ServiceAction::Remove)
             .then(|| {
@@ -473,12 +501,17 @@ pub async fn remote_service_manage(
             14 => Err("配置已写入，访问服务启动失败，请检查 Windows 服务并重试".into()),
             6 => Err("服务版本、路径或管理账户不匹配，请检查安装状态".into()),
             -2 => Err("已取消管理员授权".into()),
-            3 => Err("无法创建服务目录，请检查是否已安装或有旧版残留".into()),
+            3 => Err("无法创建远控服务目录，请检查管理员权限和系统盘空间".into()),
             4 => Err("安装文件校验失败，请使用同一安装包中的程序和组件".into()),
+            7 => Err("未能停止或移除全部服务，请关闭服务管理窗口后重试".into()),
             9 => Err("请使用当前 Windows 账户确认管理员授权".into()),
             8 => Err("服务已移除，请检查 Program Files 下的 MiniRemoteSession 目录".into()),
             10 => Err("无法更新防火墙规则，服务未启动，请重试".into()),
             11 => Err("控制台进程未就绪，已取消安装。请检查本机显示器和 Windows 服务日志".into()),
+            15 => Err("服务目录含未知文件、链接或权限异常，已保留原文件。请检查 Program Files 下的 MiniRemoteSession 目录".into()),
+            16 => Err("远控服务文件仍被占用或无法移动，请关闭占用程序或重启后重试".into()),
+            17 => Err("安装回滚未完成，请保留服务目录并在 Windows 应用程序日志中查看 MiniRemoteSession 事件 1002".into()),
+            30 => Err("另一个服务安装或升级任务正在运行，请稍后重试".into()),
             code => Err(format!(
                 "无人值守服务操作失败（{code}），请检查管理员权限和系统事件日志"
             )),
@@ -490,6 +523,27 @@ pub async fn remote_service_manage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn leftover_files_and_partial_registrations_require_different_actions() {
+        use ServiceAction::*;
+        for state in ["absent", "residual"] {
+            assert!(permits(Install, state));
+            assert!(!permits(Update, state) && !permits(Remove, state));
+        }
+        for state in ["incomplete", "outdated"] {
+            assert!(permits(Remove, state));
+            assert!(!permits(Install, state) && !permits(Update, state));
+        }
+        for state in ["ready", "stopped"] {
+            assert!(permits(Update, state) && permits(Remove, state));
+            assert!(!permits(Install, state));
+        }
+        for state in ["unknown", "other_user"] {
+            assert!(![Install, Update, Remove]
+                .into_iter()
+                .any(|a| permits(a, state)));
+        }
+    }
     #[test]
     fn ordinary_settings_cannot_expand_machine_access() {
         let ip = Ipv4Addr::new(192, 168, 0, 8);
@@ -531,7 +585,7 @@ mod tests {
         assert_eq!(digest().unwrap().len(), 64);
         assert!(matches!(
             status(),
-            "absent" | "ready" | "stopped" | "other_user" | "outdated"
+            "absent" | "residual" | "incomplete" | "ready" | "stopped" | "other_user" | "outdated"
         ));
     }
 

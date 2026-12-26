@@ -377,7 +377,7 @@ fn prepare(version: &str, package: Package) -> Result<Prepared> {
 // service ownership, binaries, console agent and listener before and at commit.
 fn startup_condition(service: &str, enabled: bool, protocol: i32) -> (bool, &'static str) {
     match service {
-        "absent" => (true, "no_service"),
+        "absent" | "residual" => (true, "no_service"),
         "ready" if !enabled => (true, "access_disabled"),
         "ready" if protocol == 2 => (true, "rdp_registration_deferred"),
         "ready" => (false, "await_registration"),
@@ -711,7 +711,7 @@ mod tests {
                 (false, "await_registration")
             );
         }
-        for bad in ["stopped", "other_user", "outdated", "unknown"] {
+        for bad in ["stopped", "other_user", "outdated", "incomplete", "unknown"] {
             assert_eq!(
                 startup_condition(bad, true, 2),
                 (false, "service_unavailable")
@@ -722,6 +722,7 @@ mod tests {
             (true, "access_disabled")
         );
         assert_eq!(startup_condition("absent", true, 0), (true, "no_service"));
+        assert_eq!(startup_condition("residual", true, 0), (true, "no_service"));
     }
 
     fn asset(name: &str, bytes: &[u8]) -> Asset {

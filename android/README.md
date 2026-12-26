@@ -1,4 +1,4 @@
-# mini-remote Android 控制端 0.32.0
+# mini-remote Android 控制端 0.32.1
 
 Android 10 起可用，正式包支持 arm64-v8a 和 x86_64。手机连接 Windows 或 Deepin，使用同一套认证、选屏、输入、设备会话和文件协议。手机不接受远程键鼠，不提供手机屏幕分享。参见[设计说明](../docs/design/16-android.md)。
 
@@ -68,7 +68,7 @@ Android Studio 选择 debug 后直接点 Run，命令行也可运行 `./android/
 
 ## 正式签名
 
-- 在仓库根目录修改 Cargo.toml 的产品版本，执行 `python build/version.py --write` 同步桌面版本，再运行 `cargo update --workspace` 同步锁文件并检查差异。Gradle 直接读取工作区版本。主版本、次版本、修订号对应的倍率为 1,000,000、1,000 和 1。0.32.0 的 versionCode 为 32000。
+- 在仓库根目录修改 Cargo.toml 的产品版本，执行 `python build/version.py --write` 同步桌面版本，再运行 `cargo update --workspace` 同步锁文件并检查差异。Gradle 直接读取工作区版本。主版本、次版本、修订号对应的倍率为 1,000,000、1,000 和 1。0.32.1 的 versionCode 为 32001。
 - 首次发布由密钥所有者在 PowerShell 7.4+ 运行 `pwsh -NoProfile -File android/setup-signing.ps1`。默认密钥库位于用户目录下的 `.android/mini-remote-release.p12`，别名为 `mini-remote`。已有库请加 `-Path` 与 `-Alias`。妥善离线备份签名库与密码，切勿提交它们。脚本通过已登录的 gh 配置 whoarei/mini-remote 仓库。
 - 手动配置 GitHub Actions Secrets 时需要 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`。私钥密码不同才需要 `ANDROID_KEY_PASSWORD`。把公开证书的 SHA-256 指纹写入仓库变量 `ANDROID_CERT_SHA256`。首次未配置时需在首次正式签名后立即固定，后续发布拒绝不同证书。
 - 本地运行 `pwsh -NoProfile -File android/release.ps1` 时，默认复用上述 Gradle 配置，完成测试、打包和验证。结果保存到 `dist/local`，避免覆盖从 GitHub 下载的同版本 APK。未保存本地密码时仍可在脚本中显式使用 `-Path` 和 `-Alias`，走手动输入密码的流程。

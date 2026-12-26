@@ -26,6 +26,10 @@ async function run(){
      window.setTimeout=(f,ms,...args)=>ms===15000?(window.retryListen=f):schedule(f,ms,...args);
     }
    let config={ip:local,password:false,confirm:true,enabled:false,devices:[]};
+   if(['?residual','?incomplete'].includes(location.search)){
+     window.broker=location.search.slice(1);
+     config={...config,password:true,enabled:true,restricted:true};
+   }
    if(location.search.endsWith('nics')||location.search==='?unresolved'){
      config.listen={mode:location.search.endsWith('nics')?'all':'pending'};
      config.adapters=[{id:'ethernet',name:'以太网',addresses:[local]},
@@ -271,6 +275,29 @@ async function run(){
     await page.evaluate(()=>localStorage.clear());
   }
   console.log('All adapters, explicit multi-selection, DHCP and unresolved migration passed');
+  for(const state of ['residual','incomplete']){
+    await page.goto(url+'?'+state);
+    await click('#in');
+    await get('#service-status').filter({hasText:state==='residual'?'旧目录':'安装不完整'}).waitFor();
+    assert.equal(await page.evaluate(()=>window.standby),undefined);
+    if(state==='incomplete'){
+      assert(await get('#service-manage').isHidden());
+      assert.match(await get('#service-remove').textContent(),/清理/);
+      page.once('dialog',d=>d.dismiss());await click('#service-remove');
+      assert.equal(await page.evaluate(()=>window.serviceRequest),undefined);
+      page.once('dialog',d=>d.accept());await click('#service-remove');
+      assert.equal(await page.evaluate(()=>window.serviceRequest.action),'remove');
+      await get('#service-manage').waitFor();
+    }
+    assert.equal(await get('#service-manage').textContent(),'安装服务');
+    assert(!await get('#service-password').isChecked());
+    assert(await get('#service-restrict').isChecked());
+    page.once('dialog',d=>d.accept());await click('#service-manage');
+    assert.deepEqual(await page.evaluate(()=>window.serviceRequest),
+      {action:'install',devices:[],password:false,restricted:true});
+    await get('#service-manage').filter({hasText:'更新服务配置'}).waitFor();
+  }
+  console.log('Residual folder recovery and partial registration cleanup passed');
   for(const missingIp of [false,true]){
     await page.goto(url+(missingIp?'?outdated-ip':'?outdated'));
     await click('#in');
