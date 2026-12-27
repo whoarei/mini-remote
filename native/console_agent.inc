@@ -8,7 +8,7 @@ std::wstring selected;
 std::atomic<bool> dismissed{false};
 std::array<std::atomic<unsigned>, 16> disconnects{};
 std::array<unsigned, 16> members{};
-enum class DesktopUse { Probe, Control, Indicator };
+enum class DesktopUse { Probe, Control, Indicator, Capture };
 bool consoleDesktop(DesktopUse use);
 // Release held keys/buttons on pipe loss, but never replay input onto
 // another desktop. Only the current down state is kept.
@@ -276,6 +276,156 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
     }
 }
 
+// The command thread owns the authenticated pipe and all input. A single
+// worker owns every encoder from StartVideo to EndVideo, including COM,
+// duplication surfaces and teardown. There is no queue of captured frames.
+class ConsoleVideo {
+    bool encoding[17]{};
+    Handle work, done, notice;
+    std::thread worker;
+    std::atomic<bool> stopping{false};
+    Request job{};
+    int length = -1;
+    bool pending = false;
+
+    int execute(const Request &r) {
+        selectVideo(r[9]);
+        return handleRequest(r, output.data(), encoding[r[9]]);
+    }
+    void closeEncoders() {
+        for (int view = 0; view < int(ARRAYSIZE(encoding)); ++view) {
+            if (encoding[view]) {
+                selectVideo(view);
+                win_video_stop();
+            }
+        }
+    }
+    void run() {
+        // The worker never injects input. Bind only to the same Default
+        // desktop already selected by the command thread.
+        length = consoleDesktop(DesktopUse::Capture) ? 0 : -1;
+        SetEvent(done.get());
+        if (length < 0)
+            return;
+        while (WaitForSingleObject(work.get(), INFINITE) == WAIT_OBJECT_0 && !stopping) {
+            length = execute(job);
+            if (job[0] == Frame && job[3] == 1)
+                SetEvent(notice.get());
+            SetEvent(done.get());
+        }
+        closeEncoders();
+    }
+
+  public:
+    std::vector<BYTE> output = std::vector<BYTE>(MaxVideo);
+    bool start(const std::wstring &listener) {
+        if (_wcsicmp(selected.c_str(), L"Default") || listener.empty())
+            return false;
+        // Only the verified service needs SYNCHRONIZE. Never adopt a named
+        // object that predates this agent, and keep the private completion
+        // event separate so a wake hint can never release unfinished data.
+        auto sd = security(L"D:P(A;;GA;;;SY)(A;;0x00100000;;;" + listener + L")");
+        if (!sd)
+            return false;
+        SECURITY_ATTRIBUTES sa{sizeof(sa), sd.get(), FALSE};
+        auto event = frameEvent(GetCurrentProcessId());
+        SetLastError(ERROR_SUCCESS);
+        auto h = CreateEventW(&sa, TRUE, FALSE, event.c_str());
+        const bool exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        notice.reset(h);
+        if (!notice || exists)
+            return false;
+        work.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        done.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        if (!work || !done)
+            return false;
+        try {
+            worker = std::thread(&ConsoleVideo::run, this);
+        } catch (const std::system_error &) {
+            return false;
+        }
+        if (WaitForSingleObject(done.get(), INFINITE) == WAIT_OBJECT_0 && length == 0)
+            return true;
+        worker.join();
+        return false;
+    }
+    ~ConsoleVideo() {
+        if (worker.joinable()) {
+            stopping = true;
+            SetEvent(work.get());
+            worker.join();
+        } else {
+            closeEncoders();
+        }
+    }
+    int call(const Request &r) {
+        if (r[9] < 0 || r[9] >= int(ARRAYSIZE(encoding)))
+            return -1;
+        if (r[0] == PollFrame) {
+            if (!pending || job[0] != Frame || r[9] != job[9])
+                return -1;
+        } else {
+            if (pending || !videoCommand(r[0]))
+                return -1;
+            if (!worker.joinable())
+                return execute(r);
+            const bool defer = r[0] == Frame && r[3] == 1;
+            if (defer && !ResetEvent(notice.get()))
+                return -1;
+            job = r;
+            pending = true;
+            if (!SetEvent(work.get()))
+                return -1;
+            if (defer)
+                return FramePending;
+        }
+        if (WaitForSingleObject(done.get(), INFINITE) != WAIT_OBJECT_0)
+            return -1;
+        pending = false;
+        return length;
+    }
+};
+
+int serveConsole(HANDLE pipe, unsigned offered, const std::wstring &listener) {
+    ConsoleVideo video;
+    unsigned features = offered & TimingFeature;
+    if ((offered & AsyncFrameFeature) && video.start(listener))
+        features |= AsyncFrameFeature;
+    int length = features ? int(sizeof(features)) : 0;
+    if (!machine::write(pipe, &length, sizeof(length)) ||
+        (length && !machine::write(pipe, &features, sizeof(features))))
+        return 1;
+
+    // The largest non-video response is a cursor header, hotspot and RGBA.
+    std::vector<BYTE> control(cursor_capture::header + 4 + 4 * cursor_capture::side * cursor_capture::side);
+    Request request{};
+    while (machine::read(pipe, request.data(), sizeof(request))) {
+        if (request[9] < 0 || request[9] > 16)
+            break;
+        const auto op = request[0];
+        const bool media = videoCommand(op) || op == PollFrame;
+        bool unused = false;
+        length = media ? video.call(request) : handleRequest(request, control.data(), unused);
+        if (!defaultDesktop())
+            length = dismissed ? -2 : -1;
+        const auto &response = media ? video.output : control;
+        if (length > int(response.size()) || !machine::write(pipe, &length, sizeof(length)))
+            break;
+        if ((op == Input && length == InputRejected) ||
+            (op == Frame && length == FramePending))
+            continue;
+        if (length < 0) {
+            if (length == -2)
+                FlushFileBuffers(pipe);
+            break;
+        }
+        if (!machine::write(pipe, response.data(), length))
+            break;
+    }
+    releaseInput();
+    return 0;
+}
+
 int agent() {
     if (currentUser() != L"S-1-5-18" || !ProcessIdToSessionId(GetCurrentProcessId(), &consoleId) ||
         !activeSession())
@@ -314,40 +464,7 @@ int agent() {
     if (!machine::read(pipe.get(), request.data(), sizeof(request)) || request[0] != Begin ||
         !request[1] || !bindConsoleThread())
         return 1;
-    const unsigned features = unsigned(request[2]) & TimingFeature;
-    int length = features ? int(sizeof(features)) : 0;
-    if (!machine::write(pipe.get(), &length, sizeof(length)) ||
-        (length && !machine::write(pipe.get(), &features, sizeof(features))))
-        return 1;
-    std::vector<BYTE> buffer(MaxVideo);
-    bool encoding[17]{};
-    while (machine::read(pipe.get(), request.data(), sizeof(request))) {
-        int view = request[9];
-        if (view < 0 || view >= int(ARRAYSIZE(encoding)))
-            break;
-        selectVideo(view);
-        length = handleRequest(request, buffer.data(), encoding[view]);
-        if (!defaultDesktop())
-            length = dismissed ? -2 : -1;
-        if (length > int(MaxVideo) || !machine::write(pipe.get(), &length, sizeof(length)))
-            break;
-        if (request[0] == Input && length == InputRejected)
-            continue;
-        if (length < 0) {
-            if (length == -2)
-                FlushFileBuffers(pipe.get());
-            break;
-        }
-        if (!machine::write(pipe.get(), buffer.data(), length))
-            break;
-    }
-    releaseInput();
-    for (int view = 0; view < int(ARRAYSIZE(encoding)); ++view)
-        if (encoding[view]) {
-            selectVideo(view);
-            win_video_stop();
-        }
-    return 0;
+    return serveConsole(pipe.get(), unsigned(request[2]), sid);
 }
 } // namespace
 static bool bindIndicatorThread() { return consoleDesktop(DesktopUse::Indicator); }

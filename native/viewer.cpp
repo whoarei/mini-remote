@@ -18,6 +18,7 @@
 #include <string>
 #include <atomic>
 #include <future>
+#include "short_wait.hpp"
 #include <mutex>
 #include <thread>
 #include <gdiplus.h>
@@ -37,6 +38,12 @@ struct Event {
 };
 std::deque<Event> events;
 std::mutex eventLock;
+// The UI and command readers can outlive an individual decoder.
+short_wait::Handle eventReady{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
+void wakeViewer() {
+    if (eventReady)
+        SetEvent(eventReady.get());
+}
 desktop::Preferences preferences{};
 std::mutex cropLock;
 desktop::Crop currentCrop{};
@@ -66,6 +73,7 @@ void emit(Event e) {
         events.clear();
         events.push_back({4});
     }
+    wakeViewer();
 }
 HWND window = nullptr, canvas = nullptr, viewport = nullptr, dock = nullptr;
 std::wstring clientId, clientAddress, clientTitle = L"mini-remote · 远程桌面";
@@ -107,7 +115,7 @@ struct Decoder {
     ComPtr<ID3D11VideoProcessor> processor;
     ComPtr<ID3D11VideoProcessorOutputView> target;
     desktop::Scaler scaler;
-    ComPtr<ID3D11Texture2D> upload;
+    ComPtr<ID3D11Texture2D> upload, probeRows;
     bool dxva = false;
     UINT ow = 0, oh = 0;
     int64_t number = 0;
@@ -829,30 +837,47 @@ extern "C" int viewer_frame(const unsigned char *b, int n, bool display = true) 
 }
 // Read mip zero of the decoded BGRA surface on the decoder thread. This is
 // independent of the window, local crop, toolbar, cursor and display scaling.
-extern "C" int viewer_rgb(unsigned char *dst, int width, int height) {
-    if (!dec || !dst || width != w || height != h)
+namespace {
+constexpr int ProbeWidth = 64, ProbeHeight = 36;
+template <bool probe> int readPixels(unsigned char *dst, int width, int height) {
+    if (!dec || !dst || width != w || height != h || w <= 0 || h <= 0)
         return E_INVALIDARG;
     try {
         ComPtr<ID3D11Resource> resource;
         dec->target->GetResource(&resource);
-        D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = w;
-        desc.Height = h;
-        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        ComPtr<ID3D11Texture2D> staging;
-        check(dec->device->CreateTexture2D(&desc, nullptr, &staging));
-        dec->context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, resource.Get(), 0, nullptr);
+        // Keep just the sampled rows for repeated change detection. A full
+        // screenshot is a one-off and shouldn't pin a 4K staging texture.
+        ComPtr<ID3D11Texture2D> snapshot;
+        auto &staging = probe ? dec->probeRows : snapshot;
+        if (!staging) {
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = w;
+            desc.Height = probe ? ProbeHeight : h;
+            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            check(dec->device->CreateTexture2D(&desc, nullptr, &staging));
+        }
+        if constexpr (probe) {
+            for (UINT i = 0; i < ProbeHeight; ++i) {
+                UINT y = i * h / ProbeHeight;
+                D3D11_BOX row{0, y, 0, UINT(w), y + 1, 1};
+                dec->context->CopySubresourceRegion(staging.Get(), 0, 0, i, 0, resource.Get(), 0, &row);
+            }
+        } else {
+            dec->context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, resource.Get(), 0, nullptr);
+        }
         D3D11_MAPPED_SUBRESOURCE data{};
         check(dec->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &data));
-        for (int y = 0; y < h; ++y) {
+        // Match the original integer grid and four-bit RGB values exactly.
+        for (int y = 0; y < (probe ? ProbeHeight : h); ++y) {
             auto row = static_cast<const unsigned char *>(data.pData) + y * data.RowPitch;
-            for (int x = 0; x < w; ++x, row += 4) {
-                *dst++ = row[2];
-                *dst++ = row[1];
-                *dst++ = row[0];
+            for (int x = 0; x < (probe ? ProbeWidth : w); ++x) {
+                auto pixel = row + (probe ? x * w / ProbeWidth : x) * 4;
+                *dst++ = pixel[2] >> (probe ? 4 : 0);
+                *dst++ = pixel[1] >> (probe ? 4 : 0);
+                *dst++ = pixel[0] >> (probe ? 4 : 0);
             }
         }
         dec->context->Unmap(staging.Get(), 0);
@@ -860,6 +885,15 @@ extern "C" int viewer_rgb(unsigned char *dst, int width, int height) {
     } catch (HRESULT hr) {
         return hr;
     }
+}
+} // namespace
+extern "C" int viewer_rgb(unsigned char *dst, int width, int height) {
+    return readPixels<false>(dst, width, height);
+}
+extern "C" int viewer_probe(unsigned char *dst, int capacity, int width, int height) {
+    if (capacity != ProbeWidth * ProbeHeight * 3)
+        return E_INVALIDARG;
+    return readPixels<true>(dst, width, height);
 }
 extern "C" void viewer_cursor(int x, int y) {
     cursorX = x;
@@ -889,6 +923,12 @@ extern "C" void viewer_theme(uint32_t rgb, const wchar_t *file) {
 extern "C" void viewer_status(int id, int fps, int rtt, int active, uint32_t kbps) {
     PostMessageW(window, UpdateStatus, MAKEWPARAM(active ? id : 0, fps),
                  LPARAM((uint64_t(kbps) << 16) | uint16_t(rtt)));
+}
+extern "C" HANDLE viewer_wake() { return eventReady.get(); }
+extern "C" void viewer_notify() { wakeViewer(); }
+extern "C" bool viewer_pending() {
+    std::lock_guard guard(eventLock);
+    return !running || !events.empty();
 }
 extern "C" int viewer_poll(Event *out) {
     std::lock_guard<std::mutex> guard(eventLock);

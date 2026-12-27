@@ -8,8 +8,8 @@ use std::{
     net::Ipv4Addr,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
-        mpsc::{sync_channel, Receiver, TrySendError},
-        Arc,
+        mpsc::{sync_channel, Receiver, TryRecvError, TrySendError},
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -19,6 +19,7 @@ extern "C" {
     fn win_console_open(peer: u32) -> bool;
     fn win_console_retry(peer: u32) -> bool;
     fn win_console_live() -> bool;
+    fn win_console_async_frames() -> bool;
     fn win_console_stopped() -> bool;
     fn win_console_close();
     fn win_console_call(command: *const i32, buffer: *mut u8, capacity: u32) -> i32;
@@ -337,8 +338,16 @@ fn frame_times(service: bool, id: u32) -> Option<([u32; 8], bool)> {
     }
 }
 
+#[derive(Default)]
+struct Pickup {
+    samples: u32,
+    total: Duration,
+    longest: Duration,
+}
 pub struct Video {
-    pub frames: Receiver<Vec<u8>>,
+    frames: Receiver<(Instant, Vec<u8>)>,
+    pickup: Arc<Mutex<Pickup>>,
+    pub ready: mini_core::rtc::wake::FrameReady,
     pub w: u32,
     pub h: u32,
     stop: Arc<AtomicBool>,
@@ -348,6 +357,19 @@ pub struct Video {
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Video {
+    pub fn try_frame(&self) -> Result<Vec<u8>, TryRecvError> {
+        // Reset before checking the channel: an enqueue after an empty
+        // check must still wake subscribers as they enter their wait.
+        self.ready.reset();
+        let (queued, bytes) = self.frames.try_recv()?;
+        let age = queued.elapsed();
+        let mut timing = self.pickup.lock().unwrap();
+        timing.samples += 1;
+        timing.total += age;
+        timing.longest = timing.longest.max(age);
+        Ok(bytes)
+    }
+
     pub fn set_bitrate(&mut self, percent: u32) -> Result<()> {
         ensure!((25..=100).contains(&percent));
         self.bitrate.store(percent, Ordering::Release);
@@ -405,6 +427,10 @@ impl VideoBackend for Backend {
             h as i32,
         ];
         let (tx, frames) = sync_channel(2);
+        let pickup = Arc::new(Mutex::new(Pickup::default()));
+        let reported = pickup.clone();
+        let ready = mini_core::rtc::wake::FrameReady::create();
+        let wake = ready.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let end = stop.clone();
         let fps = Arc::new(AtomicU32::new(fps));
@@ -458,9 +484,14 @@ impl VideoBackend for Backend {
                 if n > 0 {
                     let mut frame = buf[..n as usize].to_vec();
                     loop {
-                        match tx.try_send(frame) {
-                            Ok(()) => break,
-                            Err(TrySendError::Full(bytes))
+                        // Timestamp only the successful attempt. Backpressure
+                        // before enqueue is already counted in queue_ms.
+                        match tx.try_send((Instant::now(), frame)) {
+                            Ok(()) => {
+                                wake.signal();
+                                break;
+                            }
+                            Err(TrySendError::Full((_, bytes)))
                                 if !end.load(Ordering::Acquire) && active() =>
                             {
                                 frame = bytes;
@@ -488,6 +519,17 @@ impl VideoBackend for Backend {
                             "overhead_ms":(work.as_secs_f64()*ms-capture-encode).max(0.),
                             "queue_ms":queue.as_secs_f64()*ms
                         });
+                        let delivery = std::mem::take(&mut *reported.lock().unwrap());
+                        if delivery.samples > 0 {
+                            stats["pickup_ms"] = (delivery.total.as_secs_f64() * 1000.
+                                / f64::from(delivery.samples))
+                            .into();
+                            stats["pickup_max_ms"] =
+                                (delivery.longest.as_secs_f64() * 1000.).into();
+                        }
+                        if machine {
+                            stats["async_frames"] = unsafe { win_console_async_frames() }.into();
+                        }
                         if extended {
                             stats["capture_backend"] = match backend {
                                 0 => "gdi",
@@ -522,6 +564,8 @@ impl VideoBackend for Backend {
         });
         Ok(Video {
             frames,
+            pickup,
+            ready,
             w,
             h,
             stop,

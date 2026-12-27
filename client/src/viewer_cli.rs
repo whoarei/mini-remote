@@ -10,6 +10,7 @@ use std::{
 
 extern "C" {
     fn viewer_rgb(dst: *mut u8, width: i32, height: i32) -> i32;
+    fn viewer_probe(dst: *mut u8, capacity: i32, width: i32, height: i32) -> i32;
 }
 pub struct ViewerState {
     pub size: (u32, u32),
@@ -211,7 +212,17 @@ impl ViewerState {
                 }
                 json!({"accepted":true})
             }
-            "client.snapshot" | "client.probe" => {
+            "client.probe" => {
+                let mut sample = [0u8; 64 * 36 * 3];
+                let rc = unsafe {
+                    viewer_probe(sample.as_mut_ptr(), sample.len() as i32, w as i32, h as i32)
+                };
+                if rc < 0 {
+                    return json!({"error":"failed","message":"无法读取解码帧"});
+                }
+                json!({"sample":BASE64_STANDARD.encode(sample)})
+            }
+            "client.snapshot" => {
                 let mut rgb = vec![0u8; (w * h * 3) as usize];
                 if w == 0
                     || h == 0
@@ -219,19 +230,8 @@ impl ViewerState {
                 {
                     return json!({"error":"failed","message":"无法读取解码帧"});
                 }
-                if op == "client.probe" {
-                    let mut sample = Vec::new();
-                    for y in 0..36 {
-                        for x in 0..64 {
-                            let i = (((y * h / 36) * w + x * w / 64) * 3) as usize;
-                            sample.extend(rgb[i..i + 3].iter().map(|channel| channel / 16));
-                        }
-                    }
-                    json!({"sample":BASE64_STANDARD.encode(sample)})
-                } else {
-                    ctx.stats["pixels"] = BASE64_STANDARD.encode(rgb).into();
-                    ctx.stats.take()
-                }
+                ctx.stats["pixels"] = BASE64_STANDARD.encode(rgb).into();
+                ctx.stats.take()
             }
             _ => invalid,
         }

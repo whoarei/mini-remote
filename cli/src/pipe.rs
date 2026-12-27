@@ -90,23 +90,30 @@ fn private_pipe_roundtrip() {
     let worker = thread::spawn(move || {
         let mut file = server().unwrap();
         ready.send(()).unwrap();
-        unsafe {
-            assert!(
-                ConnectNamedPipe(file.as_raw_handle(), null_mut()) != 0
-                    || GetLastError() == ERROR_PIPE_CONNECTED
-            );
+        // Back-to-back requests reuse the same single-instance pipe. A
+        // new client may arrive while its predecessor is still closing.
+        for size in [2_000_000, 0, 64 * 36 * 4, 0] {
+            unsafe {
+                assert!(
+                    ConnectNamedPipe(file.as_raw_handle(), null_mut()) != 0
+                        || GetLastError() == ERROR_PIPE_CONNECTED
+                );
+            }
+            handle(
+                &mut file,
+                &|q| json!({"received":q,"pixels":"x".repeat(size)}),
+            )
+            .unwrap();
+            unsafe { DisconnectNamedPipe(file.as_raw_handle()) };
         }
-        handle(
-            &mut file,
-            &|q| json!({"received":q,"pixels":"x".repeat(2_000_000)}),
-        )
-        .unwrap();
     });
     wait.recv().unwrap();
-    let query = json!({"cmd":"status"});
-    let reply = crate::exchange(query.clone()).unwrap();
-    assert_eq!(reply["received"], query);
-    assert_eq!(reply["pixels"].as_str().unwrap().len(), 2_000_000);
+    for size in [2_000_000, 0, 64 * 36 * 4, 0] {
+        let query = json!({"cmd":"status","n":size});
+        let reply = crate::exchange(query.clone()).unwrap();
+        assert_eq!(reply["received"], query);
+        assert_eq!(reply["pixels"].as_str().unwrap().len(), size);
+    }
     worker.join().unwrap();
 }
 pub fn connect() -> Result<File> {
@@ -131,7 +138,11 @@ fn open(events: bool) -> Result<File> {
                 if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
                     && start.elapsed() < Duration::from_secs(3) =>
             {
-                thread::sleep(Duration::from_millis(25))
+                // The previous reader may already be closing. Wake as soon as
+                // an instance listens, then verify its owner as usual.
+                let left = Duration::from_secs(3).saturating_sub(start.elapsed());
+                let ms = left.as_millis().max(1) as u32;
+                unsafe { check(WaitNamedPipeW(wide(&path).as_ptr(), ms))? };
             }
             Err(e) => return Err(e.into()),
         }
@@ -172,8 +183,16 @@ pub fn wait_readable(file: &File, timeout: Duration) -> Result<()> {
         if n > 0 {
             return Ok(());
         }
-        ensure!(start.elapsed() < timeout, "本机请求超时");
-        thread::sleep(Duration::from_millis(10));
+        let elapsed = start.elapsed();
+        ensure!(elapsed < timeout, "本机请求超时");
+        // Most commands (and the final close) complete immediately. Back
+        // off for longer operations without occupying a core or busy-waiting.
+        let ms = match elapsed.as_millis() {
+            0..=24 => 1,
+            25..=80 => 4,
+            _ => 10,
+        };
+        thread::sleep(Duration::from_millis(ms).min(timeout - elapsed));
     }
 }
 fn server() -> Result<File> {

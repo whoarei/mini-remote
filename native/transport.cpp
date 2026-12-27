@@ -18,6 +18,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <timeapi.h>
+#include "short_wait.hpp"
 #pragma comment(lib, "winmm.lib")
 #endif
 
@@ -31,11 +32,19 @@ struct Connection {
     // The receive loop and NACK poll both need sub-frame sleeps. Scope the
     // timer request to active peers, independently of video transmission.
     const bool fineTimer = timeBeginPeriod(1) == TIMERR_NOERROR;
+    short_wait::Timer timer;
+    short_wait::Handle wake{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
     ~Connection() {
         if (fineTimer)
             timeEndPeriod(1);
     }
 #endif
+    void notify() {
+#ifdef _WIN32
+        if (wake)
+            SetEvent(wake.get());
+#endif
+    }
     std::mutex lock;
     std::deque<Packet> queue[5];
     std::atomic<bool> gathered{false};
@@ -94,6 +103,7 @@ struct Connection {
             return;
         }
         q.push_back({{ptr, ptr + n}, ts});
+        notify();
     }
     void assemble(bool hevc, video_rtp::Packet packet) {
         auto &q = queue[2 + hevc];
@@ -119,6 +129,7 @@ struct Connection {
                 }
                 waiting = false;
                 q.push_back({std::move(bytes), ts});
+                notify(); // Once per complete picture, never per RTP fragment.
             });
     }
     void receiveVideo(bool hevc, video_rtp::Packet packet) {
@@ -311,6 +322,11 @@ extern "C" int mini_refresh() {
             return i + 1;
     return 0;
 }
+#ifdef _WIN32
+extern "C" bool mini_wait(unsigned ms, HANDLE input) {
+    return current && current->timer.wait(current->wake.get(), ms, input) != WAIT_FAILED;
+}
+#endif
 extern "C" bool mini_video_pending(bool hevc) {
     std::lock_guard guard(current->lock);
     return !current->queue[2 + hevc].empty();

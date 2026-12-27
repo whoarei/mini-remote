@@ -348,10 +348,21 @@ void checkReassembly() {
     send(0xfffffffe, 2, true, {0x7c, 0x45, 2});
     send(0xfffffffe, 2, true, {0x7c, 0x45, 2});
     require(q.empty(), "early or duplicate marker completed a picture");
+#ifdef _WIN32
+    require(WaitForSingleObject(peer.wake.get(), 0) == WAIT_TIMEOUT, "partial picture wake");
+#endif
     send(0xfffffffe, 1, false, {0x7c, 0x85, 1});
     require(q.size() == 1 &&
                 q.front().data == std::vector<char>{0, 0, 0, 1, 0x67, 42, 0, 0, 0, 1, 0x65, 1, 2},
             "out-of-order multi-NAL assembly");
+#ifdef _WIN32
+    require(WaitForSingleObject(peer.wake.get(), 0) == WAIT_OBJECT_0, "missing picture wake");
+    require(WaitForSingleObject(peer.wake.get(), 0) == WAIT_TIMEOUT, "stale picture wake");
+    peer.enqueue(0, "button", 6, 0);
+    require(WaitForSingleObject(peer.wake.get(), 0) == WAIT_OBJECT_0, "missing control wake");
+    peer.enqueue(1, "move", 4, 0);
+    require(WaitForSingleObject(peer.wake.get(), 0) == WAIT_OBJECT_0, "missing pointer wake");
+#endif
     q.clear();
     send(1, 3, true, {0x7c, 0x85, 1});
     send(2, 4, true, {0x41, 2});

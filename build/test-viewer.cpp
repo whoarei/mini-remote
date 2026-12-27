@@ -348,7 +348,11 @@ int main() {
     assert(std::abs(u * (shownWidth - 1) - (mouse.x - area.left)) <= .51);
     assert(std::abs(v * (shownHeight - 1) - (mouse.y - area.top)) <= .51);
     checkNoRemoteInput();
+    assert(!viewer_pending() && viewer_wake());
+    ResetEvent(viewer_wake());
     proc(window, WM_MOUSEMOVE, 0, MAKELPARAM(mouse.x, mouse.y));
+    assert(viewer_pending() && WaitForSingleObject(viewer_wake(), 0) == WAIT_OBJECT_0);
+    assert(WaitForSingleObject(viewer_wake(), 0) == WAIT_TIMEOUT);
     Event e{};
     assert(viewer_poll(&e) == 1 && e.type == 1);
     assert(std::abs(e.a / 65535. - u) < .001 && std::abs(e.b / 65535. - v) < .001);

@@ -539,9 +539,19 @@ pub fn execute(q: Value) -> Result<Value> {
                     json!({"error":"timeout","message":"画面未在时限内满足等待条件","accepted":input,"changed":changed}),
                 );
             }
-            std::thread::sleep(
-                Duration::from_millis(120).min(timeout.saturating_sub(start.elapsed())),
-            );
+            // On Windows a probe now reads only the sampled rows. Check
+            // early for a click response, then return to the idle cadence.
+            let elapsed = start.elapsed();
+            let ms = if cfg!(windows) && q["wait"] == true && !changed {
+                match elapsed.as_millis() {
+                    0..=120 => 20,
+                    121..=360 => 60,
+                    _ => 120,
+                }
+            } else {
+                120
+            };
+            std::thread::sleep(Duration::from_millis(ms).min(timeout.saturating_sub(elapsed)));
             let mut next = query("client.probe")?;
             if next.get("error").is_some() {
                 next["accepted"] = input.into();

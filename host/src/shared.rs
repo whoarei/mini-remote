@@ -374,7 +374,11 @@ impl Stream {
                 self.rate.fps = next;
             }
         }
-        match v.frames.try_recv() {
+        #[cfg(windows)]
+        let frame = v.try_frame();
+        #[cfg(unix)]
+        let frame = v.frames.try_recv();
+        match frame {
             Ok(bytes) => {
                 let key = keyframe(&bytes, self.hevc);
                 if key || !self.frames.is_empty() {
@@ -416,6 +420,8 @@ pub enum Update {
 }
 
 pub struct Subscription {
+    #[cfg(windows)]
+    pub ready: mini_core::rtc::wake::FrameReady,
     stream: Arc<Mutex<Stream>>,
     user: u64,
     generation: u64,
@@ -441,6 +447,8 @@ impl Subscription {
             })
         };
         let sub = Self {
+            #[cfg(windows)]
+            ready: Default::default(),
             stream,
             user,
             generation: 0,
@@ -534,6 +542,10 @@ impl Subscription {
             self.next = first;
             self.waiting = true;
             let v = s.video.as_ref().unwrap();
+            #[cfg(windows)]
+            {
+                self.ready = v.ready.clone();
+            }
             return Ok(Update::Format {
                 w: v.w,
                 h: v.h,

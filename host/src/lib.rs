@@ -666,6 +666,9 @@ fn stream(
             bytes = 0;
             stats = Instant::now();
         }
+        #[cfg(windows)]
+        peer.wait(3, video.as_ref().and_then(|v| v.ready.handle()));
+        #[cfg(unix)]
         thread::sleep(Duration::from_millis(3));
     }
     d.release();

@@ -4,6 +4,8 @@ use serde_json::json;
 #[cfg(unix)]
 pub mod relay;
 pub mod view;
+#[cfg(windows)]
+pub mod wake;
 use std::{
     ffi::{c_char, CStr, CString},
     net::Ipv4Addr,
@@ -200,6 +202,19 @@ impl Peer {
             json!({"elapsed_ms":begin.elapsed().as_millis()}),
         );
         Ok(p)
+    }
+    /// Wake on control data, a complete picture or an optional local input
+    /// event. Keep the same maximum wait for NACKs, audio and shutdown.
+    #[cfg(windows)]
+    pub fn wait(&self, ms: u32, input: Option<std::os::windows::io::BorrowedHandle<'_>>) {
+        use std::os::windows::io::{AsRawHandle, RawHandle};
+        extern "C" {
+            fn mini_wait(ms: u32, input: RawHandle) -> bool;
+        }
+        let handle = input.map_or(std::ptr::null_mut(), |h| h.as_raw_handle());
+        if !unsafe { mini_wait(ms, handle) } {
+            std::thread::sleep(Duration::from_millis(ms.into()));
+        }
     }
     pub fn pump(&self) -> Result<()> {
         #[cfg(unix)]

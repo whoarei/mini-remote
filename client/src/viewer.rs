@@ -63,6 +63,9 @@ extern "C" {
     fn viewer_size(w: i32, h: i32, fps: i32, view: i32, quality: i32, hevc: bool, mbps: i32)
         -> i32;
     fn viewer_poll(e: *mut i32) -> i32;
+    fn viewer_pending() -> bool;
+    fn viewer_wake() -> std::os::windows::io::RawHandle;
+    fn viewer_notify();
     fn viewer_frame(b: *const u8, n: i32, display: bool) -> i32;
     fn mini_video_pending(hevc: bool) -> bool;
     fn viewer_video_modes(supported: bool, independent: bool);
@@ -192,6 +195,10 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         key: (!smoke).then_some(profile_key),
     };
     let mut sound = audio::ViewerAudio::new(if smoke { 0 } else { prefs.volume as u8 });
+    // The viewer owns this auto-reset event for the life of the process.
+    let wake = unsafe { viewer_wake() };
+    let wake = (!wake.is_null())
+        .then(|| unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(wake) });
     let (commands, inbox) = std::sync::mpsc::sync_channel(8);
     let mut automation = viewer_cli::ViewerState::new();
     if !smoke {
@@ -205,7 +212,9 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     break;
                 }
                 if let Some(payload) = line.strip_prefix("CLI ") {
-                    let _ = commands.try_send(payload.to_owned());
+                    if commands.try_send(payload.to_owned()).is_ok() {
+                        unsafe { viewer_notify() }
+                    }
                 } else if let Some(theme) = line.strip_prefix("THEME ").and_then(|s| s.parse().ok())
                 {
                     taskbar::viewer(theme);
@@ -514,7 +523,12 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 _ => {}
             }
         }
-        for _ in 0..4 {
+        for i in 0..4 {
+            // Make progress even during continuous motion. Between pictures,
+            // give queued local input a turn without dropping H.264 references.
+            if i > 0 && unsafe { viewer_pending() } {
+                break;
+            }
             let frame = peer.frame(&mut buffer, hevc)?;
             let (skipped, damaged) = peer.video_drops();
             incomplete += damaged;
@@ -838,6 +852,8 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             last_switch = Instant::now();
             unsafe { viewer_status(0, 0, rtt, 0, 0) }
         }
-        std::thread::sleep(Duration::from_millis(2));
+        if !unsafe { mini_video_pending(hevc) } {
+            peer.wait(2, wake);
+        }
     }
 }

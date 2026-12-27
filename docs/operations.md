@@ -12,6 +12,8 @@
 
 在 Windows 被控端的 `video_pipeline` 日志中查看 `capture_backend`。原画通常为 `dxgi_bgra`，缩小时为 `dxgi_nv12`，不支持时为 `gdi`。画面静止时，空闲轮询次数可能上升。请用相同分辨率和滚动场景比较采集时间、发送帧率、显示帧率和网络恢复情况。详见[故障分析与对照](../issues/2026-12-27-windows-desktop-capture.md)和[采集回归测试](testing/README.md)。
 
+排查点击反馈时，先区分脚本检测到变化的时间、查看器提交显示的时间和显示器真正亮起的时间。Windows 开发版可在 `video_pipeline` 中检查服务端的 `async_frames`、`pickup_ms` 和 `pickup_max_ms`。同时核对查看器的 `render_stats`、`video_network` 和 `video_backlog`，避免把采样等待或积压都归入网络延迟。详见[点击反馈分段实测](../issues/2026-12-27-windows-click-latency.md)。
+
 ## 0.34.0 画面设置与自动选档
 
 - Windows 原生查看器测试覆盖「画面设置」「本地显示」、最小窗口、连续选择、恢复推荐、双屏限制和 1:1 锐化暂停。设备偏好测试包含不同设备同时关闭时的配置合并。

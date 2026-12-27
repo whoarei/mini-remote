@@ -93,7 +93,7 @@ bool unreadable = false, truncated = false, unknown = false;
 WTS_CONNECTSTATE_CLASS connection = WTSActive;
 bool owner = true;
 int keys = 0;
-DWORD desktopAccess = 0;
+std::atomic<DWORD> desktopAccess{0};
 std::vector<std::wstring> failures;
 HANDLE registerLog(PCWSTR server, PCWSTR source) {
     assert(!server && !wcscmp(source, machine::Service));
@@ -225,9 +225,35 @@ static bool win_inject(int, unsigned short, bool, int, int) {
 static bool win_available();
 #define win_monitors(out, n) 1
 #define win_cursor(x, y) false
+namespace frameTest {
+bool enabled = false;
+DWORD owner = 0;
+machine::Handle entered, release;
+int calls = 0, stops = 0;
+int frame(BYTE *out, DWORD size) {
+    if (!enabled)
+        return -1;
+    assert(owner == GetCurrentThreadId() && size >= 1024);
+    ++calls;
+    assert(SetEvent(entered.get()));
+    assert(WaitForSingleObject(release.get(), 5000) == WAIT_OBJECT_0);
+    std::fill_n(out, 1024, BYTE(0x35));
+    return 1024;
+}
+void stop() {
+    if (enabled) {
+        assert(owner == GetCurrentThreadId());
+        ++stops;
+    }
+}
+} // namespace frameTest
 static bool allowDuplication;
 static bool win_video_start(const int *, unsigned, unsigned, bool duplicate) {
     allowDuplication = duplicate;
+    if (frameTest::enabled) {
+        frameTest::owner = GetCurrentThreadId();
+        return true;
+    }
     return false;
 }
 static unsigned adjusted;
@@ -240,8 +266,8 @@ static void win_frame_times(unsigned *out) {
     const unsigned fields[]{87, 28125, 9250, 1, 84, 3, 11, 0};
     std::copy_n(fields, 8, out);
 }
-#define win_frame(out, size) -1
-#define win_video_stop() ((void)0)
+#define win_frame(out, size) frameTest::frame(out, size)
+#define win_video_stop() frameTest::stop()
 #define win_bar_update(i, on) ((void)0)
 #define win_bar(i, address, callback, watch) true
 static unsigned layoutGeneration;
@@ -251,6 +277,131 @@ static void selectVideo(int) {}
 #undef installedOwner
 #undef LookupAccountNameW
 static bool win_available() { return defaultDesktop(); }
+
+// Stall a synthetic frame until both button transitions have made it
+// through the same pipe. A serialized implementation would deadlock here.
+static void inputDuringCapture(bool transition) {
+    using namespace frameTest;
+    selected.clear();
+    consoleId = fixture::session;
+    fixture::desktop = L"Default";
+    fixture::rejectInput = false;
+    manualEnd = false;
+    enabled = true;
+    calls = stops = 0;
+    entered.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    release.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    assert(entered && release);
+    const auto name = std::wstring(machine::Channel) + L".capture." + std::to_wstring(GetCurrentProcessId());
+    Handle server(CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                   PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
+                                   4096, 4096, 100, nullptr));
+    assert(server.get() != INVALID_HANDLE_VALUE);
+    std::thread peer([pipe = std::move(server)] {
+        assert(ConnectNamedPipe(pipe.get(), nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
+        Request begin{};
+        assert(machine::read(pipe.get(), begin.data(), sizeof(begin)));
+        assert(begin[0] == Begin && bindConsoleThread());
+        assert(serveConsole(pipe.get(), begin[2], currentUser()) == 0);
+    });
+    channel.reset(CreateFileW(name.c_str(), FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE, 0, nullptr,
+                              OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
+    assert(channel.get() != INVALID_HANDLE_VALUE && beginConsole(0x0a000001));
+    assert(consoleFeatures == ConsoleFeatures && frameReady);
+    const Request start{StartVideo, 0, 0, 1920, 1080, 1920, 1080, 60, 16, 1};
+    assert(win_console_call(start.data(), nullptr, 0) == 0);
+    std::thread video([transition] {
+        const Request frame{Frame, 100, 0, 0, 0, 0, 0, 0, 0, 1};
+        BYTE bytes[1024]{};
+        const int length = win_console_call(frame.data(), bytes, sizeof(bytes));
+        if (transition) {
+            assert(length == -1 && !bytes[0] && !bytes[1023]);
+        } else {
+            assert(length == sizeof(bytes) && bytes[0] == 0x35 && bytes[1023] == 0x35);
+        }
+    });
+    assert(WaitForSingleObject(entered.get(), 5000) == WAIT_OBJECT_0);
+    const int before = fixture::keys;
+    for (int down : {1, 0}) {
+        const Request button{Input, 2, 1, down};
+        assert(win_console_live() && win_console_call(button.data(), nullptr, 0) == 0);
+    }
+    assert(fixture::keys == before + 2 && !downButtons[1]);
+    if (transition)
+        fixture::desktop = L"Winlogon";
+    assert(SetEvent(release.get()));
+    video.join();
+    if (transition) {
+        assert(!win_console_live());
+    } else {
+        const Request stop{EndVideo, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+        assert(win_console_call(stop.data(), nullptr, 0) == 0);
+    }
+    win_console_close();
+    peer.join();
+    assert(frameTest::calls == 1 && frameTest::stops == 1);
+    fixture::keys = before;
+    enabled = false;
+    entered.reset();
+    release.reset();
+    selected.clear();
+    fixture::desktop = L"Winlogon";
+    selected = fixture::desktop;
+    ConsoleVideo legacy;
+    assert(!legacy.start(currentUser()));
+    assert(legacy.call({PollFrame}) == -1);
+    selected.clear();
+    fixture::desktop = L"Default";
+    manualEnd = false;
+    puts(transition ? "Desktop transition rejected the pending frame" :
+                      "Console input completed during a blocked frame, with one owner and one stop");
+}
+
+static void frameRouting() {
+    using namespace frameTest;
+    selected = L"Default";
+    fixture::desktop = L"Default";
+    consoleId = fixture::session;
+    calls = stops = 0;
+    enabled = true;
+    entered.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    release.reset(CreateEventW(nullptr, TRUE, TRUE, nullptr));
+    const Request start{StartVideo, 0, 0, 1920, 1080, 1920, 1080, 60, 16, 1};
+    const Request frame{Frame, 100, 0, 0, 0, 0, 0, 0, 0, 1};
+    Request deferred = frame;
+    deferred[3] = 1;
+    Request poll{PollFrame};
+    {
+        // An existing notification must never be reused. The synchronous
+        // path stays usable and doesn't signal the unrelated object.
+        Handle other(CreateEventW(nullptr, TRUE, FALSE, frameEvent(GetCurrentProcessId()).c_str()));
+        assert(other && GetLastError() != ERROR_ALREADY_EXISTS);
+        ConsoleVideo legacy;
+        assert(!legacy.start(currentUser()));
+        assert(legacy.call(start) == 0 && legacy.call(frame) == 1024);
+        assert(WaitForSingleObject(other.get(), 0) == WAIT_TIMEOUT);
+    }
+    {
+        ConsoleVideo media;
+        assert(media.start(currentUser()));
+        assert(media.call(start) == 0);
+        // The listener can still select synchronous operation if opening
+        // the notification failed, even after successful negotiation.
+        assert(media.call(frame) == 1024);
+        assert(media.call(deferred) == FramePending);
+        assert(media.call(deferred) == -1);
+        assert(media.call(poll) == -1); // Wrong view.
+        poll[9] = 1;
+        assert(media.call(poll) == 1024);
+        assert(media.call(poll) == -1); // No second delivery.
+    }
+    assert(calls == 3 && stops == 2);
+    enabled = false;
+    selected.clear();
+    entered.reset();
+    release.reset();
+    puts("Console synchronous fallback, view checks and single frame delivery passed");
+}
 
 // Run the real launch sequence with private kernel jobs and inert events
 // instead of agent processes. No service, registry or session is modified.
@@ -503,7 +654,7 @@ static void pairPipe() {
             assert(request[0] == op);
             int n = op == Monitors ? 20 : op == Frame ? 128 * 1024 : op == EndVideo ? -2 : 0;
             if (op == Begin)
-                assert(request[2] == TimingFeature);
+                assert(request[2] == ConsoleFeatures);
             if (op == FrameTimes) {
                 // Old reader, new reader with old agent, then a fully updated pair.
                 assert(request[1] == (timingCalls ? 1 : 0));
@@ -658,6 +809,9 @@ int main(int argc, char **argv) {
     upgradeTest::test();
     desktopBridge();
     pairPipe();
+    inputDuringCapture(false);
+    inputDuringCapture(true);
+    frameRouting();
     trayTest::test();
     transitions();
     launchTest::test();

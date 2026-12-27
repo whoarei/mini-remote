@@ -4,7 +4,11 @@
 #include <mutex>
 namespace {
 using namespace machine;
-std::mutex channelLock;
+// Only one video operation may be outstanding across all views. Control
+// calls need just the pipe lock, including while an encoder is working.
+std::mutex videoLock, channelLock;
+std::shared_ptr<void> frameReady;
+uint64_t channelGeneration = 0;
 Handle channel;
 unsigned consoleFeatures = 0;
 std::atomic<bool> manualEnd{false}, networkStop{false};
@@ -49,10 +53,13 @@ int exchangeConsole(const Request &request, BYTE *out, DWORD capacity) {
             manualEnd = true;
         if (request[0] == Input && size == InputRejected)
             return InputRejected;
+        if (request[0] == Frame && request[3] == 1 && size == FramePending && frameReady)
+            return FramePending;
         if (size >= 0 && DWORD(size) <= capacity && machine::read(channel.get(), out, size))
             return size;
     }
     channel.reset();
+    frameReady.reset();
     return -1;
 }
 } // namespace
@@ -98,10 +105,19 @@ extern "C" int win_service_setup(const wchar_t *path, const wchar_t *args) {
     return int(code);
 }
 static bool beginConsole(unsigned peer) {
+    ++channelGeneration;
+    frameReady.reset();
     consoleFeatures = 0;
-    const int size = exchangeConsole({Begin, static_cast<int>(peer), TimingFeature},
+    const int size = exchangeConsole({Begin, static_cast<int>(peer), ConsoleFeatures},
                                      reinterpret_cast<BYTE *>(&consoleFeatures), sizeof(consoleFeatures));
-    return size == 0 || size == int(sizeof(consoleFeatures));
+    if (size != 0 && size != int(sizeof(consoleFeatures)))
+        return false;
+    DWORD server = 0;
+    if ((consoleFeatures & AsyncFrameFeature) && GetNamedPipeServerProcessId(channel.get(), &server)) {
+        if (auto h = OpenEventW(SYNCHRONIZE, FALSE, frameEvent(server).c_str()))
+            frameReady.reset(h, Close{});
+    }
+    return true;
 }
 static bool openConsole(unsigned peer, int attempts) {
     std::lock_guard guard(channelLock);
@@ -131,12 +147,36 @@ static bool openConsole(unsigned peer, int attempts) {
 extern "C" bool win_console_open(unsigned peer) { return openConsole(peer, 90); }
 extern "C" bool win_console_retry(unsigned peer) { return openConsole(peer, 1); }
 extern "C" int win_console_call(const int *fields, BYTE *out, DWORD capacity) {
-    std::lock_guard guard(channelLock);
     Request command;
     std::copy_n(fields, command.size(), command.begin());
+    std::unique_lock video(videoLock, std::defer_lock);
+    if (videoCommand(command[0]))
+        video.lock();
+    std::unique_lock guard(channelLock);
     if (command[0] == FrameTimes && !(consoleFeatures & TimingFeature))
         return 0;
-    return exchangeConsole(command, out, capacity);
+    if (command[0] == Frame)
+        command[3] = frameReady ? 1 : 0;
+    const int result = exchangeConsole(command, out, capacity);
+    if (result != FramePending)
+        return result;
+
+    const auto generation = channelGeneration;
+    const auto signal = frameReady;
+    guard.unlock();
+    // A missing notification only falls back to waiting on the pipe. A
+    // notification alone never authorizes a frame or a desktop transition.
+    WaitForSingleObject(signal.get(), 100);
+    guard.lock();
+    if (!channel || generation != channelGeneration || networkStop)
+        return -1;
+    Request poll{PollFrame};
+    poll[9] = command[9];
+    return exchangeConsole(poll, out, capacity);
+}
+extern "C" bool win_console_async_frames() {
+    std::lock_guard guard(channelLock);
+    return channel && frameReady;
 }
 extern "C" bool win_console_live() {
     std::lock_guard guard(channelLock);
@@ -146,4 +186,5 @@ extern "C" bool win_console_stopped() { return manualEnd; }
 extern "C" void win_console_close() {
     std::lock_guard guard(channelLock);
     channel.reset();
+    frameReady.reset();
 }

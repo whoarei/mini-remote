@@ -23,6 +23,10 @@ fn timing_replies_accept_legacy_and_extended_desktop_agents() {
 #[test]
 #[ignore = "reads the local unlocked desktop, run build/verify.ps1 -DesktopCapture explicitly"]
 fn live_desktop_capture() -> Result<()> {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    extern "system" {
+        fn WaitForSingleObject(handle: RawHandle, ms: u32) -> u32;
+    }
     assert!(!crate::unattended() && super::available());
     let desktop = Desktop::open()?;
     let list = &desktop.list;
@@ -34,6 +38,7 @@ fn live_desktop_capture() -> Result<()> {
         let join = |id| Subscription::join(list, primary.id, id, quality, false, options);
         let mut viewers = vec![join(1)?];
         let mut frames = [0, 0];
+        let mut wakes = 0;
         let mut formats = [0, 0];
         let start = Instant::now();
         let mut last = [start, start];
@@ -75,12 +80,24 @@ fn live_desktop_capture() -> Result<()> {
                 }
                 assert!(last[i].elapsed() < Duration::from_millis(800));
             }
-            std::thread::sleep(Duration::from_millis(3));
+            let event = viewers[0].ready.handle().unwrap();
+            if let Some(second) = viewers.get(1) {
+                assert_eq!(
+                    event.as_raw_handle(),
+                    second.ready.handle().unwrap().as_raw_handle()
+                );
+            }
+            match unsafe { WaitForSingleObject(event.as_raw_handle(), 3) } {
+                0 => wakes += 1,
+                258 => {} // WAIT_TIMEOUT
+                code => panic!("frame event wait failed: {code}"),
+            }
         }
+        assert!(wakes > 0);
         assert_eq!(formats, [1, 1]);
         assert!(frames[0] > 12 && frames[1] > 8 && refreshed);
         eprintln!(
-            "Desktop {dims:?} @ {fps}, frames {frames:?}, longest gap {} ms",
+            "Desktop {dims:?} @ {fps}, frames {frames:?}, {wakes} wakes, longest gap {} ms",
             maximum.as_millis()
         );
     }
