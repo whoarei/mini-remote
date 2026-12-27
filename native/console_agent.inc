@@ -214,6 +214,16 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
             return -1;
         win_video_adjust(r[1], r[2] != 0);
         return win_frame(out, MaxVideo);
+    case FrameTimes: {
+        if (!encoding)
+            return 0;
+        double captureMs = 0, encodeMs = 0;
+        const auto count = win_frame_times(&captureMs, &encodeMs);
+        // Aggregated durations only. Never include a pointer or a frame.
+        const unsigned times[]{count, unsigned(captureMs * 1000 + 0.5), unsigned(encodeMs * 1000 + 0.5)};
+        memcpy(out, times, sizeof(times));
+        return sizeof(times);
+    }
     case EndVideo:
         win_video_stop();
         encoding = false;
@@ -301,8 +311,10 @@ int agent() {
     if (!machine::read(pipe.get(), request.data(), sizeof(request)) || request[0] != Begin ||
         !request[1] || !bindConsoleThread())
         return 1;
-    int length = 0;
-    if (!machine::write(pipe.get(), &length, sizeof(length)))
+    const unsigned features = unsigned(request[2]) & TimingFeature;
+    int length = features ? int(sizeof(features)) : 0;
+    if (!machine::write(pipe.get(), &length, sizeof(length)) ||
+        (length && !machine::write(pipe.get(), &features, sizeof(features))))
         return 1;
     std::vector<BYTE> buffer(MaxVideo);
     bool encoding[17]{};

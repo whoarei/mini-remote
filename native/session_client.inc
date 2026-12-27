@@ -6,6 +6,7 @@ namespace {
 using namespace machine;
 std::mutex channelLock;
 Handle channel;
+unsigned consoleFeatures = 0;
 std::atomic<bool> manualEnd{false}, networkStop{false};
 using NetworkMain = int (*)();
 NetworkMain serveNetwork;
@@ -96,6 +97,12 @@ extern "C" int win_service_setup(const wchar_t *path, const wchar_t *args) {
         return -1;
     return int(code);
 }
+static bool beginConsole(unsigned peer) {
+    consoleFeatures = 0;
+    const int size = exchangeConsole({Begin, static_cast<int>(peer), TimingFeature},
+                                     reinterpret_cast<BYTE *>(&consoleFeatures), sizeof(consoleFeatures));
+    return size == 0 || size == int(sizeof(consoleFeatures));
+}
 static bool openConsole(unsigned peer, int attempts) {
     std::lock_guard guard(channelLock);
     manualEnd = false;
@@ -112,7 +119,7 @@ static bool openConsole(unsigned peer, int attempts) {
             if (h.get() != INVALID_HANDLE_VALUE && GetNamedPipeServerProcessId(h.get(), &actual) &&
                 actual == expected && actual == agentPid()) {
                 channel = std::move(h);
-                if (exchangeConsole({Begin, static_cast<int>(peer)}, nullptr, 0) == 0)
+                if (beginConsole(peer))
                     return true;
             }
         }
@@ -127,6 +134,8 @@ extern "C" int win_console_call(const int *fields, BYTE *out, DWORD capacity) {
     std::lock_guard guard(channelLock);
     Request command;
     std::copy_n(fields, command.size(), command.begin());
+    if (command[0] == FrameTimes && !(consoleFeatures & TimingFeature))
+        return 0;
     return exchangeConsole(command, out, capacity);
 }
 extern "C" bool win_console_live() {

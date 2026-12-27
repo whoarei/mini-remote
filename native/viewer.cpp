@@ -468,8 +468,11 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         viewReady = true;
         view = next;
         quality = std::min(3, int(HIWORD(lp)));
+        targetFps = int((uint64_t(lp) >> 32) & 255);
+        targetMbps = int((uint64_t(lp) >> 40) & 255);
         allow = false;
-        menu = 0;
+        if (!settingsPanel())
+            menu = 0;
         layout();
         emit({8, pixelPerfect(), shownWidth, shownHeight});
         noteSettings();
@@ -642,7 +645,7 @@ int createWindow(int displays, int isDual) {
     sharpness = preferences.sharpness;
     pinned = preferences.pinned != 0;
     zoomPermille = preferences.zoomPermille;
-    quality = preferences.quality;
+    quality = preferences.quality == 4 ? 2 : preferences.quality;
     const bool maximize = preferences.maximized != 0;
     try {
         WNDCLASSW wc{};
@@ -735,7 +738,7 @@ void runUi(int count, int dual, std::promise<int> ready) {
     preferences.sharpness = sharpness;
     preferences.zoomPermille = zoomPermille;
     preferences.pinned = pinned;
-    preferences.quality = quality;
+    // Keep the user choice (including Auto) separate from the negotiated profile.
     SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
     viewer_cursor_state::shown.reset();
     DestroyWindow(window);
@@ -778,7 +781,10 @@ extern "C" int viewer_init(int count, int dual, int headless, const desktop::Pre
     return hr;
 }
 // Called on the session thread before the UI thread starts.
-extern "C" void viewer_video_modes(bool supported) { videoModes = supported; }
+extern "C" void viewer_video_modes(bool supported, bool independent) {
+    videoModes = supported;
+    independentRates = independent;
+}
 extern "C" bool viewer_hevc() { return hevcDecoder() != nullptr; }
 extern "C" void viewer_desktop(int count, bool dual) {
     PostMessageW(window, UpdateDesktop, count, dual);
@@ -791,12 +797,14 @@ extern "C" void viewer_audio(int generation, int selected, const wchar_t *curren
         pendingSound.names.emplace_back(names[i]);
     PostMessageW(window, UpdateAudio, 0, 0);
 }
-extern "C" int viewer_size(int width, int height, int fps, int view, int quality, bool hevc) {
+extern "C" int viewer_size(int width, int height, int fps, int view, int quality, bool hevc,
+                           int mbps = 0) {
     w = width;
     h = height;
     cursorX = -1;
     frameRate = fps;
-    PostMessageW(window, ChangeView, MAKEWPARAM(w, h), MAKELPARAM(view, quality));
+    PostMessageW(window, ChangeView, MAKEWPARAM(w, h),
+                 MAKELPARAM(view, quality) | (LPARAM(fps) << 32) | (LPARAM(mbps) << 40));
     dec.reset();
     try {
         try {

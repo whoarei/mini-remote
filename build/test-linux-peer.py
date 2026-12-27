@@ -26,7 +26,7 @@ def frames(conn):
             assert conn.recv(size, socket.MSG_WAITALL) == b'lab-seat'
             (Path.home()/'locked-capture').touch()
         with (Path(os.environ['HOME']) / 'encoders').open('a') as out:
-            print(params[8], params[7], file=out)
+            print(params[8], params[7], params[6], file=out)
         frame = hevc if params[8] & 1 else data
         if not frame:
             # Simulate MPP not supporting HEVC on this platform.

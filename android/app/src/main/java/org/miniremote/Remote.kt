@@ -45,7 +45,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
 
-internal val qualities = linkedMapOf("smooth" to "流畅", "standard" to "标准", "high" to "高清", "ultra" to "超清")
+internal val qualities = linkedMapOf("auto" to "自动", "smooth" to "流畅", "standard" to "标准", "high" to "高清", "ultra" to "超清")
+
+internal fun wireQuality(choice: String) = if (choice == "auto") "high" else choice
+
+internal fun videoOptions(native: Boolean, fps: Int, choice: String) = fields(
+    "native" to native, "fps60" to (fps == 60),
+    "picture" to fields("fps" to fps, "auto" to (choice == "auto"))
+)
 
 internal class Remote(
     private val context: Context,
@@ -139,21 +146,33 @@ internal class Remote(
         private set
     var nativeVideo by mutableStateOf(login.optJSONObject("video")?.optBoolean("native") == true)
         private set
-    var fps60 by mutableStateOf(login.optJSONObject("video")?.optBoolean("fps60") == true)
+    var independentRates by mutableStateOf(false)
         private set
-    fun videoMode(native: Boolean, fast: Boolean) {
-        if (!videoModes || !enabled) return
+    var frameRate by mutableIntStateOf(login.optJSONObject("video")?.let {
+        it.optJSONObject("picture")?.optInt("fps") ?: if (it.optBoolean("fps60")) 60 else 30
+    } ?: 30)
+        private set
+    var preferred by mutableStateOf(if (login.optJSONObject("video")?.optJSONObject("picture")
+        ?.optBoolean("auto") == true) "auto" else login.getString("quality"))
+        private set
+    private val governor = QualityGovernor()
+    private val applyVideo = Runnable {
+        if (!ended && enabled) view(screen, preferred, automatic = true, modeChanged = true)
+    }
+    fun videoMode(native: Boolean = nativeVideo, fps: Int = frameRate, choice: String = preferred) {
+        if (!enabled || choice !in qualities || fps !in listOf(15,30,60)) return
         nativeVideo = native
-        fps60 = fast
+        frameRate = fps
+        preferred = choice
         if (profile.isNotEmpty()) prefs.edit {
             putBoolean("native/$profile", native)
-            putBoolean("fps60/$profile", fast)
+            putInt("fps/$profile", fps)
+            putString("quality/$profile", choice)
         }
         governor.reset(12)
-        view(screen, quality, automatic = true, modeChanged = true)
+        handler.removeCallbacks(applyVideo)
+        handler.postDelayed(applyVideo, 250)
     }
-    private val governor = QualityGovernor()
-    private var preferred = login.getString("quality")
     fun setFlag(key: String, value: Boolean) {
         when (key) {
             "confirmToolbar" -> confirmToolbar = value
@@ -289,15 +308,18 @@ internal class Remote(
                 pipeline = "解码 $decode ms · 入队至显示 $displayTime ms · 跳过 ${m.optInt("discarded")} 帧"
                 if (adaptive && enabled && !typing && !settings && !switching && !confirmExit &&
                     !draft.sending && pull < 0 && display?.idle == true) {
-                    val levels = qualities.keys.toList()
-                    val next = governor.sample(levels.indexOf(quality),levels.indexOf(preferred),
+                    val levels = qualities.keys.filterNot { it == "auto" }
+                    val limit = if (preferred != "auto") preferred
+                        else if (width.toLong() * height > 1920L * 1080) "ultra" else "high"
+                    val next = governor.sample(levels.indexOf(quality), levels.indexOf(limit),
                         m.optInt("rtt"), if (m.isNull("loss")) null else m.getInt("loss"))
-                    if (next != null) view(screen, levels[next], automatic = true)
+                    if (next != null) view(screen, if (levels[next] == limit) preferred else levels[next], automatic = true)
                 }
             }
             "connected" -> {
                 val id = if (m.isNull("peer")) "" else m.getString("peer")
                 videoModes = m.optBoolean("videoModes")
+                independentRates = m.optBoolean("pictureControls")
                 restoreProfile(id)
                 onConnected(id)
                 opening = false
@@ -329,7 +351,7 @@ internal class Remote(
                 val decoder = if (m.optBoolean("hardware")) "硬解" else "软解"
                 val limits = m.optJSONObject("video")
                 val target = if (limits != null) " · 最高 ${limits.getInt("fps")} fps · ${limits.getInt("mbps")} Mbps" else ""
-                details = "$width × $height   $format · $decoder$target"
+                details = "$width × $height   $format · $decoder · ${qualities[quality]}$target"
                 status = "正在显示首帧"
             }
             "selected" -> { firstMs = m.optLong("firstMs"); enabled = true; status = "" }
@@ -351,6 +373,7 @@ internal class Remote(
     }
     fun view(id: Int, value: String, automatic: Boolean = false, modeChanged: Boolean = false) {
         if (!enabled || value !in qualities || id !in 1..count) return
+        handler.removeCallbacks(applyVideo)
         if (!automatic && id == screen) {
             preferred = value
             if (profile.isNotEmpty()) prefs.edit { putString("quality/$profile",value) }
@@ -360,8 +383,9 @@ internal class Remote(
         release()
         status = "切换画面中"
         enabled = false
-        video.post(command("view", "epoch" to epoch, "id" to id, "quality" to value,
-            "video" to fields("native" to nativeVideo, "fps60" to fps60)))
+        val choice = if (screen == id) value else preferred
+        video.post(command("view", "epoch" to epoch, "id" to id, "quality" to wireQuality(choice),
+            "video" to videoOptions(nativeVideo, frameRate, choice)))
     }
     fun key(vararg scans: Int) {
         if (!enabled) return
@@ -625,14 +649,22 @@ internal class Remote(
                         r.settings = false
                         r.view(it+1,r.quality)
                     }
-                    Choices(qualities.values.toList(), qualities.keys.indexOf(r.quality)) {
-                        r.settings = false
-                        r.view(r.screen, qualities.keys.elementAt(it))
-                    }
+                    Text("画面设置", fontWeight = FontWeight.Bold)
                     if (r.videoModes) {
-                        Option("原画分辨率（最高 4K）", r.nativeVideo) { r.videoMode(it, r.fps60) }
-                        Option("最高 60 fps（流畅档仍为 15 fps）", r.fps60) { r.videoMode(r.nativeVideo, it) }
+                        Choices(listOf("1080p", "原画 · 最高 4K"), if (r.nativeVideo) 1 else 0) {
+                            r.videoMode(native = it == 1)
+                        }
+                        val rates = if (r.independentRates) listOf(15,30,60) else listOf(30,60)
+                        if (!r.independentRates && r.preferred == "smooth") {
+                            Text("旧版设备的流畅档固定为 15 fps")
+                        } else Choices(rates.map { "$it fps" }, rates.indexOf(r.frameRate).coerceAtLeast(0)) {
+                            r.videoMode(fps = rates[it])
+                        }
+                    } else Text("旧版设备仅支持默认分辨率和帧率")
+                    Choices(qualities.values.toList(), qualities.keys.indexOf(r.preferred)) {
+                        r.videoMode(choice = qualities.keys.elementAt(it))
                     }
+                    Tool("恢复推荐设置") { r.videoMode(true, 60, "auto") }
                     Text("触控板指针速度   %.2f ×".format(r.sensitivity), fontSize = 14.sp)
                     Slider(r.sensitivity, r::speed, valueRange = .5f..3f, steps = 49, colors = sliderColors())
                     Row(verticalAlignment = Alignment.CenterVertically) {

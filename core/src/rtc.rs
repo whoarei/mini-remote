@@ -88,6 +88,7 @@ pub struct Peer {
     pub handoff: bool,
     pub cursor_shape: bool,
     pub video_modes: bool,
+    pub picture_controls: bool,
     #[cfg(unix)]
     relay: Option<relay::Channel>,
     // The native adapter keeps one peer on its owning thread.
@@ -120,6 +121,7 @@ impl Peer {
             handoff: false,
             cursor_shape: false,
             video_modes: false,
+            picture_controls: false,
             #[cfg(unix)]
             relay: None,
             _private: std::marker::PhantomData,
@@ -145,7 +147,7 @@ impl Peer {
             if let Some(at) = sdp.find("\r\nm=") {
                 sdp.insert_str(at + 2, "a=x-mini-network:1\r\n");
                 if s.modern {
-                    sdp.insert_str(at + 2, "a=x-mini-video:1\r\n");
+                    sdp.insert_str(at + 2, "a=x-mini-video:1\r\na=x-mini-picture:1\r\n");
                 }
             }
             // Older senders ignore this optional attribute. Never extend their strict JSON messages.
@@ -162,6 +164,8 @@ impl Peer {
         let mut remote = |s: &mut Signal| -> Result<()> {
             let sdp = clean_sdp(&s.recv()?, other)?;
             p.video_modes = s.modern && sdp.lines().any(|line| line == "a=x-mini-video:1");
+            p.picture_controls =
+                p.video_modes && sdp.lines().any(|line| line == "a=x-mini-picture:1");
             p.network_feedback = sdp.lines().any(|line| line == "a=x-mini-network:1");
             p.text = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-text:1");
             p.cursor_shape = supports_cursor(&sdp, s.view_only);

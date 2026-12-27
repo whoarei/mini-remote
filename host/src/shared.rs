@@ -28,6 +28,7 @@ struct Stream {
     displays: Vec<Display>,
     viewers: BTreeMap<u64, Viewer>,
     quality: Quality,
+    automatic: bool,
     hevc: bool,
     failed_hevc: bool,
     active: VideoOptions,
@@ -185,6 +186,7 @@ impl Stream {
             displays: displays.to_vec(),
             viewers: BTreeMap::new(),
             quality,
+            automatic: false,
             hevc: false,
             failed_hevc: false,
             active: VideoOptions::default(),
@@ -202,18 +204,56 @@ impl Stream {
         }
     }
     fn common_options(&self) -> VideoOptions {
-        if self.id == 0 || self.viewers.is_empty() {
+        if self.viewers.is_empty() {
             return VideoOptions::default();
         }
-        let d = &self.displays[self.id as usize - 1];
+        let single = self.id != 0;
+        let d = &self.displays[self.id.saturating_sub(1) as usize];
+        let native = single
+            && !self.failed.native
+            && (d.w > 1920 || d.h > 1080)
+            && self.viewers.values().all(|v| v.options.native);
+        if self.viewers.values().any(|v| v.options.picture.is_some()) {
+            // A shared encoder must fit every negotiated ceiling. A legacy
+            // subscriber can still restrict Smooth to 15 fps.
+            let cap = if !single || self.failed.fps60 { 30 } else { 60 };
+            let fps = self
+                .viewers
+                .values()
+                .map(|v| v.options.fps(self.quality))
+                .min()
+                .unwrap_or(30)
+                .min(cap);
+            return VideoOptions::picture(native, fps, self.automatic);
+        }
         VideoOptions {
-            native: !self.failed.native
-                && (d.w > 1920 || d.h > 1080)
-                && self.viewers.values().all(|v| v.options.native),
-            fps60: !self.failed.fps60
+            native,
+            fps60: single
+                && !self.failed.fps60
                 && self.quality != Quality::Smooth
                 && self.viewers.values().any(|v| v.requested == 60)
                 && self.viewers.values().all(|v| v.options.fps60),
+            picture: None,
+        }
+    }
+    fn resolved_quality(&self, options: VideoOptions) -> Quality {
+        if !self.automatic {
+            return self.quality;
+        }
+        let d = &self.displays[self.id.saturating_sub(1) as usize];
+        let (w, h) = options.size(d.w, d.h, self.id == 0);
+        Quality::recommended(w, h)
+    }
+    fn format_for(&self, user: u64, w: u32, h: u32) -> VideoFormat {
+        let mut fps = self.active.fps(self.quality);
+        // 0.33 validates the old profile ceiling. A lower operating speed is
+        // still legal, but its Ready must retain the legacy wire value.
+        if self.viewers[&user].options.picture.is_none() && fps < self.quality.fps() {
+            fps = self.quality.fps();
+        }
+        VideoFormat {
+            fps,
+            mbps: self.quality.target_mbps(w, h),
         }
     }
     fn can_upgrade(&self) -> bool {
@@ -235,6 +275,7 @@ impl Stream {
         self.last_refresh = None;
         self.hevc = cfg!(unix) && !self.failed_hevc && self.viewers.values().all(|v| v.hevc);
         self.active = self.common_options();
+        self.quality = self.resolved_quality(self.active);
         self.rate = Rate {
             fps: self
                 .viewers
@@ -409,6 +450,9 @@ impl Subscription {
         {
             let mut s = sub.stream.lock().unwrap();
             ensure!(s.displays == displays, "layout changed");
+            if s.viewers.is_empty() {
+                s.automatic = options.automatic();
+            }
             s.viewers.insert(
                 user,
                 Viewer {
@@ -434,9 +478,12 @@ impl Subscription {
         let member = s.viewers.get_mut(&self.user).unwrap();
         member.requested = options.fps(quality);
         member.options = options;
-        let changed = quality != s.quality;
+        let previous = s.quality;
+        s.automatic = options.automatic();
         s.quality = quality;
-        if changed || s.active != s.common_options() {
+        let selected = s.common_options();
+        s.quality = s.resolved_quality(selected);
+        if s.quality != previous || s.active != selected {
             s.restart()?;
         }
         self.generation = 0;
@@ -493,10 +540,7 @@ impl Subscription {
                 hevc: s.hevc,
                 quality: s.quality,
                 fps: s.rate.fps,
-                format: VideoFormat {
-                    fps: s.active.fps(s.quality),
-                    mbps: s.quality.target_mbps(v.w, v.h),
-                },
+                format: s.format_for(self.user, v.w, v.h),
             });
         }
         if self.next < first {
@@ -546,6 +590,7 @@ mod tests {
         let both = VideoOptions {
             native: true,
             fps60: true,
+            picture: None,
         };
         let viewer = |options: VideoOptions| Viewer {
             hevc: true,
@@ -564,7 +609,8 @@ mod tests {
             s.common_options(),
             VideoOptions {
                 native: true,
-                fps60: false
+                fps60: false,
+                picture: None,
             }
         );
         s.failed = VideoOptions::default();
@@ -572,6 +618,65 @@ mod tests {
         assert!(!s.common_options().fps60);
         s.id = 0;
         assert_eq!(s.common_options(), VideoOptions::default());
+    }
+    #[test]
+    fn auto_tracks_actual_dimensions_and_honors_shared_or_legacy_limits() {
+        let d = Display {
+            id: 1,
+            x: 0,
+            y: 0,
+            w: 3840,
+            h: 2160,
+            primary: true,
+        };
+        let mut s = Stream::new(1, &[d], Quality::High);
+        s.automatic = true;
+        let viewer = |options: VideoOptions| Viewer {
+            options,
+            requested: options.fps(Quality::High),
+            report: None,
+            network: None,
+            hevc: false,
+        };
+        s.viewers
+            .insert(1, viewer(VideoOptions::picture(true, 60, true)));
+        let resolve = |s: &mut Stream| {
+            s.active = s.common_options();
+            s.quality = s.resolved_quality(s.active);
+        };
+        resolve(&mut s);
+        assert_eq!(
+            s.format_for(1, 3840, 2160),
+            VideoFormat { fps: 60, mbps: 60 }
+        );
+        s.failed.native = true;
+        resolve(&mut s);
+        assert_eq!(s.quality, Quality::High);
+        s.failed.native = false;
+        s.viewers.insert(2, viewer(VideoOptions::default()));
+        resolve(&mut s);
+        assert_eq!(
+            s.format_for(1, 1920, 1080),
+            VideoFormat { fps: 30, mbps: 16 }
+        );
+        s.viewers.get_mut(&1).unwrap().options = VideoOptions::picture(true, 15, true);
+        resolve(&mut s);
+        assert_eq!(s.format_for(1, 1920, 1080).fps, 15);
+        assert_eq!(s.format_for(2, 1920, 1080).fps, 30);
+        s.automatic = false;
+        s.quality = Quality::Smooth;
+        s.viewers.remove(&2);
+        s.viewers
+            .insert(1, viewer(VideoOptions::picture(true, 60, false)));
+        resolve(&mut s);
+        assert_eq!(
+            s.format_for(1, 3840, 2160),
+            VideoFormat { fps: 60, mbps: 4 }
+        );
+        s.id = 0;
+        resolve(&mut s);
+        assert_eq!(s.format_for(1, 3840, 1080).fps, 30);
+        assert!(!s.active.native);
     }
     #[test]
     fn sixty_fps_has_a_hard_cap_and_can_slow_down() {
@@ -582,6 +687,7 @@ mod tests {
                 options: VideoOptions {
                     fps60: true,
                     native: true,
+                    picture: None,
                 },
                 hevc: false,
                 requested: 60,

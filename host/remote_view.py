@@ -1,5 +1,6 @@
 """Linux controller. Worker owns authentication and WebRTC, GTK owns playback and input."""
 import base64
+import hashlib
 import json
 import queue
 import struct
@@ -169,28 +170,51 @@ class Viewer:
         self.screens = Gtk.ComboBoxText()
         self.screens.set_no_show_all(True)
         self.screens.get_accessible().set_name('选择显示器')
+        self.profile_key = hashlib.sha256((self.expected or self.binding or self.ip).encode()).hexdigest()
+        saved = self.window_state.video_for(self.profile_key)
         self.quality = Gtk.ComboBoxText()
         self.quality.get_accessible().set_name('画质')
-        for name, label in [('smooth','流畅'),('standard','标准'),('high','高清'),('ultra','极清')]:
+        self.levels = dict(auto='自动',smooth='流畅',standard='标准',high='高清',ultra='极清')
+        for name, label in self.levels.items():
             self.quality.append(name, label)
-        self.quality.set_active_id('high')
-        self.video_modes = self.extended = False
+        selected = saved.get('quality')
+        self.quality.set_active_id(selected if isinstance(selected,str) and selected in self.levels else 'auto')
+        self.effective_quality = 'high'
+        self.video_modes = self.picture_controls = self.extended = False
         self.native_video = Gtk.CheckButton(label='原画', tooltip_text='按远端分辨率传输，最高 4K')
-        self.fast_video = Gtk.CheckButton(label='60 fps', tooltip_text='最高 60 fps，流畅档仍为 15 fps')
-        for widget in (self.screens, self.quality):
+        self.prefer_native = saved.get('native') is not False
+        self.prefer_rate = saved.get('fps') if type(saved.get('fps')) is int and saved.get('fps') in (15, 30, 60) else 60
+        self.frame_rate = Gtk.ComboBoxText()
+        self.frame_rate.get_accessible().set_name('帧率')
+        self.rates = ()
+        self.syncing_controls = False
+        self.reset_video = Gtk.Button(label='恢复推荐',can_focus=False)
+        self.reset_video.connect('clicked',self.recommend)
+        self.control_timer = None
+        self.screens.set_can_focus(False)
+        self.screens.connect('changed',self.switch)
+        bar.pack_start(self.screens,False,False,0)
+        self.picture_button = Gtk.MenuButton(label='画面设置',can_focus=False)
+        panel = Gtk.Popover.new(self.picture_button)
+        grid = Gtk.Grid(column_spacing=16,row_spacing=10,margin=14)
+        panel.add(grid)
+        self.picture_button.set_popover(panel)
+        for row,(label,widget) in enumerate([('分辨率',self.native_video),('帧率',self.frame_rate),('画质',self.quality)]):
             widget.set_can_focus(False)
-            widget.connect('changed', self.switch)
-            bar.pack_start(widget, False, False, 0)
-        for widget in (self.native_video, self.fast_video):
-            widget.set_no_show_all(True)
-            widget.set_can_focus(False)
-            widget.connect('toggled', self.switch)
-            bar.pack_start(widget, False, False, 0)
+            widget.connect('toggled' if widget==self.native_video else 'changed',self.queue_settings)
+            grid.attach(Gtk.Label(label=label,xalign=0),0,row,1,1)
+            grid.attach(widget,1,row,1,1)
+        self.video_hint=Gtk.Label(label='',xalign=0)
+        grid.attach(self.video_hint,0,3,2,1)
+        grid.attach(self.reset_video,0,4,2,1)
+        grid.show_all()
+        bar.pack_start(self.picture_button,False,False,0)
         self.audio = AudioMenu(self)
         bar.pack_start(self.audio.button, False, False, 0)
         progress = ('等待对方允许本次控制…' if request['mode'] == 'request' else
                     '等待对方确认可信设备申请…' if request['mode'].startswith('enroll') else '正在连接…')
         self.label = Gtk.Label(label=progress, ellipsize=Pango.EllipsizeMode.END)
+        self.set_options_enabled(False)
         bar.pack_start(self.label, True, True, 0)
         self.expand = Gtk.Button(label='全屏', tooltip_text='F11', can_focus=False)
         end = Gtk.Button(name='danger', label='断开', tooltip_text='Alt + F4', can_focus=False)
@@ -368,10 +392,72 @@ class Viewer:
                   x=min(65535,x*65535//max(1,w-1)), y=y*65535//max(1,h-1), seq=self.sequence)
         return True
 
+    def recommend(self, *_):
+        if self.busy:
+            return
+        self.prefer_rate = 60
+        self.prefer_native = True
+        self.quality.set_active_id('auto')
+        self.set_options_enabled(True)
+        self.queue_settings()
+
+    def queue_settings(self, widget=None):
+        if self.syncing_controls or self.busy or self.closed or not self.enabled:
+            return
+        if widget == self.frame_rate:
+            self.prefer_rate = int(self.frame_rate.get_active_id())
+        if widget == self.native_video:
+            self.prefer_native = self.native_video.get_active()
+        if widget == self.quality:
+            self.set_options_enabled(True)
+        if self.control_timer:
+            GLib.source_remove(self.control_timer)
+        self.control_timer = GLib.timeout_add(250, self.apply_settings)
+
+    def apply_settings(self):
+        self.control_timer = None
+        if not self.closed and not self.busy and self.enabled:
+            self.switch()
+        return False
+
+    def set_options_enabled(self, enabled):
+        smooth = self.quality.get_active_id() == 'smooth'
+        if not self.video_modes:
+            rates = (15,) if smooth else (30,)
+            hint = '旧版设备仅支持默认分辨率和帧率'
+        elif not self.picture_controls:
+            rates = (15,) if smooth else ((30, 60) if self.view else (30,))
+            hint = '旧版设备的流畅档固定为 15 fps'
+        elif not self.view:
+            rates = (15, 30)
+            hint = '双屏并排最高 30 fps'
+        else:
+            rates = (15, 30, 60)
+            hint = '原画最高 4K，按实际尺寸推荐画质'
+        self.syncing_controls = True
+        try:
+            if self.rates != rates:
+                self.frame_rate.remove_all()
+                for rate in rates:
+                    self.frame_rate.append(str(rate), str(rate)+' fps')
+                self.rates = rates
+            self.frame_rate.set_active_id(str(max(rates[0], min(rates[-1], self.prefer_rate))))
+            self.native_video.set_active(bool(self.view and self.video_modes and self.prefer_native))
+        finally:
+            self.syncing_controls = False
+        self.quality.set_sensitive(enabled)
+        self.native_video.set_sensitive(enabled and self.video_modes and self.view != 0)
+        self.frame_rate.set_sensitive(enabled and len(rates) > 1)
+        self.reset_video.set_sensitive(enabled)
+        self.video_hint.set_text(hint)
+
     def switch(self, *_):
         value = self.screens.get_active_id()
         if value is None or self.busy:
             return
+        if self.control_timer:
+            GLib.source_remove(self.control_timer)
+            self.control_timer=None
         self.release()
         self.enabled = self.received = False
         self.busy = True
@@ -387,10 +473,14 @@ class Viewer:
         if self.pipeline:
             self.pipeline.set_state(self.gst.State.NULL)
             self.pipeline = None
-        for widget in (self.native_video, self.fast_video):
-            widget.set_sensitive(False)
-        self.send('view', id=self.view, quality=self.quality.get_active_id(),
-                  video=dict(native=self.native_video.get_active(), fps60=self.fast_video.get_active()) if self.video_modes else None)
+        self.set_options_enabled(False)
+        quality = self.quality.get_active_id()
+        fps = int(self.frame_rate.get_active_id())
+        native = self.native_video.get_active()
+        self.window_state.remember_video(self.profile_key,
+            dict(quality=quality, fps=self.prefer_rate, native=self.prefer_native))
+        self.send('view', id=self.view, quality='high' if quality=='auto' else quality,
+                  video=dict(native=native, fps60=fps==60, picture=dict(fps=fps,auto=quality=='auto')))
 
     def event(self, m):
         kind = m['t']
@@ -399,9 +489,8 @@ class Viewer:
         elif kind == 'text_capability':
             self.text_supported = m['supported']
             self.video_modes = m.get('video_modes',False)
-            for widget in (self.native_video, self.fast_video):
-                widget.set_visible(self.video_modes)
-                widget.set_sensitive(False)
+            self.picture_controls = m.get('picture_controls',False)
+            self.set_options_enabled(False)
         elif kind == 'text_result':
             clipboard_text.finish(self, m['request'], m['status'], m['value'])
         elif kind == 'audio_state':
@@ -415,7 +504,7 @@ class Viewer:
             self.last = time.monotonic()
             self.generation = time.monotonic_ns()
             self.screens.set_sensitive(False)
-            self.quality.set_sensitive(False)
+            self.set_options_enabled(False)
             self.screens.remove_all()
             self.hide_cursor()
             self.frame = self.layout = None
@@ -450,7 +539,8 @@ class Viewer:
             self.busy = True
             self.screens.set_sensitive(False)
             self.quality.set_sensitive(False)
-            self.quality.set_active_id(m['quality'])
+            self.effective_quality=m['quality']
+            self.set_options_enabled(False)
             if self.pipeline:
                 self.pipeline.set_state(self.gst.State.NULL)
                 self.pipeline = None
@@ -459,7 +549,9 @@ class Viewer:
             self.hevc = m.get('hevc',False)
             limits = m.get('video') or {}
             self.extended = self.view != 0 and (self.w > 1920 or self.h > 1080 or limits.get('fps') == 60)
-            self.target_info = f" · {limits['fps']} fps / {limits['mbps']} Mbps" if limits else ''
+            self.target_info = ' · '+self.levels[self.effective_quality]
+            if limits:
+                self.target_info+=f" · {limits['fps']} fps / {limits['mbps']} Mbps"
             codec = 'h265' if self.hevc else 'h264'
             decoder_name = self.hevc_decoder if self.hevc else self.decoder
             self.pipeline = self.gst.parse_launch(
@@ -541,9 +633,7 @@ class Viewer:
     def unlock_controls(self):
         if not self.closed and not self.busy:
             self.screens.set_sensitive(True)
-            self.quality.set_sensitive(True)
-            for widget in (self.native_video,self.fast_video):
-                widget.set_sensitive(self.view != 0)
+            self.set_options_enabled(True)
         return False
 
     def move_cursor(self):

@@ -232,6 +232,11 @@ static void win_video_adjust(unsigned percent, bool refresh) {
     adjusted = percent;
     refreshed = refresh;
 }
+static unsigned win_frame_times(double *capture, double *encode) {
+    *capture = 28.125;
+    *encode = 9.25;
+    return 87;
+}
 #define win_frame(out, size) -1
 #define win_video_stop() ((void)0)
 #define win_bar_update(i, on) ((void)0)
@@ -393,6 +398,12 @@ static void transitions() {
     assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     for (int i = 1; i <= 16; ++i)
         assert(handleRequest({AddPeer, i, 1}, nullptr, encoding) == 0);
+    unsigned times[3]{};
+    bool measuring = false;
+    assert(handleRequest({FrameTimes}, reinterpret_cast<BYTE *>(times), measuring) == 0);
+    measuring = true;
+    assert(handleRequest({FrameTimes}, reinterpret_cast<BYTE *>(times), measuring) == sizeof(times));
+    assert(times[0] == 87 && times[1] == 28125 && times[2] == 9250);
     assert(handleRequest({AddPeer, 17, 1}, nullptr, encoding) == -1);
     assert(handleRequest({AddPeer, 2, 1}, nullptr, encoding) == -1);
     layoutGeneration += 2;
@@ -466,10 +477,14 @@ static void pairPipe() {
     std::thread peer([pipe = std::move(server)] {
         assert(ConnectNamedPipe(pipe.get(), nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
         Request request{};
-        for (int op : {Begin, Monitors, Input, Frame, EndVideo}) {
+        for (int op : {Begin, Monitors, Input, Frame, FrameTimes, EndVideo}) {
             assert(machine::read(pipe.get(), request.data(), sizeof(request)));
             assert(request[0] == op);
             int n = op == Monitors ? 20 : op == Frame ? 128 * 1024 : op == EndVideo ? -2 : 0;
+            if (op == Begin)
+                assert(request[2] == TimingFeature);
+            if (op == FrameTimes)
+                n = 12;
             if (op == Input)
                 n = InputRejected;
             assert(machine::write(pipe.get(), &n, sizeof(n)));
@@ -483,7 +498,12 @@ static void pairPipe() {
     channel.reset(CreateFileW(name.c_str(), FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE, 0, nullptr,
                               OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
     assert(channel.get() != INVALID_HANDLE_VALUE);
-    assert(exchangeConsole({Begin, 0x0a000001}, nullptr, 0) == 0);
+    consoleFeatures = TimingFeature;
+    assert(beginConsole(0x0a000001));
+    assert(!consoleFeatures); // Older agents return an empty reply to Begin.
+    Request timing{FrameTimes};
+    BYTE durations[12]{};
+    assert(win_console_call(timing.data(), durations, sizeof(durations)) == 0);
     assert(win_console_live());
     std::vector<BYTE> out(128 * 1024);
     assert(exchangeConsole({Monitors}, out.data(), 20) == 20);
@@ -491,6 +511,9 @@ static void pairPipe() {
     assert(win_console_live() && !win_console_stopped());
     assert(exchangeConsole({Frame}, out.data(), DWORD(out.size())) == int(out.size()));
     assert(out.front() == 0x67 && out.back() == 0x67);
+    consoleFeatures = TimingFeature;
+    assert(win_console_call(timing.data(), durations, sizeof(durations)) == 12);
+    assert(durations[0] == 0x67 && durations[11] == 0x67);
     assert(exchangeConsole({EndVideo}, nullptr, 0) < 0);
     assert(win_console_stopped());
     assert(!win_console_live());

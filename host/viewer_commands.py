@@ -28,7 +28,8 @@ def viewer_command(v, q):
     if cmd == 'client.stats':
         return dict(view=v.view, selected=v.target, generation=gen, input_ready=ready and not watch, text_supported=v.text_supported,
                     width=getattr(v, 'w', 0), height=getattr(v, 'h', 0), frame_age_ms=age,
-                    codec='h265' if v.hevc else 'h264', quality=v.quality.get_active_id(),
+                    codec='h265' if v.hevc else 'h264', quality=getattr(v,'effective_quality',v.quality.get_active_id()),
+                    automatic_quality=v.quality.get_active_id()=='auto',
                     fps=v.fps, kbps=v.kbps, rtt_ms=v.rtt)
     if not ready:
         return error('not_ready', '等待首帧和选屏确认')

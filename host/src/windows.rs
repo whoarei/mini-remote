@@ -407,11 +407,13 @@ impl VideoBackend for Backend {
             }
 
             let mut timing = Instant::now();
+            let (mut work, mut queue) = (Duration::ZERO, Duration::ZERO);
             let mut deadline = std::time::Instant::now();
             'encode: while !end.load(Ordering::Acquire) && active() {
                 let interval = Duration::from_secs_f64(1. / rate.load(Ordering::Acquire) as f64);
                 let percent = target.load(Ordering::Acquire);
                 let idr = force.swap(false, Ordering::AcqRel);
+                let frame_start = Instant::now();
                 let n = if machine {
                     call(
                         &[5, percent as i32, idr as i32, 0, 0, 0, 0, 0, 0, id as i32],
@@ -426,17 +428,8 @@ impl VideoBackend for Backend {
                 if n < 0 {
                     break;
                 }
-                if !machine && timing.elapsed() >= Duration::from_secs(5) {
-                    timing = Instant::now();
-                    let (mut capture, mut encode) = (0.0, 0.0);
-                    let frames = unsafe { win_frame_times(&mut capture, &mut encode) };
-                    mini_core::telemetry::log(
-                        "video_pipeline",
-                        serde_json::json!({
-                            "view":id,"frames":frames,"capture_ms":capture,"encode_ms":encode
-                        }),
-                    );
-                }
+                work += frame_start.elapsed();
+                let queued = Instant::now();
                 if n > 0 {
                     let mut frame = buf[..n as usize].to_vec();
                     loop {
@@ -451,6 +444,42 @@ impl VideoBackend for Backend {
                             _ => break 'encode,
                         }
                     }
+                }
+                queue += queued.elapsed();
+                if timing.elapsed() >= Duration::from_secs(5) {
+                    let (mut capture, mut encode) = (0.0, 0.0);
+                    let frames = if machine {
+                        let mut data = [0u8; 12];
+                        if call(&[12, 0, 0, 0, 0, 0, 0, 0, 0, id as i32], &mut data) == 12 {
+                            let mut words = data
+                                .chunks_exact(4)
+                                .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+                            let count = words.next().unwrap();
+                            capture = words.next().unwrap() as f64 / 1000.;
+                            encode = words.next().unwrap() as f64 / 1000.;
+                            count
+                        } else {
+                            0
+                        }
+                    } else {
+                        unsafe { win_frame_times(&mut capture, &mut encode) }
+                    };
+                    if frames > 0 {
+                        let ms = 1000. / f64::from(frames);
+                        mini_core::telemetry::log(
+                            "video_pipeline",
+                            serde_json::json!({
+                                "view":id,"frames":frames,"service":machine,
+                                "target_fps":rate.load(Ordering::Acquire),
+                                "frame_ms":timing.elapsed().as_secs_f64()*ms,
+                                "capture_ms":capture,"encode_ms":encode,
+                                "overhead_ms":(work.as_secs_f64()*ms-capture-encode).max(0.),
+                                "queue_ms":queue.as_secs_f64()*ms
+                            }),
+                        );
+                    }
+                    timing = Instant::now();
+                    (work, queue) = (Duration::ZERO, Duration::ZERO);
                 }
                 // Missed slots are skipped before capture. Never burst to catch up or
                 // discard an encoded reference picture from the bounded channel.

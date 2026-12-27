@@ -141,12 +141,16 @@ fn serve(
             id,
             first: 0,
             hevc: false,
-            quality: mini_core::Quality::Ultra,
+            quality: if large {
+                mini_core::Quality::Ultra
+            } else {
+                mini_core::Quality::High
+            },
             w: if large { 3840 } else { width },
             h: if large { 2160 } else { height },
             video: Some(mini_core::VideoFormat {
                 fps: if epoch == 1 { 60 } else { 30 },
-                mbps: if large { 60 } else { 30 },
+                mbps: if large { 60 } else { 16 },
             }),
         }
     };
@@ -177,7 +181,10 @@ fn serve(
             match m {
                 Msg::Capabilities { hevc: supported } => hevc = supported && scenario.hevc,
                 Msg::View { id, quality, video } if scenario.uhd => {
-                    ensure!(peer.video_modes && video.is_some_and(|v| v.native && v.fps60));
+                    ensure!(
+                        peer.picture_controls
+                            && video.is_some_and(|v| v.native && v.fps60 && v.automatic())
+                    );
                     ensure!(epoch == 0 && quality == mini_core::Quality::Ultra);
                     epoch = 1;
                     screen = id;

@@ -182,6 +182,8 @@ pub enum Command {
 pub struct Session {
     peer: Peer,
     view: View,
+    preferences: mini_core::VideoOptions,
+    displays: Vec<mini_core::Display>,
     seq: u64,
     audio: Player,
     start: Instant,
@@ -207,12 +209,16 @@ impl Session {
         let mut view = View::default();
         view.quality = request.quality;
         view.allow_hevc = request.hevc;
-        view.options = peer.video_modes.then_some(request.video);
-        let result = json!({"peer":identity,"videoModes":peer.video_modes,"text":peer.text,"enrolled":enrolled,"once":request.mode=="enroll" && enrolled.is_none()});
+        view.options = request
+            .video
+            .for_peer(peer.video_modes, peer.picture_controls);
+        let result = json!({"peer":identity,"videoModes":peer.video_modes,"pictureControls":peer.picture_controls,"text":peer.text,"enrolled":enrolled,"once":request.mode=="enroll" && enrolled.is_none()});
         Ok((
             Self {
                 peer,
                 view,
+                preferences: request.video,
+                displays: Vec::new(),
                 seq: 0,
                 audio,
                 start: now,
@@ -263,7 +269,10 @@ impl Session {
                 self.peer.send(&Msg::Release)?;
                 self.switch = Instant::now();
                 self.video = self.switch;
-                self.view.options = self.peer.video_modes.then_some(video);
+                self.preferences = video;
+                self.view.options =
+                    video.for_peer(self.peer.video_modes, self.peer.picture_controls);
+                let quality = video.selected(quality, &self.displays, id, self.peer.video_modes);
                 Some(self.view.request(id, quality)?)
             }
             Command::Sound { volume } => {
@@ -334,8 +343,14 @@ impl Session {
                 self.peer.send(&Msg::Capabilities {
                     hevc: self.view.allow_hevc,
                 })?;
-                self.peer
-                    .send(&self.view.request(self.view.id, self.view.quality)?)?;
+                self.displays.clone_from(list);
+                let q = self.preferences.selected(
+                    self.view.quality,
+                    list,
+                    self.view.id,
+                    self.peer.video_modes,
+                );
+                self.peer.send(&self.view.request(self.view.id, q)?)?;
                 self.switch = Instant::now();
                 self.video = self.switch;
             }

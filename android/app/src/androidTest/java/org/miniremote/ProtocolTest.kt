@@ -39,8 +39,8 @@ class ProtocolTest {
         val login = command("open", "mode" to mode, "ip" to fixture.getString("ip"),
             "port" to fixture.getInt("port"), "secret" to password, "quality" to "standard")
         if (uhd) {
-            login.put("quality", "ultra")
-            login.put("video", JSONObject().put("native", true).put("fps60", true))
+            login.put("quality", wireQuality("auto"))
+            login.put("video", videoOptions(true, 60, "auto"))
         }
         if (mode == "trusted") login.put("host", fixture.getString("host"))
         val worker = video.start(surface, login)

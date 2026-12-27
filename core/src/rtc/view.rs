@@ -248,6 +248,7 @@ mod tests {
         v.options = Some(crate::VideoOptions {
             native: true,
             fps60: true,
+            picture: None,
         });
         assert!(v.ready(&m).unwrap());
         assert!(v.frame(1, &[0, 0, 1, 5]));

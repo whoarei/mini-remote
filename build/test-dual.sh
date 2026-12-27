@@ -68,11 +68,16 @@ lab=$!
 export ACCESS_FIFO=$dir/access
 nsenter -t "$ns" -n dbus-run-session -- xvfb-run -a sh -c 'exec /usr/bin/python3 build/test-linux-view.py <"$ACCESS_FIFO"'
 wait "$lab"
-test "$(grep -c ' 16$' "$dir/encoders")" -le 2
-test "$(grep -c ' 8$' "$dir/encoders")" -eq 1
-if [ -n "${LAB_HEVC:-}" ]; then
-    test "$(grep -c '^1 16$' "$dir/encoders")" -eq 1
-    test "$(grep -c '^0 16$' "$dir/encoders")" -eq 0
+# One initial encoder plus the three deliberate rate changes. A missing
+# HEVC fixture adds a single unsuccessful 60 fps probe before AVC.
+codec=0
+if [ -n "${LAB_HEVC:-}" ]; then codec=1; fi
+test "$(awk -v codec="$codec" '$1 == codec && $2 == 16 { print $3 }' "$dir/encoders" | xargs)" = '60 30 15 60'
+test "$(grep -c ' 8 ' "$dir/encoders")" -eq 1
+if [ "$codec" = 1 ]; then
+    test "$(grep -c '^0 16 ' "$dir/encoders")" -eq 0
+else
+    test "$(grep -c '^1 16 ' "$dir/encoders")" -le 1
 fi
 for code in 38 56; do
     test "$(grep -c "keycode $code " "$EVENTS")" -ge 2

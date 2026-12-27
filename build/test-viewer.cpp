@@ -19,14 +19,25 @@ static void checkNoRemoteInput() {
         assert(event.type != 1 && event.type != 2);
     }
 }
-static void menuSelect(int item, int entry) {
-    auto it = std::find_if(tools.begin(), tools.end(), [&](const Tool &t) { return t.id == item; });
-    assert(it != tools.end());
-    int x = px(it->x + 10), y = px(20);
-    dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(x, y));
+static void menuSelect(int item, int option) {
+    if (menu != item) {
+        auto it = std::find_if(tools.begin(), tools.end(), [&](const Tool &t) { return t.id == item; });
+        assert(it != tools.end());
+        int x = px(it->x + 10), y = px(20);
+        dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(x, y));
+    }
     assert(menu == item);
-    dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(px(popupX + 20), px(75 + rowStep() * entry)));
-    assert(!menu);
+    int x = -1, y = -1;
+    visitSettings([&](const Choice &c) {
+        if (c.id == option) {
+            assert(c.enabled);
+            x = c.x + c.width / 2;
+            y = c.y + 16;
+        }
+    });
+    assert(x >= 0 && y >= 0 && hitDock(x, y) == option);
+    dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(px(x), px(y)));
+    assert(menu == item);
 }
 static std::wstring property(HWND hwnd, REFPROPERTYKEY key) {
     ComPtr<IPropertyStore> store;
@@ -243,7 +254,7 @@ int main() {
             requested = true;
     assert(requested);
     action(Sound);
-    menuSelect(Zoom, 0);
+    menuSelect(Zoom, FitView);
     count = 2;
     dual = true;
     positionDock();
@@ -251,32 +262,72 @@ int main() {
     proc(window, UpdateStatus, MAKEWPARAM(1, 30), MAKELPARAM(9, 0));
     assert(zoomPermille == 0 && shownWidth <= 1920);
     action(Preset);
-    assert(options() == 4);
-    action(Preset);
-    viewer_video_modes(true);
-    menuSelect(Preset,4);
-    assert(preferences.nativeVideo == 1);
-    menuSelect(Preset,5);
-    assert(preferences.fps60 == 1);
+    auto available = [](int id) {
+        bool enabled = false;
+        visitSettings([&](const Choice &c) {
+            if (c.id == id) {
+                enabled = c.enabled;
+                assert(hitDock(c.x + c.width / 2, c.y + 16) == (enabled ? id : 0));
+            }
+        });
+        return enabled;
+    };
+    viewer_video_modes(false, false);
+    assert(!available(Original) && !available(Fps60));
+    viewer_video_modes(true, false);
+    assert(available(Original) && !available(Fps15) && available(Fps60));
+    viewer_video_modes(true, true);
+    assert(available(Fps15));
+    menuSelect(Preset, FullHD);
+    menuSelect(Preset, Fps15);
+    menuSelect(Preset, Profile);
+    assert(preferences.nativeVideo == 0 && preferences.frameRate == 15 && preferences.quality == 0);
+    menuSelect(Preset, Fps60);
+    assert(preferences.quality == 0 && preferences.frameRate == 60);
+    menuSelect(Preset, ResetVideo);
+    assert(preferences.quality == 4 && preferences.frameRate == 60 && preferences.nativeVideo == 1);
     Event opt{};
     int changed=0;
-    while (viewer_poll(&opt)>0) {
-        if(opt.type==12) {
-            assert(opt.a==1 && opt.b==changed);
+    while (viewer_poll(&opt) > 0) {
+        if (opt.type == 12) {
             ++changed;
+            assert(opt.b == 15 || opt.b == 60);
         }
     }
-    assert(changed==2);
-    proc(window, ChangeView, MAKEWPARAM(3840,2160), MAKELPARAM(1,3));
-    assert(layoutWidth==3840 && layoutHeight==2160);
+    assert(changed == 5);
+    proc(window, ChangeView, MAKEWPARAM(3840, 2160),
+         MAKELPARAM(1, 3) | (LPARAM(60) << 32) | (LPARAM(60) << 40));
+    assert(menu == Preset && layoutWidth == 3840 && layoutHeight == 2160 && preferences.quality == 4);
+    assert(targetMbps == 60 && targetFps == 60);
+    proc(window, ChangeView, MAKEWPARAM(3840, 1080), MAKELPARAM(0, 2));
+    assert(!available(Fps60) && !available(Original) && available(Fps30));
+    RECT savedWindow{};
+    GetWindowRect(window, &savedWindow);
+    SetWindowPos(window, nullptr, 0, 0, px(552), px(310), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    positionDock();
+    RECT compactBounds{};
+    GetClientRect(window, &compactBounds);
+    assert(px(barWidth) <= compactBounds.right && popupX >= 0 && popupX + popupWidth() <= barWidth);
+    assert(top() + px(12) + px(PanelTop + PanelHeight) <= compactBounds.bottom);
+    SetWindowPos(window, nullptr, 0, 0, savedWindow.right - savedWindow.left,
+                 savedWindow.bottom - savedWindow.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     proc(window, ChangeView, MAKEWPARAM(1920,1080), MAKELPARAM(1,2));
     proc(window, UpdateStatus, MAKEWPARAM(1,60), MAKELPARAM(9,0));
-    menuSelect(Zoom, 1);
-    assert(zoomPermille == 1000 && pixelPerfect());
+    menuSelect(Zoom, NativeView);
+    assert(zoomPermille == 1000 && pixelPerfect() && !available(SharpLevel + 3));
+    menuSelect(Zoom, Larger);
+    assert(zoomPermille > 1000 && available(SharpLevel + 3));
+    menuSelect(Zoom, Smaller);
+    assert(pixelPerfect());
+    menuSelect(Zoom, FitView);
     for (int i = 0; i < 4; i++) {
-        menuSelect(Sharpen, i);
+        menuSelect(Zoom, SharpLevel + i);
         assert(sharpness == i && currentCrop.sharpness == i);
     }
+    menuSelect(Zoom, ResetDisplay);
+    assert(sharpness == 2 && zoomPermille == 0);
+    action(Zoom);
+    assert(!menu);
     shortcut('0', 11);
     assert(!zoomPermille && panX == 0 && panY == 0);
     shortcut('1', 2);
@@ -306,7 +357,8 @@ int main() {
     for (auto pair : expected) {
         assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == pair[0] && e.b == pair[1]);
     }
-    action(FitView);
+    menuSelect(Zoom, FitView);
+    action(Zoom);
     proc(window, ChangeView, MAKEWPARAM(3840, 1080), MAKELPARAM(0, 2));
     RECT client;
     GetClientRect(viewport, &client);

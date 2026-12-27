@@ -141,11 +141,21 @@ try:
     assert app.session_info.get_text().endswith(' ms')
     print('Two authenticated viewers are receiving video', flush=True)
     assert v.video_modes and second.video_modes
-    wait(lambda: v.fast_video.get_sensitive())
+    wait(lambda: v.frame_rate.get_sensitive())
+    assert v.picture_controls and second.picture_controls
+    assert v.quality.get_active_id()=='auto' and v.effective_quality=='high'
     epoch = v.epoch
-    v.fast_video.set_active(True)
-    wait(lambda: v.enabled and v.epoch > epoch)
-    assert '30 fps' in v.target_info and not second.fast_video.get_active()
+    v.frame_rate.set_active_id('30')
+    wait(lambda: v.enabled and v.epoch > epoch and '30 fps' in second.target_info)
+    assert '30 fps' in v.target_info and second.frame_rate.get_active_id()=='60'
+    wait(lambda:v.frame_rate.get_sensitive())
+    epoch=v.epoch
+    v.frame_rate.set_active_id('15')
+    wait(lambda:v.enabled and v.epoch>epoch and '15 fps' in second.target_info)
+    wait(lambda:v.frame_rate.get_sensitive())
+    epoch=v.epoch
+    v.recommend()
+    wait(lambda:v.enabled and v.epoch>epoch and '60 fps' in v.target_info)
     print('Shared video respects the second controller’s 30 fps ceiling', flush=True)
     # Only the isolated lab harness supplies an Xvfb peer for input.
     test_input = os.environ.get('LAB_INPUT') == 'xvfb' and os.environ['LAB_IP'] == '192.168.88.1'
@@ -211,7 +221,7 @@ try:
         assert second.pointer and 30000 < second.pointer[1] < 36000
     epoch = v.epoch
     v.quality.set_active_id('smooth')
-    wait(lambda: v.enabled and v.epoch > epoch and second.enabled and second.quality.get_active_id() == 'smooth')
+    wait(lambda: v.enabled and v.epoch > epoch and second.enabled and second.effective_quality == 'smooth')
     if os.environ.get('LAB_CLI'):
         assert cli('-s', first_id, 'move', '0', '0', '--frame', snap['frame'], expected=1)['error'] == 'stale_frame'
     if test_input:
@@ -243,15 +253,12 @@ try:
     epoch = second.epoch
     second.quality.set_active_id('standard')
     start = time.monotonic()
-    while not second.enabled and time.monotonic() - start < 4:
-        ctx.iteration(False)
-        time.sleep(.005)
-    assert second.enabled and second.epoch > epoch
+    wait(lambda: second.enabled and second.epoch > epoch, 4)
     print('Remaining viewer switched quality after first disconnected',flush=True)
     replacement = join(password, 'first-controller')
     wait(lambda: replacement.enabled)
     assert second.enabled and second.epoch > epoch
-    assert replacement.quality.get_active_id() == 'standard'
+    assert replacement.effective_quality == 'standard'
     print('New viewer inherited existing quality', flush=True)
     replacement.close()
     replacement.worker.wait(timeout=3)

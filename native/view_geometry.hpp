@@ -8,7 +8,7 @@ struct Preferences {
     int32_t width, height, maximized, zoomPermille, sharpness, pinned, quality, volume;
     // Physical desktop coordinates. Older settings only have the size in DIPs.
     int32_t x = INT32_MIN, y = INT32_MIN;
-    int32_t nativeVideo = 0, fps60 = 0;
+    int32_t nativeVideo = 1, frameRate = 60;
 };
 static_assert(sizeof(Preferences) == 48);
 

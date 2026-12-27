@@ -160,7 +160,7 @@ fn connect() -> Result<()> {
     packet(
         b'J',
         &serde_json::to_vec(
-            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes}),
+            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes,"picture_controls":peer.picture_controls}),
         )?,
     )?;
     let (tx, rx) = sync_channel(64);
@@ -186,6 +186,7 @@ fn connect() -> Result<()> {
     let mut shapes = mini_core::cursor::Receiver::default();
     let mut hevc = false;
     let mut options = mini_core::VideoOptions::default();
+    let mut displays = Vec::new();
     let mut audio = mini_core::audio::Player::default();
     loop {
         peer.pump().context("远端连接已关闭")?;
@@ -219,10 +220,14 @@ fn connect() -> Result<()> {
                     thread::sleep(Duration::from_millis(100));
                     return Ok(());
                 }
-                Msg::View { ref mut video, .. } => {
-                    if !peer.video_modes {
-                        *video = None;
-                    }
+                Msg::View {
+                    id,
+                    ref mut quality,
+                    ref mut video,
+                } => {
+                    let prefs = video.unwrap_or_default();
+                    *quality = prefs.selected(*quality, &displays, id, peer.video_modes);
+                    *video = prefs.for_peer(peer.video_modes, peer.picture_controls);
                     options = video.unwrap_or_default();
                     first = None;
                     waiting = true;
@@ -286,6 +291,7 @@ fn connect() -> Result<()> {
                             && list.iter().enumerate().all(|(i, d)| d.id as usize == i + 1),
                         "显示器列表无效"
                     );
+                    displays.clone_from(list);
                     if let Some(epoch) = switching.take() {
                         peer.send(&Msg::DesktopAck { epoch })?;
                         peer.send(&Msg::Capabilities { hevc: r.hevc })?;

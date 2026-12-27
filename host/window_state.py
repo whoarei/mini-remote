@@ -34,6 +34,7 @@ class WindowState:
         self.path = Path(GLib.get_user_config_dir()) / 'mini-remote' / f'{name}-window.json'
         self.timer = None
         self.bounds = self.page = None
+        self.video_profile = None
         self.zoom = 100
         self.frame = (0, 0)
         self.maximized = False
@@ -107,9 +108,32 @@ class WindowState:
             GLib.source_remove(self.timer)
         self.timer = GLib.timeout_add(350, self.save)
 
+    def profiles(self):
+        try:
+            profiles=json.loads(user_store.read(self.path)).get('video_profiles')
+            return profiles if isinstance(profiles,dict) else {}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    def video_for(self, key):
+        settings=self.profiles().get(key)
+        return settings if isinstance(settings,dict) else {}
+
+    def remember_video(self,key,settings):
+        self.video_profile=(key,settings)
+        self.schedule()
+
     def save(self):
         self.timer = None
         data = {'maximized': self.maximized, 'frame': self.frame}
+        if self.path.name=='viewer-window.json':
+            profiles=self.profiles()
+            if self.video_profile:
+                key,settings=self.video_profile
+                profiles.pop(key,None)
+                profiles[key]=settings
+                self.video_profile=None
+            data['video_profiles']=dict(list(profiles.items())[-128:])
         if self.bounds:
             data.update(zip(('x', 'y', 'width', 'height'), self.bounds))
         if self.page:

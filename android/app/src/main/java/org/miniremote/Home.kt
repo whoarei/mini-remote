@@ -137,9 +137,9 @@ internal class Home(private val context: Context) {
     private val controls = context.getSharedPreferences("remote-controls",Context.MODE_PRIVATE)
     private val expectedPeer get() = selectedPeer.ifBlank { current?.expected.orEmpty() }
     private fun loadQuality(peer: String) {
-        val default = prefs.getString("quality","standard")
+        val default = prefs.getString("quality","auto")
         quality = (if (peer.isNotEmpty()) controls.getString("quality/$peer", default) else default)
-            ?.takeIf { it in qualities } ?: "standard"
+            ?.takeIf { it in qualities } ?: "auto"
     }
     fun chooseTarget(code: TargetCode) {
         changeAddress(code.ip)
@@ -156,7 +156,7 @@ internal class Home(private val context: Context) {
     }
     var password by mutableStateOf("")
     var mode by mutableStateOf("request")
-    var quality by mutableStateOf(prefs.getString("quality", "standard")?.takeIf { it in qualities } ?: "standard")
+    var quality by mutableStateOf(prefs.getString("quality", "auto")?.takeIf { it in qualities } ?: "auto")
     var allowHevc by mutableStateOf(prefs.getBoolean("hevc", true))
         private set
     var keepHistory by mutableStateOf(false)
@@ -171,7 +171,8 @@ internal class Home(private val context: Context) {
     fun chooseQuality(q: String) {
         require(q in qualities)
         quality = q
-        prefs.edit { putString("quality", q) }
+        if (expectedPeer.isNotEmpty()) controls.edit { putString("quality/$expectedPeer", q) }
+        else prefs.edit { putString("quality", q) }
     }
     fun preferHevc(value: Boolean) {
         allowHevc = value
@@ -490,13 +491,13 @@ internal class Home(private val context: Context) {
             putString("last", ip)
             putBoolean("lastConnected", false)
         }
+        val fps = if (expectedPeer.isEmpty()) 60 else controls.getInt("fps/$expectedPeer",
+            if (controls.getBoolean("fps60/$expectedPeer",true)) 60 else 30).takeIf { it in listOf(15,30,60) } ?: 60
+        val native = expectedPeer.isEmpty() || controls.getBoolean("native/$expectedPeer",true)
         val login = command("open", "mode" to mode, "ip" to ip, "label" to device?.name,
             "secret" to if (mode in listOf("password","enroll")) password else "",
-            "video" to fields(
-                "native" to (expectedPeer.isNotEmpty() && controls.getBoolean("native/$expectedPeer", false)),
-                "fps60" to (expectedPeer.isNotEmpty() && controls.getBoolean("fps60/$expectedPeer", false))
-            ),
-            "quality" to quality, "allowHevc" to allowHevc, "identity" to (device?.identity == true || expectedPeer.isNotBlank()),
+            "video" to videoOptions(native, fps, quality),
+            "quality" to wireQuality(quality), "allowHevc" to allowHevc, "identity" to (device?.identity == true || expectedPeer.isNotBlank()),
             "host" to device?.takeIf { it.bound }?.host.orEmpty(),
             "utf8" to (device?.utf8 == true), "expected" to expectedPeer)
         password = ""

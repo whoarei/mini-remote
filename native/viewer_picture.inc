@@ -1,0 +1,134 @@
+// Both rendering and mouse hit testing consume these same rectangles (DIPs).
+// Keep the full panel visible even in the 552 x 310 minimum viewer.
+constexpr int PanelWidth = 408, PanelTop = 56, PanelHeight = 192;
+constexpr int AutoProfile = Profile + 4, FullHD = 330, Original = 331, Fps15 = 332, Fps30 = 333,
+              Fps60 = 334, ResetVideo = 335, ResetDisplay = 336;
+constexpr int rates[] = {15, 30, 60};
+bool independentRates = false;
+int targetFps = 30, targetMbps = 16;
+
+bool settingsPanel() { return menu == Preset || menu == Zoom; }
+int popupWidth() { return settingsPanel() ? PanelWidth : 222; }
+struct Choice {
+    int id, x, y, width;
+    std::wstring text;
+    bool active, enabled;
+};
+int visibleRate() {
+    if (!videoModes || (!independentRates && preferences.quality == 0))
+        return preferences.quality == 0 ? 15 : 30;
+    int requested = preferences.frameRate;
+    if (!independentRates && requested == 15)
+        requested = 30;
+    return view ? requested : std::min(requested, 30);
+}
+template <typename Callback> void visitSettings(Callback visit) {
+    const int left = popupX + 78, width = PanelWidth - 92;
+    auto row = [&](int index, int count, int at, int id, const std::wstring &label, bool active,
+                   bool enabled = true) {
+        int start = at * (width + 4) / count, end = (at + 1) * (width + 4) / count - 4;
+        visit(Choice{id, left + start, PanelTop + 12 + index * 39, end - start, label, active, enabled});
+    };
+    if (menu == Preset) {
+        const bool native = view && videoModes && preferences.nativeVideo;
+        row(0, 2, 0, FullHD, L"1080p", !native, view && videoModes);
+        row(0, 2, 1, Original, L"原画 · 最高 4K", native, view && videoModes);
+        for (int i = 0; i < 3; ++i) {
+            const bool available = independentRates
+                                       ? (view || i != 2)
+                                       : (videoModes && view && preferences.quality != 0 && i != 0);
+            row(1, 3, i, Fps15 + i, std::to_wstring(rates[i]) + L" fps", visibleRate() == rates[i],
+                available);
+        }
+        row(2, 5, 0, AutoProfile, L"自动", preferences.quality == 4);
+        for (int i = 0; i != 4; ++i)
+            row(2, 5, i + 1, Profile + i, names[i], preferences.quality == i);
+        visit(
+            Choice{ResetVideo, popupX + PanelWidth - 108, PanelTop + 141, 94, L"恢复推荐", false, true});
+    } else if (menu == Zoom) {
+        row(0, 2, 0, FitView, L"适应窗口", zoomPermille == 0);
+        row(0, 2, 1, NativeView, L"原始比例  1:1", zoomPermille == 1000);
+        row(1, 3, 0, Smaller, L"−", false, zoomPermille != 100);
+        row(1, 3, 2, Larger, L"＋", false, zoomPermille != 4000);
+        for (int i = 0; i < 4; ++i)
+            row(2, 4, i, SharpLevel + i, sharpNames[i], (pixelPerfect() ? 0 : sharpness) == i,
+                !pixelPerfect());
+        visit(Choice{ResetDisplay, popupX + PanelWidth - 108, PanelTop + 141, 94, L"恢复默认", false,
+                     true});
+    }
+}
+int settingsHit(int x, int y) {
+    int result = 0;
+    visitSettings([&](const Choice &item) {
+        if (item.enabled && x >= item.x && x < item.x + item.width && y >= item.y && y < item.y + 33)
+            result = item.id;
+    });
+    return result;
+}
+std::wstring scaleText() {
+    if (!zoomPermille && (shownWidth <= 0 || layoutWidth <= 0))
+        return L"适应";
+    int percent = zoomPermille ? (zoomPermille + 5) / 10 : MulDiv(shownWidth, 100, layoutWidth);
+    return std::to_wstring(percent) + L"%";
+}
+void drawSettings(Graphics &g) {
+    const bool video = menu == Preset;
+    constexpr DWORD choiceBg = 0xff253143, inactive = 0xff8795a8;
+    auto heading = [&](int row, const wchar_t *s) {
+        label(g, s, popupX + 16, PanelTop + 12 + row * 39, 60, 33, Light, 13, true);
+    };
+    heading(0, video ? L"分辨率" : L"比例");
+    heading(1, video ? L"帧率" : L"缩放");
+    heading(2, video ? L"画质" : L"锐化");
+    visitSettings([&](const Choice &item) {
+        const bool reset = item.id == ResetVideo || item.id == ResetDisplay;
+        const bool hot = hover == item.id && item.enabled;
+        const auto bg = item.active ? (item.enabled ? accent : Line) : (hot ? Hover : choiceBg);
+        const auto textColor = item.active && item.enabled ? Bar
+                               : !item.enabled             ? inactive
+                               : reset                     ? accent
+                                                           : Light;
+        roundRect(g, bg, item.x, item.y, item.width, 33, 7);
+        label(g, item.text, item.x, item.y, item.width, 33, textColor,
+              item.id == Smaller || item.id == Larger ? 18 : 13, item.active, true);
+    });
+    Pen divider{Color(Line)};
+    g.DrawLine(&divider, popupX + 16, PanelTop + 135, popupX + PanelWidth - 16, PanelTop + 135);
+    std::wstring primary, detail;
+    if (video) {
+        if (switchingDesktop || !viewReady || !allow) {
+            primary = L"正在更新画面…";
+        } else if (!videoModes) {
+            primary = L"旧版设备仅支持默认分辨率和帧率";
+        } else if (!view) {
+            primary = L"双屏并排 · 单侧最高 1080p，最高 30 fps";
+        } else if (!independentRates) {
+            primary = preferences.quality == 0 ? L"旧版设备的流畅档固定为 15 fps"
+                                               : std::wstring(L"旧版设备 · ") + names[quality] + L" · " +
+                                                     std::to_wstring(targetMbps) + L" Mbps";
+        } else {
+            primary = preferences.quality == 4 ? L"自动推荐  " : L"传输目标  ";
+            const int expected = preferences.quality == 4
+                                     ? (layoutWidth * layoutHeight > 1920 * 1080 ? 3 : 2)
+                                     : preferences.quality;
+            if (expected != quality || targetFps != visibleRate())
+                primary = L"协商结果  ";
+            primary += std::wstring(names[quality]) + L" · " + std::to_wstring(targetFps) + L" fps · " +
+                       std::to_wstring(targetMbps) + L" Mbps";
+        }
+        if (viewReady && allow) {
+            detail = L"实际  " + std::to_wstring(layoutWidth) + L" × " + std::to_wstring(layoutHeight) +
+                     L" · " + std::to_wstring(fps) + L" fps";
+            wchar_t rate[36]{};
+            swprintf_s(rate, L" · %.1f Mbps", bitrate / 1000.0);
+            detail += rate;
+        } else
+            detail = L"根据网络和设备性能调整实际帧率";
+    } else {
+        label(g, scaleText(), popupX + 184, PanelTop + 51, 102, 33, Light, 14, true, true);
+        primary = pixelPerfect() ? L"当前为 1:1，锐化已暂停" : L"只调整本机画面，不影响其他观看者";
+        detail = L"Ctrl + 0  适应     Ctrl + 1  原始比例";
+    }
+    label(g, primary, popupX + 16, PanelTop + 139, PanelWidth - 128, 22, Light, 12, true);
+    label(g, detail, popupX + 16, PanelTop + 161, PanelWidth - 128, 22, Muted, 12);
+}

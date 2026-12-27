@@ -2,14 +2,14 @@
 use crate::{
     access::{self, Request, Unavailable},
     audio,
-    display::Preferences,
+    display::{self, Preferences},
     taskbar, viewer_cli,
 };
 use anyhow::{ensure, Context, Result};
 use mini_core::{
     rtc::Peer,
     telemetry::{init_version, log},
-    Msg, Quality, VideoOptions, MAX_VIDEO,
+    Msg, Quality, MAX_VIDEO,
 };
 use serde_json::json;
 use std::{
@@ -60,11 +60,12 @@ extern "C" {
     fn viewer_identity(id: *const u16, ip: *const u16);
     fn viewer_init(count: i32, dual: i32, hidden: i32, prefs: *const Preferences) -> i32;
     fn viewer_hevc() -> bool;
-    fn viewer_size(w: i32, h: i32, fps: i32, view: i32, quality: i32, hevc: bool) -> i32;
+    fn viewer_size(w: i32, h: i32, fps: i32, view: i32, quality: i32, hevc: bool, mbps: i32)
+        -> i32;
     fn viewer_poll(e: *mut i32) -> i32;
     fn viewer_frame(b: *const u8, n: i32, display: bool) -> i32;
     fn mini_video_pending(hevc: bool) -> bool;
-    fn viewer_video_modes(supported: bool);
+    fn viewer_video_modes(supported: bool, independent: bool);
     fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32);
     fn viewer_desktop(count: i32, dual: bool);
     fn viewer_cursor(x: i32, y: i32);
@@ -87,12 +88,16 @@ fn reset_pointer() {
 }
 struct Viewer {
     prefs: Preferences,
-    save: bool,
+    key: Option<String>,
 }
 impl Drop for Viewer {
     fn drop(&mut self) {
         unsafe { viewer_stop(&mut self.prefs) }
-        if self.save && self.prefs.save().is_err() {
+        if self
+            .key
+            .as_ref()
+            .is_some_and(|key| self.prefs.save(key).is_err())
+        {
             log("viewer_settings_error", json!({"action":"save"}));
         }
     }
@@ -117,6 +122,14 @@ impl std::fmt::Display for Lost {
 fn session(request: &Request, smoke: bool) -> Result<()> {
     let (link, local, remote) = request.open()?;
     let identity = link.identity();
+    let profile_key = display::device_key(
+        identity
+            .as_ref()
+            .filter(|(_, verified)| *verified)
+            .map(|(key, _)| key.as_str()),
+        &request.id,
+        remote,
+    );
     let peer = Peer::connect(link, false, local, remote)?;
     let _history =
         (!smoke).then(|| mini_core::storage::history::ConnectionLog::start(remote, true, identity));
@@ -132,9 +145,27 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let primary = list.iter().find(|d| d.primary).unwrap_or(&list[0]).id;
     let hidden = smoke && std::env::var_os("MINI_SMOKE_WINDOW").is_none();
     let prefs = if smoke {
-        Preferences::default()
+        let native = std::env::var_os("MINI_SMOKE_NATIVE").is_some();
+        Preferences {
+            quality: if std::env::var_os("MINI_SMOKE_AUTO").is_some() {
+                display::AUTO
+            } else if native {
+                3
+            } else {
+                2
+            },
+            frame_rate: if std::env::var_os("MINI_SMOKE_60").is_some() {
+                60
+            } else if std::env::var_os("MINI_SMOKE_15").is_some() {
+                15
+            } else {
+                30
+            },
+            native_video: i32::from(native),
+            ..Preferences::default()
+        }
     } else {
-        Preferences::load()
+        Preferences::load(&profile_key)
     };
     if !smoke {
         let id: Vec<_> = request.client_id.encode_utf16().chain([0]).collect();
@@ -146,16 +177,19 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             }
         }
     }
-    let mut options = VideoOptions {
-        native: prefs.native_video == 1
-            || (smoke && std::env::var_os("MINI_SMOKE_NATIVE").is_some()),
-        fps60: prefs.fps60 == 1 || (smoke && std::env::var_os("MINI_SMOKE_60").is_some()),
+    let mut preferred = prefs;
+    let mut edits = display::Edits::default();
+    let project = |p: Preferences| {
+        p.options()
+            .for_peer(peer.video_modes, peer.picture_controls)
+            .unwrap_or_default()
     };
-    unsafe { viewer_video_modes(peer.video_modes) };
+    let mut options = project(preferred);
+    unsafe { viewer_video_modes(peer.video_modes, peer.picture_controls) };
     native(unsafe { viewer_init(list.len() as i32, dual as i32, hidden as i32, &prefs) })?;
     let _v = Viewer {
         prefs,
-        save: !smoke,
+        key: (!smoke).then_some(profile_key),
     };
     let mut sound = audio::ViewerAudio::new(if smoke { 0 } else { prefs.volume as u8 });
     let (commands, inbox) = std::sync::mpsc::sync_channel(8);
@@ -187,14 +221,10 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let mut hevc = false;
     let mut extended = false;
     let mut target_fps = 30;
-    let mut target_mbps = prefs.profile().mbps();
     let mut current = primary;
     let mut selected = primary;
-    let mut quality = if smoke && options.native {
-        Quality::Ultra
-    } else {
-        prefs.profile()
-    };
+    let mut quality = preferred.profile(&list, current, options.native);
+    let mut target_mbps = quality.mbps();
     peer.send(&Msg::View {
         id: primary,
         quality,
@@ -326,6 +356,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     selected = current;
                     key_focus = true;
                     unsafe { viewer_desktop(list.len() as i32, dual) };
+                    quality = preferred.profile(&list, current, options.native);
                     peer.send(&Msg::DesktopAck { epoch })?;
                     peer.send(&Msg::Capabilities { hevc: supported })?;
                     peer.send(&Msg::View {
@@ -400,6 +431,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                             id as i32,
                             quality as i32,
                             hevc,
+                            target_mbps as i32,
                         )
                     };
                     if setup < 0 && (hevc || extended) {
@@ -420,7 +452,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     stat = Instant::now();
                     log(
                         "format",
-                        json!({"epoch":epoch,"id":id,"width":w,"height":h,"hevc":hevc,"quality":quality,"target_fps":target_fps,"target_mbps":target_mbps}),
+                        json!({"epoch":epoch,"id":id,"width":w,"height":h,"hevc":hevc,"quality":quality,"automatic_quality":preferred.quality==display::AUTO,"target_fps":target_fps,"target_mbps":target_mbps}),
                     );
                 }
                 Msg::Selected { epoch: e, id } if e >= epoch && !pending => {
@@ -677,28 +709,14 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             }
             let [kind, a, b, c, d] = event;
             match kind {
-                12 if peer.video_modes && enabled && current != 0 => {
-                    options = VideoOptions {
-                        native: a == 1,
-                        fps60: b == 1,
-                    };
-                    change = Some(current);
-                    break;
+                12 if !switching => {
+                    edits.record(preferred, a, b, c, Instant::now());
                 }
                 10 => sound.select(a, b),
                 11 => sound.volume(a),
                 3 if enabled && last_switch.elapsed() > Duration::from_millis(250) => {
                     change = Some(a as u32);
                     break;
-                }
-                7 if enabled => {
-                    if let Some(&next) = Quality::ALL.get(a as usize) {
-                        if next != quality {
-                            quality = next;
-                            change = Some(current);
-                            break;
-                        }
-                    }
                 }
                 4 => {
                     peer.send(&Msg::Release)?;
@@ -775,7 +793,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 && last.elapsed() < Duration::from_secs(1);
             let stats = json!({"view":current,"selected":selected,"input_ready":ready,
                 "fps":fps,"rtt_ms":rtt,"kbps":kbps,"codec":if hevc{"h265"}else{"h264"},
-                "quality":quality,"target_fps":target_fps,"target_mbps":target_mbps,"frame_age_ms":last.elapsed().as_millis()});
+                "quality":quality,"automatic_quality":preferred.quality==display::AUTO,"target_fps":target_fps,"target_mbps":target_mbps,"frame_age_ms":last.elapsed().as_millis()});
             let mut ctx = viewer_cli::Context {
                 peer: &peer,
                 epoch,
@@ -789,7 +807,19 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             };
             automation.handle(&command, &mut ctx);
         }
+        if enabled && !switching {
+            if let Some(next) = edits.take_if_due(Instant::now(), change.is_some()) {
+                if next != preferred {
+                    preferred = next;
+                    options = project(preferred);
+                    change.get_or_insert(current);
+                }
+            }
+        }
         if let Some(id) = change {
+            if !smoke {
+                quality = preferred.profile(&list, id, options.native);
+            }
             peer.send(&Msg::Release)?;
             if last_switch.elapsed() < Duration::from_millis(120) {
                 std::thread::sleep(

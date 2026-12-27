@@ -213,6 +213,8 @@ struct Timeline {
     cursor_shape: bool,
     #[serde(default)]
     video_modes: bool,
+    #[serde(default)]
+    picture_controls: bool,
     epoch: u32,
     timestamp: u32,
 }
@@ -220,6 +222,7 @@ impl Timeline {
     fn pause(&mut self, peer: &Peer) -> Result<()> {
         self.cursor_shape = peer.cursor_shape;
         self.video_modes = peer.video_modes;
+        self.picture_controls = peer.picture_controls;
         self.epoch = self
             .epoch
             .checked_add(1)
@@ -452,6 +455,10 @@ fn stream(
                 } => {
                     negotiated = peer.video_modes && options.is_some();
                     let options = options.filter(|_| negotiated).unwrap_or_default();
+                    ensure!(
+                        options.picture.is_none() || peer.picture_controls,
+                        "unnegotiated picture controls"
+                    );
                     ensure!(
                         if id == 0 {
                             dual

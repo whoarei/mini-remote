@@ -1,4 +1,4 @@
-# mrctl 命令行指南 · 0.33.0
+# mrctl 命令行指南 · 0.34.0
 
 [返回首页](../README.md) · [使用指南](usage.md) · [权限说明](security-design.md)
 
@@ -124,6 +124,8 @@ mrctl -s c2 client disconnect
 ## 在已连接的会话中操作桌面
 
 先用 `mrctl client stats --json` 检查 `input_ready`。只有收到首帧、被控端确认选屏、画面仍在更新时才会接受输入。桌面焦点由本机用户和所有控制端共享。与其他人协调后再操作，尤其是输入文字和快捷键前。
+
+Windows 的 `quality` 返回实际档位，`automatic_quality` 表示本机是否选择了自动画质。`target_fps` 和 `target_mbps` 是协商目标，`fps` 和 `kbps` 是接收端测量值。目标为 60 fps 时，如果实际帧率明显较低，可对照被控端日志里的 `video_stats` 和 `video_pipeline`。
 
 以下 PowerShell 7 示例先获取截图，再将该截图上的坐标传回 CLI。请先查看生成的图片，并按实际目标修改示例坐标。输出文件必须是新文件。
 
