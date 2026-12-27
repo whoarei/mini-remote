@@ -32,8 +32,10 @@ static bool testCaptureQoS() {
 
 int encodeTest(int width, int height, unsigned fps, unsigned mbps) {
     int rect[] = {0, 0, width, height, width, height};
-    if (!win_video_start(rect, fps, mbps))
+    if (!win_video_start(rect, fps, mbps, true))
         return 1;
+    std::vector<unsigned> pixels(size_t(width) * height);
+    desktop_capture::Image image{reinterpret_cast<const BYTE *>(pixels.data()), UINT(width * 4)};
     std::vector<BYTE> out(video_limits::MaxFrame);
     int count = 0;
     bool refreshed = false;
@@ -47,9 +49,9 @@ int encodeTest(int width, int height, unsigned fps, unsigned mbps) {
                 target.ulVal != mbps * (i == 12 ? 500000u : 1000000u))
                 return 5;
         }
-        std::fill_n(reinterpret_cast<unsigned *>(video->pixels), width * height, 0x004589bf + i);
+        std::fill(pixels.begin(), pixels.end(), 0x004589bf + i);
         int len = 0;
-        if (!video->encode(out.data(), int(out.size()), len))
+        if (!video->encode(image, out.data(), int(out.size()), len))
             return 2;
         if (len) {
             if (i >= 12 && i < 20)

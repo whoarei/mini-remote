@@ -1,6 +1,7 @@
 // Exercise misaligned buffers, sub-vector frame widths and arbitrary alpha.
 // The optimized path must retain byte-for-byte compatibility with the original.
 #include "../native/desktop_nv12.hpp"
+#include <algorithm>
 #include <cassert>
 #include <vector>
 #include <cstdio>
@@ -31,7 +32,14 @@ int main() {
                 }
             desktop_nv12::convert(source, actual.data() + pad, w, h);
             assert(actual == expected);
+            const size_t pitch = size_t(w) * 4 + 20;
+            std::vector<uint8_t> mapped(pitch * h, 0xab);
+            for (int row = 0; row < h; ++row)
+                std::copy_n(source + row * w * 4, w * 4, mapped.data() + row * pitch);
+            std::fill(actual.begin(), actual.end(), uint8_t{0xce});
+            desktop_nv12::convert(mapped.data(), actual.data() + pad, w, h, pitch);
+            assert(actual == expected);
         }
     }
-    puts("NV12: all 52 scalar reference comparisons passed");
+    puts("NV12: packed and padded BGRA matched all 52 scalar references");
 }

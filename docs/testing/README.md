@@ -25,6 +25,10 @@
 
 在 x64 开发者 PowerShell 中运行 `build/test-display.ps1`，其中 [test-nv12.cpp](../../build/test-nv12.cpp) 以逐像素结果对照向量化转换，覆盖非对齐起始地址、短行、尾部不足 8 个像素和 4K 宽度。另用 [test-encoder.cpp](../../build/test-encoder.cpp) 验证 1080p60、双屏并排、4K30 与 4K60，检查动态码率和关键帧请求。
 
+[采集状态测试](../../build/test-desktop-capture.cpp)用模拟帧覆盖多屏坐标、首帧超时、静止补帧、关键帧、丢失设备与回退，不访问真实桌面。[显卡色彩测试](../../build/test-capture-gpu.cpp)用生成的色块检查缩小画面和 NV12 两个平面的偏移，在缺少硬件视频处理能力时报告跳过。`-SessionOnly` 只运行无需显卡的部分。
+
+在已解锁的 Windows 机器上可运行 `./build/verify.ps1 -DesktopCapture`。这个可选的[本机测试](../../host/src/windows/capture_tests.rs)读取主屏，依次建立原画 60、1080p 60、原画 30、原画 15 和原画 60 的采集，验证第二名订阅者加入、主动刷新和释放后重建。画面仅在本进程中编码，不落盘或发往网络。通过 `video_pipeline` 核对实际后端、空闲轮询、补帧和耗时。双机对照时需另外核对发送与显示帧率，参见[原画帧率分析](../../issues/2026-12-27-windows-desktop-capture.md)。
+
 Windows 隐藏查看器可在测试进程设置 `MINI_SMOKE_NATIVE=1` 请求单屏原画和极清档，设置 `MINI_SMOKE_60=1` 请求最高 60 fps。两项可分别或同时设置。使用支持新选项的 3840 × 2160 测试源时，检查 `format` 的实际宽高和帧率上限，4K 极清的 `target_mbps` 应为 60。设置 `MINI_SMOKE_AUTO=1` 可验证自动选档，单独设置 `MINI_SMOKE_15=1` 验证独立 15 fps。模拟高规格不可用时，自动画质从 4K 极清 60 Mbps 回落至 1080p 高清 16 Mbps，手动极清在 1080p 保持 30 Mbps。0.33.0 对端只收到原有两个布尔选项，更早的对端仍能以 1080p30 接入。合成关键帧可以验证协商、解码和回退，持续实际帧率需要带帧号的真实动态画面另测。
 
 Linux 安装 iproute2 并支持非特权网络命名空间时，以下命令在独立回环网络模拟传输中丢包。两条轨都要实际收到补包，并对解码前的整帧做逐字节核对。

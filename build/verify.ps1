@@ -1,3 +1,4 @@
+param([switch]$DesktopCapture)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 Push-Location (Join-Path $PSScriptRoot '..')
@@ -25,6 +26,9 @@ try {
       ForEach-Object { "$_.lib" }
     $env:_LINK_ = "$originalLink `"$($native.out_dir)\mininative.lib`" /LIBPATH:`"$rtcBin\..\lib`" $libs"
     cargo test --locked -p mini-host --lib -j 2
+    if ($DesktopCapture) {
+      cargo test --locked -p mini-host --lib live_desktop_capture -- --ignored --nocapture
+    }
   } finally {
     $env:PATH = $originalPath
     $env:_LINK_ = $originalLink

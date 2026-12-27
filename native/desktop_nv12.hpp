@@ -35,7 +35,7 @@ inline __m128i bytes(__m128i left, __m128i right, int offset) {
     return _mm_packus_epi16(channels, channels);
 }
 #endif
-inline void convert(const uint8_t *src, uint8_t *dst, int width, int height) {
+inline void convert(const uint8_t *src, uint8_t *dst, int width, int height, size_t pitch) {
     auto *uv = dst + size_t(width) * height;
 #if defined(_M_X64)
     static const bool fast = hasSSSE3();
@@ -62,10 +62,13 @@ inline void convert(const uint8_t *src, uint8_t *dst, int width, int height) {
                 uv[x + 1] = uint8_t(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
             }
         }
-        src += width * 4;
+        src += pitch;
         dst += width;
         if ((y & 1) == 0)
             uv += width;
     }
+}
+inline void convert(const uint8_t *src, uint8_t *dst, int width, int height) {
+    convert(src, dst, width, height, size_t(width) * 4);
 }
 } // namespace desktop_nv12

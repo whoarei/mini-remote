@@ -225,17 +225,20 @@ static bool win_inject(int, unsigned short, bool, int, int) {
 static bool win_available();
 #define win_monitors(out, n) 1
 #define win_cursor(x, y) false
-#define win_video_start(rect, fps, bps) false
+static bool allowDuplication;
+static bool win_video_start(const int *, unsigned, unsigned, bool duplicate) {
+    allowDuplication = duplicate;
+    return false;
+}
 static unsigned adjusted;
 static bool refreshed;
 static void win_video_adjust(unsigned percent, bool refresh) {
     adjusted = percent;
     refreshed = refresh;
 }
-static unsigned win_frame_times(double *capture, double *encode) {
-    *capture = 28.125;
-    *encode = 9.25;
-    return 87;
+static void win_frame_times(unsigned *out) {
+    const unsigned fields[]{87, 28125, 9250, 1, 84, 3, 11, 0};
+    std::copy_n(fields, 8, out);
 }
 #define win_frame(out, size) -1
 #define win_video_stop() ((void)0)
@@ -386,7 +389,14 @@ static void transitions() {
         assert(handleRequest({InteractiveSession,1}, reinterpret_cast<BYTE*>(station), encoding)==8);
         assert(station[0]==consoleId && station[1]==expected);
     };
+    auto checkCapture = [&](bool expected, int view = 1) {
+        allowDuplication = !expected;
+        Request start{StartVideo, 0, 0, 1920, 1080, 1920, 1080, 30, 16, view};
+        assert(handleRequest(start, nullptr, encoding) == -1);
+        assert(allowDuplication == expected && !encoding);
+    };
     checkStation(1);
+    checkCapture(false);
     bool streaming = true;
     handleRequest({Frame, 60, 1}, nullptr, streaming);
     assert(adjusted == 60 && refreshed);
@@ -404,6 +414,10 @@ static void transitions() {
     measuring = true;
     assert(handleRequest({FrameTimes}, reinterpret_cast<BYTE *>(times), measuring) == sizeof(times));
     assert(times[0] == 87 && times[1] == 28125 && times[2] == 9250);
+    unsigned extended[8]{};
+    assert(handleRequest({FrameTimes, 1}, reinterpret_cast<BYTE *>(extended), measuring) == sizeof(extended));
+    assert(extended[0] == 87 && extended[3] == 1 && extended[4] == 84 && extended[5] == 3 &&
+           extended[6] == 11 && !extended[7]);
     assert(handleRequest({AddPeer, 17, 1}, nullptr, encoding) == -1);
     assert(handleRequest({AddPeer, 2, 1}, nullptr, encoding) == -1);
     layoutGeneration += 2;
@@ -441,16 +455,21 @@ static void transitions() {
     memcpy(&actual, session, 4);
     assert(actual == consoleId);
     checkStation(2);
+    checkCapture(true);
+    checkCapture(false, 0);
     fixture::owner = false;
     checkStation(3);
+    checkCapture(false);
     assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     fixture::owner = true;
     fixture::unknown = true;
     checkStation(0);
+    checkCapture(false);
     assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     fixture::unknown = false;
     fixture::locked = true;
     checkStation(4); // Default, locked owner, no interactive admission
+    checkCapture(false);
     assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     fixture::desktop = L"Winlogon";
     assert(!defaultDesktop());
@@ -458,6 +477,7 @@ static void transitions() {
     assert(bindConsoleThread());
     assert(fixture::desktopAccess & DESKTOP_JOURNALPLAYBACK);
     checkStation(5); // same owner's credential prompt
+    checkCapture(false);
     assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     fixture::owner = false;
     checkStation(3);
@@ -477,14 +497,18 @@ static void pairPipe() {
     std::thread peer([pipe = std::move(server)] {
         assert(ConnectNamedPipe(pipe.get(), nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
         Request request{};
-        for (int op : {Begin, Monitors, Input, Frame, FrameTimes, EndVideo}) {
+        int timingCalls = 0;
+        for (int op : {Begin, Monitors, Input, Frame, FrameTimes, FrameTimes, FrameTimes, EndVideo}) {
             assert(machine::read(pipe.get(), request.data(), sizeof(request)));
             assert(request[0] == op);
             int n = op == Monitors ? 20 : op == Frame ? 128 * 1024 : op == EndVideo ? -2 : 0;
             if (op == Begin)
                 assert(request[2] == TimingFeature);
-            if (op == FrameTimes)
-                n = 12;
+            if (op == FrameTimes) {
+                // Old reader, new reader with old agent, then a fully updated pair.
+                assert(request[1] == (timingCalls ? 1 : 0));
+                n = timingCalls++ == 2 ? 32 : 12;
+            }
             if (op == Input)
                 n = InputRejected;
             assert(machine::write(pipe.get(), &n, sizeof(n)));
@@ -514,6 +538,12 @@ static void pairPipe() {
     consoleFeatures = TimingFeature;
     assert(win_console_call(timing.data(), durations, sizeof(durations)) == 12);
     assert(durations[0] == 0x67 && durations[11] == 0x67);
+    timing[1] = 1;
+    BYTE metadata[32]{};
+    assert(win_console_call(timing.data(), metadata, sizeof(metadata)) == 12);
+    assert(metadata[11] == 0x67 && !metadata[12]);
+    assert(win_console_call(timing.data(), metadata, sizeof(metadata)) == 32);
+    assert(metadata[12] == 0x67 && metadata[31] == 0x67);
     assert(exchangeConsole({EndVideo}, nullptr, 0) < 0);
     assert(win_console_stopped());
     assert(!win_console_live());

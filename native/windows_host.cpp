@@ -24,7 +24,7 @@
 #include <vector>
 #include <cstdio>
 #include "session_bar.hpp"
-#include "desktop_nv12.hpp"
+#include "desktop_capture.hpp"
 #include "video_limits.hpp"
 #include "session_lock.hpp"
 #include "cursor_capture.hpp"
@@ -271,27 +271,17 @@ struct Encoder {
     CaptureQoS scheduling;
     ComPtr<InputBufferCache> inputCache;
     ComPtr<IMFTransform> codec;
-    HDC screen = nullptr, mem = nullptr;
-    HBITMAP bmp = nullptr;
-    HGDIOBJ old = nullptr;
-    BYTE *pixels = nullptr;
-    int x, y, sw, sh, w, h;
+    desktop_capture::Stream<> capture;
+    desktop_capture::Gdi gdi;
+    desktop_capture::Timing timing;
+    int w, h;
     unsigned fps, profileMbps = 0, bitratePercent = 100;
     LONGLONG frame = 0, nextKey = 0;
     unsigned gop = 0;
     video_limits::Recovery recovery;
-    long long captureUs = 0, encodeUs = 0;
-    unsigned timedFrames = 0;
     bool com = false, mf = false;
     ~Encoder() {
-        if (old)
-            SelectObject(mem, old);
-        if (bmp)
-            DeleteObject(bmp);
-        if (mem)
-            DeleteDC(mem);
-        if (screen)
-            ReleaseDC(nullptr, screen);
+        capture.disable();
         codec.Reset();
         inputCache.Reset();
         if (mf)
@@ -311,11 +301,7 @@ struct Encoder {
             v.ulVal = value;
         return SUCCEEDED(api->SetValue(&key, &v));
     }
-    bool start(const int *r, unsigned rate, unsigned mbps) {
-        x = r[0];
-        y = r[1];
-        sw = r[2];
-        sh = r[3];
+    bool start(const int *r, unsigned rate, unsigned mbps, bool single) {
         w = r[4];
         h = r[5];
         fps = rate;
@@ -362,24 +348,10 @@ struct Encoder {
         CHECK(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
         CHECK(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        screen = GetDC(nullptr);
-        mem = CreateCompatibleDC(screen);
-        BITMAPINFO bi{};
-        auto &a = bi.bmiHeader;
-        a.biSize = sizeof(a);
-        a.biWidth = w;
-        a.biHeight = -h;
-        a.biPlanes = 1;
-        a.biBitCount = 32;
-        a.biCompression = BI_RGB;
-        bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, reinterpret_cast<void **>(&pixels), nullptr, 0);
-        if (!screen || !mem || !bmp || !pixels)
-            return false;
-        old = SelectObject(mem, bmp);
-        SetStretchBltMode(mem, COLORONCOLOR);
-        return old != nullptr;
+        capture.start(r, rate, single);
+        return true;
     }
-    bool encode(BYTE *dest, int capacity, int &len) {
+    bool encode(const desktop_capture::Image &image, BYTE *dest, int capacity, int &len) {
         const DWORD size = w * h * 3 / 2;
         ComPtr<IMFSample> in;
         ComPtr<IMFMediaBuffer> buf;
@@ -391,7 +363,8 @@ struct Encoder {
         }
         BYTE *p;
         CHECK(buf->Lock(&p, nullptr, nullptr));
-        desktop_nv12::convert(pixels, p, w, h);
+        image.toNv12(p, w, h);
+        capture.unmap();
         CHECK(buf->Unlock());
         CHECK(buf->SetCurrentLength(size));
         CHECK(in->AddBuffer(buf.Get()));
@@ -450,9 +423,9 @@ static void selectVideo(int slot) { videoSlot = slot; }
 thread_local std::unique_ptr<Encoder> video;
 #endif
 } // namespace
-extern "C" bool win_video_start(const int *rect, unsigned fps, unsigned mbps) {
+extern "C" bool win_video_start(const int *rect, unsigned fps, unsigned mbps, bool single) {
     video = std::make_unique<Encoder>();
-    if (video->start(rect, fps, mbps))
+    if (video->start(rect, fps, mbps, single))
         return true;
     video.reset();
     return false;
@@ -471,30 +444,41 @@ extern "C" int win_frame(BYTE *dest, int capacity) {
     auto &v = *video;
     using namespace std::chrono;
     const auto started = steady_clock::now();
-    if (!win_available() ||
-        !StretchBlt(v.mem, 0, 0, v.w, v.h, v.screen, v.x, v.y, v.sw, v.sh, SRCCOPY | CAPTUREBLT))
+    if (!win_available())
         return -1;
-    GdiFlush();
+    // A lock can still be on Default. Never reuse an unlocked GPU surface on
+    // the lock screen, even before the old agent has exited.
+    if (v.capture.enabled &&
+        machine::sessionLock(WTS_CURRENT_SESSION) != machine::SessionLock::Unlocked) {
+        v.capture.disable();
+#ifndef MR_DESKTOP_AGENT
+        return -1;
+#endif
+    }
+    desktop_capture::Image image;
+    const auto result =
+        v.capture.poll(image, GetTickCount64(), v.frame >= v.nextKey || v.recovery.attempts);
+    if (result == desktop_capture::Result::Idle) {
+        ++v.timing.idle;
+        return 0;
+    }
+    if (result == desktop_capture::Result::UseGdi &&
+        (!win_available() || !v.gdi.grab(v.capture.region, image)))
+        return -1;
+    if (!win_available())
+        return -1;
     int len = 0;
     const auto captured = steady_clock::now();
-    if (!v.encode(dest, capacity, len))
+    if (!v.encode(image, dest, capacity, len))
         return -1;
-    v.captureUs += duration_cast<microseconds>(captured - started).count();
-    v.encodeUs += duration_cast<microseconds>(steady_clock::now() - captured).count();
-    ++v.timedFrames;
+    v.timing.record(image, duration_cast<microseconds>(captured - started).count(),
+                    duration_cast<microseconds>(steady_clock::now() - captured).count());
     return len;
 }
 // Called by the desktop encoder worker, on its owning thread.
-extern "C" unsigned win_frame_times(double *captureMs, double *encodeMs) {
+extern "C" void win_frame_times(unsigned *fields) {
     auto &v = *video;
-    const unsigned count = v.timedFrames;
-    if (count) {
-        *captureMs = static_cast<double>(v.captureUs) / (1000.0 * count);
-        *encodeMs = static_cast<double>(v.encodeUs) / (1000.0 * count);
-        v.timedFrames = 0;
-        v.captureUs = v.encodeUs = 0;
-    }
-    return count;
+    v.timing.take(fields, v.capture.error);
 }
 extern "C" void win_video_stop() { video.reset(); }
 #ifdef MR_DESKTOP_AGENT

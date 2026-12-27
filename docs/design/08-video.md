@@ -14,12 +14,20 @@
 
 | 阶段 | Windows | Deepin / RK3588 |
 | --- | --- | --- |
-| 被控端 | [GDI 采集和 Media Foundation 编码](../../native/windows_host.cpp)，发送 H.264 | [本机采集客户端](../../host/src/capture.rs)请求[采集服务](../../native/rk_capture.cpp)从 DRM 取帧，通过 RGA 转换和 MPP 编码 |
+| 被控端 | [DXGI 桌面复制](../../native/desktop_duplication.hpp)或 [GDI 采集](../../native/desktop_capture.hpp)，[Media Foundation 编码](../../native/windows_host.cpp)发送 H.264 | [本机采集客户端](../../host/src/capture.rs)请求[采集服务](../../native/rk_capture.cpp)从 DRM 取帧，通过 RGA 转换和 MPP 编码 |
 | 控制端 | [会话进程](../../client/src/viewer.rs)将帧交给[原生窗口](../../native/viewer.cpp)解码和显示 | [查看工作进程](../../host/src/view.rs)与[桌面查看器](../../host/remote_view.py)分工处理协议、解码与界面 |
 
 [VideoOptions::size](../../core/src/video.rs) 未启用原画时把单屏限制在 1920 × 1080 以内。新控制端推荐原画，最高 3840 × 2160，保留 2560 × 1600 等中间尺寸。宽高按比例缩小、取偶数，不放大小屏。双屏并排仍按单侧 1080p 预算合成，整幅上限 3840 × 1080、30 fps。窗口缩放只改变控制端呈现，实际输入仍映射回远端显示器。
 
 [SDP](../../core/src/rtc.rs) 双端声明 `a=x-mini-video:1` 后，`View.video` 通过 `native` 和 `fps60` 选择单屏分辨率与帧率上限。被控端自行计算尺寸、编码参数和码率，`Ready.video` 返回帧率上限 `fps` 及档位目标 `mbps`。双端还声明 `a=x-mini-picture:1` 时，才在 `View.video` 中附加 `picture`，其中 `auto` 决定是否自动选档，`fps` 只接受 15、30、60 三个整数。0.33.0 继续使用两个布尔值，更老的版本省略整个扩展。切换规格时沿用版本号与首帧确认，登录桌面接续后重新选屏。
+
+### Windows 桌面采集
+
+单屏解锁桌面先按物理坐标和宽高查找同一块屏幕，在它所属的显卡上建立 D3D11 设备和 [Desktop Duplication](https://learn.microsoft.com/zh-cn/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutput1-duplicateoutput)。每个视图持有自己的复制对象。原尺寸直接映射 BGRA 读回纹理，按实际行跨度转换像素。缩小尺寸时由显卡缩放并转为有限范围的 BT.601 NV12，CPU 只复制目标尺寸的亮度和色度平面。两条路径都复用现有的 H.264 编码器。
+
+桌面静止时，[取帧](https://learn.microsoft.com/zh-cn/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutputduplication-acquirenextframe)可以超时，也可能只有指针位置或形状变化。指针继续走独立通道。没有新桌面图像时跳过编码，距上次提交约 150 ms 后补一帧，关键帧请求可提前触发。首次取图不使用旧内容。每次成功取得桌面后只在拥有资源期间提交复制，异常路径也释放所有权。
+
+双屏并排、旋转屏、锁屏和登录桌面保留原有 GDI 路径。桌面代理只在已解锁、已确认属于授权账户的普通桌面上启用 DXGI。失去桌面访问权时仍受原有桌面检查和会话切换逻辑约束。复制失败即丢弃该视图的 GPU 资源，在桌面仍可访问时回退 GDI。设备重置等暂时故障至少间隔 3 秒再试，永久不支持的模式等下次重建视图。详见[约 20 fps 问题分析与对照实验](../../issues/2026-12-27-windows-desktop-capture.md)。
 
 ## 视频分片与恢复
 
@@ -43,7 +51,10 @@ Windows 的 `render_stats.incomplete` 统计该秒检测到的残帧，已计入
 
 Windows 继续使用系统 H.264 编码器。支持 SSSE3 的 x64 机器通过[向量运算](../../native/desktop_nv12.hpp)转换 BGRA 到 NV12，其他机器逐像素转换。宽高同时超过 1920 和 1080 时，编码器收到样本已释放的通知后最多缓存一个空闲 NV12 缓冲区。3840 × 2160 时该缓冲区约为 11.9 MiB。
 
-Windows 每 5 秒记录一次 `video_pipeline`。桌面代理通过本机管道在 `Begin` 时协商计时能力。旧版回复仍为空。新版按视图返回样本数、抓屏和编码的平均微秒数。日志中的 `capture_ms` 包含像素采集，`encode_ms` 包含颜色转换与编码，`overhead_ms` 为调用耗时扣除前两项后的余量，`queue_ms` 为拷贝和等待队列的时间。主动限帧休眠不计入这些分项，平均整帧周期 `frame_ms` 包括等待和休眠。对照 `target_fps` 可判断采集环节是否达到当前调节后的帧率。
+Windows 每约 5 秒记录一次 `video_pipeline`。桌面代理通过本机管道在 `Begin` 时协商计时能力。`FrameTimes` 保留 0.34.0 的 12 字节计时回复，新版请求扩展统计时可接收 32 字节，也能读取旧回复。每个视图单独统计。
+
+- `frames` 是提交编码的帧数，`frame_ms` 包括等待和休眠。`capture_ms` 计入桌面采集和 GPU 转换，`encode_ms` 包括 CPU 像素转换或打包和 H.264 编码。`overhead_ms` 包含空闲轮询及代理调用的其余耗时，`queue_ms` 为拷贝和等待队列的时间。
+- `capture_backend` 记录最后一帧的路径，取值为 `dxgi_bgra`、`dxgi_nv12` 或 `gdi`。`dxgi_updates` 按桌面呈现时间戳统计，内容可能相同。`dxgi_repeats` 统计补发时复用的画面，`idle_polls` 统计没有提交编码的轮询。回退时可通过 `dxgi_error` 查看 HRESULT。静止时帧率低应结合这些计数和 `target_fps` 一起判断。
 
 Windows 在采集大画面或请求 60 fps 时，尝试将当前采集线程标记为 HighQoS。已有显式线程策略时保持原样。共用该线程的最后一个高规格视图关闭时，恢复系统自动调度。
 

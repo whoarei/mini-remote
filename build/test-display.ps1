@@ -15,7 +15,13 @@ try {
     cl.exe /nologo /std:c++20 /O2 /utf-8 /EHsc /W4 /WX /Fo.cache/test-nv12.obj /Fe.cache/test-nv12.exe build/test-nv12.cpp
     & .\.cache\test-nv12.exe
     if ($LASTEXITCODE -ne 0) { throw 'Windows NV12 conversion tests failed' }
+    cl.exe /nologo /std:c++20 /O2 /utf-8 /EHsc /W4 /WX /Fo.cache/test-desktop-capture.obj /Fe.cache/test-desktop-capture.exe build/test-desktop-capture.cpp
+    & .\.cache\test-desktop-capture.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Windows capture tests failed' }
     if ($SessionOnly) { return }
+    cl.exe /nologo /std:c++20 /O2 /utf-8 /EHsc /W4 /WX /Fo.cache/test-capture-gpu.obj /Fe.cache/test-capture-gpu.exe build/test-capture-gpu.cpp
+    & .\.cache\test-capture-gpu.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Windows GPU color tests failed' }
     foreach ($name in 'test-scaling','test-viewer','test-viewer-rgb','test-session-bar','test-text') {
         cl.exe /nologo /std:c++20 /O2 /utf-8 /EHsc "/Fo.cache/$name.obj" "/Fe.cache/$name.exe" "build/$name.cpp" d3d11.lib d3dcompiler.lib user32.lib gdi32.lib gdiplus.lib advapi32.lib shell32.lib dxgi.lib mfplat.lib mf.lib mfuuid.lib wmcodecdspuuid.lib ole32.lib
         & ".\.cache\$name.exe"

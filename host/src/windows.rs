@@ -30,10 +30,10 @@ extern "C" {
     fn win_cursor(x: *mut i32, y: *mut i32) -> bool;
     fn win_cursor_shape(out: *mut u8, previous: u64) -> i32;
     fn win_inject(kind: i32, code: u16, down: bool, x: i32, y: i32) -> bool;
-    fn win_video_start(rect: *const i32, fps: u32, mbps: u32) -> bool;
+    fn win_video_start(rect: *const i32, fps: u32, mbps: u32, single: bool) -> bool;
     fn win_video_adjust(percent: u32, refresh: bool);
     fn win_frame(buf: *mut u8, len: i32) -> i32;
-    fn win_frame_times(capture_ms: *mut f64, encode_ms: *mut f64) -> u32;
+    fn win_frame_times(fields: *mut u32);
     fn win_video_stop();
 }
 
@@ -312,6 +312,31 @@ fn inject(event: Event) -> Result<(), Failure> {
         Err(Failure::Unavailable)
     }
 }
+// Op 12 originally returned only the count and two mean durations. An old
+// agent ignores the extended request flag and still returns 12 bytes.
+fn parse_frame_times(data: &[u8]) -> Option<([u32; 8], bool)> {
+    if !matches!(data.len(), 12 | 32) {
+        return None;
+    }
+    let mut fields = [0; 8];
+    for (word, bytes) in fields.iter_mut().zip(data.chunks_exact(4)) {
+        *word = u32::from_le_bytes(bytes.try_into().unwrap());
+    }
+    Some((fields, data.len() == 32))
+}
+
+fn frame_times(service: bool, id: u32) -> Option<([u32; 8], bool)> {
+    if service {
+        let mut data = [0u8; 32];
+        let n = call(&[12, 1, 0, 0, 0, 0, 0, 0, 0, id as i32], &mut data);
+        parse_frame_times(data.get(..usize::try_from(n).ok()?)?)
+    } else {
+        let mut fields = [0; 8];
+        unsafe { win_frame_times(fields.as_mut_ptr()) };
+        Some((fields, true))
+    }
+}
+
 pub struct Video {
     pub frames: Receiver<Vec<u8>>,
     pub w: u32,
@@ -400,7 +425,7 @@ impl VideoBackend for Backend {
                 command[8] = quality.target_mbps(w, h) as i32;
                 call(&command, &mut []) == 0
             } else {
-                unsafe { win_video_start(rect.as_ptr(), fps, quality.target_mbps(w, h)) }
+                unsafe { win_video_start(rect.as_ptr(), fps, quality.target_mbps(w, h), id != 0) }
             };
             if !started {
                 return;
@@ -447,36 +472,38 @@ impl VideoBackend for Backend {
                 }
                 queue += queued.elapsed();
                 if timing.elapsed() >= Duration::from_secs(5) {
-                    let (mut capture, mut encode) = (0.0, 0.0);
-                    let frames = if machine {
-                        let mut data = [0u8; 12];
-                        if call(&[12, 0, 0, 0, 0, 0, 0, 0, 0, id as i32], &mut data) == 12 {
-                            let mut words = data
-                                .chunks_exact(4)
-                                .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-                            let count = words.next().unwrap();
-                            capture = words.next().unwrap() as f64 / 1000.;
-                            encode = words.next().unwrap() as f64 / 1000.;
-                            count
-                        } else {
-                            0
-                        }
-                    } else {
-                        unsafe { win_frame_times(&mut capture, &mut encode) }
-                    };
-                    if frames > 0 {
+                    if let Some((fields, extended)) =
+                        frame_times(machine, id).filter(|x| x.0[0] > 0)
+                    {
+                        let [frames, capture, encode, backend, updates, repeats, idle, error] =
+                            fields;
+                        let capture = f64::from(capture) / 1000.;
+                        let encode = f64::from(encode) / 1000.;
                         let ms = 1000. / f64::from(frames);
-                        mini_core::telemetry::log(
-                            "video_pipeline",
-                            serde_json::json!({
-                                "view":id,"frames":frames,"service":machine,
-                                "target_fps":rate.load(Ordering::Acquire),
-                                "frame_ms":timing.elapsed().as_secs_f64()*ms,
-                                "capture_ms":capture,"encode_ms":encode,
-                                "overhead_ms":(work.as_secs_f64()*ms-capture-encode).max(0.),
-                                "queue_ms":queue.as_secs_f64()*ms
-                            }),
-                        );
+                        let mut stats = serde_json::json!({
+                            "view":id,"frames":frames,"service":machine,
+                            "target_fps":rate.load(Ordering::Acquire),
+                            "frame_ms":timing.elapsed().as_secs_f64()*ms,
+                            "capture_ms":capture,"encode_ms":encode,
+                            "overhead_ms":(work.as_secs_f64()*ms-capture-encode).max(0.),
+                            "queue_ms":queue.as_secs_f64()*ms
+                        });
+                        if extended {
+                            stats["capture_backend"] = match backend {
+                                0 => "gdi",
+                                1 => "dxgi_bgra",
+                                2 => "dxgi_nv12",
+                                _ => "unknown",
+                            }
+                            .into();
+                            stats["dxgi_updates"] = updates.into();
+                            stats["dxgi_repeats"] = repeats.into();
+                            stats["idle_polls"] = idle.into();
+                            if error != 0 {
+                                stats["dxgi_error"] = format!("0x{error:08X}").into();
+                            }
+                        }
+                        mini_core::telemetry::log("video_pipeline", stats);
                     }
                     timing = Instant::now();
                     (work, queue) = (Duration::ZERO, Duration::ZERO);
@@ -505,3 +532,6 @@ impl VideoBackend for Backend {
         })
     }
 }
+
+#[cfg(test)]
+mod capture_tests;

@@ -207,7 +207,10 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
     case StartVideo:
         if (encoding || !validVideo(r))
             return -1;
-        encoding = win_video_start(&r[1], r[7], r[8]);
+        encoding = win_video_start(&r[1], r[7], r[8],
+                                   r[9] > 0 && !_wcsicmp(selected.c_str(), L"Default") &&
+                                       sessionLock(consoleId) == SessionLock::Unlocked &&
+                                       consoleUser() == ConsoleUser::Owner);
         return encoding ? 0 : -1;
     case Frame:
         if (!encoding || (r[1] && (r[1] < 25 || r[1] > 100)) || (r[2] != 0 && r[2] != 1))
@@ -217,12 +220,12 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
     case FrameTimes: {
         if (!encoding)
             return 0;
-        double captureMs = 0, encodeMs = 0;
-        const auto count = win_frame_times(&captureMs, &encodeMs);
-        // Aggregated durations only. Never include a pointer or a frame.
-        const unsigned times[]{count, unsigned(captureMs * 1000 + 0.5), unsigned(encodeMs * 1000 + 0.5)};
-        memcpy(out, times, sizeof(times));
-        return sizeof(times);
+        unsigned times[8]{};
+        win_frame_times(times);
+        // An older reader has room for exactly the first three words.
+        const int size = r[1] == 1 ? int(sizeof(times)) : 12;
+        memcpy(out, times, size);
+        return size;
     }
     case EndVideo:
         win_video_stop();
