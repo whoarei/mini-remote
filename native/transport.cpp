@@ -20,6 +20,9 @@
 #include <timeapi.h>
 #include "short_wait.hpp"
 #pragma comment(lib, "winmm.lib")
+#elif defined(__linux__) && !defined(__ANDROID__)
+#include <sys/eventfd.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -38,11 +41,20 @@ struct Connection {
         if (fineTimer)
             timeEndPeriod(1);
     }
+#elif defined(__linux__) && !defined(__ANDROID__)
+    const int wake = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    ~Connection() {
+        if (wake >= 0)
+            close(wake);
+    }
 #endif
     void notify() {
 #ifdef _WIN32
         if (wake)
             SetEvent(wake.get());
+#elif defined(__linux__) && !defined(__ANDROID__)
+        if (wake >= 0)
+            eventfd_write(wake, 1);
 #endif
     }
     std::mutex lock;
@@ -181,8 +193,10 @@ void RTC_API videoPacket(int tr, const char *data, int n, void *key) {
     }
 }
 void RTC_API requestRefresh(int tr, void *key) {
-    if (auto c = lookup(key))
+    if (auto c = lookup(key)) {
         c->refresh[tr == c->track[1]] = true;
+        c->notify();
+    }
 }
 void RTC_API message(int id, const char *b, int n, void *key) {
     if (auto c = lookup(key))
@@ -322,7 +336,10 @@ extern "C" int mini_refresh() {
             return i + 1;
     return 0;
 }
-#ifdef _WIN32
+#if defined(__linux__) && !defined(__ANDROID__)
+// Borrowed only by the thread owning the connection, until mini_stop.
+extern "C" int mini_wake_fd() { return current ? current->wake : -1; }
+#elif defined(_WIN32)
 extern "C" bool mini_wait(unsigned ms, HANDLE input) {
     return current && current->timer.wait(current->wake.get(), ms, input) != WAIT_FAILED;
 }

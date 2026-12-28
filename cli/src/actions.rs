@@ -539,10 +539,10 @@ pub fn execute(q: Value) -> Result<Value> {
                     json!({"error":"timeout","message":"画面未在时限内满足等待条件","accepted":input,"changed":changed}),
                 );
             }
-            // On Windows a probe now reads only the sampled rows. Check
-            // early for a click response, then return to the idle cadence.
+            // Check early for a click response, then return to the idle cadence.
+            // Stability checks retain the original sampling period.
             let elapsed = start.elapsed();
-            let ms = if cfg!(windows) && q["wait"] == true && !changed {
+            let ms = if q["wait"] == true && !changed {
                 match elapsed.as_millis() {
                     0..=120 => 20,
                     121..=360 => 60,

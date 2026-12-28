@@ -5,10 +5,10 @@ use std::{
     net::Shutdown,
     os::unix::net::UnixStream,
     sync::{
-        mpsc::{sync_channel, Receiver},
+        mpsc::{sync_channel, Receiver, TryRecvError},
         OnceLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 // One worker belongs to one login. Only a managed, unattended listener sets
 // this from its local launcher; no network message can supply a session ID.
@@ -27,7 +27,9 @@ pub fn set_login_session(id: String) -> Result<()> {
 }
 
 pub struct Video {
-    pub frames: Receiver<Vec<u8>>,
+    frames: Receiver<(Instant, Vec<u8>)>,
+    delivery: Delivery,
+    pub ready: mini_core::rtc::wake::FrameReady,
     socket: UnixStream,
     pub w: u32,
     pub h: u32,
@@ -92,6 +94,8 @@ impl VideoBackend for Rockchip {
         }
         let mut pipe = socket.try_clone()?;
         let (tx, frames) = sync_channel(2);
+        let ready = mini_core::rtc::wake::FrameReady::create();
+        let notify = ready.clone();
         std::thread::spawn(move || {
             let mut len = [0; 4];
             while pipe.read_exact(&mut len).is_ok() {
@@ -100,12 +104,15 @@ impl VideoBackend for Rockchip {
                     break;
                 }
                 let mut buf = vec![0; n];
-                if pipe.read_exact(&mut buf).is_err() || tx.send(buf).is_err() {
+                if pipe.read_exact(&mut buf).is_err() || tx.send((Instant::now(), buf)).is_err() {
                     break;
                 }
+                notify.signal();
             }
         });
         Ok(Video {
+            delivery: Delivery::new(id),
+            ready,
             frames,
             socket,
             w,
@@ -113,7 +120,50 @@ impl VideoBackend for Rockchip {
         })
     }
 }
+// This includes a producer blocked on the bounded queue, but excludes
+// reading the compressed frame from the capture socket.
+struct Delivery {
+    view: u32,
+    since: Instant,
+    samples: u32,
+    total: Duration,
+    longest: Duration,
+}
+impl Delivery {
+    fn new(view: u32) -> Self {
+        Self {
+            view,
+            since: Instant::now(),
+            samples: 0,
+            total: Duration::ZERO,
+            longest: Duration::ZERO,
+        }
+    }
+    fn record(&mut self, elapsed: Duration) {
+        self.samples += 1;
+        self.total += elapsed;
+        self.longest = self.longest.max(elapsed);
+        if self.since.elapsed() >= Duration::from_secs(5) {
+            mini_core::telemetry::log(
+                "video_queue",
+                serde_json::json!({
+                    "view":self.view,"frames":self.samples,
+                    "delivery_ms": self.total.as_secs_f64() * 1000. / f64::from(self.samples),
+                    "delivery_max_ms": self.longest.as_secs_f64() * 1000.
+                }),
+            );
+            *self = Self::new(self.view);
+        }
+    }
+}
+
 impl Video {
+    pub fn try_frame(&mut self) -> Result<Vec<u8>, TryRecvError> {
+        let (since, frame) = self.frames.try_recv()?;
+        self.delivery.record(since.elapsed());
+        Ok(frame)
+    }
+
     pub fn request_keyframe(&mut self) -> Result<()> {
         self.socket.write_all(&[0])?;
         Ok(())

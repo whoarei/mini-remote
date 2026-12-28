@@ -71,7 +71,9 @@ try:
     assert v.ip == os.environ['LAB_IP'] and v.window.get_visible()
     if os.environ.get('LAB_CLI'):
         assert cli('client', 'status')['state'] == 'connected'
-        assert cli('client', 'stats')['input_ready']
+        stats = cli('client', 'stats')
+        assert stats['input_ready'] and stats['target_fps'] == 60 and stats['target_mbps'] == 16
+        assert stats['automatic_quality'] and stats['quality'] == 'high'
         assert cli('client', 'display', 'list')['view'] == v.view
         assert cli('client', 'display', 'select', '99', expected=2)['error'] == 'invalid_args'
         file = Path.home() / 'cli-crop.png'
@@ -101,6 +103,56 @@ try:
     v.expand.clicked()
     assert not v.full and v.expand.get_label() == '全屏'
     print('GTK displayed 640x480 and received input permission',flush=True)
+    wait(lambda: v.frame_rate.get_sensitive())
+    epoch = v.epoch
+    with patch.object(v, 'send') as send:
+        def key(symbol, code, down, state=0):
+            v.key(None, SimpleNamespace(keyval=symbol, hardware_keycode=code, state=state), down)
+        for button in (v.picture_button, v.display.button, v.audio.button):
+            panel = button.get_popover()
+            key(gdk.KEY_Shift_L, 50, True)
+            send.reset_mock()
+            panel.popup()
+            wait(lambda: panel.get_visible())
+            send.assert_any_call('release')
+            send.reset_mock()
+            for down in (True, False):
+                key(gdk.KEY_Tab, 23, down)
+                key(gdk.KEY_a, 38, down)
+            panel.popdown()
+            wait(lambda: not panel.get_visible())
+            key(gdk.KEY_Escape, 9, False)
+            key(gdk.KEY_Shift_L, 50, False)
+            assert not any(call.args[0] == 'key' for call in send.call_args_list)
+        send.reset_mock()
+        for symbol, code, zoom in ((gdk.KEY_1, 10, 1000), (gdk.KEY_0, 19, 0)):
+            key(gdk.KEY_Control_L, 37, True)
+            for down in (True, False):
+                key(symbol, code, down, gdk.ModifierType.CONTROL_MASK)
+            key(gdk.KEY_Control_L, 37, False)
+            assert v.display.zoom == zoom
+        assert not any(call.args[0] in ('key', 'view', 'mouse') for call in send.call_args_list)
+        send.reset_mock()
+        key(gdk.KEY_Control_L, 37, True)
+        key(gdk.KEY_c, 54, True)
+        key(gdk.KEY_c, 54, False)
+        key(gdk.KEY_Control_L, 37, False)
+        assert [(call.kwargs['scan'],call.kwargs['down']) for call in send.call_args_list
+                if call.args[0]=='key'] == [(29,True),(46,True),(46,False),(29,False)]
+        # A panned dual canvas puts the split 32 logical pixels from
+        # the left edge. One pixel to its left is the last point of view 1.
+        assert v.target == 1
+        with patch.multiple(v, view=0, enabled=True,
+                            layout=(-928, 0, 1920, 540)):
+            send.reset_mock()
+            for x in (31, 32):
+                v.mouse(None, SimpleNamespace(type=gdk.EventType.BUTTON_PRESS,
+                                               button=1, x=x, y=20))
+            assert [call.args[0] for call in send.call_args_list] == ['mouse', 'select']
+            assert send.call_args_list[0].kwargs['x'] == 65535
+            assert send.call_args_list[1].kwargs['id'] == 2 and not v.enabled
+    assert v.epoch == epoch
+    print('Local menus, Ctrl shortcuts, zoom and panned dual input passed', flush=True)
     if os.environ.get('LAB_AUDIO'):
         runpy.run_path('build/test-linux-audio.py')['verify_session'](v, wait)
     if os.environ.get('LAB_CLI'):
@@ -148,6 +200,7 @@ try:
     v.frame_rate.set_active_id('30')
     wait(lambda: v.enabled and v.epoch > epoch and '30 fps' in second.target_info)
     assert '30 fps' in v.target_info and second.frame_rate.get_active_id()=='60'
+    assert v.target_fps == second.target_fps == 30
     wait(lambda:v.frame_rate.get_sensitive())
     epoch=v.epoch
     v.frame_rate.set_active_id('15')

@@ -350,6 +350,9 @@ void checkReassembly() {
     require(q.empty(), "early or duplicate marker completed a picture");
 #ifdef _WIN32
     require(WaitForSingleObject(peer.wake.get(), 0) == WAIT_TIMEOUT, "partial picture wake");
+#elif defined(__linux__) && !defined(__ANDROID__)
+    eventfd_t count = 0;
+    require(eventfd_read(peer.wake, &count) == -1 && errno == EAGAIN, "partial picture wake");
 #endif
     send(0xfffffffe, 1, false, {0x7c, 0x85, 1});
     require(q.size() == 1 &&
@@ -362,6 +365,11 @@ void checkReassembly() {
     require(WaitForSingleObject(peer.wake.get(), 0) == WAIT_OBJECT_0, "missing control wake");
     peer.enqueue(1, "move", 4, 0);
     require(WaitForSingleObject(peer.wake.get(), 0) == WAIT_OBJECT_0, "missing pointer wake");
+#elif defined(__linux__) && !defined(__ANDROID__)
+    require(eventfd_read(peer.wake, &count) == 0 && count == 1, "missing picture wake");
+    peer.enqueue(0, "button", 6, 0);
+    peer.enqueue(1, "move", 4, 0);
+    require(eventfd_read(peer.wake, &count) == 0 && count == 2, "missing input wakes");
 #endif
     q.clear();
     send(1, 3, true, {0x7c, 0x85, 1});

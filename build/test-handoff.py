@@ -49,7 +49,9 @@ profile = dict(keys=helper('--keys'), password=helper('--password',password),
 config = dict(owner=os.getuid(),listen={'mode':'all'},profile=profile)
 mask = root/'allowed.json'
 device = resident.fingerprint(trusted['public'])
-mask.write_text(json.dumps(dict(devices=[device],password=router.password_version(profile['password']))))
+# Match production's atomic replacement. A transient empty mask must
+# fail closed and would turn a selective revocation into a full disconnect.
+router.write_record(mask, dict(devices=[device],password=router.password_version(profile['password'])), 0o600)
 bindings = root/'viewer2/mini-remote/trusted'
 bindings.mkdir(parents=True, mode=0o700)
 with (bindings/profile['keys']['public']).open('x') as binding:
@@ -95,11 +97,11 @@ with subprocess.Popen([binary,ip,'--access','--routed'],stdin=subprocess.PIPE,
             assert frames[0]['fields']['epoch']<frames[-1]['fields']['epoch']
         assert len(events('desktop_resumed'))==2
         assert not any(r['session']==connections[2]['session'] for r in events('desktop_resumed'))
-        mask.write_text(json.dumps(dict(devices=[device],password=None)))
+        router.write_record(mask, dict(devices=[device],password=None), 0o600)
         wait(lambda:len(events('session_failed'))==1)
         (root/'password-revoked').touch()
         wait(lambda:(root/'trusted-alive').exists())
-        mask.write_text(json.dumps(dict(devices=[],password=None)))
+        router.write_record(mask, dict(devices=[],password=None), 0o600)
         wait(lambda:len(events('session_failed'))>=2)
         print('Greeter to owner handoff: two sessions, no second handshake, lease revocation passed',file=sys.stderr)
     finally:

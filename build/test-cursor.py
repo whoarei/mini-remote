@@ -64,6 +64,20 @@ assert v.cursor.get_visible()
 assert v.cursor.get_pixbuf().get_width() == 23
 assert v.cursor.get_pixbuf().get_height() == 19
 assert v.hotspot == (9,13)
+# At 1:1 and above the source can start well outside the window.
+v.layout = (-320, -240, 1280, 960)
+v.move_cursor()
+assert not v.cursor.get_visible() and v.pointer is not None
+v.pointer = (1, 16384, 16384)
+v.move_cursor()
+assert v.cursor.get_visible()
+assert v.cursor.get_margin_start() == v.cursor.get_margin_top() == 0
+v.pointer = (1, 65535, 65535)
+v.move_cursor()
+assert not v.cursor.get_visible()
+v.layout = (20, 10, 360, 280)
+v.pointer = (1, 0, 0)
+v.move_cursor()
 if '--capture' in sys.argv:
     subprocess.run(['cargo','test','--offline','--locked','-p','mini-host','--lib',
                     'xfixes_capture_gtk_cursor','--','--ignored'],check=True)

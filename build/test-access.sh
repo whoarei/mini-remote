@@ -24,7 +24,7 @@ extern "C" {
 int mini_init(const char*, int, unsigned) { usleep(900000); return -1; }
 void mini_local() {} void mini_remote() {} void mini_ready() {} void mini_video_drops() {}
 void mini_video_stats() {} int mini_refresh() { return 0; }
-void mini_next() {} void mini_send() {} void mini_stop() {}
+void mini_next() {} void mini_send() {} void mini_stop() {} int mini_wake_fd() { return -1; }
 }
 CPP
 g++ -std=c++20 native/host_main.cpp native/linux_audio.cpp "$work/no-video.cpp" "$target/libmini_host.a" -lsqlite3 -ldl -lpthread -lm -o "$work/mini-host"

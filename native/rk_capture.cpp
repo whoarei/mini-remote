@@ -44,6 +44,10 @@ struct View {
 };
 struct Encoder {
     CaptureSync sync;
+    // Record completed frames only. Source waits and skips are counted separately.
+    struct {
+        microseconds capture{}, convert{}, encode{}, write{};
+    } timing;
     video_limits::Recovery recovery;
     MppCtx ctx = nullptr;
     MppApi *api = nullptr;
@@ -141,6 +145,7 @@ struct Encoder {
         ok(api->control(ctx, MPP_ENC_SET_CFG, cfg), "change_rate");
     }
     bool encode(int drm, uint32_t plane, const View &v, int sock, int64_t pts) {
+        const auto begin = steady_clock::now();
         auto p = drmModeGetPlane(drm, plane);
         if (!p)
             return false;
@@ -159,12 +164,14 @@ struct Encoder {
         ok(ret, "unsupported_framebuffer");
         if (!sync.ready(source.fd, v.fps))
             return false;
+        const auto captured = steady_clock::now();
         auto src = wrapbuffer_fd(source.fd, int(width), int(height), RK_FORMAT_BGRA_8888, int(pitch / 4),
                                  int(height));
         auto dst = wrapbuffer_fd(mpp_buffer_get_fd(buf), w, h, RK_FORMAT_YCbCr_420_SP, stride, rows);
         im_rect region = {int(v.x), int(v.y), int(v.w), int(v.h)};
         auto status = improcess(src, dst, {}, region, {0, 0, w, h}, {}, IM_SYNC);
         require(status == IM_STATUS_SUCCESS, "rga_process");
+        const auto converted = steady_clock::now();
         mpp_frame_set_pts(frame, pts);
         ok(api->encode_put_frame(ctx, frame), "put_frame");
         MppPacket pkt = nullptr;
@@ -191,9 +198,14 @@ struct Encoder {
             ok(api->control(ctx, MPP_ENC_SET_IDR_FRAME, nullptr), "request_idr");
             return false;
         }
+        const auto encoded = steady_clock::now();
         bool sent = push(&n, 4) && push(bytes, n);
         mpp_packet_deinit(&pkt);
         require(sent, "consumer_gone");
+        timing.capture += duration_cast<microseconds>(captured - begin);
+        timing.convert += duration_cast<microseconds>(converted - captured);
+        timing.encode += duration_cast<microseconds>(encoded - converted);
+        timing.write += duration_cast<microseconds>(steady_clock::now() - encoded);
         return true;
     }
 };
@@ -348,12 +360,19 @@ int main() {
             if (now - sample >= seconds(5)) {
                 double elapsed = duration<double>(now - sample).count();
                 auto t = std::clock();
+                const auto mean = [frames](microseconds duration) {
+                    return frames ? double(duration.count()) / (frames * 1000.) : 0.;
+                };
                 fprintf(stderr,
                         "{\"event\":\"capture_stats\",\"pid\":%d,\"fps\":%.2f,\"cpu_pct_one_core\":%.2f,"
                         "\"width\":%u,\"height\":%u,\"target_mbps\":%u,\"target_fps\":%u,"
-                        "\"target_kbps\":%d,\"source_waits\":%u,\"source_skips\":%u}\n",
+                        "\"target_kbps\":%d,\"source_waits\":%u,\"source_skips\":%u,"
+                        "\"capture_ms\":%.3f,\"convert_ms\":%.3f,\"encode_ms\":%.3f,\"ipc_ms\":%.3f}\n",
                         int(getpid()), frames / elapsed, 100.0 * (t - cpu) / CLOCKS_PER_SEC / elapsed,
-                        v.width, v.height, v.mbps, v.fps, enc.targetKbps, enc.sync.waits, enc.sync.skips);
+                        v.width, v.height, v.mbps, v.fps, enc.targetKbps, enc.sync.waits, enc.sync.skips,
+                        mean(enc.timing.capture), mean(enc.timing.convert), mean(enc.timing.encode),
+                        mean(enc.timing.write));
+                enc.timing = {};
                 enc.sync = {};
                 cpu = t;
                 frames = 0;

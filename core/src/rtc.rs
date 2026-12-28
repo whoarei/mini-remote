@@ -6,6 +6,9 @@ pub mod relay;
 pub mod view;
 #[cfg(windows)]
 pub mod wake;
+#[cfg(target_os = "linux")]
+#[path = "rtc/wake_linux.rs"]
+pub mod wake;
 use std::{
     ffi::{c_char, CStr, CString},
     net::Ipv4Addr,
@@ -215,6 +218,18 @@ impl Peer {
         if !unsafe { mini_wait(ms, handle) } {
             std::thread::sleep(Duration::from_millis(ms.into()));
         }
+    }
+    #[cfg(target_os = "linux")]
+    pub fn wait(&self, ms: u32, local: Option<&wake::FrameReady>) {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn mini_wake_fd() -> i32;
+        }
+        let network = match &self.relay {
+            Some(channel) => channel.ready.handle().map_or(-1, |fd| fd.as_raw_fd()),
+            None => unsafe { mini_wake_fd() },
+        };
+        wake::wait(network, local.and_then(wake::FrameReady::handle), ms);
     }
     pub fn pump(&self) -> Result<()> {
         #[cfg(unix)]

@@ -169,7 +169,7 @@ pub(crate) fn resume(
                 break;
             }
         }
-        thread::sleep(Duration::from_millis(3));
+        peer.wait(3, Some(&route.ready));
     }
     Ok(())
 }

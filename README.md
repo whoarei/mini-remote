@@ -250,5 +250,5 @@ Windows 和 Deepin 均附带 [mrctl](docs/cli.md)。启动 mini-remote 后，在
 
 ## 更多用法
 
-- [多人协助](docs/usage.md#多人共享桌面) · [远程声音](docs/usage.md#远程声音) · [画质与缩放](docs/usage.md#windows-控制端的画质与显示比例) · [Deepin 长期访问](docs/usage.md#deepin-被控端的长期访问)
+- [多人协助](docs/usage.md#多人共享桌面) · [远程声音](docs/usage.md#远程声音) · [Windows 画质与缩放](docs/usage.md#windows-控制端的画质与显示比例) · [Deepin 画面与本地显示](docs/usage.md#deepin-控制端的画面与本地显示) · [Deepin 长期访问](docs/usage.md#deepin-被控端的长期访问)
 - [完整使用指南](docs/usage.md) · [安全设计](docs/design/13-security.md) · [运行与排障](docs/operations.md)

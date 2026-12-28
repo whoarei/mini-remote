@@ -14,6 +14,8 @@ from pathlib import Path
 HOST = Path(__file__).resolve().with_name("mini-host")
 import clipboard_text
 from window_state import WindowState
+import video_output
+from display_menu import DisplayMenu
 
 CURSORS = dict(arrow='default', text='text', hand='pointer', wait='wait', busy='progress',
                cross='crosshair', up='center_ptr', help='help', horizontal='ew-resize',
@@ -53,8 +55,7 @@ class AudioMenu:
         self.popover = Gtk.Popover()
         self.button.set_popover(self.popover)
         self.button.set_sensitive(False)
-        self.popover.connect('show', viewer.release)
-        self.popover.connect('closed', lambda *_: viewer.area.grab_focus() if not viewer.closed else None)
+        viewer.local_menu(self.popover)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, border_width=16,
                       width_request=306)
         self.popover.add(box)
@@ -137,6 +138,8 @@ class Viewer:
         request['hevc'] = bool(self.hevc_decoder and self.gst.ElementFactory.find('h265parse'))
         self.closed = self.enabled = self.full = self.busy = False
         self.pipeline = self.frame = self.layout = self.pointer = None
+        self.renderer = self.picture = None
+        self.render_sequence = 0
         self.cursor_after = 0
         self.shape_id = 0
         self.shape = self.shape_image = None
@@ -156,8 +159,17 @@ class Viewer:
         self.displays = []
         self.dual = False
         self.fps = self.kbps = self.video_bytes = 0
+        self.target_fps = self.target_mbps = None
+        self.convert_total = self.convert_ms = 0.
+        self.skipped_output = 0
+        self.keys_down = set()
+        self.pending_ctrl = set()
+        self.ctrl_local = False
+        self.menus = []
         self.input = queue.Queue(128)
         self.output = queue.Queue(8)
+        self.dispatch_lock = threading.Lock()
+        self.dispatch_pending = False
         self.window = Gtk.ApplicationWindow(application=app, title='mini-remote · 正在连接')
         self.window_state = WindowState(self.window, 'viewer', (960, 620))
         self.window.connect('delete-event', lambda *_: self.close())
@@ -192,6 +204,7 @@ class Viewer:
         self.reset_video.connect('clicked',self.recommend)
         self.control_timer = None
         self.screens.set_can_focus(False)
+        self.screens.connect('notify::popup-shown', self.screen_popup)
         self.screens.connect('changed',self.switch)
         bar.pack_start(self.screens,False,False,0)
         self.picture_button = Gtk.MenuButton(label='画面设置',can_focus=False)
@@ -199,16 +212,20 @@ class Viewer:
         grid = Gtk.Grid(column_spacing=16,row_spacing=10,margin=14)
         panel.add(grid)
         self.picture_button.set_popover(panel)
+        self.local_menu(panel)
         for row,(label,widget) in enumerate([('分辨率',self.native_video),('帧率',self.frame_rate),('画质',self.quality)]):
-            widget.set_can_focus(False)
             widget.connect('toggled' if widget==self.native_video else 'changed',self.queue_settings)
             grid.attach(Gtk.Label(label=label,xalign=0),0,row,1,1)
             grid.attach(widget,1,row,1,1)
         self.video_hint=Gtk.Label(label='',xalign=0)
         grid.attach(self.video_hint,0,3,2,1)
-        grid.attach(self.reset_video,0,4,2,1)
+        self.video_stats = Gtk.Label(xalign=0, label='正在连接…')
+        grid.attach(self.video_stats,0,4,2,1)
+        grid.attach(self.reset_video,0,5,2,1)
         grid.show_all()
         bar.pack_start(self.picture_button,False,False,0)
+        self.display = DisplayMenu(self, saved)
+        bar.pack_start(self.display.button,False,False,0)
         self.audio = AudioMenu(self)
         bar.pack_start(self.audio.button, False, False, 0)
         progress = ('等待对方允许本次控制…' if request['mode'] == 'request' else
@@ -237,8 +254,8 @@ class Viewer:
                              Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.SCROLL_MASK)
         for name in ('motion-notify-event','button-press-event','button-release-event','scroll-event'):
             self.area.connect(name, self.mouse)
-        self.area.connect('size-allocate', lambda *_: self.paint())
-        box.pack_start(self.area, True, True, 0)
+        self.area.connect('size-allocate', self.resize)
+        box.pack_start(self.display.mount(self.area), True, True, 0)
         self.worker = subprocess.Popen([HOST,'--view'],stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE)
         self.input.put(request)
@@ -246,7 +263,9 @@ class Viewer:
         threading.Thread(target=self.read, daemon=True).start()
         if self.ip:
             self.show_window()
-        GLib.timeout_add(12, self.tick)
+        # Events deliver frames and input immediately. Keep a slower watchdog
+        # for timeouts, decoder errors and one-second statistics.
+        GLib.timeout_add(100, self.tick)
 
     def show_window(self):
         self.window.show_all()
@@ -281,6 +300,7 @@ class Viewer:
                     if len(data) != n:
                         break
                     self.output.put((tag, data), timeout=2)
+                    self.wake()
         except (OSError, queue.Full):
             pass
         GLib.idle_add(self.finished)
@@ -301,7 +321,22 @@ class Viewer:
             except queue.Full:
                 self.close(message='输入队列拥堵，会话已停止')
 
+    def local_menu(self, panel):
+        self.menus.append(panel)
+        panel.connect('show', self.release)
+        panel.connect('closed', lambda *_: self.area.grab_focus() if not self.closed else None)
+
+    def screen_popup(self, *_):
+        if self.screens.props.popup_shown:
+            self.release()
+
+    def editing_local(self):
+        return self.screens.props.popup_shown or any(p.get_visible() for p in self.menus)
+
     def release(self, *_):
+        self.keys_down.clear()
+        self.pending_ctrl.clear()
+        self.ctrl_local = False
         self.send('release')
         return False
 
@@ -318,8 +353,7 @@ class Viewer:
             except queue.Empty:
                 break
         self.input.put_nowait(dict(t='stop'))
-        if self.pipeline:
-            self.pipeline.set_state(self.gst.State.NULL)
+        self.stop_video()
         self.window.destroy()
         def wait():
             try:
@@ -336,9 +370,30 @@ class Viewer:
         self.expand.set_label('退出全屏' if self.full else '全屏')
         (self.window.fullscreen if self.full else self.window.unfullscreen)()
 
+    def send_key(self, scan, down):
+        if down:
+            self.keys_down.add(scan)
+        else:
+            self.keys_down.discard(scan)
+        self.send('key', epoch=self.epoch, id=self.target, scan=scan, down=down)
+
+    def flush_ctrl(self):
+        for code in self.pending_ctrl:
+            self.send_key(code, True)
+        self.pending_ctrl.clear()
+        self.ctrl_local = False
+
     def key(self, widget, event, down):
-        if self.audio.popover.get_visible():
+        if self.editing_local():
             return False
+        state = getattr(event, 'state', 0)
+        if (down and (self.pending_ctrl or state & Gdk.ModifierType.CONTROL_MASK)
+                and not state & Gdk.ModifierType.MOD1_MASK
+                and event.keyval in (Gdk.KEY_0, Gdk.KEY_KP_0, Gdk.KEY_1, Gdk.KEY_KP_1)):
+            self.ctrl_local = True
+            zoom = 0 if event.keyval in (Gdk.KEY_0, Gdk.KEY_KP_0) else 1000
+            self.display.change(zoom, self.display.sharpness)
+            return True
         if event.keyval == Gdk.KEY_F11:
             if down:
                 self.fullscreen()
@@ -348,17 +403,44 @@ class Viewer:
             return True
         scan = scan_code(event.hardware_keycode)
         if self.enabled and scan:
-            self.send('key', epoch=self.epoch, id=self.target, scan=scan, down=down)
+            # Wait for the next action to distinguish a local zoom gesture
+            # from a remote Ctrl shortcut. Do not leak an unmatched key-up.
+            if scan in (0x1d, 0x11d):
+                if down:
+                    if scan not in self.keys_down:
+                        self.pending_ctrl.add(scan)
+                    return True
+                if scan in self.pending_ctrl:
+                    self.pending_ctrl.remove(scan)
+                    if not self.ctrl_local:
+                        self.send_key(scan, True)
+                    if not self.pending_ctrl:
+                        self.ctrl_local = False
+            elif down:
+                self.flush_ctrl()
+            if down or scan in self.keys_down:
+                self.send_key(scan, down)
         return True
 
     def mouse(self, widget, event):
-        if not self.enabled or not self.layout:
+        if self.editing_local() or not self.enabled or not self.layout:
             return False
+        if event.type == Gdk.EventType.SCROLL and (
+                self.pending_ctrl or getattr(event, 'state', 0) & Gdk.ModifierType.CONTROL_MASK):
+            self.ctrl_local = True
+            if event.direction in (Gdk.ScrollDirection.UP, Gdk.ScrollDirection.DOWN):
+                self.display.step(1 if event.direction == Gdk.ScrollDirection.UP else -1,
+                                  (event.x, event.y))
+            return True
+        if event.type == Gdk.EventType.MOTION_NOTIFY:
+            self.display.motion()
         left, top, w, h = self.layout
         x, y = int(event.x)-left, int(event.y)-top
         self.apply_shape(x,y)
         down = event.type == Gdk.EventType.BUTTON_PRESS
-        if not (0 <= x < w and 0 <= y < h):
+        if not (0 <= x < w and 0 <= y < h and
+                0 <= event.x < self.area.get_allocated_width() and
+                0 <= event.y < self.area.get_allocated_height()):
             if event.type == Gdk.EventType.BUTTON_RELEASE:
                 self.release()
             return True
@@ -385,12 +467,23 @@ class Viewer:
             button = event.button
         else:
             return True
+        if button and down:
+            self.flush_ctrl()
         self.sequence += 1
         self.hide_cursor()
         self.cursor_after = time.monotonic() + 0.3
         self.send('mouse', epoch=self.epoch, id=self.target, button=button, down=down,
                   x=min(65535,x*65535//max(1,w-1)), y=y*65535//max(1,h-1), seq=self.sequence)
         return True
+
+    def remember_settings(self):
+        settings = dict(quality=self.quality.get_active_id(), fps=self.prefer_rate,
+                        native=self.prefer_native)
+        if self.display.zoom:
+            settings['zoom_permille'] = self.display.zoom
+        if self.display.sharpness != 2:
+            settings['sharpness'] = self.display.sharpness
+        self.window_state.remember_video(self.profile_key, settings)
 
     def recommend(self, *_):
         if self.busy:
@@ -466,19 +559,14 @@ class Viewer:
         self.label.set_text('等待画面…')
         self.view = int(value)
         self.last = time.monotonic()
-        self.frame = self.layout = None
+        self.stop_video()
         self.set_shape()
-        self.image.clear()
         self.hide_cursor()
-        if self.pipeline:
-            self.pipeline.set_state(self.gst.State.NULL)
-            self.pipeline = None
         self.set_options_enabled(False)
         quality = self.quality.get_active_id()
         fps = int(self.frame_rate.get_active_id())
         native = self.native_video.get_active()
-        self.window_state.remember_video(self.profile_key,
-            dict(quality=quality, fps=self.prefer_rate, native=self.prefer_native))
+        self.remember_settings()
         self.send('view', id=self.view, quality='high' if quality=='auto' else quality,
                   video=dict(native=native, fps60=fps==60, picture=dict(fps=fps,auto=quality=='auto')))
 
@@ -507,12 +595,8 @@ class Viewer:
             self.set_options_enabled(False)
             self.screens.remove_all()
             self.hide_cursor()
-            self.frame = self.layout = None
+            self.stop_video()
             self.set_shape()
-            self.image.clear()
-            if self.pipeline:
-                self.pipeline.set_state(self.gst.State.NULL)
-                self.pipeline = None
             if self.text_pending:
                 clipboard_text.finish(self, self.text_pending[0], 'failed')
             self.label.set_text('正在切换到用户桌面…')
@@ -541,13 +625,16 @@ class Viewer:
             self.quality.set_sensitive(False)
             self.effective_quality=m['quality']
             self.set_options_enabled(False)
-            if self.pipeline:
-                self.pipeline.set_state(self.gst.State.NULL)
-                self.pipeline = None
+            self.stop_video()
             self.w, self.h, self.epoch = m['w'], m['h'], m['epoch']
             self.last = time.monotonic()
             self.hevc = m.get('hevc',False)
             limits = m.get('video') or {}
+            self.target_fps = limits.get('fps')
+            self.target_mbps = limits.get('mbps')
+            self.sample_start = time.monotonic()
+            self.frames = self.fps = self.kbps = self.video_bytes = self.skipped_output = 0
+            self.convert_total = self.convert_ms = 0.
             self.extended = self.view != 0 and (self.w > 1920 or self.h > 1080 or limits.get('fps') == 60)
             self.target_info = ' · '+self.levels[self.effective_quality]
             if limits:
@@ -557,10 +644,12 @@ class Viewer:
             self.pipeline = self.gst.parse_launch(
                 'appsrc name=source is-live=true format=time do-timestamp=true block=false '
                 f'caps=video/x-{codec},stream-format=byte-stream,alignment=au ! {codec}parse ! ' +
-                decoder_name + ' ! videoconvert ! video/x-raw,format=RGB ! '
-                'appsink name=sink sync=false max-buffers=1 drop=true')
+                decoder_name + ' ! appsink name=sink sync=false emit-signals=true '
+                'enable-last-sample=false max-buffers=1 drop=true')
             self.source = self.pipeline.get_by_name('source')
             self.sink = self.pipeline.get_by_name('sink')
+            self.renderer = video_output.Renderer(self.gst, (self.w, self.h), self.display.viewport(), self.wake)
+            self.sink.connect('new-sample', self.renderer.submit)
             self.pipeline.set_state(self.gst.State.PLAYING)
         elif kind == 'selected' and self.received and m['epoch'] >= self.epoch:
             if self.epoch != m['epoch']:
@@ -572,6 +661,7 @@ class Viewer:
             codec = 'H.265' if self.hevc else 'H.264'
             target = f'  ·  控制屏幕 {self.target}' if self.view == 0 else ''
             self.label.set_text(f'{self.w} × {self.h}  ·  {codec}{self.target_info}{target}')
+            self.refresh_stats()
             GLib.timeout_add(160, self.unlock_controls)
         elif kind == 'cursor_shape' and self.enabled and m['epoch'] == self.epoch:
             self.set_shape(m)
@@ -647,34 +737,103 @@ class Viewer:
         if not self.view:
             x = ((screen-1)*65536 + x)//2
         x,y = min(65535,x)*(w-1)//65535,y*(h-1)//65535
+        # Intersect both the source image and the visible viewport. A
+        # panned desktop can have a negative origin on either axis.
+        xmin, ymin = max(0, left), max(0, top)
+        xmax = min(left + w, self.area.get_allocated_width())
+        ymax = min(top + h, self.area.get_allocated_height())
+        x, y = x + left, y + top
         image = self.shape_image if self.shape_id == screen else None
         if image:
-            x,y = x-self.hotspot[0],y-self.hotspot[1]
-            sx,sy = max(0,-x),max(0,-y)
-            image = image.new_subpixbuf(sx,sy,min(image.get_width(),w-x)-sx,
-                                       min(image.get_height(),h-y)-sy)
-            self.cursor.set_from_pixbuf(image)
+            x, y = x - self.hotspot[0], y - self.hotspot[1]
+            sx, sy = max(0, xmin - x), max(0, ymin - y)
+            cw, ch = min(image.get_width(), xmax - x) - sx, min(image.get_height(), ymax - y) - sy
+            if cw <= 0 or ch <= 0:
+                self.cursor.hide()
+                return
+            self.cursor.set_from_pixbuf(image.new_subpixbuf(sx, sy, cw, ch))
         else:
+            if not (xmin <= x < xmax and ymin <= y < ymax):
+                self.cursor.hide()
+                return
             self.cursor.set_from_icon_name('input-mouse-symbolic', Gtk.IconSize.MENU)
-            x,y = min(x,w-16),min(y,h-16)
-        self.cursor.set_margin_start(left+max(0,x))
-        self.cursor.set_margin_top(top+max(0,y))
+            x, y = min(x, xmax - 16), min(y, ymax - 16)
+        self.cursor.set_margin_start(max(xmin, x))
+        self.cursor.set_margin_top(max(ymin, y))
         self.cursor.show()
 
-    def paint(self):
-        if not self.frame or self.closed:
+    def refresh_stats(self):
+        if not self.pipeline:
+            self.video_stats.set_text('等待画面…')
             return
-        aw, ah = self.area.get_allocated_width(), self.area.get_allocated_height()
-        fw, fh = self.frame.get_width(), self.frame.get_height()
-        scale = min(aw/fw, ah/fh)
-        w, h = max(2,int(fw*scale)), max(2,int(fh*scale))
-        layout = ((aw-w)//2,(ah-h)//2,w,h)
-        if self.layout != layout:
-            self.layout = layout
-            self.apply_shape()
-        self.image.set_from_pixbuf(self.frame if (w,h)==(fw,fh) else
-                                   self.frame.scale_simple(w,h,GdkPixbuf.InterpType.BILINEAR))
+        target = (f'{self.target_fps} fps · {self.target_mbps} Mbps'
+                  if self.target_fps else '对端未提供帧率和码率')
+        actual = (f'{self.fps} fps · {self.kbps/1000:.1f} Mbps'
+                  if self.fps or self.kbps else '等待统计…')
+        rtt = '' if self.rtt is None else f' · {self.rtt} ms'
+        level = self.levels[self.effective_quality]
+        self.video_stats.set_text(f'协商  {self.w} × {self.h} · {level}\n目标  {target}\n实测  {actual}{rtt}')
+
+    def stop_video(self):
+        if self.renderer:
+            self.renderer.close()
+            self.renderer = None
+        if self.pipeline:
+            self.pipeline.set_state(self.gst.State.NULL)
+            self.pipeline = self.source = self.sink = None
+        self.picture = self.frame = self.layout = None
+        self.target_fps = self.target_mbps = None
+        self.refresh_stats()
+        self.render_sequence = 0
+        self.display.current = None
+        self.image.clear()
+
+    def resize(self, *_):
+        if self.renderer and not self.closed:
+            self.renderer.resize(self.display.viewport())
+
+    def paint(self):
+        if self.picture_scale > 1:
+            surface = Gdk.cairo_surface_create_from_pixbuf(self.picture, self.picture_scale,
+                                                          self.area.get_window())
+            self.image.set_from_surface(surface)
+        else:
+            self.image.set_from_pixbuf(self.picture)
         self.move_cursor()
+
+    def wake(self):
+        # Both the pipe reader and renderer notify GTK. Permit just one
+        # outstanding callback, independent of video packet rate.
+        with self.dispatch_lock:
+            if not self.closed and not self.dispatch_pending:
+                self.dispatch_pending = True
+                GLib.idle_add(self.dispatch)
+
+    def dispatch(self):
+        with self.dispatch_lock:
+            self.dispatch_pending = False
+        self.tick()
+        return False
+
+    def display_frame(self):
+        result = self.renderer.take()
+        if result is None:
+            return
+        sequence, self.frame, self.picture, view, elapsed = result
+        self.picture_scale = view.scale
+        if self.layout != view.layout:
+            self.layout = view.layout
+            self.apply_shape()
+        self.paint()
+        if sequence != self.render_sequence:
+            self.skipped_output += max(0, sequence - self.render_sequence - 1)
+            self.render_sequence = sequence
+            self.convert_total += elapsed
+            self.frames += 1
+            self.last = time.monotonic()
+            if not self.received:
+                self.received = True
+                self.send('ack',epoch=self.epoch)
 
     def tick(self):
         if self.closed:
@@ -715,24 +874,7 @@ class Viewer:
             if self.pipeline:
                 if self.pipeline.get_bus().pop_filtered(self.gst.MessageType.ERROR):
                     raise RuntimeError()
-                sample = self.sink.emit('try-pull-sample',0)
-                if sample:
-                    fmt = sample.get_caps().get_structure(0)
-                    if (fmt.get_value('width'),fmt.get_value('height')) != (self.w,self.h):
-                        raise ValueError()
-                    buf = sample.get_buffer()
-                    size = buf.get_size()
-                    if size < self.w*self.h*3 or size % self.h:
-                        raise ValueError()
-                    pixels = GLib.Bytes.new(buf.extract_dup(0,size))
-                    self.frame = GdkPixbuf.Pixbuf.new_from_bytes(pixels,GdkPixbuf.Colorspace.RGB,
-                                                                False,8,self.w,self.h,size//self.h)
-                    self.paint()
-                    self.frames += 1
-                    self.last = time.monotonic()
-                    if not self.received:
-                        self.received = True
-                        self.send('ack',epoch=self.epoch)
+                self.display_frame()
                 if time.monotonic()-self.last > (2 if self.hevc or self.extended else 5):
                     raise RuntimeError()
             elif time.monotonic()-self.last > (45 if self.switching else 8 if self.busy else 90):
@@ -742,7 +884,10 @@ class Viewer:
             if elapsed >= 1:
                 self.fps = round(self.frames / elapsed)
                 self.kbps = round(self.video_bytes * .008 / elapsed)
+                self.convert_ms = round(self.convert_total * 1000 / self.frames, 3) if self.frames else None
+                self.convert_total = 0.
                 self.video_bytes = 0
+                self.refresh_stats()
                 if self.app.viewer is self and self.rtt is not None:
                     self.app.session_info.set_text(f'{self.frames / elapsed:.0f} FPS · {self.rtt} ms')
                 self.frames = 0
@@ -752,9 +897,7 @@ class Viewer:
                 was_hevc = self.hevc
                 self.hevc = self.extended = self.enabled = self.received = False
                 self.busy = True
-                if self.pipeline:
-                    self.pipeline.set_state(self.gst.State.NULL)
-                    self.pipeline = None
+                self.stop_video()
                 self.last = time.monotonic()
                 self.release()
                 self.send('fallback', epoch=self.epoch)

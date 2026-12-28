@@ -1,7 +1,12 @@
 """Native Linux viewer commands. Pixels never pass through the WebView."""
 import base64
 import time
+
+from gi.repository import GLib
+
 import clipboard_text
+
+QUANTIZE = bytes(c // 16 for c in range(256))
 
 
 def error(code, message):
@@ -30,6 +35,8 @@ def viewer_command(v, q):
                     width=getattr(v, 'w', 0), height=getattr(v, 'h', 0), frame_age_ms=age,
                     codec='h265' if v.hevc else 'h264', quality=getattr(v,'effective_quality',v.quality.get_active_id()),
                     automatic_quality=v.quality.get_active_id()=='auto',
+                    target_fps=v.target_fps, target_mbps=v.target_mbps,
+                    convert_ms=v.convert_ms, skipped_output=v.skipped_output,
                     fps=v.fps, kbps=v.kbps, rtt_ms=v.rtt)
     if not ready:
         return error('not_ready', '等待首帧和选屏确认')
@@ -76,11 +83,20 @@ def viewer_command(v, q):
 
 def encode_frame(frame, result, probe):
     width, height = result['width'], result['height']
-    data, stride = frame.get_pixels(), frame.get_rowstride()
-    if probe:
-        sample = bytes(data[(y*height//36)*stride+(x*width//64)*3+c]//16
-                       for y in range(36) for x in range(64) for c in range(3))
-        return dict(sample=base64.b64encode(sample).decode('ascii'))
+    try:
+        buf, stride = frame.rgb()
+        if probe:
+            # Keep the exact grid used by Windows. Only copy 36 rows into
+            # Python, and quantize the 6,912 selected bytes in one pass.
+            offsets = [x * width // 64 * 3 for x in range(64)]
+            sample = bytearray()
+            for y in range(36):
+                row = buf.extract_dup((y * height // 36) * stride, width * 3)
+                sample.extend(b''.join(row[i:i+3] for i in offsets))
+            return dict(sample=base64.b64encode(sample.translate(QUANTIZE)).decode('ascii'))
+        data = buf.extract_dup(0, stride * height)
+    except (GLib.Error, RuntimeError, ValueError, TypeError):
+        return error('failed', '无法读取解码帧')
     if stride != width*3:
         data = b''.join(data[y*stride:y*stride+width*3] for y in range(height))
     result['pixels'] = base64.b64encode(data).decode('ascii')

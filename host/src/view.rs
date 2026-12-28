@@ -164,6 +164,8 @@ fn connect() -> Result<()> {
         )?,
     )?;
     let (tx, rx) = sync_channel(64);
+    let input = mini_core::rtc::wake::FrameReady::create();
+    let notify = input.clone();
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             let Ok(msg) = serde_json::from_str::<Msg>(&line) else {
@@ -172,6 +174,7 @@ fn connect() -> Result<()> {
             if tx.send(msg).is_err() {
                 break;
             }
+            notify.signal();
         }
     });
     let start = Instant::now();
@@ -357,6 +360,6 @@ fn connect() -> Result<()> {
             packet(b'V', &buffer[..n])?;
             last = Instant::now();
         }
-        thread::sleep(Duration::from_millis(3));
+        peer.wait(3, Some(&input));
     }
 }

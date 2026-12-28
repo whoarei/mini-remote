@@ -51,6 +51,8 @@ unshare -Urn sh -ec 'ip link set lo up
 
 ## Linux 主窗口和原生会话回归
 
+`sh build/verify-gtk.sh --ui-only` 包含[显示管线回归](../../build/test-linux-display.py)。需要 Xvfb、GTK 3、Python GI、GStreamer GI、基础和 good 插件。测试使用合成像素，检查首帧预滚、红蓝逐帧配对、原始比例、四档锐化、缩放锚点、裁剪、HiDPI、截图与探测网格。下方的双控制端测试另覆盖本地菜单按键隔离、Ctrl 快捷键及协商目标。
+
 先按[构建说明](../linux-arm64-build.md)安装开发依赖并生成离线手册。运行 `bash build/test-tauri-linux.sh` 在独立网络、Xvfb 和会话总线上加载真实 WebKitGTK，检查旧设置、访问页面和 mrctl。安装 xdotool 后还会点击标题栏的最小化按钮，并通过本机命令恢复窗口。工作目录需允许创建非特权用户和网络命名空间。
 
 有本机架构的 mini-host 和一帧 640 × 480 H.264 测试图时，可以同时测试发起和接受连接。将 `LAB_BIN` 和 `LAB_FRAME` 指向这两个文件的绝对路径。先运行上面的主窗口测试生成调试程序，随后从仓库根目录执行以下命令。

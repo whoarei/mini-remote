@@ -17,6 +17,10 @@
 | 被控端 | [DXGI 桌面复制](../../native/desktop_duplication.hpp)或 [GDI 采集](../../native/desktop_capture.hpp)，[Media Foundation 编码](../../native/windows_host.cpp)发送 H.264 | [本机采集客户端](../../host/src/capture.rs)请求[采集服务](../../native/rk_capture.cpp)从 DRM 取帧，通过 RGA 转换和 MPP 编码 |
 | 控制端 | [会话进程](../../client/src/viewer.rs)将帧交给[原生窗口](../../native/viewer.cpp)解码和显示 | [查看工作进程](../../host/src/view.rs)与[桌面查看器](../../host/remote_view.py)分工处理协议、解码与界面 |
 
+Deepin 的[显示管线](../../host/video_output.py)在 GStreamer 解码后保留原始帧。转换线程只取最新解码结果，先裁剪可见区域及滤镜边界，再按[本地显示](../../host/display_menu.py)的设置缩放、锐化和转换为 RGB。界面线程按完成通知更新画面。图像与其源帧一起交付，预滚通知不计为第二张图。截图和探测按需在独立线程将同一源帧转换为全分辨率 RGB。
+
+Linux 媒体线程在控制消息、组好的视频帧、采集结果和本地输入到达时通过 `eventfd` 唤醒，最长等待 3 ms 以检查定时器、重传和退出。登录接续期间也监听本地中继队列。被控端的 `video_queue` 每约 5 秒记录完整帧从读完采集套接字到共享流取帧的 `delivery_ms` 均值与 `delivery_max_ms` 最大值，包括队列满时的等待。
+
 [VideoOptions::size](../../core/src/video.rs) 未启用原画时把单屏限制在 1920 × 1080 以内。新控制端推荐原画，最高 3840 × 2160，保留 2560 × 1600 等中间尺寸。宽高按比例缩小、取偶数，不放大小屏。双屏并排仍按单侧 1080p 预算合成，整幅上限 3840 × 1080、30 fps。窗口缩放只改变控制端呈现，实际输入仍映射回远端显示器。
 
 [SDP](../../core/src/rtc.rs) 双端声明 `a=x-mini-video:1` 后，`View.video` 通过 `native` 和 `fps60` 选择单屏分辨率与帧率上限。被控端自行计算尺寸、编码参数和码率，`Ready.video` 返回帧率上限 `fps` 及档位目标 `mbps`。双端还声明 `a=x-mini-picture:1` 时，才在 `View.video` 中附加 `picture`，其中 `auto` 决定是否自动选档，`fps` 只接受 15、30、60 三个整数。0.33.0 继续使用两个布尔值，更老的版本省略整个扩展。切换规格时沿用版本号与首帧确认，登录桌面接续后重新选屏。

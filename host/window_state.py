@@ -1,5 +1,8 @@
 """Per-user GTK window placement. Coordinates and sizes are in GTK units."""
+import fcntl
 import json
+import os
+import threading
 from pathlib import Path
 import user_store
 
@@ -34,13 +37,18 @@ class WindowState:
         self.path = Path(GLib.get_user_config_dir()) / 'mini-remote' / f'{name}-window.json'
         self.timer = None
         self.bounds = self.page = None
-        self.video_profile = None
+        self.profiles = {}
+        self.dirty = {}
+        self.pending = self.writer = None
+        self.lock = threading.Lock()
         self.zoom = 100
         self.frame = (0, 0)
         self.maximized = False
         try:
             data = json.loads(user_store.read(self.path))
             if isinstance(data, dict):
+                if name == 'viewer' and isinstance(data.get('video_profiles'), dict):
+                    self.profiles = data['video_profiles']
                 if name == 'main' and data.get('page') in ('conversations', 'controller', 'host', 'settings'):
                     self.page = data['page']
                 if name == 'main' and type(data.get('zoom')) is int and data['zoom'] in MAIN_ZOOM:
@@ -65,6 +73,8 @@ class WindowState:
         window.connect('window-state-event', self.changed)
         window.connect('map-event', self.changed)
         window.connect('unmap', self.flush)
+        if name == 'viewer':
+            window.connect('destroy', self.finish)
         if name == 'main':
             # The monitor layout can change while the launcher is in the tray.
             window.connect('map', self.restore)
@@ -108,47 +118,88 @@ class WindowState:
             GLib.source_remove(self.timer)
         self.timer = GLib.timeout_add(350, self.save)
 
-    def profiles(self):
-        try:
-            profiles=json.loads(user_store.read(self.path)).get('video_profiles')
-            return profiles if isinstance(profiles,dict) else {}
-        except (OSError, ValueError, AttributeError):
-            return {}
-
     def video_for(self, key):
-        settings=self.profiles().get(key)
-        return settings if isinstance(settings,dict) else {}
+        saved = self.profiles.get(key)
+        return saved if isinstance(saved, dict) else {}
 
-    def remember_video(self,key,settings):
-        self.video_profile=(key,settings)
+    def remember_video(self, key, settings):
+        if self.video_for(key) == settings:
+            return
+        self.profiles[key] = settings
+        self.dirty[key] = settings
         self.schedule()
 
     def save(self):
         self.timer = None
         data = {'maximized': self.maximized, 'frame': self.frame}
-        if self.path.name=='viewer-window.json':
-            profiles=self.profiles()
-            if self.video_profile:
-                key,settings=self.video_profile
-                profiles.pop(key,None)
-                profiles[key]=settings
-                self.video_profile=None
-            data['video_profiles']=dict(list(profiles.items())[-128:])
         if self.bounds:
             data.update(zip(('x', 'y', 'width', 'height'), self.bounds))
         if self.page:
             data['page'] = self.page
         if self.zoom != 100:
             data['zoom'] = self.zoom
+        if self.path.name == 'viewer-window.json':
+            # The storage helper may take longer than a frame. Never start
+            # it on GTK while the window is interactive. Keep one pending
+            # snapshot and retain edits not yet picked up by the writer.
+            with self.lock:
+                previous = self.pending[1] if self.pending else {}
+                self.pending = data, {**previous, **self.dirty}
+                self.dirty.clear()
+                if self.writer is None:
+                    self.writer = threading.Thread(target=self.write_pending, daemon=True)
+                    self.writer.start()
+        else:
+            self.store(data)
+        return False
+
+    def store(self, data):
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             GLib.file_set_contents(str(self.path), json.dumps(data).encode())
             user_store.mirror(self.path)
         except (OSError, GLib.Error):
             pass
-        return False
+
+    def write_pending(self):
+        while True:
+            with self.lock:
+                if not self.pending:
+                    self.writer = None
+                    return
+                data, changes = self.pending
+                self.pending = None
+            try:
+                # Different connections normally live in separate processes.
+                # Merge under a per-user lock, including the database mirror.
+                self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                fd = os.open(self.path.with_suffix('.lock'),
+                             os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, 'rb+') as guard:
+                    fcntl.flock(guard, fcntl.LOCK_EX)
+                    try:
+                        profiles = json.loads(user_store.read(self.path)).get('video_profiles')
+                    except (OSError, ValueError, AttributeError, RecursionError):
+                        profiles = None
+                    if not isinstance(profiles, dict):
+                        profiles = {}
+                    for key, settings in changes.items():
+                        profiles.pop(key, None)
+                        profiles[key] = settings
+                    data['video_profiles'] = dict(list(profiles.items())[-128:])
+                    self.store(data)
+            except OSError:
+                pass
 
     def flush(self, *_):
         if self.timer:
             GLib.source_remove(self.timer)
             self.save()
+
+    def finish(self, *_):
+        self.flush()
+        with self.lock:
+            writer = self.writer
+        if writer:
+            # Bounded drain on destruction only, never on a resize or minimize.
+            writer.join(timeout=2)

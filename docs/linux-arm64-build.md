@@ -2,7 +2,7 @@
 
 [源码导读](development/README.md) · [发布与升级设计](design/15-update.md) · [测试索引](testing/README.md)
 
-Windows 和 Deepin 共用 client/ui 及 client/src 的 Tauri 2 主窗口。Windows x64 用 MSVC 构建，使用 WebView2。Deepin ARM64 用 Linux 交叉工具链构建，运行时依赖 WebKitGTK 4.1、Ayatana AppIndicator、GTK 3 和 Python GI。原生查看器还需要 GStreamer。Docker 在 Debian 12 容器中交叉编译 libdatachannel、DRM/RGA/MPP 采集服务，链接 Rust 静态库后将 Tauri 可执行文件和平台组件一起装进 DEB。目标机无需编译工具。
+Windows 和 Deepin 共用 client/ui 及 client/src 的 Tauri 2 主窗口。Windows x64 用 MSVC 构建，使用 WebView2。Deepin ARM64 用 Linux 交叉工具链构建，运行时依赖 WebKitGTK 4.1、Ayatana AppIndicator、GTK 3 和 Python GI。原生查看器还需要 GStreamer 的 base、good、bad 和 libav 插件，以及用于高分屏显示的 python3-gi-cairo。Docker 在 Debian 12 容器中交叉编译 libdatachannel、DRM/RGA/MPP 采集服务，链接 Rust 静态库后将 Tauri 可执行文件和平台组件一起装进 DEB。目标机无需编译工具。
 
 ## 离线手册构建
 

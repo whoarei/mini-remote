@@ -350,7 +350,8 @@ Windows 在 x64 开发环境编译 `build/test-encoder.cpp`，链接库与 `buil
 | Windows 会话进程 | `%LOCALAPPDATA%\mini-remote\logs\client.jsonl` | `first_frame`、`render_stats`、`rtt_ms`、`fps`、`dxgi`、`discarded` |
 | Windows 普通桌面被控端 | `%LOCALAPPDATA%\mini-remote\logs\host.jsonl` | `input_rejected` 表示单次输入被拒绝。核对 `session_failed`、`session_closed` 和后续 `host_ready`，参阅[问题分析报告](../issues/README.md) |
 | Linux 被控端普通用户 | `~/.local/state/mini-remote/host.jsonl` | `admitted`、`rtc_connected`、`view`、`video_stats`、`kbps`、`input_paused`、`session_failed`、`session_closed`、`failure`、`closed` |
-| 采集进程 | `journalctl -u 'mini-remote@*' --since '-10min'` | `capture_stats` 中的进程号、尺寸、帧率、单核 CPU 占用，以及驱动输出 |
+| Deepin 共享流 | 被控端 `host.jsonl` 的 `video_queue` | `delivery_ms` 和 `delivery_max_ms` 记录读完采集套接字到共享流取走压缩帧的平均和最大耗时 |
+| 采集进程 | `journalctl -u 'mini-remote@*' --since '-10min'` | `capture_stats` 中的进程号、尺寸、帧率、单核 CPU 占用，以及成功帧平均的 DRM 取帧及同步等待 `capture_ms`、RGA 转换 `convert_ms`、MPP 编码 `encode_ms`、本地套接字写入 `ipc_ms` |
 | 本机激活套接字 | `systemctl status mini-remote.socket` | 空闲时应为 listening 且 Connected 为 0，采集进程退出 |
 
 两端 JSONL 通过认证后生成的 `session` 关联。时间是各主机本地的 Unix 毫秒，不能直接相减当作端到端延迟。Windows 每秒记一次渲染统计，被控端每五秒记一次编码量与心跳间隔。采集服务另按进程号和时间定位。设置了绝对路径 `XDG_STATE_HOME` 时，Linux 日志位于该目录下的 `mini-remote`。运行中日志达到约 4 MB 后，在后续写入时尝试轮换到同名 `.prev` 文件。多个会话并发写入时大小会有少量浮动。

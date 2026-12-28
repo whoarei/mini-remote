@@ -125,7 +125,9 @@ mrctl -s c2 client disconnect
 
 先用 `mrctl client stats --json` 检查 `input_ready`。只有收到首帧、被控端确认选屏、画面仍在更新时才会接受输入。桌面焦点由本机用户和所有控制端共享。与其他人协调后再操作，尤其是输入文字和快捷键前。
 
-Windows 的 `quality` 返回实际档位，`automatic_quality` 表示本机是否选择了自动画质。`target_fps` 和 `target_mbps` 是协商目标，`fps` 和 `kbps` 是接收端测量值。目标为 60 fps 时，如果实际帧率明显较低，可对照被控端日志里的 `video_stats` 和 `video_pipeline`。
+Windows 和 Deepin 的 `quality` 返回实际档位，`automatic_quality` 表示本机是否选择了自动画质。`target_fps` 和 `target_mbps` 是协商目标，`fps` 和 `kbps` 是接收端测量值。目标为 60 fps 时，如果实际帧率明显较低，可对照被控端日志里的 `video_stats` 和 Windows 的 `video_pipeline` 或 Deepin 的 `capture_stats`、`video_queue`。
+
+Deepin 在旧端未提供目标时将 `target_fps` 和 `target_mbps` 返回为 `null`。`convert_ms` 是上一统计窗口已提交画面的平均裁剪、缩放与色彩转换时间，单位为毫秒，没有新画面时为 `null`。`skipped_output` 是本次视频格式生效后，解码完成但被更新画面替代的累计帧数。截图与变化检测基于原始解码帧，不受本地缩放、平移和锐化影响。
 
 以下 PowerShell 7 示例先获取截图，再将该截图上的坐标传回 CLI。请先查看生成的图片，并按实际目标修改示例坐标。输出文件必须是新文件。
 
@@ -157,7 +159,7 @@ mrctl client click 420 280 --frame $shot.frame --after 500 -o after.png --json
 
 **坐标与截图。** 坐标从左上角的 (0,0) 起算。不带 `--frame` 时使用解码画面原始像素，与本机窗口的缩放比例无关。传入截图返回的 `frame` 后，使用这张图的像素坐标，裁剪偏移和缩放会自动换算。切屏、重连或画面格式切换后，旧编号会返回 `stale_frame`。编号只校验视图和坐标范围，不保证界面内容没变化。双屏并排时，只允许操作 `selected` 所在的半屏。要操作另一侧，请先单独选中该屏并重新截图。
 
-**操作后核对。** 输入命令可附加 `--after 毫秒 -o 文件`，也可用 `--wait-change --timeout 毫秒 -o 文件`。两种等待方式互斥。变化检测使用 64×36 网格。Windows 等待首次变化时，采样间隔从 20 毫秒逐步增加到 120 毫秒。等待稳定和 Linux 上的检测仍间隔约 120 毫秒。小区域变化可能漏检，动画也可能提前触发。超时或保存失败时，若 `accepted` 为 true，输入已发出。长文本返回 `partial` 表示部分按键已发出。先核对画面再决定是否重试。
+**操作后核对。** 输入命令可附加 `--after 毫秒 -o 文件`，也可用 `--wait-change --timeout 毫秒 -o 文件`。两种等待方式互斥。变化检测使用 64×36 网格。等待首次变化时，采样间隔从 20 毫秒逐步增加到 120 毫秒。等待稳定仍间隔约 120 毫秒。小区域变化可能漏检，动画也可能提前触发。超时或保存失败时，若 `accepted` 为 true，输入已发出。长文本返回 `partial` 表示部分按键已发出。先核对画面再决定是否重试。
 
 ### 文字输入与剪贴板
 

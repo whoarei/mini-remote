@@ -41,6 +41,8 @@ impl Packet {
 pub struct Channel {
     socket: UnixStream,
     queue: Receiver<Packet>,
+    #[cfg(target_os = "linux")]
+    pub ready: super::wake::FrameReady,
 }
 impl Drop for Channel {
     fn drop(&mut self) {
@@ -53,14 +55,25 @@ impl Channel {
         socket.set_write_timeout(Some(Duration::from_millis(500)))?;
         let mut input = socket.try_clone()?;
         let (tx, queue) = sync_channel(if desktop { 64 } else { 3 });
+        #[cfg(target_os = "linux")]
+        let ready = super::wake::FrameReady::create();
+        #[cfg(target_os = "linux")]
+        let notify = ready.clone();
         std::thread::spawn(move || {
             while let Ok(packet) = Packet::read(&mut input, desktop) {
                 if tx.send(packet).is_err() {
                     break;
                 }
+                #[cfg(target_os = "linux")]
+                notify.signal();
             }
         });
-        Ok(Self { socket, queue })
+        Ok(Self {
+            socket,
+            queue,
+            #[cfg(target_os = "linux")]
+            ready,
+        })
     }
     pub fn service(socket: UnixStream) -> Result<Self> {
         Self::new(socket, false)
