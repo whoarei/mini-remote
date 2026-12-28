@@ -1,8 +1,12 @@
-# mini-remote 0.37.0
+# mini-remote 0.37.1
 
 [文档中心](docs/README.md) · **[软件设计说明书](docs/design/README.md)** · [使用指南](docs/usage.md) · [源码导读](docs/development/README.md) · [待办清单](TODO.md)
 
 mini-remote 支持 Windows 和 Deepin 通过 IPv4 直连远控。每台被控电脑最多同时接受 16 名控制者，共用当前桌面和键鼠焦点。
+
+## 0.37.1 修复 RK3588 远控断线
+
+修复 Deepin 被控端在双屏或并发采集时可能突然断开的问题。屏幕采集程序现在会先向驱动登记图像缓冲区，避免把高地址内存交给无法访问它的硬件核心。只需[升级被控端](docs/updates.md#升级到-0371)，无需降低分辨率或帧率。
 
 ## 0.37.0 分辨率切换与画面设置
 
@@ -227,11 +231,11 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.37.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.37.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
-| Android 10+ | 下载 `mini-remote-android-0.37.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
+| Windows x64 | 运行 `mini-remote_0.37.1_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.37.1_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Android 10+ | 下载 `mini-remote-android-0.37.1.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
 
-**Windows 0.13.0 及更高版本均可在线升级到 0.37.0。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
+**Windows 0.13.0 及更高版本均可在线升级到 0.37.1。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 
 ## 第一次连接
 
