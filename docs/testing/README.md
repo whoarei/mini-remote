@@ -75,6 +75,8 @@ LAB_TAURI=1 LAB_LOGIN_GROUP=1 unshare -Urn sh build/test-dual.sh
 
 该测试需要 `xrandr`。在隔离的 Xvfb 上，[登录代理测试](../../build/test-login-group.py)等到服务报告 `host_ready` 后再指定主屏，模拟开机设置显示器的顺序。两名控制者同时在线时取消主屏标志，检查两条 `layout_changed` 记录和旧会话退出，再用同一控制端身份连接原进程，验证首帧和输入就绪。Windows 的 `./build/test-display.ps1` 通过隐藏窗口和模拟控制台检查显示通知、旧调用兼容和现场断开优先级。
 
+**普通桌面恢复**　把 `LAB_FRAME` 换成 1920 × 1080 的单帧 H.264 IDR，若设置了 `LAB_HEVC` 也要换成同尺寸。运行 `LAB_TAURI=1 LAB_LAYOUT=1 unshare -Urn sh build/test-dual.sh`。两名控制者同时查看右侧主屏，左侧从 1920 × 1080 切到 4096 × 2160，再切到 3840 × 2160。第二次提前 340 毫秒中断模拟采集。检查两条原连接均恢复，键鼠等待新首帧，旧画面凭据失效。该用例使用真实 XRandR 和 WebRTC，视频由合成帧提供。
+
 实机上分别验证空闲期间与远控期间的双屏主屏切换、插拔和分辨率变化。布局稳定后重新接入，核对屏幕列表、首帧和鼠标位置。Deepin 还需验证冷启动后停在登录界面，Windows 需覆盖普通桌面和锁屏。整个过程无需重启远控服务。
 
 ### 验证登录后保留原连接

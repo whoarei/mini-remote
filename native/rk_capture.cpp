@@ -154,13 +154,18 @@ struct Encoder {
         if (!fb)
             return false;
         uint32_t pitch = fb->pitches[0], width = fb->width, height = fb->height;
-        bool valid = fb->pixel_format == DRM_FORMAT_XRGB8888 && fb->offsets[0] == 0 &&
-                     fb->modifier == 0 && width >= v.x + v.w && height >= v.y + v.h && pitch >= width * 4;
+        const bool fits = width >= v.x + v.w && height >= v.y + v.h;
+        bool valid = fits && fb->pixel_format == DRM_FORMAT_XRGB8888 && fb->offsets[0] == 0 &&
+                     fb->modifier == 0 && pitch >= width * 4;
         FD source;
         int ret = valid ? drmPrimeHandleToFD(drm, fb->handles[0], DRM_CLOEXEC, &source.fd) : -1;
         if (fb->handles[0])
             drmCloseBufferHandle(drm, fb->handles[0]);
         drmModeFreeFB2(fb);
+        // During a modeset the framebuffer can shrink before RandR moves
+        // the monitor. Skip the old crop under the normal one-second limit.
+        if (!fits)
+            return false;
         ok(ret, "unsupported_framebuffer");
         if (!sync.ready(source.fd, v.fps))
             return false;

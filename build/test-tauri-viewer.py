@@ -39,7 +39,8 @@ def stats(p, ready=True):
         if line.startswith('CLI 1 '):
             result = json.loads(line.split(' ',2)[2])
             if result.get('input_ready') is ready:
-                assert (result['width'],result['height']) == (640,480)
+                size = (1920,1080) if os.getenv('LAB_LAYOUT') == '1' else (640,480)
+                assert (result['width'],result['height']) == size
                 return result
             time.sleep(.15)
             p.stdin.write('CLI 1 {"cmd":"client.stats"}\n')
@@ -48,10 +49,54 @@ def stats(p, ready=True):
     raise AssertionError('viewer stopped before first frame')
 
 
+def layout_test(first):
+    def command(cmd, **kwargs):
+        first.stdin.write('CLI 2 ' + json.dumps(dict(cmd=cmd, **kwargs)) + '\n')
+        for line in first.stdout:
+            if line.startswith('CLI 2 '):
+                return json.loads(line.split(' ', 2)[2])
+            assert line.startswith('STATS '), line
+        raise AssertionError('viewer unexpectedly closed')
+
+    root = Path.home()
+    journal = root/'.local/state/mini-remote/host.jsonl'
+    def events(name):
+        return [r for line in journal.read_bytes().splitlines(keepends=True)
+                if line.endswith(b'\n') and (r := json.loads(line))['event'] == name]
+
+    time.sleep(1.1)
+    second = join(2)
+    assert command('client.displays')['displays'][1]['x'] == 1920
+    for width in (4096, 3840):
+        before = [stats(p)['generation'] for p in (first, second)]
+        (root/'next').write_text(str(width))
+        (root/'next').replace(root/'resize')
+        stats(first, False)
+        assert command('client.probe', generation=before[0])['error'] == 'not_ready'
+        for p, old in zip((first, second), before):
+            after = stats(p)
+            assert after['generation'] != old and after['selected'] == after['view'] == 2, after
+        assert command('client.probe', generation=before[0])['error'] == 'stale_frame'
+        displays = command('client.displays')
+        assert not displays['dual'] and displays['displays'][1]['x'] == width, displays
+        assert displays['displays'][0]['w'] == width
+    ids = [r['session'] for r in events('rtc_connected')]
+    assert len(set(ids)) == len(ids) == 2 and not events('session_failed')
+    for trace in ids:
+        epochs = [r['fields']['epoch'] for r in events('layout_resumed') if r['session'] == trace]
+        assert len(epochs) == 2 and epochs[0] < epochs[1], epochs
+    assert any(r['fields']['phase'] == 'capture' for r in events('layout_changed'))
+    for p in (first, second):
+        p.stdin.write('STOP\n')
+    print('Two sessions survived 1080p -> 4096 -> 3840, capture loss and stale frame rejection')
+
+
 viewers=[]
 try:
     first=join(1)
-    if os.environ.get('LAB_HANDOFF')=='1':
+    if os.environ.get('LAB_LAYOUT')=='1':
+        layout_test(first)
+    elif os.environ.get('LAB_HANDOFF')=='1':
         time.sleep(1.1)
         second=join(2)
         cancelled=join(3)

@@ -119,6 +119,7 @@ impl Channel {
             ensure!(matches!(
                 msg,
                 Msg::Displays { .. }
+                    | Msg::DesktopPending { .. }
                     | Msg::Ready { .. }
                     | Msg::Selected { .. }
                     | Msg::Cursor { .. }
@@ -149,7 +150,9 @@ impl Peer {
             adaptive: false,
             text: false,
             audio: false,
-            handoff: false,
+            // An attached desktop is only created after negotiated handoff.
+            // It may repeat the barrier for a layout change on this desktop.
+            handoff: true,
             cursor_shape: false,
             video_modes: false,
             picture_controls: false,

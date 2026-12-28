@@ -592,7 +592,7 @@ class Viewer:
             self.set_shape()
             if self.text_pending:
                 clipboard_text.finish(self, self.text_pending[0], 'failed')
-            self.label.set_text('正在切换到用户桌面…')
+            self.label.set_text('正在更新远端桌面…')
         elif kind == 'displays':
             self.displays, self.dual = m['list'], m['dual']
             if self.screens.get_active_id() is not None:

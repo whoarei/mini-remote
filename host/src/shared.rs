@@ -16,6 +16,15 @@ type Views = BTreeMap<u32, Weak<Mutex<Stream>>>;
 static VIEWS: Mutex<Views> = Mutex::new(BTreeMap::new());
 const HISTORY: usize = 6;
 
+// A console encoder is keyed by view ID. Wait for all users of the previous
+// geometry to release it, including peers relying on the 500 ms layout poll.
+pub(super) fn layout_drained(displays: &[Display]) -> bool {
+    VIEWS.lock().unwrap().values().all(|slot| {
+        slot.upgrade()
+            .is_none_or(|stream| stream.try_lock().is_ok_and(|s| s.displays == displays))
+    })
+}
+
 struct Viewer {
     hevc: bool,
     options: VideoOptions,

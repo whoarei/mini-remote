@@ -14,12 +14,34 @@ hevc = Path(os.environ['LAB_HEVC']).read_bytes() if os.getenv('LAB_HEVC') else N
 serv=socket.socket(socket.AF_UNIX)
 serv.bind(os.environ['MINI_CAPTURE_SOCKET'])
 serv.listen()
+layout = os.getenv('LAB_LAYOUT') == '1'
+
+
+def monitors(width, initial=False):
+    # Two logical outputs on a private Xvfb root. The selected right-hand
+    # monitor remains 1080p, but its origin moves with the left monitor.
+    assert os.environ['LAB_INPUT'] == 'xvfb' and os.environ['LAB_IP'] == '192.168.88.1'
+    def randr(*args):
+        subprocess.run(['xrandr', *args], check=True, stdout=subprocess.DEVNULL)
+    if not initial:
+        randr('--delmonitor', 'left')
+        randr('--delmonitor', 'right')
+    height = 1080 if width == 1920 else 2160
+    randr('--setmonitor', 'left', f'{width}/600x{height}/340+0+0', 'none')
+    randr('--setmonitor', '*right', f'1920/530x1080/300+{width}+0', 'screen')
+
+
+if layout:
+    monitors(1920, initial=True)
 
 
 def frames(conn):
     with conn:
         params = struct.unpack('<9I', conn.recv(36, socket.MSG_WAITALL))
-        assert params[:6] == (0, 0, 640, 480, 640, 480)
+        if layout:
+            assert params[0] in (1920, 4096, 3840) and params[1:6] == (0, 1920, 1080, 1920, 1080), params
+        else:
+            assert params[:6] == (0, 0, 640, 480, 640, 480)
         assert params[8] <= 3
         if params[8] & 2:
             size = conn.recv(1)[0]
@@ -33,6 +55,8 @@ def frames(conn):
             return
         try:
             for _ in range(800):
+                if layout and (Path.home()/'capture-off').exists():
+                    return
                 conn.sendall(struct.pack('<I', len(frame)) + frame)
                 time.sleep(.05)
         except OSError:
@@ -86,6 +110,17 @@ with subprocess.Popen([*command, os.environ['LAB_IP'], '--access'],
             p.stdin.write('DESKTOP OPEN\nCLIPBOARD ON\n')
         def disconnect_first():
             while p.poll() is None:
+                if layout:
+                    trigger = Path.home()/'resize'
+                    if trigger.exists():
+                        width = int(trigger.read_text())
+                        trigger.unlink()
+                        if width == 3840:
+                            # Old crop no longer fits. Capture dies before RandR.
+                            (Path.home()/'capture-off').touch()
+                            time.sleep(.34)
+                        monitors(width)
+                        (Path.home()/'capture-off').unlink(missing_ok=True)
                 if os.getenv('LAB_CURSOR') and (Path.home() / 'change-cursor').exists():
                     (Path.home() / 'change-cursor').unlink()
                     subprocess.run([sys.executable,'build/test-cursor.py','--serve'],check=True)

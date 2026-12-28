@@ -4,6 +4,7 @@ mod capture;
 #[cfg(unix)]
 mod desktop;
 mod input;
+mod layout;
 mod text;
 #[cfg(windows)]
 pub use text::{clipboard_read, clipboard_write};
@@ -120,18 +121,30 @@ fn open_desktop() -> Result<Desktop> {
     Desktop::open().inspect_err(|e| mini_core::telemetry::failure("layout_unavailable", e))
 }
 
-fn check_layout(
+fn layout_changed(
     expected: &[mini_core::Display],
     actual: &[mini_core::Display],
     phase: &str,
-) -> Result<()> {
+) -> bool {
     if actual != expected {
         log(
             "layout_changed",
             json!({"phase":phase, "before":expected, "after":actual}),
         );
-        anyhow::bail!("layout changed; reconnect to authorize");
+        return true;
     }
+    false
+}
+
+fn check_layout(
+    expected: &[mini_core::Display],
+    actual: &[mini_core::Display],
+    phase: &str,
+) -> Result<()> {
+    ensure!(
+        !layout_changed(expected, actual, phase),
+        "layout changed; reconnect to authorize"
+    );
     Ok(())
 }
 
@@ -260,9 +273,52 @@ fn stream(
     screen: Option<mini_core::Display>,
     timeline: &mut Timeline,
 ) -> Result<()> {
+    let mut live = layout::Session {
+        timeline,
+        ping: Instant::now(),
+        deadline: None,
+        audio: (peer.audio && !unattended()).then(mini_core::audio::Sender::default),
+        #[cfg(windows)]
+        console: unattended().then(windows::interactive_session).flatten(),
+        #[cfg(windows)]
+        interactive: control
+            .ui
+            .as_ref()
+            .map(|ui| system::Media::new(ui.clone(), user, peer.audio)),
+    };
+    loop {
+        // All view-local state, including the old subscription, is dropped
+        // before waiting for the new geometry. Keep the same desktop handle.
+        let end = stream_layout(
+            peer,
+            &mut d,
+            user,
+            modern,
+            control,
+            screen.as_ref(),
+            &mut live,
+        )?;
+        d.release();
+        if !live.recover(peer, &mut d, control, modern && screen.is_none(), end)? {
+            return Ok(());
+        }
+    }
+}
+
+fn stream_layout(
+    peer: &Peer,
+    d: &mut Desktop,
+    user: u64,
+    modern: bool,
+    control: &access::Control,
+    screen: Option<&mini_core::Display>,
+    live: &mut layout::Session<'_>,
+) -> Result<layout::End> {
+    use layout::End;
+    let timeline = &mut *live.timeline;
     let cancelled = &control.cancelled;
     let dual = screen.is_none() && d.dual();
-    let visible = match &screen {
+    let visible = match screen {
         Some(m) => vec![mini_core::watch::project(&d.list, m)?],
         None => d.list.clone(),
     };
@@ -271,7 +327,7 @@ fn stream(
         dual,
     })?;
     let start = Instant::now();
-    let mut ping = start;
+    let ping = &mut live.ping;
     let mut layout = start;
     let mut cursor = input::CursorFeedback::new(start);
     let mut shapes = input::Shapes::new(start);
@@ -298,12 +354,9 @@ fn stream(
     let mut total = 0u64;
     let mut last_switch = None;
     let mut stalled = false;
-    let mut audio = (peer.audio && !unattended()).then(mini_core::audio::Sender::default);
+    let audio = &mut live.audio;
     #[cfg(windows)]
-    let mut interactive = control
-        .ui
-        .as_ref()
-        .map(|ui| system::Media::new(ui.clone(), user, peer.audio));
+    let interactive = &mut live.interactive;
     let mut text = text::Transfer::default();
     let mut desktop = access::desktop_state();
     while active() && !cancelled.load(Ordering::Acquire) {
@@ -319,6 +372,9 @@ fn stream(
             desktop = current;
         }
         ensure!(ping.elapsed() < Duration::from_secs(5), "heartbeat timeout");
+        if let Some(deadline) = live.deadline {
+            layout::check_recovery(control, deadline)?;
+        }
         ensure!(
             last_frame.elapsed() < Duration::from_secs(4),
             "video timeout"
@@ -340,10 +396,19 @@ fn stream(
         }
         let notified = d.layout_event()?;
         if notified || layout.elapsed() >= Duration::from_millis(500) {
-            let current = d
-                .monitors()
-                .inspect_err(|e| mini_core::telemetry::failure("layout_unavailable", e))?;
-            check_layout(&d.list, &current, if notified { "event" } else { "poll" })?;
+            let phase = if notified { "event" } else { "poll" };
+            match d.monitors() {
+                Ok(current) if layout_changed(&d.list, &current, phase) => {
+                    d.release();
+                    return Ok(End::Changed);
+                }
+                Err(e) => {
+                    d.release();
+                    mini_core::telemetry::failure("layout_unavailable", &e);
+                    return Ok(End::Changed);
+                }
+                _ => {}
+            }
             layout = Instant::now();
         }
         let can_input = enabled
@@ -352,7 +417,7 @@ fn stream(
             && !format_pending
             && last_frame.elapsed() < Duration::from_secs(1);
         if screen.is_none() {
-            text.poll(peer, &mut d, epoch, selected, can_input && !desktop.locked)?;
+            text.poll(peer, d, epoch, selected, can_input && !desktop.locked)?;
         }
         #[cfg(windows)]
         if let Some(media) = interactive.as_mut() {
@@ -418,10 +483,10 @@ fn stream(
                     }
                 }
                 Msg::Ping { ms } => {
-                    ping = Instant::now();
+                    *ping = Instant::now();
                     peer.send(&Msg::Pong { ms })?;
                 }
-                Msg::Stop => return Ok(()),
+                Msg::Stop => return Ok(End::Closed),
                 Msg::Release => d.release(),
                 Msg::Capabilities { hevc } if modern && video.is_none() => hevc_ok = hevc,
                 Msg::Feedback {
@@ -435,7 +500,9 @@ fn stream(
                 }
                 Msg::Refresh { hevc } if !format_pending && hevc == hevc_active => {
                     if let Some(v) = &video {
-                        v.refresh()?;
+                        if let Err(e) = v.refresh() {
+                            return Ok(End::Capture(e));
+                        }
                     }
                 }
                 Msg::Fallback { epoch: e }
@@ -445,7 +512,9 @@ fn stream(
                         hevc_ok = false;
                     }
                     if let Some(v) = &video {
-                        v.fallback()?;
+                        if let Err(e) = v.fallback() {
+                            return Ok(End::Capture(e));
+                        }
                     }
                 }
                 Msg::View {
@@ -478,13 +547,20 @@ fn stream(
                     enabled = false;
                     requested = quality;
                     if view == id {
-                        video.as_mut().unwrap().change(quality, options)?;
+                        if let Err(e) = video.as_mut().unwrap().change(quality, options) {
+                            return Ok(End::Capture(e));
+                        }
                     } else {
                         drop(video.take());
-                        let capture = screen.as_ref().map_or(id, |m| m.id);
-                        video = Some(Subscription::join(
-                            &d.list, capture, user, quality, hevc_ok, options,
-                        )?);
+                        let capture = screen.map_or(id, |m| m.id);
+                        video = Some(
+                            match Subscription::join(
+                                &d.list, capture, user, quality, hevc_ok, options,
+                            ) {
+                                Ok(v) => v,
+                                Err(e) => return Ok(End::Capture(e)),
+                            },
+                        );
                     }
                     format_pending = true;
                     view = id;
@@ -500,6 +576,9 @@ fn stream(
                     if e == epoch && !format_pending && first.is_none() && video.is_some() =>
                 {
                     if let Some(start) = ack_start.take() {
+                        if live.deadline.take().is_some() {
+                            log("layout_resumed", json!({"epoch":epoch,"display":view}));
+                        }
                         log(
                             "first_frame_ack",
                             json!({"epoch":epoch,"elapsed_ms":start.elapsed().as_millis()}),
@@ -577,9 +656,15 @@ fn stream(
                 if hevc_active {
                     hevc_ok = false;
                 }
-                v.fallback()?;
+                if let Err(e) = v.fallback() {
+                    return Ok(End::Capture(e));
+                }
             }
-            match v.poll()? {
+            let update = match v.poll() {
+                Ok(update) => update,
+                Err(e) => return Ok(End::Capture(e)),
+            };
+            match update {
                 Update::Format {
                     w,
                     h,
@@ -637,7 +722,7 @@ fn stream(
             }
         }
         if peer.cursor_shape && screen.is_none() && enabled && !desktop.transitioning {
-            shapes.poll(Instant::now(), epoch, &mut d, peer)?;
+            shapes.poll(Instant::now(), epoch, d, peer)?;
         }
         if screen.is_none() && enabled && cursor.due(Instant::now()) {
             if let Some((id, x, y)) = cursor.sample(d.cursor()?, &d.list) {
@@ -688,7 +773,7 @@ fn stream(
     if peer.send(&end).is_ok() {
         thread::sleep(Duration::from_millis(50));
     }
-    Ok(())
+    Ok(End::Closed)
 }
 #[cfg(unix)]
 #[no_mangle]
@@ -731,7 +816,7 @@ pub extern "C" fn mini_host() -> i32 {
 
 #[cfg(test)]
 #[test]
-fn layout_is_pinned_only_for_the_current_connection() {
+fn admission_requires_matching_geometry_and_primary() {
     use mini_core::Display;
     let left = Display {
         id: 1,
@@ -757,7 +842,7 @@ fn layout_is_pinned_only_for_the_current_connection() {
     let mut resized = initial.clone();
     resized[1].w = 1600;
     for changed in [&initial[..1], &moved, &primary, &resized] {
-        for phase in ["handshake", "event", "poll"] {
+        for phase in ["handshake", "handoff"] {
             assert!(check_layout(&initial, changed, phase).is_err());
             assert!(check_layout(changed, changed, phase).is_ok());
         }

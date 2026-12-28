@@ -297,7 +297,7 @@ internal class Remote(
                 status = when (m.optString("t")) {
                     "retry" -> "网络中断，正在重连 · ${m.getInt("attempt")}/5"
                     "fallback" -> if (m.optBoolean("avc",true)) "正在切换到 H.264" else "正在降低视频规格"
-                    else -> "正在切换登录桌面"
+                    else -> "正在更新远端桌面"
                 }
             }
             "stats" -> {
