@@ -1,10 +1,14 @@
-# mini-remote 0.36.0
+# mini-remote 0.37.0
 
 [文档中心](docs/README.md) · **[软件设计说明书](docs/design/README.md)** · [使用指南](docs/usage.md) · [源码导读](docs/development/README.md) · [待办清单](TODO.md)
 
 mini-remote 支持 Windows 和 Deepin 通过 IPv4 直连远控。每台被控电脑最多同时接受 16 名控制者，共用当前桌面和键鼠焦点。
 
-Windows 和 Deepin 的「画面设置」按钮显示当前缩放比例。打开后可在「远端传输」调整分辨率、帧率和画质，在「本地显示」调整缩放和锐化。两组设置各自重置，窗口较窄时用页签切换。详见[使用指南](docs/usage.md#windows-控制端的画质与显示比例)。
+## 0.37.0 分辨率切换与画面设置
+
+- **切换分辨率**　在已解锁的 Windows 或 Deepin 桌面更改输出分辨率后，支持桌面切换的控制端可保持连接。画面短暂停顿，恢复后先显示新布局的主屏，确认画面后再继续操作。请优先[升级被控端](docs/updates.md#升级到-0370)。
+- **RK3588 双屏**　处理副屏改分辨率时主屏坐标跟着变化、采集区域暂时超出桌面边界的问题。
+- **画面设置**　Windows 和 Deepin 的「画面设置」按钮显示当前缩放比例。打开后可在「远端传输」调整分辨率、帧率和画质，在「本地显示」调整缩放和锐化。两组设置各自重置，窗口较窄时用页签切换。详见[使用指南](docs/usage.md#windows-控制端的画质与显示比例)。
 
 ## 0.36.0 远控响应与 Deepin 本地显示
 
@@ -223,11 +227,11 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.36.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.36.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
-| Android 10+ | 下载 `mini-remote-android-0.36.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
+| Windows x64 | 运行 `mini-remote_0.37.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.37.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Android 10+ | 下载 `mini-remote-android-0.37.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
 
-**Windows 0.13.0 及更高版本均可在线升级到 0.36.0。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
+**Windows 0.13.0 及更高版本均可在线升级到 0.37.0。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 
 ## 第一次连接
 
