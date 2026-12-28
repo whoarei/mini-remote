@@ -8,6 +8,32 @@
 
 0.24.0 新增 Windows 无人值守服务，包含设备会话的文件传输协议更新，升级前请先完成传输。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
 
+## 0.37.1 RK3588 屏幕采集
+
+同时查看 `journalctl -k -b` 和 `journalctl -u 'mini-remote@*'`。如果同一个采集进程先报 `RGA_MMU unsupported memory larger than 4G`、`core[4]` 和 `src channel map job buffer failed`，随后报 `rga_process`，说明源缓冲区映射失败。此时切换编码格式或降低帧率仍需走同一条 RGA 转换路径。0.37.1 开始[在调度前导入缓冲区](design/08-video.md#从桌面到窗口)。导入失败时可用 `rga_import_src` 和 `rga_import_dst` 区分源和目标。
+
+[硬件回归测试](../build/rk3588/test-rga.cpp)用两块 6016 × 2160 的合成画面模拟双屏翻页，从横坐标 4096 裁出右侧 1920 × 1080 区域。每路发送 300 帧，检查亮度变化与编码输出。测试使用真实 DMA-BUF、RGA 和 MPP，不读取桌面。请在空闲的 RK3588 上使用可访问相关设备的普通用户，从源码根目录运行。以下命令使用[板端 SDK 路径](linux-arm64-build.md)。
+
+```bash
+(
+  set -e
+  work=$(mktemp -d)
+  trap 'rm -f "$work/test-rga" && rmdir "$work"' EXIT
+  c++ -std=c++20 -O2 -isystem /opt/hzhy-vendor/include/rga -isystem /opt/hzhy-vendor/include/rockchip \
+    -I/usr/include/libdrm build/rk3588/test-rga.cpp -L/usr/local/ans/lib \
+    -l:librockchip_mpp.so.1 -l:librga.so.2 -ldrm -ldl -o "$work/test-rga"
+  pids=()
+  for mode in hevc60 avc60 avc30; do
+    timeout 30 "$work/test-rga" "$mode" & pids+=("$!")
+  done
+  result=0
+  for pid in "${pids[@]}"; do wait "$pid" || result=1; done
+  exit "$result"
+)
+```
+
+三路都应输出 `300 frames OK` 并正常退出。帧率是编码器配置，测试按处理速度提交画面。内存分配和核心调度会随负载变化，旧版偶尔也能通过。实际验收时还需检查远控首帧和持续收帧情况。
+
 ## 0.35.0 Windows 桌面采集
 
 在 Windows 被控端的 `video_pipeline` 日志中查看 `capture_backend`。原画通常为 `dxgi_bgra`，缩小时为 `dxgi_nv12`，不支持时为 `gdi`。画面静止时，空闲轮询次数可能上升。请用相同分辨率和滚动场景比较采集时间、发送帧率、显示帧率和网络恢复情况。详见[故障分析与对照](../issues/2026-12-27-windows-desktop-capture.md)和[采集回归测试](testing/README.md)。

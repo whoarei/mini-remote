@@ -17,6 +17,8 @@
 | 被控端 | [DXGI 桌面复制](../../native/desktop_duplication.hpp)或 [GDI 采集](../../native/desktop_capture.hpp)，[Media Foundation 编码](../../native/windows_host.cpp)发送 H.264 | [本机采集客户端](../../host/src/capture.rs)请求[采集服务](../../native/rk_capture.cpp)从 DRM 取帧，通过 RGA 转换和 MPP 编码 |
 | 控制端 | [会话进程](../../client/src/viewer.rs)将帧交给[原生窗口](../../native/viewer.cpp)解码和显示 | [查看工作进程](../../host/src/view.rs)与[桌面查看器](../../host/remote_view.py)分工处理协议、解码与界面 |
 
+RK3588 上的 RGA2 核心只能寻址 4 GiB 以内的物理内存。0.37.1 起，[采集进程](../../native/rk_capture.cpp)按实际行跨度预先导入源和目标 DMA-BUF，驱动调度时即可检查各核心能否访问缓冲区。目标缓冲区随编码器复用。源缓冲区可能随桌面翻页变化，每帧在等待写入完成后导入，RGA 同步转换返回后立即释放导入句柄。详见 [Rockchip RGA 常见问题第 4.5 节](https://github.com/airockchip/librga/blob/main/docs/Rockchip_FAQ_RGA_CN.md)。
+
 Deepin 的[显示管线](../../host/video_output.py)在 GStreamer 解码后保留原始帧。转换线程只取最新解码结果，先裁剪可见区域及滤镜边界，再按[本地显示](../../host/display_menu.py)的设置缩放、锐化和转换为 RGB。界面线程按完成通知更新画面。图像与其源帧一起交付，预滚通知不计为第二张图。截图和探测按需在独立线程将同一源帧转换为全分辨率 RGB。
 
 Linux 媒体线程在控制消息、组好的视频帧、采集结果和本地输入到达时通过 `eventfd` 唤醒，最长等待 3 ms 以检查定时器、重传和退出。登录接续期间也监听本地中继队列。被控端的 `video_queue` 每约 5 秒记录完整帧从读完采集套接字到共享流取帧的 `delivery_ms` 均值与 `delivery_max_ms` 最大值，包括队列满时的等待。

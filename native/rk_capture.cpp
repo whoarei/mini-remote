@@ -53,6 +53,7 @@ struct Encoder {
     MppApi *api = nullptr;
     MppBufferGroup group = nullptr;
     MppBuffer buf = nullptr;
+    rga_buffer_handle_t output = 0;
     MppEncCfg cfg = nullptr;
     MppFrame frame = nullptr;
     int w, h, stride, rows, fps, baseFps;
@@ -64,6 +65,8 @@ struct Encoder {
             mpp_frame_deinit(&frame);
         if (cfg)
             mpp_enc_cfg_deinit(cfg);
+        if (output)
+            releasebuffer_handle(output);
         if (buf)
             mpp_buffer_put(buf);
         if (group)
@@ -122,6 +125,10 @@ struct Encoder {
         ok(api->control(ctx, MPP_ENC_SET_HEADER_MODE, &hdr), "set_header");
         ok(mpp_buffer_group_get_internal(&group, MPP_BUFFER_TYPE_DRM), "buffer_group");
         ok(mpp_buffer_get(group, &buf, stride * rows * 3 / 2), "buffer_get");
+        // Import both DMA-BUFs before scheduling. With bare fds the RK3588
+        // driver can pick RGA2 before discovering pages outside its 32-bit range.
+        output = importbuffer_fd(mpp_buffer_get_fd(buf), stride, rows, RK_FORMAT_YCbCr_420_SP);
+        require(output != 0, "rga_import_dst");
         ok(mpp_frame_init(&frame), "frame_init");
         mpp_frame_set_width(frame, w);
         mpp_frame_set_height(frame, h);
@@ -170,11 +177,16 @@ struct Encoder {
         if (!sync.ready(source.fd, v.fps))
             return false;
         const auto captured = steady_clock::now();
-        auto src = wrapbuffer_fd(source.fd, int(width), int(height), RK_FORMAT_BGRA_8888, int(pitch / 4),
-                                 int(height));
-        auto dst = wrapbuffer_fd(mpp_buffer_get_fd(buf), w, h, RK_FORMAT_YCbCr_420_SP, stride, rows);
+        // KMS may return a different buffer on each flip, even for the same fd number.
+        const int pixels = int(pitch / 4);
+        auto input = importbuffer_fd(source.fd, pixels, int(height), RK_FORMAT_BGRA_8888);
+        require(input != 0, "rga_import_src");
+        auto src = wrapbuffer_handle(input, int(width), int(height), RK_FORMAT_BGRA_8888, pixels,
+                                     int(height));
+        auto dst = wrapbuffer_handle(output, w, h, RK_FORMAT_YCbCr_420_SP, stride, rows);
         im_rect region = {int(v.x), int(v.y), int(v.w), int(v.h)};
         auto status = improcess(src, dst, {}, region, {0, 0, w, h}, {}, IM_SYNC);
+        releasebuffer_handle(input); // IM_SYNC has finished reading, including on error.
         require(status == IM_STATUS_SUCCESS, "rga_process");
         const auto converted = steady_clock::now();
         mpp_frame_set_pts(frame, pts);
@@ -390,4 +402,5 @@ int main() {
         fprintf(stderr, "mini-capture: %s\n", e.what());
         return 1;
     }
+    return 0;
 }
