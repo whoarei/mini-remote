@@ -1,9 +1,28 @@
 // Exercise the poll contract on Linux without requiring an RK3588 or a display.
 #include "../native/capture_sync.hpp"
 #include <cassert>
+#include <sys/socket.h>
 #include <unistd.h>
 
 int main() {
+    int peer[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, peer) == 0);
+    int attempts = 0;
+    assert(CaptureSync::wait_for_plane(peer[0], [&] { return ++attempts; }) == 1);
+    attempts = 0;
+    assert(CaptureSync::wait_for_plane(peer[0], [&] { return ++attempts == 3 ? 56 : 0; }) == 56);
+    assert(attempts == 3);
+    // A disconnected display must not keep a capture worker alive indefinitely.
+    assert(CaptureSync::wait_for_plane(peer[0], [] { return 0; }) == 0);
+    close(peer[1]);
+    attempts = 0;
+    assert(CaptureSync::wait_for_plane(peer[0], [&] {
+               ++attempts;
+               return 0;
+           }) == 0);
+    assert(attempts == 1);
+    close(peer[0]);
+
     CaptureSync sync;
     int pipefd[2];
     assert(pipe(pipefd) == 0);

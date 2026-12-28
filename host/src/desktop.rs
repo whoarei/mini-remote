@@ -2,14 +2,24 @@ use crate::input::Held;
 use anyhow::{ensure, Result};
 use mini_core::Display;
 use x11rb::{
-    connection::Connection,
+    connection::{Connection, RequestConnection},
     protocol::{
+        dpms::{self, DPMSMode},
         randr, xfixes,
         xproto::{self, ConnectionExt},
         xtest, Event,
     },
     rust_connection::RustConnection,
 };
+
+fn sleeping_level(enabled: bool, level: DPMSMode) -> Option<&'static str> {
+    match (enabled, level) {
+        (true, DPMSMode::STANDBY) => Some("standby"),
+        (true, DPMSMode::SUSPEND) => Some("suspend"),
+        (true, DPMSMode::OFF) => Some("off"),
+        _ => None,
+    }
+}
 
 pub struct Desktop {
     x: RustConnection,
@@ -44,6 +54,25 @@ impl Desktop {
         d.list = d.monitors()?;
         ensure!(!d.list.is_empty(), "no display");
         Ok(d)
+    }
+    // The session owns this X connection. Never change DPMS policy, reset
+    // the screen saver, inject input or ask the desktop to unlock.
+    pub fn wake_display(&self) -> Result<Option<&'static str>> {
+        if self
+            .x
+            .extension_information(dpms::X11_EXTENSION_NAME)?
+            .is_none()
+            || !dpms::capable(&self.x)?.reply()?.capable
+        {
+            return Ok(None);
+        }
+        let info = dpms::info(&self.x)?.reply()?;
+        let level = sleeping_level(info.state, info.power_level);
+        if level.is_some() {
+            // Finish the X request before the capture worker looks for a KMS plane.
+            dpms::force_level(&self.x, DPMSMode::ON)?.check()?;
+        }
+        Ok(level)
     }
     pub fn layout_event(&mut self) -> Result<bool> {
         let mut changed = false;
@@ -274,6 +303,27 @@ impl Drop for Desktop {
     fn drop(&mut self) {
         self.release()
     }
+}
+
+#[test]
+fn wake_only_enabled_sleeping_outputs() {
+    for level in [DPMSMode::STANDBY, DPMSMode::SUSPEND, DPMSMode::OFF] {
+        assert!(sleeping_level(true, level).is_some());
+        assert!(sleeping_level(false, level).is_none());
+    }
+    assert_eq!(sleeping_level(true, DPMSMode::ON), None);
+    assert_eq!(sleeping_level(true, DPMSMode::from(99u16)), None);
+}
+
+#[test]
+#[ignore = "requires an idle X11 test display already in DPMS Off"]
+fn wake_sleeping_display() -> Result<()> {
+    // Opening the desktop for display enumeration must not turn it on.
+    let desktop = Desktop::open()?;
+    assert_eq!(desktop.wake_display()?, Some("off"));
+    assert!(dpms::info(&desktop.x)?.reply()?.power_level == DPMSMode::ON);
+    assert_eq!(desktop.wake_display()?, None);
+    Ok(())
 }
 
 #[test]

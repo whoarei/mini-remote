@@ -8,6 +8,16 @@
 
 0.24.0 新增 Windows 无人值守服务，包含设备会话的文件传输协议更新，升级前请先完成传输。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
 
+## 0.37.2 Deepin 熄屏连接
+
+被控端锁屏时，先确认使用的长期密码或可信设备已经获得后台授权。`auth_failed` 表示验证未通过。若连接通过验证却没有首帧，采集日志中出现 `no_compatible_plane`，可在该用户的 X11 会话中用 `xset q` 检查显示器的电源状态。
+
+1. 在空闲测试机上记录锁屏状态与 DPMS 计时，等待系统熄屏。刷新设备列表，显示器应保持关闭。
+2. 用已有授权发起远控。若输出原先关闭，被控端 `host.jsonl` 应在采集开始前出现 `display_wake`，随后出现 `first_frame_ack`。确认现场显示器亮起，已锁定的桌面仍停留在锁屏界面，计时设置未变。
+3. 已亮屏时重连应直接出图。若记录 `display_wake_failed`，核对 X11 的 DPMS 支持和显示输出状态。采集仍会按原权限尝试启动。
+
+[采集同步测试](../build/test-capture-sync.cpp)检查立即可用、延迟出现、超时和对端关闭。仅在已熄屏的专用 X11 测试机上运行 `cargo test -p mini-host --lib desktop::wake_sleeping_display -- --ignored --exact`，该测试会点亮现场显示器。
+
 ## 0.37.1 RK3588 屏幕采集
 
 同时查看 `journalctl -k -b` 和 `journalctl -u 'mini-remote@*'`。如果同一个采集进程先报 `RGA_MMU unsupported memory larger than 4G`、`core[4]` 和 `src channel map job buffer failed`，随后报 `rga_process`，说明源缓冲区映射失败。此时切换编码格式或降低帧率仍需走同一条 RGA 转换路径。0.37.1 开始[在调度前导入缓冲区](design/08-video.md#从桌面到窗口)。导入失败时可用 `rga_import_src` 和 `rga_import_dst` 区分源和目标。

@@ -290,7 +290,6 @@ uint32_t find_plane(int fd, const View &v) {
             break;
     }
     drmModeFreePlaneResources(planes);
-    require(best, "no_compatible_plane");
     return best;
 }
 } // namespace
@@ -328,7 +327,8 @@ int main() {
         FD drm{open("/dev/dri/card0", O_RDWR | O_CLOEXEC)};
         require(drm.fd >= 0, "open_drm");
         ok(drmSetClientCap(drm.fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1), "universal_planes");
-        auto plane = find_plane(drm.fd, v);
+        auto plane = CaptureSync::wait_for_plane(sock, [&] { return find_plane(drm.fd, v); });
+        require(plane, "no_compatible_plane");
         Encoder enc;
         enc.init(v);
         auto deadline = steady_clock::now();
