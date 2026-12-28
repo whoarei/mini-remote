@@ -563,6 +563,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         if (zoomKey(wp, lp, down))
             return 0;
         if (wp == VK_ESCAPE && menu) {
+            localKeys[VK_ESCAPE] = down;
             menu = 0;
             positionDock();
             return 0;
@@ -579,6 +580,12 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         }
         if (wp == VK_F4 && (lp & (1 << 29))) {
             running = false;
+            return 0;
+        }
+        if (settingsPanel()) {
+            // Consume the matching release even if the user closes the panel first.
+            if (wp < 256)
+                localKeys[wp] = down;
             return 0;
         }
         if (allow)

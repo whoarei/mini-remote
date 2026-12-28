@@ -9,8 +9,7 @@ DWORD accent = 0xff92baff;
 HICON themeIcon = nullptr;
 enum {
     Monitor = 100,
-    Zoom = 200,
-    Sound,
+    Sound = 200,
     Preset,
     Expand,
     Pin,
@@ -94,7 +93,7 @@ void glyph(Graphics &g, int id, int x, int y, DWORD color) {
     p.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
     p.SetLineJoin(LineJoinRound);
     auto l = [&](int a, int b, int c, int d) { g.DrawLine(&p, a, b, c, d); };
-    if (id >= Monitor && id < Zoom || id == More) {
+    if (id >= Monitor && id < Sound || id == More) {
         g.DrawRectangle(&p, -8, -6, 16, 11);
         l(0, 5, 0, 8);
         l(-4, 8, 4, 8);
@@ -102,13 +101,6 @@ void glyph(Graphics &g, int id, int x, int y, DWORD color) {
             l(0, -6, 0, 5);
     } else
         switch (id) {
-        case Zoom:
-            g.DrawEllipse(&p, -7, -7, 11, 11);
-            l(3, 3, 8, 8);
-            l(-4, -1, 1, -1);
-            if (!pixelPerfect())
-                l(-1, -4, -1, 1);
-            break;
         case Preset:
             g.DrawRectangle(&p, -8, -6, 16, 12);
             l(-5, 2, -2, -1);
@@ -351,21 +343,21 @@ void drawDock(Graphics &g, int width) {
         roundRect(g, Muted, width / 2 - 15, 4, 30, 3, 1);
         return;
     }
-    int prev = 8;
+    int prev = tools.front().x;
     for (auto &t : tools) {
         if (t.x - prev >= 12) {
             Pen pen{Color(Line)};
             g.DrawLine(&pen, t.x - 8, 13, t.x - 8, 37);
         }
         bool current = t.id == Monitor + view || t.id == More || t.id == menu;
-        bool enabled = (t.id == Zoom && zoomPermille != 0) || (t.id == Pin && pinned);
+        bool enabled = (t.id == Preset && zoomPermille != 0) || (t.id == Pin && pinned);
         if (current || hover == t.id || enabled)
             roundRect(g, current ? accent : (enabled ? (accent & 0x30ffffff) : Hover), t.x, 7, t.width, 36, 8);
         DWORD color = t.id == Disconnect ? Red : current ? Bar : (enabled ? accent : Light);
         glyph(g, t.id, t.x + (t.name.empty() ? t.width / 2 : 18), 25, color);
         if (!t.name.empty())
             label(g, t.name, t.x + 32, 7, t.width - 34, 36, color, 13);
-        if (t.id == Preset || t.id == More || ((t.id == Zoom || t.id == Sound) && !t.name.empty())) {
+        if (t.id == Preset || t.id == More || (t.id == Sound && !t.name.empty())) {
             int x = t.x + t.width - 15;
             Pen p(Color(color), 1.4f);
             g.DrawLine(&p, x - 4, 23, x, 27);
@@ -394,6 +386,8 @@ void positionDock() {
     if (!dock || !r.right || IsIconic(window))
         return;
     bool compact = dip(r.right) < 1010, narrow = dip(r.right) < 760;
+    sideBySide = dip(r.right) >= ColumnWidth * 2 + 16;
+    shortPanel = dip(r.bottom - top()) < 12 + PanelTop + 224 + 6;
     tools.clear();
     int x = 8;
     auto add = [&](int id, int width, std::wstring text = L"") {
@@ -414,9 +408,7 @@ void positionDock() {
         }
         x += narrow ? 10 : 14;
     }
-    add(Preset, narrow ? 108 : 112, L"画面设置");
-    const auto zoomText = zoomPermille ? scaleText() : L"适应";
-    add(Zoom, narrow ? 108 : 157, narrow ? L"本地显示" : L"本地显示  " + zoomText);
+    add(Preset, 160, L"画面设置  " + scaleText());
     add(Sound, narrow ? 36 : 88, narrow ? L"" : L"声音");
     add(Expand, compact ? 38 : 76, compact ? L"" : full ? L"还原" : L"全屏");
     x += narrow ? 10 : 14;
@@ -425,14 +417,22 @@ void positionDock() {
     x += narrow ? 10 : 14;
     add(Disconnect, compact ? 40 : 76, compact ? L"" : L"断开");
     barWidth = x + 6;
-    popupX = std::clamp(popupX, 0, barWidth - popupWidth());
-    int width = px(collapsed ? 62 : barWidth), height = px(collapsed         ? 12
-                                                           : settingsPanel() ? PanelTop + PanelHeight
+    // A single-screen toolbar is narrower than the open two-column panel.
+    // Center each independently so opening it never moves the toolbar buttons.
+    int dockWidth = settingsPanel() ? std::max(barWidth, popupWidth()) : barWidth;
+    int barX = (dockWidth - barWidth) / 2;
+    for (auto &t : tools)
+        t.x += barX;
+    popupX = settingsPanel() ? (dockWidth - popupWidth()) / 2
+                             : std::clamp(popupX, 0, barWidth - popupWidth());
+    int width = px(collapsed ? 62 : dockWidth), height = px(collapsed         ? 12
+                                                           : settingsPanel() ? PanelTop + panelHeight()
                                                            : menu            ? 68 + 36 * options()
                                                                              : 50);
-    HRGN bar = CreateRoundRectRgn(0, 0, width + 1, px(collapsed ? 12 : 50) + 1, px(22), px(22));
+    HRGN bar = CreateRoundRectRgn(px(barX), 0, px(barX + (collapsed ? 62 : barWidth)) + 1,
+                                  px(collapsed ? 12 : 50) + 1, px(22), px(22));
     if (menu && !collapsed) {
-        HRGN sub = CreateRoundRectRgn(px(popupX), px(56), px(popupX + popupWidth()) + 1, height + 1,
+        HRGN sub = CreateRoundRectRgn(px(popupX), px(PanelTop), px(popupX + popupWidth()) + 1, height + 1,
                                       px(20), px(20));
         CombineRgn(bar, bar, sub, RGN_OR);
         DeleteObject(sub);
@@ -570,7 +570,7 @@ void zoomTo(int value, const POINT *cursor = nullptr) {
     if (GetCapture() == window)
         ReleaseCapture();
     emit({4});
-    if (menu != Zoom)
+    if (!settingsPanel())
         menu = 0;
     zoomPermille = value;
     lastZoom = GetTickCount64();
@@ -617,7 +617,7 @@ void followEdge() {
 // Delay the Ctrl press until the next action distinguishes a local zoom
 // gesture from a remote shortcut. Never forward the local key-up either.
 void flushCtrl() {
-    if (ctrlScan && !ctrlSent && allow) {
+    if (ctrlScan && !ctrlSent && allow && !settingsPanel()) {
         emit({2, ctrlScan, 1});
         ctrlSent = true;
     }
@@ -627,6 +627,8 @@ bool zoomKey(WPARAM key, LPARAM flags, bool down) {
         if (down) {
             if (!ctrlScan)
                 ctrlScan = int((flags >> 16) & 511);
+            if (settingsPanel())
+                ctrlLocal = true;
         } else {
             if (!ctrlLocal)
                 flushCtrl();
@@ -729,8 +731,12 @@ void action(int id) {
     reveal();
     emit({4});
     SetFocus(window);
-    if (id == Preset || id == More || id == Zoom || id == Sound) {
+    if (id == Preset || id == More || id == Sound) {
         menu = menu == id ? 0 : id;
+        if (settingsPanel()) {
+            ctrlScan = wheelCarry = 0;
+            ctrlSent = ctrlLocal = false;
+        }
         positionDock();
         return;
     }
@@ -743,11 +749,10 @@ void action(int id) {
             emit({10, id == Follow ? -2 : -1, sound.generation});
         return;
     }
-    if ((menu == Preset &&
-         ((id >= Profile && id <= AutoProfile) || (id >= FullHD && id <= ResetVideo))) ||
-        (menu == Zoom && ((id >= SharpLevel && id < SharpLevel + 4) || (id >= FitView && id <= Larger) ||
-                          id == ResetDisplay))) {
-        if (menu == Preset) {
+    if (settingsPanel() && id >= Profile) {
+        if (id == VideoTab || id == DisplayTab) {
+            displayPage = id == DisplayTab;
+        } else if ((id >= Profile && id <= AutoProfile) || (id >= FullHD && id <= ResetVideo)) {
             auto &p = preferences;
             int previousQuality = p.quality, previousRate = p.frameRate, previousNative = p.nativeVideo;
             if (id == ResetVideo) {
@@ -784,7 +789,7 @@ void action(int id) {
     }
     menu = 0;
     hover = 0;
-    if (id >= Monitor && id < Zoom && allow && view != id - Monitor)
+    if (id >= Monitor && id < Sound && allow && view != id - Monitor)
         emit({3, id - Monitor});
     if (id == Expand)
         fullscreen();

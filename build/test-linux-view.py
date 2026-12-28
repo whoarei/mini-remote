@@ -108,7 +108,7 @@ try:
     with patch.object(v, 'send') as send:
         def key(symbol, code, down, state=0):
             v.key(None, SimpleNamespace(keyval=symbol, hardware_keycode=code, state=state), down)
-        for button in (v.picture_button, v.display.button, v.audio.button):
+        for button in (v.picture_button, v.audio.button):
             panel = button.get_popover()
             key(gdk.KEY_Shift_L, 50, True)
             send.reset_mock()
@@ -116,6 +116,41 @@ try:
             wait(lambda: panel.get_visible())
             send.assert_any_call('release')
             send.reset_mock()
+            if button is v.picture_button:
+                assert panel.wide and v.quality.get_mapped() and v.display.mode.get_mapped()
+                with patch.multiple(v, view=0):
+                    v.set_options_enabled(True)
+                    assert not v.native_video.get_sensitive() and not v.frame_rate.buttons['60'].is_sensitive()
+                    assert v.frame_rate.get_active_id() == '30' and v.prefer_rate == 60
+                with patch.multiple(v, video_modes=False, picture_controls=False):
+                    v.set_options_enabled(True)
+                    assert not v.frame_rate.get_sensitive() and v.video_hint.get_visible()
+                v.set_options_enabled(True)
+                assert v.frame_rate.get_active_id() == '60' and v.native_video.get_active_id() == 'native'
+                v.display.mode.buttons[1000].clicked()
+                assert v.display.zoom == 1000 and not v.display.filter.get_sensitive()
+                assert '100%' in button.get_label()
+                v.display.up.clicked()
+                v.display.filter.buttons[3].clicked()
+                assert v.display.zoom > 1000 and v.display.sharpness == 3
+                size = v.window.get_size()
+                v.window.resize(552, 310)
+                wait(lambda: panel.tabs.get_mapped() and panel.get_allocated_width() <= 552)
+                assert not v.display.mode.get_mapped() and v.reset_video.get_mapped()
+                panel.tabs.buttons['display'].clicked()
+                wait(lambda: v.display.reset.get_mapped() and not v.quality.get_mapped())
+                assert not v.reset_video.get_mapped()
+                v.display.reset.clicked()
+                assert (v.display.zoom, v.display.sharpness) == (0, 2)
+                for symbol, code, zoom in ((gdk.KEY_1, 10, 1000), (gdk.KEY_0, 19, 0)):
+                    for down in (True, False):
+                        key(symbol, code, down, gdk.ModifierType.CONTROL_MASK)
+                    assert v.display.zoom == zoom
+                assert v.control_timer is None and panel.get_visible()
+                assert not any(call.args[0] == 'view' for call in send.call_args_list)
+                v.window.resize(*size)
+                wait(lambda: panel.wide and v.quality.get_mapped() and panel.get_allocated_width() > 552)
+                assert not panel.tabs.get_mapped() and v.display.mode.get_mapped()
             for down in (True, False):
                 key(gdk.KEY_Tab, 23, down)
                 key(gdk.KEY_a, 38, down)
@@ -197,7 +232,7 @@ try:
     assert v.picture_controls and second.picture_controls
     assert v.quality.get_active_id()=='auto' and v.effective_quality=='high'
     epoch = v.epoch
-    v.frame_rate.set_active_id('30')
+    v.frame_rate.buttons['30'].clicked()
     wait(lambda: v.enabled and v.epoch > epoch and '30 fps' in second.target_info)
     assert '30 fps' in v.target_info and second.frame_rate.get_active_id()=='60'
     assert v.target_fps == second.target_fps == 30
@@ -207,8 +242,11 @@ try:
     wait(lambda:v.enabled and v.epoch>epoch and '15 fps' in second.target_info)
     wait(lambda:v.frame_rate.get_sensitive())
     epoch=v.epoch
-    v.recommend()
+    v.display.filter.buttons[1].clicked()
+    v.reset_video.clicked()
     wait(lambda:v.enabled and v.epoch>epoch and '60 fps' in v.target_info)
+    assert v.display.sharpness == 1
+    v.display.reset.clicked()
     print('Shared video respects the second controller’s 30 fps ceiling', flush=True)
     # Only the isolated lab harness supplies an Xvfb peer for input.
     test_input = os.environ.get('LAB_INPUT') == 'xvfb' and os.environ['LAB_IP'] == '192.168.88.1'

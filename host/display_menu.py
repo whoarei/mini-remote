@@ -5,6 +5,7 @@ import gi
 from gi.repository import Gdk, GLib, Gtk
 
 import video_output
+from picture_menu import Choices, column
 
 try:
     gi.require_foreign('cairo')
@@ -50,37 +51,32 @@ class DisplayMenu:
         self.last_zoom = self.last_pan = 0
         self.horizontal, self.vertical = Gtk.Adjustment(), Gtk.Adjustment()
         self.bars = []
-        self.button = Gtk.MenuButton(label='本地显示', can_focus=False)
-        panel = Gtk.Popover.new(self.button)
-        self.button.set_popover(panel)
-        viewer.local_menu(panel)
-        grid = Gtk.Grid(column_spacing=8, row_spacing=10, margin=14)
-        panel.add(grid)
-        self.level = Gtk.ComboBoxText()
+        self.mode = Choices('比例', {0: '适应窗口', 1000: '原始比例  1:1'})
+        self.mode.connect('changed', self.choose)
+        self.level = Gtk.MenuButton(name='scale', tooltip_text='选择缩放比例，或用 Ctrl + 滚轮缩放')
         self.level.get_accessible().set_name('本地缩放')
-        self.level.connect('changed', self.choose)
+        presets = Gtk.Menu()
+        for z in (100, 250, 500, 750, 1000, 1250, 1500, 2000, 3000, 4000):
+            item = Gtk.MenuItem(label=f'{z/10:g}%')
+            item.connect('activate', lambda _, value=z: self.change(value, self.sharpness))
+            presets.append(item)
+        presets.show_all()
+        self.level.set_popup(presets)
         self.down = Gtk.Button(label='−', tooltip_text='缩小')
         self.up = Gtk.Button(label='＋', tooltip_text='放大')
         self.down.connect('clicked', lambda *_: self.step(-1))
         self.up.connect('clicked', lambda *_: self.step(1))
-        grid.attach(Gtk.Label(label='缩放', xalign=0), 0, 0, 1, 1)
-        grid.attach(self.down, 1, 0, 1, 1)
-        grid.attach(self.level, 2, 0, 1, 1)
-        grid.attach(self.up, 3, 0, 1, 1)
-        self.filter = Gtk.ComboBoxText()
-        self.filter.get_accessible().set_name('锐化')
-        for label in ('关', '低', '中', '高'):
-            self.filter.append_text(label)
+        zoom = Gtk.Box(homogeneous=True, spacing=4)
+        for widget in (self.down, self.level, self.up):
+            zoom.add(widget)
+        self.filter = Choices('锐化', {0: '关', 1: '低', 2: '中', 3: '高'})
         self.filter.connect('changed', self.sharpen)
-        grid.attach(Gtk.Label(label='锐化', xalign=0), 0, 1, 1, 1)
-        grid.attach(self.filter, 1, 1, 3, 1)
         self.info = Gtk.Label(xalign=0)
-        grid.attach(self.info, 0, 2, 4, 1)
-        grid.attach(Gtk.Label(label='Ctrl + 滚轮缩放，靠近边缘平移', xalign=0), 0, 3, 4, 1)
+        self.panel = column([('比例', self.mode), ('缩放', zoom), ('锐化', self.filter)], self.info,
+                            Gtk.Label(label='Ctrl + 0  适应窗口     Ctrl + 1  原始比例', xalign=0))
+        self.mode.set_tooltip_text('Ctrl + 滚轮缩放，靠近边缘平移')
         self.reset = Gtk.Button(label='恢复默认')
         self.reset.connect('clicked', lambda *_: self.change(0, 2))
-        grid.attach(self.reset, 0, 4, 4, 1)
-        grid.show_all()
         self.update()
 
     def mount(self, area):
@@ -102,12 +98,8 @@ class DisplayMenu:
     def update(self):
         self.syncing = True
         try:
-            self.level.remove_all()
-            self.level.append('0', '适应窗口')
-            for z in sorted({250, 500, 750, 1000, 1250, 1500, 2000, 3000, 4000, self.zoom} - {0}):
-                self.level.append(str(z), '原始比例' if z == 1000 else f'{z/10:g}%')
-            self.level.set_active_id(str(self.zoom))
-            self.filter.set_active(self.sharpness)
+            self.mode.set_active_id(self.zoom if self.zoom in (0, 1000) else None)
+            self.filter.set_active_id(self.sharpness)
         finally:
             self.syncing = False
         self.update_info()
@@ -118,7 +110,11 @@ class DisplayMenu:
         self.up.set_sensitive(factor < 4000)
         native = round(factor) == 1000
         self.filter.set_sensitive(not native)
-        self.info.set_text(f'显示比例 {factor/10:.1f}%' + (' · 原始像素，跳过锐化' if native else ''))
+        self.info.set_text('当前为 1:1，锐化已暂停' if native else '仅影响本机显示，不改变传输画质')
+        percent = f'{round(factor)/10:g}%'
+        if self.level.get_label() != percent:
+            self.level.set_label(percent)
+            self.viewer.picture_button.set_label('画面设置  ' + percent)
 
     def factor(self):
         if self.zoom:
@@ -132,8 +128,8 @@ class DisplayMenu:
             self.change(int(widget.get_active_id()), self.sharpness)
 
     def sharpen(self, widget):
-        if not self.syncing and widget.get_active() >= 0:
-            self.change(self.zoom, widget.get_active())
+        if not self.syncing:
+            self.change(self.zoom, widget.get_active_id())
 
     def change(self, zoom, sharpness, anchor=None):
         if (zoom, sharpness) == (self.zoom, self.sharpness):

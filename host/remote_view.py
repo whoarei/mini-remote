@@ -16,6 +16,7 @@ import clipboard_text
 from window_state import WindowState
 import video_output
 from display_menu import DisplayMenu
+from picture_menu import Choices, PictureMenu, column
 
 CURSORS = dict(arrow='default', text='text', hand='pointer', wait='wait', busy='progress',
                cross='crosshair', up='center_ptr', help='help', horizontal='ew-resize',
@@ -184,48 +185,38 @@ class Viewer:
         self.screens.get_accessible().set_name('选择显示器')
         self.profile_key = hashlib.sha256((self.expected or self.binding or self.ip).encode()).hexdigest()
         saved = self.window_state.video_for(self.profile_key)
-        self.quality = Gtk.ComboBoxText()
-        self.quality.get_accessible().set_name('画质')
         self.levels = dict(auto='自动',smooth='流畅',standard='标准',high='高清',ultra='极清')
-        for name, label in self.levels.items():
-            self.quality.append(name, label)
+        self.quality = Choices('画质', self.levels)
         selected = saved.get('quality')
         self.quality.set_active_id(selected if isinstance(selected,str) and selected in self.levels else 'auto')
         self.effective_quality = 'high'
         self.video_modes = self.picture_controls = self.extended = False
-        self.native_video = Gtk.CheckButton(label='原画', tooltip_text='按远端分辨率传输，最高 4K')
+        self.native_video = Choices('分辨率', {'1080p': '1080p', 'native': '原画 · 最高 4K'})
         self.prefer_native = saved.get('native') is not False
         self.prefer_rate = saved.get('fps') if type(saved.get('fps')) is int and saved.get('fps') in (15, 30, 60) else 60
-        self.frame_rate = Gtk.ComboBoxText()
-        self.frame_rate.get_accessible().set_name('帧率')
-        self.rates = ()
+        self.frame_rate = Choices('帧率', {str(rate): f'{rate} fps' for rate in (15, 30, 60)})
         self.syncing_controls = False
-        self.reset_video = Gtk.Button(label='恢复推荐',can_focus=False)
+        self.reset_video = Gtk.Button(label='恢复推荐')
         self.reset_video.connect('clicked',self.recommend)
         self.control_timer = None
         self.screens.set_can_focus(False)
         self.screens.connect('notify::popup-shown', self.screen_popup)
         self.screens.connect('changed',self.switch)
         bar.pack_start(self.screens,False,False,0)
-        self.picture_button = Gtk.MenuButton(label='画面设置',can_focus=False)
-        panel = Gtk.Popover.new(self.picture_button)
-        grid = Gtk.Grid(column_spacing=16,row_spacing=10,margin=14)
-        panel.add(grid)
-        self.picture_button.set_popover(panel)
-        self.local_menu(panel)
-        for row,(label,widget) in enumerate([('分辨率',self.native_video),('帧率',self.frame_rate),('画质',self.quality)]):
-            widget.connect('toggled' if widget==self.native_video else 'changed',self.queue_settings)
-            grid.attach(Gtk.Label(label=label,xalign=0),0,row,1,1)
-            grid.attach(widget,1,row,1,1)
-        self.video_hint=Gtk.Label(label='',xalign=0)
-        grid.attach(self.video_hint,0,3,2,1)
-        self.video_stats = Gtk.Label(xalign=0, label='正在连接…')
-        grid.attach(self.video_stats,0,4,2,1)
-        grid.attach(self.reset_video,0,5,2,1)
-        grid.show_all()
-        bar.pack_start(self.picture_button,False,False,0)
+        self.picture_button = Gtk.MenuButton(label='画面设置', can_focus=False, width_request=154)
+        self.picture_button.set_image(Gtk.Image.new_from_icon_name('pan-down-symbolic', Gtk.IconSize.MENU))
+        self.picture_button.set_image_position(Gtk.PositionType.RIGHT)
+        self.picture_button.set_always_show_image(True)
+        for widget in (self.native_video, self.frame_rate, self.quality):
+            widget.connect('changed', self.queue_settings)
+        self.video_hint = Gtk.Label(xalign=0)
+        self.video_target = Gtk.Label(xalign=0, label='正在连接…')
+        self.video_stats = Gtk.Label(xalign=0)
+        video = column([('分辨率', self.native_video), ('帧率', self.frame_rate), ('画质', self.quality)],
+                       self.video_target, self.video_stats, self.video_hint)
         self.display = DisplayMenu(self, saved)
-        bar.pack_start(self.display.button,False,False,0)
+        self.picture_menu = PictureMenu(self, video, self.display.panel)
+        bar.pack_start(self.picture_button, False, False, 0)
         self.audio = AudioMenu(self)
         bar.pack_start(self.audio.button, False, False, 0)
         progress = ('等待对方允许本次控制…' if request['mode'] == 'request' else
@@ -384,16 +375,19 @@ class Viewer:
         self.ctrl_local = False
 
     def key(self, widget, event, down):
-        if self.editing_local():
+        local = self.editing_local()
+        if local and not self.picture_menu.get_visible():
             return False
         state = getattr(event, 'state', 0)
         if (down and (self.pending_ctrl or state & Gdk.ModifierType.CONTROL_MASK)
                 and not state & Gdk.ModifierType.MOD1_MASK
                 and event.keyval in (Gdk.KEY_0, Gdk.KEY_KP_0, Gdk.KEY_1, Gdk.KEY_KP_1)):
-            self.ctrl_local = True
+            self.ctrl_local = not local
             zoom = 0 if event.keyval in (Gdk.KEY_0, Gdk.KEY_KP_0) else 1000
             self.display.change(zoom, self.display.sharpness)
             return True
+        if local:
+            return False
         if event.keyval == Gdk.KEY_F11:
             if down:
                 self.fullscreen()
@@ -500,7 +494,7 @@ class Viewer:
         if widget == self.frame_rate:
             self.prefer_rate = int(self.frame_rate.get_active_id())
         if widget == self.native_video:
-            self.prefer_native = self.native_video.get_active()
+            self.prefer_native = self.native_video.get_active_id() == 'native'
         if widget == self.quality:
             self.set_options_enabled(True)
         if self.control_timer:
@@ -526,16 +520,14 @@ class Viewer:
             hint = '双屏并排最高 30 fps'
         else:
             rates = (15, 30, 60)
-            hint = '原画最高 4K，按实际尺寸推荐画质'
+            hint = ''
         self.syncing_controls = True
         try:
-            if self.rates != rates:
-                self.frame_rate.remove_all()
-                for rate in rates:
-                    self.frame_rate.append(str(rate), str(rate)+' fps')
-                self.rates = rates
+            for rate, button in self.frame_rate.buttons.items():
+                button.set_sensitive(int(rate) in rates)
             self.frame_rate.set_active_id(str(max(rates[0], min(rates[-1], self.prefer_rate))))
-            self.native_video.set_active(bool(self.view and self.video_modes and self.prefer_native))
+            native = self.view and self.video_modes and self.prefer_native
+            self.native_video.set_active_id('native' if native else '1080p')
         finally:
             self.syncing_controls = False
         self.quality.set_sensitive(enabled)
@@ -543,6 +535,7 @@ class Viewer:
         self.frame_rate.set_sensitive(enabled and len(rates) > 1)
         self.reset_video.set_sensitive(enabled)
         self.video_hint.set_text(hint)
+        self.video_hint.set_visible(bool(hint))
 
     def switch(self, *_):
         value = self.screens.get_active_id()
@@ -565,7 +558,7 @@ class Viewer:
         self.set_options_enabled(False)
         quality = self.quality.get_active_id()
         fps = int(self.frame_rate.get_active_id())
-        native = self.native_video.get_active()
+        native = self.native_video.get_active_id() == 'native'
         self.remember_settings()
         self.send('view', id=self.view, quality='high' if quality=='auto' else quality,
                   video=dict(native=native, fps60=fps==60, picture=dict(fps=fps,auto=quality=='auto')))
@@ -764,7 +757,8 @@ class Viewer:
 
     def refresh_stats(self):
         if not self.pipeline:
-            self.video_stats.set_text('等待画面…')
+            self.video_target.set_text('等待画面…')
+            self.video_stats.set_text('')
             return
         target = (f'{self.target_fps} fps · {self.target_mbps} Mbps'
                   if self.target_fps else '对端未提供帧率和码率')
@@ -772,7 +766,8 @@ class Viewer:
                   if self.fps or self.kbps else '等待统计…')
         rtt = '' if self.rtt is None else f' · {self.rtt} ms'
         level = self.levels[self.effective_quality]
-        self.video_stats.set_text(f'协商  {self.w} × {self.h} · {level}\n目标  {target}\n实测  {actual}{rtt}')
+        self.video_target.set_text(f'协商目标  {level} · {target}')
+        self.video_stats.set_text(f'实测  {self.w} × {self.h} · {actual}{rtt}')
 
     def stop_video(self):
         if self.renderer:

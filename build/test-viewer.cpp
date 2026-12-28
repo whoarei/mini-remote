@@ -19,25 +19,47 @@ static void checkNoRemoteInput() {
         assert(event.type != 1 && event.type != 2);
     }
 }
-static void menuSelect(int item, int option) {
-    if (menu != item) {
-        auto it = std::find_if(tools.begin(), tools.end(), [&](const Tool &t) { return t.id == item; });
+static void menuSelect(int option) {
+    if (!settingsPanel()) {
+        auto it = std::find_if(tools.begin(), tools.end(), [](const Tool &t) { return t.id == Preset; });
         assert(it != tools.end());
         int x = px(it->x + 10), y = px(20);
         dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(x, y));
     }
-    assert(menu == item);
+    assert(settingsPanel());
     int x = -1, y = -1;
     visitSettings([&](const Choice &c) {
         if (c.id == option) {
             assert(c.enabled);
             x = c.x + c.width / 2;
-            y = c.y + 16;
+            y = c.y + c.height / 2;
         }
     });
     assert(x >= 0 && y >= 0 && hitDock(x, y) == option);
     dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(px(x), px(y)));
-    assert(menu == item);
+    assert(settingsPanel());
+}
+static void checkPanelBounds() {
+    RECT client{}, bounds{};
+    GetClientRect(window, &client);
+    GetWindowRect(dock, &bounds);
+    MapWindowPoints(nullptr, window, reinterpret_cast<POINT *>(&bounds), 2);
+    assert(bounds.left >= 0 && bounds.right <= client.right && bounds.bottom <= client.bottom);
+    const int width = dip(bounds.right - bounds.left);
+    assert(abs(2 * (tools.front().x - 8) + barWidth - width) <= 1);
+    assert(abs(2 * popupX + popupWidth() - width) <= 1);
+    HRGN region = CreateRectRgn(0, 0, 0, 0);
+    assert(GetWindowRgn(dock, region) != ERROR);
+    for (auto &t : tools) {
+        assert(PtInRegion(region, px(t.x + t.width / 2), px(25)));
+        assert(hitDock(t.x + t.width / 2, 25) == t.id);
+    }
+    visitSettings([&](const Choice &c) {
+        const int x = c.x + c.width / 2, y = c.y + c.height / 2;
+        assert(PtInRegion(region, px(x), px(y)));
+        assert(hitDock(x, y) == (c.enabled ? c.id : 0));
+    });
+    DeleteObject(region);
 }
 static std::wstring property(HWND hwnd, REFPROPERTYKEY key) {
     ComPtr<IPropertyStore> store;
@@ -254,13 +276,27 @@ int main() {
             requested = true;
     assert(requested);
     action(Sound);
-    menuSelect(Zoom, FitView);
+    SetWindowPos(window, nullptr, 0, 0, px(960), px(520), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    assert(tools.size() == 6 && tools[1].id == Sound);
+    menuSelect(FitView);
+    assert(sideBySide && popupWidth() > barWidth);
+    checkPanelBounds();
     count = 2;
     dual = true;
     positionDock();
     proc(window, ChangeView, MAKEWPARAM(1920, 1080), MAKELPARAM(1, 2));
     proc(window, UpdateStatus, MAKEWPARAM(1, 30), MAKELPARAM(9, 0));
     assert(zoomPermille == 0 && shownWidth <= 1920);
+    assert(settingsPanel());
+    key(VK_TAB, 15, true);
+    key(VK_TAB, 15, false);
+    shortcut('C', 46);
+    key('A', 30, true);
+    key(VK_ESCAPE, 1, true);
+    assert(!menu);
+    key(VK_ESCAPE, 1, false);
+    key('A', 30, false);
+    checkNoRemoteInput();
     action(Preset);
     auto available = [](int id) {
         bool enabled = false;
@@ -278,14 +314,18 @@ int main() {
     assert(available(Original) && !available(Fps15) && available(Fps60));
     viewer_video_modes(true, true);
     assert(available(Fps15));
-    menuSelect(Preset, FullHD);
-    menuSelect(Preset, Fps15);
-    menuSelect(Preset, Profile);
+    menuSelect(FullHD);
+    menuSelect(Fps15);
+    menuSelect(Profile);
     assert(preferences.nativeVideo == 0 && preferences.frameRate == 15 && preferences.quality == 0);
-    menuSelect(Preset, Fps60);
+    menuSelect(Fps60);
     assert(preferences.quality == 0 && preferences.frameRate == 60);
-    menuSelect(Preset, ResetVideo);
+    menuSelect(SharpLevel + 3);
+    menuSelect(Larger);
+    assert(zoomPermille && sharpness == 3 && preferences.quality == 0);
+    menuSelect(ResetVideo);
     assert(preferences.quality == 4 && preferences.frameRate == 60 && preferences.nativeVideo == 1);
+    assert(zoomPermille && sharpness == 3);
     Event opt{};
     int changed=0;
     while (viewer_poll(&opt) > 0) {
@@ -305,28 +345,50 @@ int main() {
     GetWindowRect(window, &savedWindow);
     SetWindowPos(window, nullptr, 0, 0, px(552), px(310), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     positionDock();
-    RECT compactBounds{};
-    GetClientRect(window, &compactBounds);
-    assert(px(barWidth) <= compactBounds.right && popupX >= 0 && popupX + popupWidth() <= barWidth);
-    assert(top() + px(12) + px(PanelTop + PanelHeight) <= compactBounds.bottom);
+    assert(!sideBySide && shortPanel && available(VideoTab) && !available(Larger));
+    checkPanelBounds();
+    menuSelect(DisplayTab);
+    checkPanelBounds();
+    assert(available(Larger) && !available(ResetVideo));
+    menuSelect(ResetDisplay);
+    assert(zoomPermille == 0 && sharpness == 2);
+    menuSelect(VideoTab);
+    assert(available(ResetVideo) && !available(ResetDisplay));
+    const int savedDpi = dpi;
+    for (int scale : {96, 120, 144, 192}) {
+        dpi = scale;
+        for (int width : {552, 799, 800, 1080}) {
+            SetWindowPos(window, nullptr, 0, 0, px(width), px(310),
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            positionDock();
+            assert(sideBySide == (width >= 800) && shortPanel);
+            checkPanelBounds();
+        }
+    }
+    dpi = savedDpi;
     SetWindowPos(window, nullptr, 0, 0, savedWindow.right - savedWindow.left,
                  savedWindow.bottom - savedWindow.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     proc(window, ChangeView, MAKEWPARAM(1920,1080), MAKELPARAM(1,2));
     proc(window, UpdateStatus, MAKEWPARAM(1,60), MAKELPARAM(9,0));
-    menuSelect(Zoom, NativeView);
+    assert(sideBySide && !available(DisplayTab) && available(ResetDisplay) && available(ResetVideo));
+    checkPanelBounds();
+    menuSelect(NativeView);
     assert(zoomPermille == 1000 && pixelPerfect() && !available(SharpLevel + 3));
-    menuSelect(Zoom, Larger);
+    assert(std::any_of(tools.begin(), tools.end(), [](const Tool &t) {
+        return t.id == Preset && t.name.find(L"100%") != std::wstring::npos;
+    }));
+    menuSelect(Larger);
     assert(zoomPermille > 1000 && available(SharpLevel + 3));
-    menuSelect(Zoom, Smaller);
+    menuSelect(Smaller);
     assert(pixelPerfect());
-    menuSelect(Zoom, FitView);
+    menuSelect(FitView);
     for (int i = 0; i < 4; i++) {
-        menuSelect(Zoom, SharpLevel + i);
+        menuSelect(SharpLevel + i);
         assert(sharpness == i && currentCrop.sharpness == i);
     }
-    menuSelect(Zoom, ResetDisplay);
+    menuSelect(ResetDisplay);
     assert(sharpness == 2 && zoomPermille == 0);
-    action(Zoom);
+    action(Preset);
     assert(!menu);
     shortcut('0', 11);
     assert(!zoomPermille && panX == 0 && panY == 0);
@@ -361,8 +423,8 @@ int main() {
     for (auto pair : expected) {
         assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == pair[0] && e.b == pair[1]);
     }
-    menuSelect(Zoom, FitView);
-    action(Zoom);
+    menuSelect(FitView);
+    action(Preset);
     proc(window, ChangeView, MAKEWPARAM(3840, 1080), MAKELPARAM(0, 2));
     RECT client;
     GetClientRect(viewport, &client);
@@ -387,6 +449,6 @@ int main() {
     assert(!themeIcon);
     Gdiplus::GdiplusShutdown(token);
     CoUninitialize();
-    puts("Viewer: cross-monitor maximize/restore, zoom menu, sharpening, shortcuts, anchored Ctrl+wheel, "
+    puts("Viewer: cross-monitor maximize/restore, picture panel and tabs, sharpening, shortcuts, anchored Ctrl+wheel, "
          "input mapping, dual-screen crop, cursor clipping passed");
 }
