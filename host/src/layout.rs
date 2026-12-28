@@ -115,6 +115,8 @@ impl Session<'_> {
             if !wait_desktop(peer, &mut self.ping)? {
                 return Ok(false);
             }
+            #[cfg(unix)]
+            d.maintain_display();
             let now = Instant::now();
             if now >= probe {
                 probe = now + PROBE;

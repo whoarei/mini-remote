@@ -273,20 +273,15 @@ fn stream(
     screen: Option<mini_core::Display>,
     timeline: &mut Timeline,
 ) -> Result<()> {
-    // Only a connected controller (including an authorized desktop handoff)
-    // can wake the display. Probes, read-only invitations and layout changes
-    // must not wake it. Failure is non-fatal for desktops without usable DPMS.
+    // Hold once per authorized controller, across view changes and layout
+    // recovery. Probes and read-only invitations do not affect display power.
     #[cfg(unix)]
     if screen.is_none()
         && active()
         && !control.cancelled.load(Ordering::Acquire)
         && control.admission == access::desktop_state()
     {
-        match d.wake_display() {
-            Ok(Some(from)) => log("display_wake", json!({"from":from})),
-            Ok(None) => {}
-            Err(e) => mini_core::telemetry::failure("display_wake_failed", &e),
-        }
+        d.keep_display_on();
     }
     let mut live = layout::Session {
         timeline,
@@ -394,6 +389,10 @@ fn stream_layout(
             last_frame.elapsed() < Duration::from_secs(4),
             "video timeout"
         );
+        #[cfg(unix)]
+        if !current.transitioning {
+            d.maintain_display();
+        }
         if enabled
             && !stalled
             && (last_frame.elapsed() > Duration::from_millis(800)

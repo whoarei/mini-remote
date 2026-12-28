@@ -1,11 +1,12 @@
 use crate::input::Held;
 use anyhow::{ensure, Result};
 use mini_core::Display;
+use std::time::{Duration, Instant};
 use x11rb::{
     connection::{Connection, RequestConnection},
     protocol::{
         dpms::{self, DPMSMode},
-        randr, xfixes,
+        randr, screensaver, xfixes,
         xproto::{self, ConnectionExt},
         xtest, Event,
     },
@@ -29,6 +30,8 @@ pub struct Desktop {
     cursor_events: Option<bool>,
     cursor_dirty: bool,
     cursor_theme: bool,
+    timers_suspended: bool,
+    next_power_check: Option<Instant>,
 }
 impl Desktop {
     pub fn open() -> Result<Self> {
@@ -50,22 +53,79 @@ impl Desktop {
             cursor_events: None,
             cursor_dirty: true,
             cursor_theme: false,
+            timers_suspended: false,
+            next_power_check: None,
         };
         d.list = d.monitors()?;
         ensure!(!d.list.is_empty(), "no display");
         Ok(d)
     }
-    // The session owns this X connection. Never change DPMS policy, reset
-    // the screen saver, inject input or ask the desktop to unlock.
-    pub fn wake_display(&self) -> Result<Option<&'static str>> {
+    // Each controller has its own X connection. X11 counts these requests
+    // independently and drops them on client death, even across host processes.
+    fn suspend_timers(&self) -> Result<bool> {
         if self
             .x
-            .extension_information(dpms::X11_EXTENSION_NAME)?
+            .extension_information(screensaver::X11_EXTENSION_NAME)?
             .is_none()
-            || !dpms::capable(&self.x)?.reply()?.capable
         {
-            return Ok(None);
+            return Ok(false);
         }
+        let v = screensaver::query_version(&self.x, 1, 1)?.reply()?;
+        if (v.server_major_version, v.server_minor_version) < (1, 1) {
+            return Ok(false);
+        }
+        screensaver::suspend(&self.x, 1)?.check()?;
+        Ok(true)
+    }
+    pub fn keep_display_on(&mut self) {
+        if !self.timers_suspended {
+            match self.suspend_timers() {
+                Ok(held) => self.timers_suspended = held,
+                Err(e) => mini_core::telemetry::failure("display_inhibit_failed", &e),
+            }
+        }
+        match self.dpms_capable() {
+            Ok(true) => self.next_power_check = Some(Instant::now()),
+            Ok(false) => {}
+            Err(e) => mini_core::telemetry::failure("display_wake_failed", &e),
+        }
+        mini_core::telemetry::log(
+            "display_keep_on",
+            serde_json::json!({
+                "inhibited": self.timers_suspended, "dpms": self.next_power_check.is_some()
+            }),
+        );
+        self.maintain_display();
+    }
+    fn dpms_capable(&self) -> Result<bool> {
+        Ok(self
+            .x
+            .extension_information(dpms::X11_EXTENSION_NAME)?
+            .is_some()
+            && dpms::capable(&self.x)?.reply()?.capable)
+    }
+    // Desktop power managers can explicitly force DPMS Off even with the
+    // idle timers suspended. Recover before the one-second framebuffer timeout.
+    pub fn maintain_display(&mut self) {
+        let Some(due) = self.next_power_check else {
+            return;
+        };
+        if Instant::now() < due {
+            return;
+        }
+        self.next_power_check = Some(Instant::now() + Duration::from_millis(250));
+        match self.wake_display() {
+            Ok(Some(from)) => {
+                mini_core::telemetry::log("display_wake", serde_json::json!({"from":from}))
+            }
+            Ok(None) => {}
+            Err(e) => {
+                mini_core::telemetry::failure("display_wake_failed", &e);
+                self.next_power_check = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
+    }
+    fn wake_display(&self) -> Result<Option<&'static str>> {
         let info = dpms::info(&self.x)?.reply()?;
         let level = sleeping_level(info.state, info.power_level);
         if level.is_some() {
@@ -301,7 +361,16 @@ impl Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
-        self.release()
+        self.release();
+        if self.timers_suspended {
+            // Release only our own hold. Never overwrite the user's timeouts.
+            if let Ok(cookie) = screensaver::suspend(&self.x, 0) {
+                let _ = cookie.check();
+            }
+        }
+        if self.timers_suspended || self.next_power_check.is_some() {
+            mini_core::telemetry::log("display_keep_on_end", serde_json::json!({}));
+        }
     }
 }
 
@@ -319,10 +388,48 @@ fn wake_only_enabled_sleeping_outputs() {
 #[ignore = "requires an idle X11 test display already in DPMS Off"]
 fn wake_sleeping_display() -> Result<()> {
     // Opening the desktop for display enumeration must not turn it on.
-    let desktop = Desktop::open()?;
-    assert_eq!(desktop.wake_display()?, Some("off"));
+    let mut desktop = Desktop::open()?;
+    assert!(dpms::info(&desktop.x)?.reply()?.power_level == DPMSMode::OFF);
+    desktop.keep_display_on();
     assert!(dpms::info(&desktop.x)?.reply()?.power_level == DPMSMode::ON);
     assert_eq!(desktop.wake_display()?, None);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a disposable X server with DPMS Off timeout of one second"]
+fn display_power_follows_controller_lifetime() -> Result<()> {
+    use std::thread::sleep;
+    let probe = Desktop::open()?;
+    let level = || -> Result<_> { Ok(dpms::info(&probe.x)?.reply()?.power_level) };
+    let timers = || -> Result<_> {
+        let d = dpms::get_timeouts(&probe.x)?.reply()?;
+        Ok((d.standby_timeout, d.suspend_timeout, d.off_timeout))
+    };
+    ensure!(timers()? == (0, 0, 1) && level()? == DPMSMode::OFF);
+    let mut first = Desktop::open()?;
+    let mut second = Desktop::open()?;
+    first.keep_display_on();
+    assert!(first.timers_suspended && level()? == DPMSMode::ON);
+    second.keep_display_on();
+    assert!(second.timers_suspended);
+    drop(first);
+    // Leave the fallback poll idle to exercise X11's per-client suspension.
+    sleep(Duration::from_millis(1500));
+    assert!(level()? == DPMSMode::ON);
+    assert_eq!(timers()?, (0, 0, 1));
+    // An explicit Off bypasses X11 timer suspension.
+    dpms::force_level(&probe.x, DPMSMode::OFF)?.check()?;
+    assert!(level()? == DPMSMode::OFF);
+    second.maintain_display();
+    assert!(level()? == DPMSMode::ON);
+    drop(second);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while level()? != DPMSMode::OFF {
+        ensure!(Instant::now() < deadline, "idle timeout did not resume");
+        sleep(Duration::from_millis(50));
+    }
+    assert_eq!(timers()?, (0, 0, 1));
     Ok(())
 }
 
