@@ -155,6 +155,7 @@ internal class RemoteDisplay(context: Context, private val remote: Remote) :
     }
     private fun mouse(button: Int, down: Boolean) {
         if (touchEpoch != epoch || !remote.enabled || !remote.ownsInput) return
+        if (button != 0 && down) remote.mousePressed()
         remote.video.post(command("mouse", "epoch" to epoch, "button" to button,
             "x" to map.remoteX, "y" to map.remoteY, "down" to down))
         cursor.invalidate()

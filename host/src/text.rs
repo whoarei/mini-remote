@@ -5,10 +5,14 @@ use super::{input, Desktop};
 use anyhow::Result;
 use mini_core::{rtc::Peer, valid_text, Msg, TextOp};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 static ALLOWED: AtomicBool = AtomicBool::new(false);
 pub fn set_allowed(on: bool) {
     ALLOWED.store(on, Ordering::Release);
+}
+pub fn allowed() -> bool {
+    ALLOWED.load(Ordering::Acquire)
 }
 
 pub fn result(peer: &Peer, request: u64, status: &str, value: String) -> Result<()> {
@@ -24,6 +28,8 @@ extern "C" {
     fn win_unicode(text: *const u16, len: usize) -> bool;
     fn win_clip_read(text: *mut u16, cap: usize) -> usize;
     fn win_clip_write(text: *const u16, len: usize) -> bool;
+    fn win_clip_sequence() -> u32;
+    fn win_clip_shortcut(paste: bool) -> bool;
 }
 #[cfg(windows)]
 pub(super) fn type_text(value: &str) -> bool {
@@ -50,6 +56,47 @@ pub fn clipboard_write(value: &str) -> bool {
     unsafe { win_clip_write(wide.as_ptr(), wide.len()) }
 }
 
+#[cfg(windows)]
+pub fn clipboard_sequence() -> u32 {
+    unsafe { win_clip_sequence() }
+}
+
+#[cfg(windows)]
+pub(crate) fn paste(value: &str) -> bool {
+    clipboard_write(value) && unsafe { win_clip_shortcut(true) }
+}
+
+// A key press can return before the application opens the clipboard. Never
+// return the preceding contents on Ctrl+C, including terminal interrupts.
+#[cfg(windows)]
+pub(crate) struct FreshCopy {
+    before: u32,
+    deadline: Instant,
+}
+#[cfg(windows)]
+impl FreshCopy {
+    pub fn start() -> Option<Self> {
+        let before = clipboard_sequence();
+        unsafe { win_clip_shortcut(false) }.then(|| Self {
+            before,
+            deadline: Instant::now() + Duration::from_millis(900),
+        })
+    }
+    pub fn poll(&self) -> std::task::Poll<Option<String>> {
+        use std::task::Poll;
+        if Instant::now() >= self.deadline {
+            return Poll::Ready(None);
+        }
+        let now = clipboard_sequence();
+        if now != 0 && now != self.before {
+            if let Some(value) = clipboard_read() {
+                return Poll::Ready(Some(value));
+            }
+        }
+        Poll::Pending
+    }
+}
+
 #[cfg(unix)]
 use std::{
     collections::BTreeMap,
@@ -58,7 +105,6 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
         Mutex,
     },
-    time::{Duration, Instant},
 };
 #[cfg(unix)]
 type Response = (bool, String);
@@ -70,21 +116,28 @@ pub fn reply(line: &str) {
         return;
     };
     if let (Ok(id), Ok(msg)) = (id.parse::<u64>(), serde_json::from_str::<Response>(data)) {
-        if let Some(tx) = REPLIES.lock().unwrap().remove(&id) {
+        if let Some(tx) = REPLIES.lock().unwrap().get(&id) {
             let _ = tx.try_send(msg);
         }
     }
 }
-#[cfg(unix)]
 struct Pending {
     lease: Option<u32>,
+    #[cfg(unix)]
     token: u64,
     request: u64,
+    #[cfg(unix)]
     op: TextOp,
     epoch: u32,
     display: u32,
+    #[cfg(windows)]
+    copy: FreshCopy,
+    #[cfg(unix)]
     started: Instant,
+    #[cfg(unix)]
     rx: Receiver<Response>,
+    #[cfg(unix)]
+    armed: bool,
 }
 #[cfg(unix)]
 impl Drop for Pending {
@@ -95,15 +148,11 @@ impl Drop for Pending {
 
 #[derive(Default)]
 pub struct Transfer {
-    #[cfg(unix)]
     pending: Option<Pending>,
 }
 impl Transfer {
     pub fn pending_lease(&self) -> Option<Option<u32>> {
-        #[cfg(unix)]
-        return self.pending.as_ref().map(|p| p.lease);
-        #[cfg(windows)]
-        None
+        self.pending.as_ref().map(|p| p.lease)
     }
     #[allow(clippy::too_many_arguments)]
     pub fn start(
@@ -117,8 +166,7 @@ impl Transfer {
         value: String,
         _lease: Option<u32>,
     ) -> Result<()> {
-        if (op == TextOp::Pull && !value.is_empty()) || (op != TextOp::Pull && !valid_text(&value))
-        {
+        if !op.valid_request(&value) {
             return result(peer, request, "invalid_text", String::new());
         }
         let paused = input::PAUSED.lock().unwrap();
@@ -135,13 +183,30 @@ impl Transfer {
                 String::new(),
             );
         }
-        if !ALLOWED.load(Ordering::Acquire) {
+        if !allowed() {
             return result(peer, request, "disabled", String::new());
+        }
+        if self.pending.is_some() {
+            return result(peer, request, "busy", String::new());
         }
         #[cfg(windows)]
         {
             drop(paused);
             let data = match op {
+                TextOp::Copy => {
+                    let Some(copy) = FreshCopy::start() else {
+                        return result(peer, request, "failed", String::new());
+                    };
+                    self.pending = Some(Pending {
+                        request,
+                        lease: _lease,
+                        epoch: _epoch,
+                        display: _display,
+                        copy,
+                    });
+                    return Ok(());
+                }
+                TextOp::Paste => paste(&value).then(String::new),
                 TextOp::Push => clipboard_write(&value).then(String::new),
                 TextOp::Pull => clipboard_read(),
                 _ => None,
@@ -155,12 +220,9 @@ impl Transfer {
         }
         #[cfg(unix)]
         {
-            if self.pending.is_some() {
-                return result(peer, request, "busy", String::new());
-            }
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let token = NEXT.fetch_add(1, Ordering::Relaxed);
-            let (tx, rx) = mpsc::sync_channel(1);
+            let (tx, rx) = mpsc::sync_channel(2);
             REPLIES.lock().unwrap().insert(token, tx);
             self.pending = Some(Pending {
                 lease: _lease,
@@ -171,6 +233,7 @@ impl Transfer {
                 display: _display,
                 started: Instant::now(),
                 rx,
+                armed: false,
             });
             println!(
                 "CLIP {token} {_user} {}",
@@ -181,8 +244,30 @@ impl Transfer {
     }
 
     #[cfg(windows)]
-    pub fn poll(&mut self, _: &Peer, _: &mut Desktop, _: u32, _: u32, _: bool) -> Result<()> {
-        Ok(())
+    pub fn poll(
+        &mut self,
+        peer: &Peer,
+        _: &mut Desktop,
+        epoch: u32,
+        id: u32,
+        ready: bool,
+    ) -> Result<()> {
+        let Some(p) = &self.pending else {
+            return Ok(());
+        };
+        let value = if ready && allowed() && p.epoch == epoch && p.display == id {
+            match p.copy.poll() {
+                std::task::Poll::Pending => return Ok(()),
+                std::task::Poll::Ready(v) => v,
+            }
+        } else {
+            None
+        };
+        let request = self.pending.take().unwrap().request;
+        match value {
+            Some(v) if allowed() => result(peer, request, "ok", v),
+            _ => result(peer, request, "failed", String::new()),
+        }
     }
     #[cfg(unix)]
     pub fn poll(
@@ -193,7 +278,7 @@ impl Transfer {
         id: u32,
         ready: bool,
     ) -> Result<()> {
-        let Some(p) = self.pending.as_ref() else {
+        let Some(p) = self.pending.as_mut() else {
             return Ok(());
         };
         let paused = input::PAUSED.lock().unwrap();
@@ -212,24 +297,32 @@ impl Transfer {
         } else {
             (false, String::new())
         };
-        let p = self.pending.take().unwrap();
-        if !ok || (p.op == TextOp::Pull && !valid_text(&data)) {
-            return result(peer, p.request, "failed", String::new());
-        }
-        if p.op == TextOp::Input {
-            // The GTK owner has claimed the text selection. Send one paste.
-            for (scan, down) in [(29, true), (47, true), (47, false), (29, false)] {
+        // GTK first arms its owner-change handler, then acknowledges readiness.
+        // Only inject Ctrl+C after that point so even an immediate copy is seen.
+        let copying = p.op == TextOp::Copy && !p.armed;
+        if ok && (copying || matches!(p.op, TextOp::Input | TextOp::Paste)) {
+            let key = if copying { 46 } else { 47 };
+            for (scan, down) in [(29, true), (key, true), (key, false), (29, false)] {
                 if d.key(scan, down).is_err() {
                     d.release();
-                    return result(peer, p.request, "failed", String::new());
+                    let request = self.pending.take().unwrap().request;
+                    return result(peer, request, "failed", String::new());
                 }
             }
+            if copying {
+                p.armed = true;
+                return Ok(());
+            }
+        }
+        let p = self.pending.take().unwrap();
+        if !ok || (p.op.returns_text() && !valid_text(&data)) {
+            return result(peer, p.request, "failed", String::new());
         }
         result(
             peer,
             p.request,
             "ok",
-            if p.op == TextOp::Pull {
+            if p.op.returns_text() {
                 data
             } else {
                 String::new()

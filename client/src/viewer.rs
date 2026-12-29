@@ -4,6 +4,7 @@ use crate::{
     audio,
     display::{self, Preferences},
     taskbar, viewer_cli,
+    viewer_cli::TextTarget,
 };
 use anyhow::{ensure, Context, Result};
 use mini_core::{
@@ -20,6 +21,7 @@ use std::{
 };
 
 static STOP_VIEWER: AtomicBool = AtomicBool::new(false);
+static LOCAL_CLIPBOARD: AtomicBool = AtomicBool::new(false);
 
 pub fn run(smoke: bool) {
     init_version("client", env!("CARGO_PKG_VERSION"));
@@ -226,6 +228,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         .then(|| unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(wake) });
     let (commands, inbox) = std::sync::mpsc::sync_channel(8);
     let mut automation = viewer_cli::ViewerState::new();
+    let mut remote_clipboard = peer.clipboard_keys.then_some(false);
     if !smoke {
         // Only an explicit request from the launcher closes a running viewer.
         // Closing the launcher alone still leaves the viewer usable.
@@ -236,7 +239,10 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     STOP_VIEWER.store(true, Ordering::Release);
                     break;
                 }
-                if let Some(payload) = line.strip_prefix("CLI ") {
+                if let Some(state) = line.strip_prefix("CLIPBOARD ") {
+                    LOCAL_CLIPBOARD.store(state == "ON", Ordering::Release);
+                    unsafe { viewer_notify() }
+                } else if let Some(payload) = line.strip_prefix("CLI ") {
                     if commands.try_send(payload.to_owned()).is_ok() {
                         unsafe { viewer_notify() }
                     }
@@ -357,11 +363,14 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             .context(Lost { switching })?;
             ping = Instant::now();
         }
+        automation.set_clipboard(LOCAL_CLIPBOARD.load(Ordering::Acquire), remote_clipboard);
         automation.expire();
         while let Some(msg) = peer.receive()? {
             match msg {
                 Msg::DesktopPending { epoch: barrier } if peer.handoff => {
                     ensure!(!switching && barrier > epoch);
+                    remote_clipboard = Some(false);
+                    automation.invalidate_input();
                     epoch = barrier;
                     switching = true;
                     enabled = false;
@@ -427,6 +436,11 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     control = status;
                     unsafe { viewer_control(status.mode as i32, status.version, status.owner) };
                 }
+                Msg::ClipboardState { enabled } if peer.clipboard_keys => {
+                    remote_clipboard = Some(enabled);
+                    automation
+                        .set_clipboard(LOCAL_CLIPBOARD.load(Ordering::Acquire), remote_clipboard);
+                }
                 Msg::TextResult {
                     request,
                     status,
@@ -435,12 +449,19 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     request,
                     &status,
                     &value,
-                    epoch,
-                    control.owns()
+                    (control.owns()
                         && enabled
                         && !pending
                         && !recovering
-                        && last.elapsed() < Duration::from_secs(1),
+                        && last.elapsed() < Duration::from_secs(1))
+                    .then_some((
+                        &peer,
+                        TextTarget {
+                            epoch,
+                            id: selected,
+                            lease: control.lease(),
+                        },
+                    )),
                 ),
                 Msg::AudioState { .. } => sound.update(&msg),
                 Msg::Ready {
@@ -804,10 +825,32 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 continue;
             }
             let [kind, a, b, c, d, version] = event;
-            if matches!(kind, 1 | 2 | 13) && version as u32 != control.version {
+            if matches!(kind, 1 | 2 | 13 | 17) && version as u32 != control.version {
                 continue;
             }
+            if matches!(kind, 3 | 4 | 14) || (kind == 1 && c > 0 && d != 0) || (kind == 2 && b != 0)
+            {
+                automation.cancel_clipboard();
+            }
             match kind {
+                17 if enabled
+                    && control.owns()
+                    && (a < 2 || key_focus)
+                    && !switching
+                    && !pending
+                    && !recovering
+                    && !need_ack
+                    && change.is_none()
+                    && selected == b as u32
+                    && last.elapsed() < Duration::from_secs(1) =>
+                {
+                    let target = TextTarget {
+                        epoch,
+                        id: selected,
+                        lease: control.lease(),
+                    };
+                    automation.clipboard(&peer, target, a);
+                }
                 15 | 16
                     if peer.virtual_display
                         && enabled

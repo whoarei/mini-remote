@@ -246,8 +246,26 @@ internal class Remote(
     private var ended = false
     private var serial = 0L
     private var pull = -1L
+    private var sharedClipboard = false
+    private var copyTime: Long? = null
+    private var pasteAfterCopy = false
     private val clipboard get() = context.getSystemService(ClipboardManager::class.java)
     val video = Video(report = ::handle)
+    private val keyboard = ControllerKeys(::sendKey) { text(it) }
+
+    private fun resetClipboard() {
+        pull = -1L
+        copyTime = null
+        pasteAfterCopy = false
+    }
+
+    private fun sendKey(scan: Int, down: Boolean) {
+        video.post(command("key", "epoch" to epoch, "scan" to scan, "down" to down))
+    }
+    fun mousePressed() {
+        pasteAfterCopy = false
+        keyboard.flush()
+    }
 
     fun toggleDirect() {
         release()
@@ -278,7 +296,8 @@ internal class Remote(
         if (e.action != KeyEvent.ACTION_DOWN && e.action != KeyEvent.ACTION_UP) return false
         val code = pcScan(e.scanCode)
         if (code == 0) return false
-        video.post(command("key", "epoch" to epoch, "scan" to code, "down" to (e.action == KeyEvent.ACTION_DOWN)))
+        keyboard.key(code, e.action == KeyEvent.ACTION_DOWN, sharedClipboard,
+            e.isCtrlPressed && !e.isShiftPressed && !e.isAltPressed && !e.isMetaPressed)
         return true
     }
     fun start(surface: Surface) {
@@ -297,7 +316,8 @@ internal class Remote(
         onEnd()
     }
     fun release() {
-        pull = -1
+        resetClipboard()
+        keyboard.clear()
         display?.cancelInput()
         if (enabled) video.post(command("release"))
     }
@@ -319,7 +339,9 @@ internal class Remote(
                 switching = false
                 governor.reset()
                 draft.cancel(clear = m.getString("t") == "desktop_pending")
-                pull = -1
+                resetClipboard()
+                keyboard.clear()
+                if (m.getString("t") != "fallback") sharedClipboard = false
                 display?.cancelInput()
                 if (m.optString("t") != "fallback") {
                     source = ""
@@ -349,6 +371,7 @@ internal class Remote(
                 }
             }
             "connected" -> {
+                sharedClipboard = false
                 controlVersion = 0
                 controlMode = if (m.optBoolean("inputControl")) "pending" else "owner"
                 val id = if (m.isNull("peer")) "" else m.getString("peer")
@@ -374,7 +397,8 @@ internal class Remote(
             }
             "ready" -> {
                 enabled = false
-                pull = -1
+                resetClipboard()
+                keyboard.clear()
                 display?.cancelInput()
                 epoch = m.getLong("epoch")
                 width = m.getInt("w")
@@ -389,13 +413,22 @@ internal class Remote(
                 details = "$width × $height   $format · $decoder · ${qualities[quality]}$target"
                 status = "正在显示首帧"
             }
-            "input_stalled" -> display?.cancelInput()
+            "input_stalled" -> {
+                resetClipboard()
+                keyboard.clear()
+                display?.cancelInput()
+            }
+            "clipboard_state" -> {
+                sharedClipboard = textAvailable && m.getBoolean("enabled")
+                if (!sharedClipboard) resetClipboard()
+            }
             "input_state" -> {
                 val info = m.getJSONObject("status")
                 val mode = info.getString("mode")
                 val version = info.getLong("version")
                 if (version != controlVersion || mode != controlMode) {
-                    pull = -1L
+                    resetClipboard()
+                    keyboard.clear()
                     draft.cancel(clear = false)
                     display?.ownershipChanged(mode == "owner")
                     if (mode != "owner") typing = false
@@ -411,10 +444,15 @@ internal class Remote(
                 val ok = m.optString("status") == "ok"
                 draft.resolve(m.getLong("request"),ok)
                 if (pull >= 0 && m.getLong("request") == pull) {
-                    pull = -1
-                    if (ok && enabled) {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("mini-remote", m.getString("value")))
-                        notice("已复制电脑剪贴板文字")
+                    val stamp = copyTime
+                    val paste = pasteAfterCopy
+                    resetClipboard()
+                    if (stamp != null && (!ok || stamp != (clipboard.primaryClipDescription?.timestamp ?: 0L))) return
+                    val value = m.optString("value")
+                    if (ok && enabled && ownsInput && validClipboardText(value)) {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("mini-remote", value))
+                        if (stamp == null) notice("已复制电脑剪贴板文字")
+                        if (paste) chord(29, 47)
                     }
                 }
                 if (!ok) notice(if (m.optString("status") == "disabled") "电脑未允许文本操作，请检查剪贴板权限和锁屏状态" else "对方未能完成文本操作")
@@ -439,9 +477,13 @@ internal class Remote(
     }
     fun key(vararg scans: Int) {
         if (!enabled || !ownsInput) return
-        fun send(scan: Int, down: Boolean) = video.post(command("key", "epoch" to epoch, "scan" to scan, "down" to down))
-        scans.forEach { send(it, true) }
-        scans.reversed().forEach { send(it, false) }
+        if (sharedClipboard && scans.size == 2 && scans[0] == 29 && scans[1] in 46..47) {
+            text(if (scans[1] == 46) "copy" else "paste")
+        } else chord(*scans)
+    }
+    private fun chord(vararg scans: Int) {
+        scans.forEach { sendKey(it, true) }
+        scans.reversed().forEach { sendKey(it, false) }
     }
     fun sound() {
         audio = !audio
@@ -454,8 +496,14 @@ internal class Remote(
     }
     fun text(action: String, input: String = "") {
         if (!enabled || !textAvailable || !ownsInput) return
-        val value = if (action == "push") clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty() else input
-        if (action != "pull" && (value.isEmpty() || value.toByteArray().size > 1536)) {
+        if (action == "paste" && copyTime != null) {
+            pasteAfterCopy = true
+            return
+        }
+        val read = action == "pull" || action == "copy"
+        val value = if (action == "push" || action == "paste")
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty() else input
+        if (!read && !validClipboardText(value)) {
             notice("请提供 1 至 1536 字节的文字")
             return
         }
@@ -467,7 +515,13 @@ internal class Remote(
                 if (draft.resolve(id,false)) notice("未收到输入确认，草稿已保留，请核对电脑后再决定是否重发")
             }, 5000)
         }
-        if (action == "pull") pull = serial
+        if (read) {
+            resetClipboard()
+            pull = serial
+            if (action == "copy") copyTime = clipboard.primaryClipDescription?.timestamp ?: 0L
+            val id = serial
+            handler.postDelayed({ if (pull == id) resetClipboard() }, 4000)
+        }
         video.post(command("text", "epoch" to epoch, "action" to action, "value" to value, "request" to serial))
     }
 }

@@ -249,7 +249,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     first = None;
                     waiting = true;
                 }
-                Msg::Text { .. } if peer.text => (),
+                Msg::Text { op, .. } if peer.text && (!op.shortcut() || peer.clipboard_keys) => (),
                 Msg::InputRequest { .. } if peer.input_control => (),
                 Msg::VirtualSet { .. } | Msg::VirtualDecide { .. } if peer.virtual_display => (),
                 Msg::Fallback { .. }
@@ -359,6 +359,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                 }
                 Msg::InputState { status } if peer.input_control && status.version != 0 => (),
                 Msg::VirtualState { .. } if peer.virtual_display => (),
+                Msg::ClipboardState { .. } if peer.clipboard_keys => (),
                 Msg::Cursor { .. } | Msg::TextResult { .. } => (),
                 _ => continue,
             }

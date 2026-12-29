@@ -238,7 +238,6 @@ async function beginHost(standby=false, watch=null, request=null) {
   if (!addresses.value || (watch ? connecting : watching())) return;
   sharing = true;
   standbyIdle=false;
-  clipboardEnabled.disabled = !clipboardEnabled.checked;
   clearTimeout(scheduled);
   lockControls(true);
   addresses.disabled = $('#local-refresh').disabled = share.hidden = true;
@@ -408,7 +407,7 @@ async function beginHost(standby=false, watch=null, request=null) {
     }
   };
   try {
-    sessionTask = runHost({ip:hostSession.ip,clipboard:clipboardEnabled.checked,
+    sessionTask = runHost({ip:hostSession.ip,
       access:standby?'standby':null,
       request:request?{remote:request.ip,expected:request.peer}:null,
       watch:watch?{remote:watch.remote,screen:watch.screen,source:watch.source}:null}, onStatus);
@@ -430,7 +429,6 @@ async function beginHost(standby=false, watch=null, request=null) {
     sharing = false;
     standbyIdle=false;
     void window.hostAccess?.reload();
-    clipboardEnabled.disabled = false;
     hostSession = null;
     updateDisconnectLabels();
     publishState();
@@ -466,10 +464,17 @@ function hostSnapshot() {
     last_error:lastHostError || null};
 }
 const clipboardEnabled = $('#clipboard-enabled');
-clipboardEnabled.onchange = async () => {
-  if (!sharing) return;
-  clipboardEnabled.checked=false;
-  clipboardEnabled.disabled=true;
-  try { await invoke('disable_clipboard'); }
-  catch { await endShare.onclick(); }
-};
+async function clipboardSetting(enabled) {
+  clipboardEnabled.disabled = true;
+  try {
+    clipboardEnabled.checked = await invoke('clipboard_setting', {enabled});
+  } catch (error) {
+    // A failed save can still revoke access for the current run.
+    clipboardEnabled.checked = await invoke('clipboard_setting').catch(() => false);
+    showToast(String(error));
+  } finally {
+    clipboardEnabled.disabled = false;
+  }
+}
+clipboardEnabled.onchange = () => clipboardSetting(clipboardEnabled.checked);
+void clipboardSetting();

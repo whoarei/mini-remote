@@ -78,6 +78,9 @@ impl Media {
             dirty: true,
         }
     }
+    pub fn clipboard(&self) -> bool {
+        self.ui.active() && self.ui.clipboard.load(std::sync::atomic::Ordering::Acquire)
+    }
     pub fn select(&mut self, mode: String, volume: u8) {
         if let Some((_, m, v)) = &mut self.audio {
             if mode.len() <= 32 && (*m != mode || *v != volume) {
@@ -97,7 +100,7 @@ impl Media {
         value: String,
     ) -> Result<()> {
         let reject = |status| crate::text::result(peer, request, status, String::new());
-        if !self.ui.active() {
+        if !self.ui.active() || (op.shortcut() && !self.clipboard()) {
             return reject("disabled");
         }
         if self.next.is_some() {
@@ -106,8 +109,7 @@ impl Media {
         if crate::input::editing() || *crate::input::PAUSED.lock().unwrap() {
             return reject("not_ready");
         }
-        if (op == TextOp::Pull && !value.is_empty()) || (op != TextOp::Pull && !valid_text(&value))
-        {
+        if !op.valid_request(&value) {
             return reject("invalid_text");
         }
         let serial = request_seed();
@@ -144,6 +146,7 @@ impl Media {
         if let Some(p) = &self.next {
             let valid = active
                 && ready
+                && (!p.op.shortcut() || self.clipboard())
                 && p.epoch == epoch
                 && p.screen == display
                 && crate::control::pending_text_allowed(self.user, p.version)
@@ -153,7 +156,7 @@ impl Media {
             if !matches!(data, Err(mpsc::TryRecvError::Empty)) {
                 let p = self.next.take().unwrap();
                 let value = data.ok().flatten().filter(|s| {
-                    if p.op == TextOp::Pull {
+                    if p.op.returns_text() {
                         valid_text(s)
                     } else {
                         s.is_empty()
@@ -162,7 +165,13 @@ impl Media {
                 crate::text::result(
                     peer,
                     p.request,
-                    if value.is_some() { "ok" } else { "disabled" },
+                    if value.is_some() {
+                        "ok"
+                    } else if p.op.shortcut() && valid {
+                        "failed"
+                    } else {
+                        "disabled"
+                    },
                     value.unwrap_or_default(),
                 )?;
             }

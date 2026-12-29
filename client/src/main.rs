@@ -586,6 +586,7 @@ fn run_worker(
         .spawn()?;
     let mut pipe = worker.stdin.take().unwrap();
     {
+        let clipboard = host_session::CLIPBOARD.lock().unwrap();
         let mut sessions = SESSION.lock().unwrap();
         let slot = sessions.viewers.get_mut(id).context("会话已结束")?;
         if cancelled.load(Ordering::SeqCst) {
@@ -596,6 +597,12 @@ fn run_worker(
         }
         let color = WINDOW_THEME.load(Ordering::Relaxed);
         writeln!(pipe, "{}\nTHEME {color}", serde_json::to_string(request)?)?;
+        let sharing = if *clipboard && !slot.watch {
+            "ON"
+        } else {
+            "OFF"
+        };
+        writeln!(pipe, "CLIPBOARD {sharing}")?;
         slot.pipe = Some(pipe);
         slot.pid = Some(worker.id());
     }
@@ -845,7 +852,7 @@ fn main() {
             conversation::files::choose_chat_files,
             conversation::files::chat_save_as,
             conversation::files::reveal_chat_file,
-            host_session::disable_clipboard,
+            host_session::clipboard_setting,
             host_session::disconnect_peer,
             host_session::show_control_request,
             disconnect,

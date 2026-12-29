@@ -170,6 +170,8 @@ def viewer(request):
     def handle(line):
         if line == 'FOCUS':
             v.window.present()
+        elif line.startswith('CLIPBOARD '):
+            v.set_clipboard(line == 'CLIPBOARD ON', local=True)
         elif line == 'STOP':
             v.close()
         elif line.startswith('CLI '):

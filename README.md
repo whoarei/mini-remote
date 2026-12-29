@@ -295,7 +295,7 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 
 0.14.0 新增 Unicode 输入、按需双向文本剪贴板、等待画面稳定、JSON 批处理、可选操作记录和实时状态订阅。执行 `mrctl skill` 可查看内置的 AI 操作指南。[批处理与 Skill 示例](docs/cli.md#批处理与操作记录)
 
-**共享文本剪贴板默认关闭。** 如需传输，在被控端连接前打开「设置 → 共享文本剪贴板」。Deepin 接收中文输入时会通过粘贴写入，替换其剪贴板内容。
+**跨设备复制粘贴**　授权远控后，默认可以在一端按 `Ctrl+C` 复制文字，再到另一端按 `Ctrl+V` 粘贴。无需单独授权。可随时在「设置」中关闭「共享文本剪贴板」，重启后保留选择。详见[文字与剪贴板](docs/help/05-clipboard.md)。
 
 Windows 和 Deepin 均附带 [mrctl](docs/cli.md)。启动 mini-remote 后，在 Windows 程序目录运行 `.\mrctl.exe status --json`，或在 Deepin 运行 `mrctl status --json`。命令行管理默认开启，可在「设置」中临时关闭。批准操作保留在被控端窗口。
 

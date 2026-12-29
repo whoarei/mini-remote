@@ -57,6 +57,10 @@ constexpr UINT UpdateDesktop = WM_APP + 6;
 constexpr UINT UpdatePointer = WM_APP + 7;
 constexpr UINT UpdateControl = WM_APP + 8;
 constexpr UINT UpdateVirtual = WM_APP + 9;
+constexpr UINT ClipboardNotice = WM_APP + 10;
+constexpr UINT ClipboardMode = WM_APP + 11;
+std::mutex clipboardNoticeLock;
+std::wstring pendingClipboardNotice;
 struct SoundMenu {
     int generation = 0, selected = -2;
     std::wstring current = L"远端未提供声音";
@@ -365,6 +369,22 @@ bool applyPointer(bool client = false) {
     return handled;
 }
 LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == ClipboardMode) {
+        clipboardAvailable = wp != 0;
+        clipboardKeys = wp == 2;
+        InvalidateRect(dock, nullptr, FALSE);
+        return 0;
+    }
+    if (m == ClipboardNotice) {
+        {
+            std::lock_guard guard(clipboardNoticeLock);
+            clipboardNotice = pendingClipboardNotice;
+        }
+        clipboardUntil = GetTickCount64() + 2600;
+        reveal();
+        positionDock();
+        return 0;
+    }
     if (m == UpdateVirtual) {
         const auto deadline = virtualPanel.deadline;
         const bool page = virtualPanel.page;
@@ -1062,6 +1082,15 @@ extern "C" void viewer_status(int id, int fps, int rtt, int active, uint32_t kbp
 }
 extern "C" void viewer_control(int mode, uint32_t version, uint64_t owner) {
     PostMessageW(window, UpdateControl, WPARAM((uint64_t(version) << 32) | uint32_t(mode)), LPARAM(owner));
+}
+extern "C" bool viewer_foreground() { return window && GetForegroundWindow() == window; }
+extern "C" void viewer_clipboard_mode(unsigned mode) {
+    PostMessageW(window, ClipboardMode, mode, 0);
+}
+extern "C" void viewer_clipboard(const wchar_t *message) {
+    std::lock_guard guard(clipboardNoticeLock);
+    pendingClipboardNotice = message;
+    PostMessageW(window, ClipboardNotice, 0, 0);
 }
 extern "C" HANDLE viewer_wake() { return eventReady.get(); }
 extern "C" void viewer_notify() { wakeViewer(); }

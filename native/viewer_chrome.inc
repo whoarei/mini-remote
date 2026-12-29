@@ -22,6 +22,8 @@ enum {
     More,
     InputMenu,
     ControlAction,
+    ClipboardPull,
+    ClipboardPaste,
     MouseDelay,
     Profile = 300,
     SharpLevel = 310,
@@ -57,6 +59,9 @@ bool viewReady = false, switchingDesktop = false;
 bool localKeys[256]{};
 int ctrlScan = 0;
 bool ctrlSent = false, ctrlLocal = false;
+bool clipboardAvailable = true, clipboardKeys = false;
+std::wstring clipboardNotice;
+ULONGLONG clipboardUntil = 0;
 // Values 1..7 match mini_core::control::Mode. 0 and 8 are local-only.
 enum InputMode { Legacy, Owner, Free, Busy, Idle, Held, Local, Paused, Watch };
 int inputMode = Legacy;
@@ -337,10 +342,16 @@ template <class F> void paint(HWND hwnd, int height, F draw) {
     EndPaint(hwnd, &ps);
 }
 #include "viewer_picture.inc"
-int options() { return menu == Sound || menu == InputMenu ? 5 : count + (dual ? 1 : 0); }
+int options() { return menu == InputMenu ? 7 : menu == Sound ? 5 : count + (dual ? 1 : 0); }
+int optionHeight() { return menu == InputMenu && shortPanel ? 26 : 36; }
 int optionId(int i) {
-    if (menu == InputMenu)
-        return i ? MouseDelay + i - 1 : (canChangeOwner() && allow ? ControlAction : 0);
+    if (menu == InputMenu) {
+        if (!i)
+            return canChangeOwner() && allow ? ControlAction : 0;
+        if (i <= 2)
+            return allow && ownsInput() && clipboardAvailable ? ClipboardPull + i - 1 : 0;
+        return MouseDelay + i - 3;
+    }
     if (menu == Sound)
         return i == 0 ? 0 : Gain + i - 1;
     return Monitor + (i < count ? i + 1 : 0);
@@ -360,8 +371,8 @@ int hitDock(int x, int y) {
             return Mute;
         return x >= popupX + 40 && x < popupX + 169 ? Gain : 0;
     }
-    if (menu && x >= popupX && x < popupX + 222 && y >= 62 && y < 62 + options() * 36)
-        return optionId((y - 62) / 36);
+    if (menu && x >= popupX && x < popupX + 222 && y >= 62 && y < 62 + options() * optionHeight())
+        return optionId((y - 62) / optionHeight());
     return 0;
 }
 void drawSound(Graphics &g) {
@@ -427,16 +438,20 @@ void drawDock(Graphics &g, int width) {
         }
         prev = t.x + t.width;
     }
-    if (menu == InputMenu) {
-        const std::wstring names[] = {controlActionLabel(), L"鼠标移入立即转发",
+    if (!menu && clipboardUntil) {
+        label(g, clipboardNotice, 8, PanelTop, width - 16, 34, Light, 13, false, true);
+    } else if (menu == InputMenu) {
+        const std::wstring names[] = {controlActionLabel(), L"取回远端剪贴板", L"粘贴本机文字", L"鼠标移入立即转发",
                                      L"持续移动 300 ms（推荐）", L"持续移动 500 ms", L"点击后激活"};
-        for (int i = 0; i < 5; i++) {
-            const int id = optionId(i), y = 62 + i * 36;
-            const bool active = i && delays[i - 1] == preferences.mouseDelay;
+        for (int i = 0; i < options(); i++) {
+            const int id = optionId(i), y = 62 + i * optionHeight(), h = optionHeight() - 2;
+            const bool active = i >= 3 && delays[i - 3] == preferences.mouseDelay;
             if (active || (id && hover == id))
-                roundRect(g, active ? (accent & 0x30ffffff) : Hover, popupX + 6, y, 210, 34, 6);
-            label(g, names[i], popupX + 16, y, 194, 34,
+                roundRect(g, active ? (accent & 0x30ffffff) : Hover, popupX + 6, y, 210, h, 6);
+            label(g, names[i], popupX + 16, y, 194, h,
                   !id ? Muted : active || !i ? accent : Light, 13, !i || active);
+            if (i == 2 && clipboardKeys)
+                label(g, L"Ctrl+V", popupX + 155, y, 58, h, Muted, 12);
         }
     } else if (menu == Sound) {
         drawSound(g);
@@ -461,6 +476,8 @@ void positionDock() {
     bool compact = dip(r.right) < 1010, narrow = dip(r.right) < 760;
     sideBySide = dip(r.right) >= ColumnWidth * 2 + 16;
     shortPanel = dip(r.bottom - top()) < 12 + PanelTop + 224 + 6;
+    if (menu == InputMenu)
+        shortPanel = dip(r.bottom - top()) < 12 + 68 + 36 * options();
     tools.clear();
     int x = 8;
     auto add = [&](int id, int width, std::wstring text = L"") {
@@ -502,12 +519,14 @@ void positionDock() {
                              : std::clamp(popupX, 0, barWidth - popupWidth());
     int width = px(collapsed ? 62 : dockWidth), height = px(collapsed         ? 12
                                                            : settingsPanel() ? PanelTop + panelHeight()
-                                                           : menu            ? 68 + 36 * options()
+                                                           : menu            ? 68 + optionHeight() * options()
+                                                           : clipboardUntil  ? PanelTop + 34
                                                                              : 50);
     HRGN bar = CreateRoundRectRgn(px(barX), 0, px(barX + (collapsed ? 62 : barWidth)) + 1,
                                   px(collapsed ? 12 : 50) + 1, px(22), px(22));
-    if (menu && !collapsed) {
-        HRGN sub = CreateRoundRectRgn(px(popupX), px(PanelTop), px(popupX + popupWidth()) + 1, height + 1,
+    if ((menu || clipboardUntil) && !collapsed) {
+        HRGN sub = CreateRoundRectRgn(menu ? px(popupX) : 0, px(PanelTop),
+                                      menu ? px(popupX + popupWidth()) + 1 : width, height + 1,
                                       px(20), px(20));
         CombineRgn(bar, bar, sub, RGN_OR);
         DeleteObject(sub);
@@ -533,6 +552,10 @@ void reveal() {
     }
 }
 void timer() {
+    if (clipboardUntil && GetTickCount64() >= clipboardUntil) {
+        clipboardUntil = 0;
+        positionDock();
+    }
     if (virtualPanel.deadline) {
         if (GetTickCount64() >= virtualPanel.deadline) {
             virtualPanel.choose(RestoreMode);
@@ -731,6 +754,17 @@ bool zoomKey(WPARAM key, LPARAM flags, bool down) {
             localKeys[key] = false;
         return true;
     }
+    if (down && clipboardKeys && ctrlScan && !menu && allow && ownsInput() &&
+        (key == 'C' || key == 'V') && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) >= 0 &&
+        GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0) {
+        // Ctrl may still be held after selecting all in the remote application.
+        if (ctrlSent)
+            emit({2, ctrlScan, 0});
+        ctrlSent = false;
+        ctrlLocal = localKeys[key] = true;
+        emit({17, key == 'C' ? 2 : 3, selected});
+        return true;
+    }
     if (down && (ctrlScan || GetKeyState(VK_CONTROL) < 0) && GetKeyState(VK_MENU) >= 0 &&
         (key == '0' || key == '1' || key == VK_NUMPAD0 || key == VK_NUMPAD1)) {
         localKeys[key] = true;
@@ -739,8 +773,11 @@ bool zoomKey(WPARAM key, LPARAM flags, bool down) {
         zoomTo((key == '0' || key == VK_NUMPAD0) ? 0 : 1000);
         return true;
     }
-    if (down)
+    if (down) {
+        if (!menu && allow && ownsInput())
+            ctrlLocal = false;
         flushCtrl();
+    }
     return false;
 }
 bool zoomWheel(WPARAM state, LPARAM loc) {
@@ -829,6 +866,8 @@ void action(int id) {
     SetFocus(window);
     if (id == ControlAction && allow && canChangeOwner())
         emit({13, inputMode == Owner ? 3 : 2});
+    if ((id == ClipboardPull || id == ClipboardPaste) && allow && ownsInput() && clipboardAvailable)
+        emit({17, id == ClipboardPaste, selected});
     if (id >= MouseDelay && id < MouseDelay + 4)
         preferences.mouseDelay = delays[id - MouseDelay];
     if (id == Preset || id == More || id == Sound || id == InputMenu) {

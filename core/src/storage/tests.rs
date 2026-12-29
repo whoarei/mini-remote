@@ -71,6 +71,18 @@ fn future_database_and_interrupted_writes() -> Result<()> {
 }
 
 #[test]
+fn clipboard_follows_control_unless_switched_off() -> Result<()> {
+    let (_temp, p) = fixture()?;
+    let db = p.open()?;
+    assert!(clipboard_setting(&db)?);
+    for enabled in [false, true, false] {
+        set(&db, "clipboard_sharing", &json!(enabled))?;
+        assert_eq!(clipboard_setting(&p.open()?)?, enabled);
+    }
+    Ok(())
+}
+
+#[test]
 fn encrypted_backup_merges_preferences_only() -> Result<()> {
     let (t, p) = fixture()?;
     let mut db = p.open()?;
@@ -84,6 +96,8 @@ fn encrypted_backup_merges_preferences_only() -> Result<()> {
         true,
     )?;
     set(&db, "audio.json", &json!({"enabled":true}))?;
+    set(&db, "clipboard_sharing", &json!(true))?;
+    assert_eq!(get(&p.open()?, "clipboard_sharing")?, Some(json!(true)));
     set(&db, "receive_directory", &json!("/unsafe"))?;
     let id = "f".repeat(64);
     manage::action(
@@ -104,6 +118,7 @@ fn encrypted_backup_merges_preferences_only() -> Result<()> {
     assert_eq!(get(&db, "device-name")?, Some(json!("升级测试")));
     assert_eq!(websync(&p, &mut db, &json!({}), false)?["mainZoom"], "120");
     assert_eq!(get(&db, "adaptiveBitrate")?, Some(json!("false")));
+    assert!(get(&db, "clipboard_sharing")?.is_none());
     assert_eq!(get(&db, &format!("alias:{id}"))?, Some(json!("书房")));
     assert!(get(&db, "audio.json")?.is_none() && get(&db, "receive_directory")?.is_none());
     assert!(fs::read_dir(p.config.join("trusted"))?.next().is_none());

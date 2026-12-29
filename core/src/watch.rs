@@ -151,7 +151,13 @@ mod tests {
         ] {
             assert!(!allowed(&m));
         }
-        for op in [TextOp::Input, TextOp::Push, TextOp::Pull] {
+        for op in [
+            TextOp::Input,
+            TextOp::Push,
+            TextOp::Pull,
+            TextOp::Copy,
+            TextOp::Paste,
+        ] {
             assert!(!allowed(&Msg::Text {
                 lease: None,
                 epoch: 1,

@@ -84,9 +84,43 @@ static void checkTakeover(POINT mouse, POINT screen) {
     assert(!mouseGate.active && viewer_poll(&e) == 1 && e.type == 13);
     action(InputMenu);
     assert(hitDock(popupX + 32, 75) == ControlAction);
+    assert(hitDock(popupX + 32, 75 + optionHeight()) == ClipboardPull);
+    assert(hitDock(popupX + 32, 75 + 2 * optionHeight()) == ClipboardPaste);
     action(MouseDelay);
     assert(!menu && preferences.mouseDelay == 0);
     checkNoRemoteInput();
+    proc(window, ClipboardMode, 2, 0);
+    for (int paste : {0, 1}) {
+        shortcut(paste ? 'V' : 'C', 46 + paste);
+        assert(viewer_poll(&e) == 1 && e.type == 17 && e.a == paste + 2 && e.b == selected && e.version == 10);
+        assert(!viewer_poll(&e));
+        action(InputMenu);
+        action(paste ? ClipboardPaste : ClipboardPull);
+        assert(viewer_poll(&e) == 1 && e.type == 4);
+        assert(viewer_poll(&e) == 1 && e.type == 4);
+        assert(viewer_poll(&e) == 1 && e.type == 17 && e.a == paste);
+        assert(!viewer_poll(&e) && !menu);
+    }
+    sendState(Busy, 11);
+    shortcut('V', 47);
+    assert(!viewer_poll(&e));
+    sendState(Owner, 12);
+    key(VK_CONTROL, 29, true);
+    key('A', 30, true);
+    key('A', 30, false);
+    key('C', 46, true);
+    key('C', 46, true);
+    key('C', 46, false);
+    key(VK_CONTROL, 29, false);
+    for (int scan : {29, 30, -30, -29})
+        assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == abs(scan) && e.b == (scan > 0));
+    assert(viewer_poll(&e) == 1 && e.type == 17 && e.a == 2);
+    assert(!viewer_poll(&e));
+    proc(window, ClipboardMode, 0, 0);
+    shortcut('V', 47);
+    for (int scan : {29, 47, -47, -29})
+        assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == abs(scan) && e.b == (scan > 0));
+    proc(window, ClipboardMode, 1, 0);
     key(VK_CONTROL, 29, true);
     key('C', 46, true);
     key('C', 46, false);

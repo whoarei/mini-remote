@@ -146,6 +146,19 @@ def host():
     wait(lambda: clip.wait_for_text() == '发送给远端')
     clip.set_text('来自远端 🎯', -1)
     (root/'pushed').touch()
+    # A menu push must wait for the host clipboard before the paste chord.
+    wait(lambda: entry.get_text() == 'a本机粘贴 🌏')
+    assert clip.wait_for_text() == '本机粘贴 🌏'
+    clip.set_text('从菜单取回 ✓', -1)
+    (root/'menu-pasted').touch()
+    wait(lambda: entry.get_text() == 'a本机粘贴 🌏快捷键粘贴 ✓')
+    entry.set_text('远端选区 🌟')
+    entry.select_region(0, -1)
+    (root/'selection-ready').touch()
+    wait(lambda: (root/'selection-copied').exists())
+    entry.select_region(0, 0)
+    clip.set_text('不能回传的旧内容', -1)
+    (root/'empty-selection').touch()
     wait(lambda: (root/'revoke').exists())
     app.clipboard_enabled.set_active(False)
     app.settings.save(dict(app.settings.data, password=None))
@@ -217,8 +230,38 @@ def client():
     wait(lambda: (root/'pushed').exists())
     assert cli('client','clipboard','pull')['accepted']
     assert clip.wait_for_text() == '来自远端 🎯'
+    v = app.viewer
+    v.window.present()
+    v.window.get_window().focus(0)
+    wait(lambda: v.window.is_active())
+    app.cli_enabled.set_active(False)
+    clip.set_text('本机粘贴 🌏', -1)
+    v.clipboard_buttons[1].clicked()
+    wait(lambda: (root/'menu-pasted').exists())
+    v.clipboard_buttons[0].clicked()
+    wait(lambda: clip.wait_for_text() == '从菜单取回 ✓')
+    from types import SimpleNamespace
+    def shortcut(letter, hardware):
+        for key, code, down in [(m['Gdk'].KEY_Control_L, 37, True), (ord(letter), hardware, True),
+                                (ord(letter), hardware, False), (m['Gdk'].KEY_Control_L, 37, False)]:
+            v.key(None, SimpleNamespace(keyval=key, hardware_keycode=code, state=0), down)
+    wait(v.clipboard_shortcuts)
+    clip.set_text('快捷键粘贴 ✓', -1)
+    shortcut('v', 55)
+    wait(lambda: not v.text_pending and (root/'selection-ready').exists())
+    shortcut('c', 54)
+    wait(lambda: clip.wait_for_text() == '远端选区 🌟')
+    (root/'selection-copied').touch()
+    wait(lambda: (root/'empty-selection').exists())
+    shortcut('c', 54)
+    wait(lambda: not v.text_pending)
+    assert clip.wait_for_text() == '远端选区 🌟'
+    print('Ctrl+V pasted once, Ctrl+C copied the selection and ignored stale clipboard data', flush=True)
+    app.cli_enabled.set_active(True)
+    print('Viewer menu pasted and retrieved Unicode text with CLI disabled', flush=True)
     (root/'revoke').touch()
     wait(lambda: (root/'revoked').exists())
+    wait(lambda: not v.clipboard_shortcuts())
     assert cli('clipboard','pull',expected=1)['error']=='disabled'
     batch.write_text(json.dumps([['wait','stable','--stable-ms','120'],['clipboard','push'],['type','unreachable']]))
     failed=cli('run',str(batch),expected=1)

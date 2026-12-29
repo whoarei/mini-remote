@@ -123,6 +123,7 @@ pub(super) struct Once {
 
 pub(crate) struct Ui {
     pub(super) session: u32,
+    pub(super) clipboard: AtomicBool,
     pub(super) live: AtomicBool,
     pub(super) reviewing: AtomicBool,
     pub(super) events: SyncSender<Notice>,
@@ -232,6 +233,7 @@ impl DesktopLink {
         let (responses, rx) = mpsc::sync_channel(32);
         let ui = Arc::new(Ui {
             session,
+            clipboard: AtomicBool::new(false),
             live: AtomicBool::new(true),
             reviewing: AtomicBool::new(false),
             events: tx,
@@ -287,6 +289,11 @@ impl DesktopLink {
             Command::Action(line) => {
                 ensure!(line.len() <= 100);
                 match line.as_str() {
+                    "CLIPBOARD ON" | "CLIPBOARD OFF" => {
+                        self.ui
+                            .clipboard
+                            .store(line == "CLIPBOARD ON", Ordering::Release);
+                    }
                     "DISCONNECT_ALL" => {
                         for id in self.members.keys() {
                             disconnect(*id);

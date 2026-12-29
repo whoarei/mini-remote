@@ -94,6 +94,23 @@ extern "C" bool win_unicode(const wchar_t *text, size_t len) {
     }
     return SendInput(UINT(keys.size()), keys.data(), sizeof(INPUT)) == keys.size();
 }
+extern "C" uint32_t win_clip_sequence() { return GetClipboardSequenceNumber(); }
+extern "C" bool win_clip_shortcut(bool paste) {
+    if (!win_available() || session_bar::priority(GetTickCount64()))
+        return false;
+    // Submit the full chord together. Don't leave Ctrl held after a partial send.
+    INPUT keys[4]{};
+    for (int i = 0; i < 4; ++i) {
+        keys[i].type = INPUT_KEYBOARD;
+        keys[i].ki.dwExtraInfo = session_bar::InjectedTag;
+        keys[i].ki.wScan = i == 0 || i == 3 ? 29 : paste ? 47 : 46;
+        keys[i].ki.dwFlags = KEYEVENTF_SCANCODE | (i >= 2 ? KEYEVENTF_KEYUP : 0);
+    }
+    const UINT sent = SendInput(4, keys, sizeof(INPUT));
+    if (sent && sent < 4)
+        SendInput(2, keys + 2, sizeof(INPUT));
+    return sent == 4;
+}
 extern "C" size_t win_clip_read(wchar_t *text, size_t cap) {
     if (!win_available() || !OpenClipboard(nullptr))
         return 0;

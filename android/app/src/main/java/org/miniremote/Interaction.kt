@@ -4,6 +4,60 @@ import androidx.compose.runtime.*
 import kotlin.math.abs
 import kotlin.math.hypot
 
+internal fun validClipboardText(value: String) = value.toByteArray().size in 1..1536 &&
+    value.all { !it.isISOControl() || it in "\n\r\t" }
+
+/** Keep Ctrl local until the next key distinguishes a shortcut from ordinary input. */
+internal class ControllerKeys(
+    private val send: (Int, Boolean) -> Unit,
+    private val clipboard: (String) -> Unit
+) {
+    private var ctrl = 0
+    private var sent = false
+    private var consumed = false
+    private val shortcuts = mutableSetOf<Int>()
+
+    fun clear() {
+        ctrl = 0
+        sent = false
+        consumed = false
+        shortcuts.clear()
+    }
+    fun flush() {
+        if (ctrl != 0 && !sent) {
+            send(ctrl, true)
+            sent = true
+        }
+    }
+    fun key(scan: Int, down: Boolean, shared: Boolean, plainCtrl: Boolean) {
+        if (scan in shortcuts) {
+            if (!down) shortcuts.remove(scan)
+            return
+        }
+        if (scan == 29 || scan == 0x11d) {
+            if (down && ctrl == 0) ctrl = scan
+            if (!down && scan == ctrl) {
+                if (!consumed) flush()
+                if (sent) send(ctrl, false)
+                ctrl = 0
+                sent = false
+                consumed = false
+            }
+            return
+        }
+        if (down && shared && plainCtrl && ctrl != 0 && scan in 46..47) {
+            if (sent) send(ctrl, false)
+            sent = false
+            consumed = true
+            shortcuts.add(scan)
+            clipboard(if (scan == 46) "copy" else "paste")
+            return
+        }
+        if (down) flush()
+        send(scan, down)
+    }
+}
+
 /** Android touch is deliberate. Only external mouse hover needs an entry delay. */
 internal class MouseGate {
     var active = false

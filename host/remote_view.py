@@ -7,6 +7,7 @@ import struct
 import subprocess
 import threading
 import time
+from concurrent.futures import Future
 import gi
 from gi.repository import Gtk, Gdk, GLib, GdkPixbuf, Pango
 from pathlib import Path
@@ -181,6 +182,9 @@ class Viewer:
         self.switching = False
         self.text_supported = False
         self.text_pending = None
+        self.local_clipboard = True
+        self.remote_clipboard = None
+        self.paste_after_copy = False
         self.generation = time.monotonic_ns()
         self.displays = []
         self.dual = False
@@ -190,6 +194,7 @@ class Viewer:
         self.skipped_output = 0
         self.keys_down = set()
         self.pending_ctrl = set()
+        self.clipboard_keys = set()
         self.ctrl_local = False
         self.control = dict(mode='paused', version=0, owner=0)
         self.mouse_gate = MouseGate()
@@ -255,6 +260,12 @@ class Viewer:
         self.control_action = Gtk.Button()
         self.control_action.connect('clicked', self.toggle_control)
         panel.add(self.control_action)
+        self.clipboard_buttons = []
+        for op, title in [('pull', '取回远端剪贴板'), ('push', '粘贴本机文字')]:
+            button = Gtk.Button(label=title)
+            button.connect('clicked', lambda _, action=op: self.transfer_clipboard(action))
+            self.clipboard_buttons.append(button)
+            panel.add(button)
         panel.add(Gtk.Label(label='鼠标移入画面', xalign=0))
         delays = Gtk.ComboBoxText()
         for code, title in [(0,'立即转发'), (300,'持续移动 300 ms（推荐）'),
@@ -297,7 +308,15 @@ class Viewer:
         for name in ('motion-notify-event','button-press-event','button-release-event','scroll-event'):
             self.area.connect(name, self.mouse)
         self.area.connect('size-allocate', self.resize)
-        box.pack_start(self.display.mount(self.area), True, True, 0)
+        frame = Gtk.Overlay()
+        frame.add(self.display.mount(self.area))
+        self.clipboard_note = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START,
+                                        margin_top=8, no_show_all=True)
+        self.clipboard_note.get_style_context().add_class('app-notification')
+        self.clipboard_timer = None
+        frame.add_overlay(self.clipboard_note)
+        frame.set_overlay_pass_through(self.clipboard_note, True)
+        box.pack_start(frame, True, True, 0)
         self.worker = subprocess.Popen([HOST,'--view'],stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE)
         self.input.put(request)
@@ -408,6 +427,54 @@ class Viewer:
         self.control_action.set_label(action)
         self.control_action.set_sensitive(bool(self.control['version']) and
                                           mode in ('owner', 'free', 'busy', 'idle'))
+        for button in self.clipboard_buttons:
+            button.set_sensitive(self.text_supported and self.owns_input() and self.local_clipboard
+                                 and self.remote_clipboard is not False)
+
+    def clipboard_shortcuts(self):
+        return self.local_clipboard and self.remote_clipboard and self.text_supported and self.owns_input()
+
+    def set_clipboard(self, enabled, *, local=False):
+        if local:
+            self.local_clipboard = enabled
+        else:
+            self.remote_clipboard = enabled
+        if not enabled and self.text_pending and self.text_pending.interactive:
+            clipboard_text.finish(self, self.text_pending.nonce, 'disabled')
+        self.refresh_control()
+
+    def transfer_clipboard(self, op):
+        self.control_menu.popdown()
+        if (self.closed or not self.enabled or self.input_stalled or not self.owns_input()
+                or not self.local_clipboard or self.remote_clipboard is False):
+            return
+        if op == 'paste' and self.text_pending and self.text_pending.op == 'copy':
+            self.paste_after_copy = True
+            return
+
+        def hide():
+            self.clipboard_timer = None
+            self.clipboard_note.hide()
+            return False
+
+        def notify(reply):
+            if (self.closed or op == 'copy' or
+                    (op == 'paste' and (reply.get('accepted') or reply.get('error') == 'stale_frame'))):
+                return
+            if self.clipboard_timer:
+                GLib.source_remove(self.clipboard_timer)
+            success = '已取回远端剪贴板文字' if op == 'pull' else '已向远端发送粘贴快捷键'
+            message = {'invalid_text': '剪贴板没有可传输的短文本',
+                       'stale_frame': '焦点或画面已变化，操作已取消'}.get(reply.get('error'))
+            self.clipboard_note.set_text(message or reply.get('message', success))
+            self.clipboard_note.show()
+            self.clipboard_timer = GLib.timeout_add(2600, hide)
+
+        reply = clipboard_text.send(self, {'op': op}, interactive=True)
+        if isinstance(reply, Future):
+            reply.add_done_callback(lambda result: notify(result.result()))
+        else:
+            notify(reply)
 
     def leave_image(self, *_):
         if not self.mouse_gate.buttons:
@@ -433,6 +500,8 @@ class Viewer:
         self.mouse_gate = MouseGate()
         self.keys_down.clear()
         self.pending_ctrl.clear()
+        self.clipboard_keys.clear()
+        clipboard_text.cancel_interactive(self)
         self.ctrl_local = False
         self.refresh_control()
 
@@ -445,8 +514,10 @@ class Viewer:
         if self.closed:
             return True
         self.closed = True
+        if self.clipboard_timer:
+            GLib.source_remove(self.clipboard_timer)
         if self.text_pending:
-            clipboard_text.finish(self, self.text_pending[0], 'failed')
+            clipboard_text.finish(self, self.text_pending.nonce, 'failed')
         self.enabled = False
         while not self.input.empty():
             try:
@@ -485,6 +556,11 @@ class Viewer:
         self.ctrl_local = False
 
     def key(self, widget, event, down):
+        scan = scan_code(event.hardware_keycode)
+        if scan in self.clipboard_keys:
+            if not down:
+                self.clipboard_keys.discard(scan)
+            return True
         local = self.editing_local()
         if local and not self.picture_menu.get_visible():
             return False
@@ -498,6 +574,18 @@ class Viewer:
             return True
         if local:
             return False
+        if (down and scan in (46, 47) and self.clipboard_shortcuts()
+                and (self.pending_ctrl or self.keys_down) and self.keys_down <= {0x1d, 0x11d}
+                and not state & (Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SHIFT_MASK
+                                 | Gdk.ModifierType.MOD4_MASK)):
+            # Finish a previous chord (for example Ctrl+A) before copying.
+            for code in tuple(self.keys_down):
+                self.send_key(code, False)
+                self.pending_ctrl.add(code)
+            self.clipboard_keys.add(scan)
+            self.ctrl_local = True
+            self.transfer_clipboard('copy' if scan == 46 else 'paste')
+            return True
         if event.keyval == Gdk.KEY_F11:
             if down:
                 self.fullscreen()
@@ -505,7 +593,6 @@ class Viewer:
         if event.keyval == Gdk.KEY_F4 and event.state & Gdk.ModifierType.MOD1_MASK:
             self.close()
             return True
-        scan = scan_code(event.hardware_keycode)
         if self.enabled and not self.input_stalled and self.owns_input() and scan:
             # Wait for the next action to distinguish a local zoom gesture
             # from a remote Ctrl shortcut. Do not leak an unmatched key-up.
@@ -521,6 +608,7 @@ class Viewer:
                     if not self.pending_ctrl:
                         self.ctrl_local = False
             elif down:
+                clipboard_text.cancel_interactive(self)
                 self.flush_ctrl()
             if down or scan in self.keys_down:
                 self.send_key(scan, down)
@@ -545,6 +633,8 @@ class Viewer:
         x, y = int(event.x)-left, int(event.y)-top
         self.apply_shape(x,y)
         down = event.type == Gdk.EventType.BUTTON_PRESS
+        if down:
+            clipboard_text.cancel_interactive(self)
         if not (0 <= x < w and 0 <= y < h and
                 0 <= event.x < self.area.get_allocated_width() and
                 0 <= event.y < self.area.get_allocated_height()):
@@ -715,7 +805,7 @@ class Viewer:
             self.picture_controls = m.get('picture_controls',False)
             if not m.get('input_control') and not self.watch:
                 self.control['mode'] = 'owner'
-                self.refresh_control()
+            self.refresh_control()
             self.set_options_enabled(False)
         elif kind == 'input_state' and not self.watch:
             updated = m['status']
@@ -723,7 +813,7 @@ class Viewer:
             parked = self.mouse_gate.parked
             if updated != self.control:
                 if self.text_pending:
-                    clipboard_text.finish(self, self.text_pending[0], 'stale_frame')
+                    clipboard_text.finish(self, self.text_pending.nonce, 'stale_frame')
                 self.control = updated
                 if not self.owns_input():
                     self.picture_menu.virtual_state(None)
@@ -735,11 +825,14 @@ class Viewer:
                 self.apply_shape()
         elif kind == 'virtual_state' and not self.watch and self.enabled and m['epoch'] == self.epoch:
             self.picture_menu.virtual_state(m if self.owns_input() else None)
+        elif kind == 'clipboard_state' and not self.watch:
+            self.set_clipboard(m['enabled'])
         elif kind == 'text_result':
             clipboard_text.finish(self, m['request'], m['status'], m['value'])
         elif kind == 'audio_state':
             self.audio.update(m)
         elif kind == 'desktop_pending':
+            self.set_clipboard(False)
             self.picture_menu.virtual_state(None)
             if self.switching or m['epoch'] <= self.epoch:
                 raise ValueError()
@@ -756,7 +849,7 @@ class Viewer:
             self.stop_video()
             self.set_shape()
             if self.text_pending:
-                clipboard_text.finish(self, self.text_pending[0], 'failed')
+                clipboard_text.finish(self, self.text_pending.nonce, 'failed')
             self.label.set_text('正在更新远端桌面…')
         elif kind == 'displays':
             self.displays, self.dual = m['list'], m['dual']

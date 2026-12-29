@@ -68,7 +68,7 @@ async function cliCommand(q) {
     case 'host.stats':
       return host.peers.map(p=>({id:p.id,stats:hostSession.peers.get(p.id.split('-')[1])?.stats||null}));
     case 'host.access.status': return {
-       paused:hostPaused, clipboard:clipboardEnabled.checked,
+       paused:hostPaused, clipboard:await invoke('clipboard_setting'),
       confirm:false, password:!!accessPolicy.password,
       trusted_devices:accessPolicy.devices.length, trust_enabled:!!accessPolicy.trust_enabled,
       policy_readable:accessPolicy.readable !== false

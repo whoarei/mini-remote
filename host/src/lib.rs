@@ -10,7 +10,7 @@ mod layout;
 mod physical;
 mod text;
 #[cfg(windows)]
-pub use text::{clipboard_read, clipboard_write};
+pub use text::{clipboard_read, clipboard_sequence, clipboard_write};
 mod shared;
 use shared::{Subscription, Update};
 #[cfg(unix)]
@@ -468,6 +468,7 @@ fn stream_layout(
     #[cfg(windows)]
     let interactive = &mut live.interactive;
     let mut text = text::Transfer::default();
+    let mut clipboard_state = None;
     let mut desktop = access::desktop_state();
     while active() && !cancelled.load(Ordering::Acquire) {
         peer.pump()?;
@@ -564,6 +565,20 @@ fn stream_layout(
             && !input::editing()
             && !format_pending
             && last_frame.elapsed() < Duration::from_secs(1);
+        if peer.clipboard_keys && !waiting {
+            let shared = text::allowed();
+            #[cfg(windows)]
+            let shared = if unattended() {
+                interactive.as_ref().is_some_and(system::Media::clipboard)
+            } else {
+                shared
+            };
+            let enabled = shared && !desktop.locked && !desktop.transitioning;
+            if clipboard_state != Some(enabled) {
+                peer.send(&Msg::ClipboardState { enabled })?;
+                clipboard_state = Some(enabled);
+            }
+        }
         if let Some(lease) = text.pending_lease() {
             // On X11 GTK may finish claiming the selection after a transfer.
             // Keep the same permit through the final paste.
@@ -659,7 +674,7 @@ fn stream_layout(
                     request,
                     op,
                     value,
-                } if peer.text => {
+                } if peer.text && (!op.shortcut() || peer.clipboard_keys) => {
                     let Some(mut permit) = member.as_ref().and_then(|m| m.permit(lease)) else {
                         text::result(peer, request, "not_ready", String::new())?;
                         continue;

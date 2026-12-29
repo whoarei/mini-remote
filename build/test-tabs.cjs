@@ -85,7 +85,14 @@ async function run() {
             if (cmd === 'cli_reply') return window.resolveCli(args.response);
             if (cmd === 'cli_show') return;
             if (cmd === 'set_access_paused') {window.savedPause=args.paused;return}
-            if (cmd === 'remote_input_active') return false;
+            if (cmd === 'remote_input_active') return !!window.remoteActive;
+            if (cmd === 'clipboard_setting') {
+              if (args?.enabled !== undefined) {
+                if (window.clipboardSaveFailed) throw '无法保存设置';
+                sessionStorage.setItem('clipboard', String(args.enabled));
+              }
+              return sessionStorage.getItem('clipboard') !== 'false';
+            }
             if (cmd === 'access_change') {window.savedAccess=args.change;return {devices:[]}}
             if (cmd === 'access_status') return {devices:[],confirm:true,paused:!!window.savedPause};
             if (cmd === 'audio_settings') return [{
@@ -255,6 +262,9 @@ async function run() {
     await click('#settings');
     const frequency = get('#update-frequency');
     const adaptive = get('#adaptive-bitrate');
+    const clipboard = get('#clipboard-enabled');
+    assert(await clipboard.isChecked());
+    await clipboard.uncheck();
     assert(await adaptive.isChecked());
     await adaptive.uncheck();
     assert.equal(await page.evaluate(() => localStorage.adaptiveBitrate), 'false');
@@ -287,6 +297,8 @@ async function run() {
     });
     await page.reload();
     await get('#version').waitFor();
+    assert(!await clipboard.isChecked());
+    await clipboard.check();
     assert.equal(await adaptive.isChecked(), false);
     await adaptive.check();
     assert.equal(await frequency.inputValue(), '0');
@@ -504,7 +516,7 @@ async function run() {
       await page.keyboard.press('Control+'+(i+1));
       assert.equal((await get('nav [aria-selected=true]').textContent()).trim(),contract.tabs[i]);
     }
-    assert(await get('#cli-enabled').isChecked() && !await get('#clipboard-enabled').isChecked());
+    assert(await get('#cli-enabled').isChecked() && await clipboard.isChecked());
     assert.equal(await page.evaluate(()=>window.checks),0);
     await click('#audio-settings');
     assert.equal(await get('#audio-enabled').isChecked(),false);
@@ -828,13 +840,19 @@ async function run() {
     assert.equal(report.diagnostics.schema,contract.diagnosis.schema);
     assert.equal((await cli('host.capabilities')).displays,2);
     assert.equal((await cli('host.audio.devices'))[0].id,'a');
-    assert.equal((await cli('host.access.status')).clipboard,false);
+    assert.equal((await cli('host.access.status')).clipboard,true);
     assert.equal((await cli('host.pause')).accepted,true);
     assert.equal(await page.evaluate(()=>window.savedPause),true);
     assert.equal((await cli('host.resume')).accepted,true);
     assert.equal(await page.evaluate(()=>window.savedPause),false);
     await startHost();
-    assert(await get('#clipboard-enabled').isDisabled());
+    await page.evaluate(()=>window.eventFromWorker('READY'));
+    await click('#settings');
+    assert(await clipboard.isEnabled());
+    await clipboard.check();
+    assert.equal((await cli('host.access.status')).clipboard,true);
+    await clipboard.uncheck();
+    assert.equal((await cli('host.access.status')).clipboard,false);
     await page.evaluate(()=>window.eventFromWorker('APPROVE once 192.168.1.36 password 1'));
     const [pending] = await cli('host.requests');
     assert.equal(pending.ip,'192.168.1.36');
@@ -844,6 +862,21 @@ async function run() {
     const [session] = await cli('host.sessions');
     assert.equal(session.state,'connected');
     await click('#settings');
+    await page.evaluate(()=>{window.clipboardSaveFailed=true});
+    await clipboard.click();
+    assert(!await clipboard.isChecked() && await clipboard.isEnabled());
+    await page.evaluate(()=>{window.clipboardSaveFailed=false;window.remoteActive=true});
+    const prompts=[];
+    const unexpectedPrompt=d=>{ prompts.push(d.message());return d.dismiss(); };
+    page.on('dialog',unexpectedPrompt);
+    for (const enabled of [true,false,true,false]) {
+      await clipboard.setChecked(enabled);
+      assert.equal((await cli('host.access.status')).clipboard,enabled);
+      assert.equal((await cli('host.sessions'))[0].id,session.id);
+    }
+    page.off('dialog',unexpectedPrompt);
+    assert.deepEqual(prompts,[]);
+    await page.evaluate(()=>{window.remoteActive=false});
     assert.equal((await cli('host.access.settings')).accepted,true);
     assert(await get('#host #access-policy').isVisible());
     assert(await get('#peers').isVisible());

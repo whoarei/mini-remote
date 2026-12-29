@@ -12,13 +12,17 @@ use std::{
     process::{ChildStdin, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        LazyLock, Mutex,
     },
     time::Instant,
 };
 use tauri::Manager;
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+// Take this lock before SESSION. A new pipe sees the latest choice even if
+// the user flips the switch while its worker is still starting.
+pub(crate) static CLIPBOARD: LazyLock<Mutex<bool>> =
+    LazyLock::new(|| Mutex::new(mini_core::storage::clipboard_sharing()));
 
 // Only a worker that reached CONNECTED can issue a bounded restart ticket.
 // Neither the key nor the ticket crosses the WebView boundary.
@@ -38,7 +42,7 @@ pub struct Session {
     pub activity: Activity,
     pub pause_on_exit: bool,
     input: Input,
-    clipboard_disabled: bool,
+    watch: bool,
     pending: Option<Review>,
     closing: bool,
     standby: bool,
@@ -51,7 +55,7 @@ impl Session {
             activity,
             pause_on_exit: false,
             input: Input::Starting,
-            clipboard_disabled: false,
+            watch: false,
             pending: None,
             closing: false,
             standby: false,
@@ -64,6 +68,16 @@ impl Session {
             Input::Running(pipe) => Ok(pipe),
             _ => Err("会话正在启动或已结束".into()),
         }
+    }
+
+    fn apply_clipboard(&mut self, enabled: bool) -> std::io::Result<()> {
+        if !self.watch {
+            if let Input::Running(pipe) = &mut self.input {
+                let state = if enabled { "ON" } else { "OFF" };
+                writeln!(pipe, "CLIPBOARD {state}")?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn stopped(&self) -> bool {
@@ -237,7 +251,6 @@ pub enum DesktopMode {
 pub fn share(
     window: tauri::Window,
     ip: std::net::Ipv4Addr,
-    clipboard: bool,
     access: Option<DesktopMode>,
     watch: Option<serde_json::Value>,
     request: Option<serde_json::Value>,
@@ -260,6 +273,7 @@ pub fn share(
         }
         let mut host = Session::new(activity);
         host.standby = access.is_some();
+        host.watch = watch.is_some();
         sessions.host = Some(host);
         GENERATION.fetch_add(1, Ordering::Release);
         sessions.activity()
@@ -269,7 +283,7 @@ pub fn share(
     let events = status.clone();
     let worker = tauri::async_runtime::spawn_blocking(move || {
         let _clear = clear;
-        let result = share_worker(window, ip, clipboard, access, watch, request, &events);
+        let result = share_worker(window, ip, access, watch, request, &events);
         if SESSION
             .lock()
             .unwrap()
@@ -301,7 +315,6 @@ pub fn share(
 fn share_worker(
     window: tauri::Window,
     ip: std::net::Ipv4Addr,
-    clipboard: bool,
     access: Option<DesktopMode>,
     watch: Option<serde_json::Value>,
     request: Option<serde_json::Value>,
@@ -377,13 +390,11 @@ fn share_worker(
     let mut pipe = worker.stdin.take().unwrap();
     let prepare = || -> Result<bool> {
         writeln!(pipe, "{policy}")?;
+        let clipboard = CLIPBOARD.lock().unwrap();
         let mut guard = SESSION.lock().unwrap();
         let host = guard.host.as_mut().unwrap();
         if host.stopped() {
             return Ok(false);
-        }
-        if clipboard && !viewing && !host.clipboard_disabled {
-            writeln!(pipe, "CLIPBOARD ON")?;
         }
         #[cfg(target_os = "linux")]
         {
@@ -398,6 +409,9 @@ fn share_worker(
             writeln!(pipe, "DESKTOP {}", state.state)?;
         }
         host.input = Input::Running(pipe);
+        if *clipboard {
+            host.apply_clipboard(true)?;
+        }
         Ok(true)
     };
     match prepare() {
@@ -555,15 +569,48 @@ fn share_worker(
     Ok(())
 }
 
-#[tauri::command]
-pub fn disable_clipboard() -> Result<(), String> {
-    if let Some(active) = SESSION.lock().map_err(|_| "无法读取会话")?.host.as_mut() {
-        active.clipboard_disabled = true;
-        if let Input::Running(pipe) = &mut active.input {
-            writeln!(pipe, "CLIPBOARD OFF").map_err(|_| "无法通知被控会话")?;
+fn notify_clipboard(enabled: bool) -> Result<(), String> {
+    let mut sessions = SESSION.lock().map_err(|_| "无法读取会话")?;
+    let state = if enabled { "ON" } else { "OFF" };
+    for viewer in sessions.viewers.values_mut().filter(|v| !v.watch) {
+        if let Some(pipe) = &mut viewer.pipe {
+            let _ = writeln!(pipe, "CLIPBOARD {state}");
+        }
+    }
+    if let Some(active) = sessions.host.as_mut() {
+        if active.apply_clipboard(enabled).is_err() {
+            // Drop a broken pipe so the worker cannot keep a stale grant.
+            active.input = Input::Stopped;
+            return Err("无法通知被控进程，正在结束本次被控".into());
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn clipboard_setting(enabled: Option<bool>) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut current = CLIPBOARD.lock().map_err(|_| "无法读取剪贴板设置")?;
+        let Some(enabled) = enabled else {
+            return Ok(*current);
+        };
+        if enabled {
+            mini_core::storage::save_clipboard_sharing(true)
+                .map_err(|_| "无法保存设置，未开启剪贴板共享")?;
+            *current = true;
+            notify_clipboard(true)?;
+        } else {
+            // Revoke before disk I/O, including when the database is busy.
+            *current = false;
+            let notified = notify_clipboard(false);
+            mini_core::storage::save_clipboard_sharing(false)
+                .map_err(|_| "本次运行已关闭共享，重启后请检查剪贴板设置")?;
+            notified?;
+        }
+        Ok(enabled)
+    })
+    .await
+    .map_err(|_| "剪贴板设置服务异常")?
 }
 
 #[tauri::command]
@@ -596,6 +643,43 @@ pub fn disconnect_peer(id: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_updates_the_same_pipe_and_skips_watch_sessions() {
+        // Echo worker commands without accessing the desktop or its clipboard.
+        #[cfg(windows)]
+        let mut echo = std::process::Command::new("findstr.exe");
+        #[cfg(windows)]
+        echo.arg("CLIPBOARD");
+        #[cfg(unix)]
+        let mut echo = std::process::Command::new("cat");
+        let mut child = echo
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut host = Session::new(Activity::Listening);
+        host.input = Input::Running(child.stdin.take().unwrap());
+        host.apply_clipboard(true).unwrap();
+        host.activity = Activity::Hosting;
+        host.apply_clipboard(false).unwrap();
+        host.apply_clipboard(true).unwrap();
+        host.watch = true;
+        host.activity = Activity::Starting;
+        host.apply_clipboard(true).unwrap();
+        host.activity = Activity::Sharing;
+        host.apply_clipboard(true).unwrap();
+        drop(host);
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["CLIPBOARD ON", "CLIPBOARD OFF", "CLIPBOARD ON"]
+        );
+    }
 
     #[test]
     fn close_only_cancels_the_first_connection() {

@@ -369,11 +369,11 @@ impl Session {
             } if self.accepts_input(epoch, lease) => {
                 ensure!(self.peer.text, "对方不支持文本操作");
                 ensure!(
-                    if action == TextOp::Pull {
-                        value.is_empty()
-                    } else {
-                        mini_core::valid_text(&value)
-                    },
+                    !action.shortcut() || self.peer.clipboard_keys,
+                    "对方不支持跨设备复制粘贴"
+                );
+                ensure!(
+                    action.valid_request(&value),
                     "内容为空、包含控制字符或超过 1536 字节"
                 );
                 Some(Msg::Text {
@@ -439,6 +439,7 @@ impl Session {
             Msg::AudioState { .. } => self.audio.update(&m),
             Msg::Cursor { epoch, id, .. } if self.enabled(*epoch) && *id == self.view.id => {}
             Msg::TextResult { .. } if self.peer.text => {}
+            Msg::ClipboardState { .. } if self.peer.clipboard_keys => {}
             Msg::Restarting => bail!("电脑正在重启服务，请稍后重新连接"),
             Msg::Stop => bail!("对方已结束远控"),
             _ => return Ok(()),

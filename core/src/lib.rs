@@ -91,6 +91,25 @@ pub enum TextOp {
     Input,
     Push,
     Pull,
+    // Only after negotiating clipboard keys. Copy requires a fresh selection,
+    // whereas Pull reads whatever is already on the clipboard.
+    Copy,
+    Paste,
+}
+impl TextOp {
+    pub fn returns_text(self) -> bool {
+        matches!(self, Self::Pull | Self::Copy)
+    }
+    pub fn shortcut(self) -> bool {
+        matches!(self, Self::Copy | Self::Paste)
+    }
+    pub fn valid_request(self, value: &str) -> bool {
+        if self.returns_text() {
+            value.is_empty()
+        } else {
+            valid_text(value)
+        }
+    }
 }
 
 /// Physical pixels and scanout frequency. Independent of VideoOptions (encoding).
@@ -132,6 +151,9 @@ pub enum Msg {
     },
     InputState {
         status: control::Status,
+    },
+    ClipboardState {
+        enabled: bool,
     },
     InputRequest {
         epoch: u32,

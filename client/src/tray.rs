@@ -419,7 +419,7 @@ fn theme_icon_in_webview() {
         document.dispatchEvent(new KeyboardEvent('keydown', {key:'=', ctrlKey:true}));
         zoomed.then(() => window.runtimeDiagnostics.read()).then(report=>{
           if(report.schema!==1 || report.checks.length!==5 || !report.summary) throw Error('diagnostics unavailable');
-          return runHost({ip:'127.0.0.1',clipboard:false,standby:false,watch:null}, ()=>{});
+          return runHost({ip:'127.0.0.1',standby:false,watch:null}, ()=>{});
         })
           .then(()=> 'unexpected success', String)
           .then(result=>invoke('report_result',{result}));

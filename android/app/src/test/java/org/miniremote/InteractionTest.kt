@@ -4,6 +4,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InteractionTest {
+    @Test fun clipboardChordsDoNotDuplicateKeysOrOverrideOtherShortcuts() {
+        val keys = mutableListOf<Int>()
+        val commands = mutableListOf<String>()
+        val k = ControllerKeys({ scan, down -> keys.add(if (down) scan else -scan) }, commands::add)
+        for (code in listOf(29, 30, -30, 46, 46, -46, 47, -47, -29)) {
+            k.key(kotlin.math.abs(code), code > 0, true, true)
+        }
+        assertEquals(listOf(29, 30, -30, -29), keys)
+        assertEquals(listOf("copy", "paste"), commands)
+        for (shared in listOf(true, false)) {
+            keys.clear()
+            for (code in listOf(29, 46, -46, -29)) {
+                k.key(kotlin.math.abs(code), code > 0, shared, !shared)
+            }
+            assertEquals(listOf(29, 46, -46, -29), keys)
+        }
+        assertTrue(validClipboardText("好".repeat(512)))
+        assertFalse(validClipboardText("好".repeat(513)))
+        assertFalse(validClipboardText("a\u0000b"))
+    }
+
     @Test fun continuousHoverRequiresTimeAndDistance() {
         val gate = MouseGate()
         assertFalse(gate.move(0, 0, 0, 300))

@@ -8,6 +8,7 @@
 #include <string>
 static std::vector<INPUT> captured;
 static HGLOBAL fakeClip;
+static DWORD fakeSequence = 23;
 static UINT captureKeys(UINT count, INPUT *events, int size) {
     assert(size == sizeof(INPUT));
     captured.assign(events, events + count);
@@ -23,6 +24,7 @@ static BOOL emptyTestClipboard() {
 static HANDLE writeTestClipboard(UINT fmt, HANDLE data) {
     assert(fmt == CF_UNICODETEXT);
     fakeClip = (HGLOBAL)data;
+    ++fakeSequence;
     return data;
 }
 static HANDLE readTestClipboard(UINT fmt) {
@@ -49,7 +51,17 @@ static BOOL setTestPosition(int x, int y) {
 #define SetClipboardData writeTestClipboard
 #define EmptyClipboard emptyTestClipboard
 #define CloseClipboard() TRUE
+#define GetClipboardSequenceNumber() fakeSequence
+// Supply both desktop states in-process. The fixture never needs a real
+// unlocked console (e.g. when running under a locked CI account).
+#define MR_DESKTOP_AGENT
+static bool bindIndicatorThread() { return false; }
 #include "../native/windows_host.cpp"
+namespace {
+bool testUnlocked = true;
+bool activeSession() { return true; }
+bool defaultDesktop() { return testUnlocked; }
+}
 
 int main() {
     BYTE sample[24+128*128*4]{};
@@ -81,12 +93,26 @@ int main() {
         assert(ev.ki.wScan == text[i / 2]);
         assert(ev.ki.dwFlags == (KEYEVENTF_UNICODE | (i % 2 ? KEYEVENTF_KEYUP : 0)));
     }
+    for (bool paste : {false, true}) {
+        assert(win_clip_shortcut(paste) && captured.size() == 4);
+        for (size_t i = 0; i < 4; ++i) {
+            assert(captured[i].ki.wScan == (i == 0 || i == 3 ? 29 : paste ? 47 : 46));
+            assert(captured[i].ki.dwFlags == (KEYEVENTF_SCANCODE | (i >= 2 ? KEYEVENTF_KEYUP : 0)));
+        }
+    }
+    assert(win_clip_sequence() == 23);
     assert(win_clip_write(text.c_str(), text.size()));
+    assert(win_clip_sequence() == 24);
     wchar_t out[1537]{};
     assert(win_clip_read(out, 2) == 0);
     assert(win_clip_read(out, 1537) == text.size() && text == out);
     assert(!win_unicode(text.c_str(), 1537));
     assert(!win_clip_write(text.c_str(), 1537));
+    testUnlocked = false;
+    assert(!win_clip_shortcut(false) && !win_clip_shortcut(true));
+    assert(!win_clip_write(L"blocked", 7));
+    assert(win_clip_read(out, 1537) == 0);
+    assert(!win_unicode(text.c_str(), text.size()));
     emptyTestClipboard();
     puts("Unicode packets, surrogate pairs and bounded clipboard roundtrip passed");
 }

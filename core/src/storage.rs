@@ -325,6 +325,24 @@ pub(crate) fn seen(peer: &str) -> Result<()> {
 pub fn value(key: &str) -> Option<Value> {
     get(&Paths::local().ok()?.open().ok()?, key).ok().flatten()
 }
+// No saved choice means the user follows the normal remote-control permission.
+// Do not silently undo an explicit opt-out if the database cannot be read.
+pub fn clipboard_sharing() -> bool {
+    Paths::local()
+        .and_then(|p| p.open())
+        .and_then(|db| clipboard_setting(&db))
+        .unwrap_or(false)
+}
+fn clipboard_setting(db: &Connection) -> Result<bool> {
+    Ok(get(db, "clipboard_sharing")?.is_none_or(|v| v == true))
+}
+pub fn save_clipboard_sharing(enabled: bool) -> Result<()> {
+    set(
+        &Paths::local()?.open()?,
+        "clipboard_sharing",
+        &json!(enabled),
+    )
+}
 pub fn mirror(path: &Path) -> Result<()> {
     let paths = Paths::local()?;
     let key = path

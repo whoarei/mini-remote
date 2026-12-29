@@ -74,6 +74,10 @@ async function run(){
      onDragDropEvent:async cb=>{window.nativeDrop=cb}
     })},
     core:{Channel:class{},invoke:async(cmd,args,options)=>{
+     if(cmd==='clipboard_setting'){
+      if(args?.enabled!==undefined)window.sharingText=args.enabled;
+      return window.sharingText!==false;
+     }
      if(window.__MINI_LINUX__){
       if(cmd==='desktop_state')return {state:'OPEN'};
       if(cmd==='login_setting')return true;
@@ -277,6 +281,9 @@ async function run(){
   await click('#direct-deny');
   await click('#out');await shot('deepin-remote');
   await click('#settings');await shot('deepin-settings');
+  assert(await get('#clipboard-enabled').isChecked());
+  await get('#clipboard-enabled').uncheck();
+  assert.equal(await page.evaluate(()=>window.sharingText),false);
   await page.evaluate(data=>{window.report=data},contract.diagnosis);
   await click('#diagnose');await get('#diag-checks strong').first().waitFor();
   await shot('deepin-diagnostics');

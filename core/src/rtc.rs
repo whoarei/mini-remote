@@ -36,6 +36,7 @@ fn check(n: i32) -> Result<i32> {
 }
 const CURSOR_ATTRIBUTE: &str = "a=x-mini-cursor-shape:1";
 const VIRTUAL_ATTRIBUTE: &str = "a=x-mini-virtual:1";
+const CLIPBOARD_KEYS: &str = "a=x-mini-clipboard-keys:1";
 const DESKTOP_PLATFORM: bool = cfg!(any(target_os = "linux", target_os = "windows"));
 
 fn supports_virtual(sdp: &str, modern: bool, handoff: bool, input_control: bool) -> bool {
@@ -48,6 +49,9 @@ fn supports_virtual(sdp: &str, modern: bool, handoff: bool, input_control: bool)
 
 fn supports_cursor(sdp: &str, view_only: bool) -> bool {
     !view_only && sdp.lines().any(|line| line == CURSOR_ATTRIBUTE)
+}
+fn supports_clipboard_keys(sdp: &str, text: bool, input_control: bool) -> bool {
+    text && input_control && sdp.lines().any(|line| line == CLIPBOARD_KEYS)
 }
 fn clean_sdp(sdp: &str, ip: Ipv4Addr) -> Result<String> {
     let mut out = String::new();
@@ -147,6 +151,7 @@ pub struct Peer {
     network_feedback: bool,
     adaptive: bool,
     pub text: bool,
+    pub clipboard_keys: bool,
     pub audio: bool,
     pub handoff: bool,
     pub input_control: bool,
@@ -192,6 +197,7 @@ impl Peer {
             adaptive: !host && crate::storage::value("adaptiveBitrate") != Some(json!("false")),
             view_only: signal.view_only,
             text: false,
+            clipboard_keys: false,
             audio: false,
             handoff: false,
             input_control: false,
@@ -238,6 +244,7 @@ impl Peer {
                     sdp.insert_str(at + 2, &format!("{VIRTUAL_ATTRIBUTE}\r\n"));
                 }
                 sdp.insert_str(at + 2, "a=x-mini-text:1\r\n");
+                sdp.insert_str(at + 2, &format!("{CLIPBOARD_KEYS}\r\n"));
                 sdp.insert_str(at + 2, &format!("{CURSOR_ATTRIBUTE}\r\n"));
                 if !host {
                     sdp.insert_str(at + 2, "a=x-mini-opus:1\r\n");
@@ -263,6 +270,7 @@ impl Peer {
             p.handoff = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-handoff:1");
             p.input_control =
                 !s.view_only && sdp.lines().any(|line| line == "a=x-mini-input-control:1");
+            p.clipboard_keys = supports_clipboard_keys(&sdp, p.text, p.input_control);
             p.virtual_display = supports_virtual(&sdp, s.modern, p.handoff, p.input_control);
             p.audio = !s.view_only && host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
             let text = CString::new(sdp)?;
@@ -479,6 +487,19 @@ mod tests {
         assert!(native_port(&local.replace("38888", "0")).is_err());
         assert!(native_port(&format!("{local}{}", local.replace("38888", "513"))).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn clipboard_keys_require_both_permissions_and_matching_protocol() {
+        assert!(supports_clipboard_keys(CLIPBOARD_KEYS, true, true));
+        assert!(!supports_clipboard_keys(CLIPBOARD_KEYS, false, true));
+        assert!(!supports_clipboard_keys(CLIPBOARD_KEYS, true, false));
+        assert!(!supports_clipboard_keys("a=x-mini-text:1", true, true));
+        assert!(!supports_clipboard_keys(
+            "a=x-mini-clipboard-keys:11",
+            true,
+            true
+        ));
     }
 
     #[test]

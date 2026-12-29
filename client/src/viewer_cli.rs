@@ -11,11 +11,39 @@ use std::{
 extern "C" {
     fn viewer_rgb(dst: *mut u8, width: i32, height: i32) -> i32;
     fn viewer_probe(dst: *mut u8, capacity: i32, width: i32, height: i32) -> i32;
+    fn viewer_clipboard(message: *const u16);
+    fn viewer_clipboard_mode(mode: u32);
+    fn viewer_foreground() -> bool;
 }
+fn notice(message: &str) {
+    let text: Vec<_> = message.encode_utf16().chain([0]).collect();
+    unsafe { viewer_clipboard(text.as_ptr()) }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TextTarget {
+    pub epoch: u32,
+    pub id: u32,
+    pub lease: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct PendingText {
+    request: u64,
+    cli: Option<u64>,
+    op: TextOp,
+    target: TextTarget,
+    started: Instant,
+    local_sequence: Option<u32>,
+    paste_after_copy: bool,
+}
+
 pub struct ViewerState {
     pub size: (u32, u32),
     started: u128,
-    pending: Option<(u64, TextOp, u32, Instant)>,
+    next_text: u64,
+    clipboard_mode: u32,
+    pending: Option<PendingText>,
 }
 pub struct Context<'a> {
     pub control: mini_core::control::Status,
@@ -74,6 +102,8 @@ impl ViewerState {
         Self {
             size: (0, 0),
             pending: None,
+            next_text: 0,
+            clipboard_mode: u32::MAX,
             started: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -96,37 +126,174 @@ impl ViewerState {
         }
         let _ = writeln!(std::io::stdout(), "CLI {id} {value}");
     }
-    pub fn complete(&mut self, id: u64, status: &str, value: &str, epoch: u32, ready: bool) {
-        let Some((request, op, issued, start)) = self.pending else {
-            return;
+    fn start_text(
+        &mut self,
+        peer: &Peer,
+        target: TextTarget,
+        op: TextOp,
+        input: Option<&str>,
+        cli: Option<u64>,
+    ) -> Result<(), (&'static str, &'static str)> {
+        if peer.view_only() || !peer.text {
+            return Err(("unsupported", "被控端不支持文本传输"));
+        }
+        if self.pending.is_some() {
+            return Err(("busy", "文本操作进行中"));
+        }
+        if op.shortcut() && (cli.is_some() || !peer.clipboard_keys || self.clipboard_mode != 2) {
+            return Err(("unsupported", "此连接未启用跨设备复制粘贴"));
+        }
+        let value = match op {
+            TextOp::Pull | TextOp::Copy => String::new(),
+            TextOp::Push | TextOp::Paste => mini_host::clipboard_read()
+                .ok_or(("invalid_text", "本机剪贴板没有可传输的短文本"))?,
+            TextOp::Input => input
+                .filter(|s| valid_text(s))
+                .ok_or(("invalid_args", "无效的控制参数"))?
+                .to_owned(),
         };
-        if request != id {
+        // Menu actions and CLI commands share the same sequence and pending slot.
+        self.next_text += 1;
+        let request = self.next_text;
+        let local_sequence = (op == TextOp::Copy).then(mini_host::clipboard_sequence);
+        peer.send(&Msg::Text {
+            lease: target.lease,
+            epoch: target.epoch,
+            id: target.id,
+            request,
+            op,
+            value,
+        })
+        .map_err(|_| ("failed", "文本通道不可用"))?;
+        self.pending = Some(PendingText {
+            request,
+            cli,
+            op,
+            target,
+            started: Instant::now(),
+            local_sequence,
+            paste_after_copy: false,
+        });
+        Ok(())
+    }
+    pub fn set_clipboard(&mut self, local: bool, remote: Option<bool>) {
+        // Old peers can still service explicit menu actions. Only the new
+        // negotiated protocol can distinguish a fresh copy from old text.
+        let mode = match (local, remote) {
+            (false, _) | (_, Some(false)) => 0,
+            (true, None) => 1,
+            (true, Some(true)) => 2,
+        };
+        if mode != self.clipboard_mode {
+            self.clipboard_mode = mode;
+            if mode == 0 && self.pending.is_some_and(|p| p.cli.is_none()) {
+                self.invalidate_input();
+            }
+            unsafe { viewer_clipboard_mode(mode) }
+        }
+    }
+    pub fn clipboard(&mut self, peer: &Peer, target: TextTarget, action: i32) {
+        if self.clipboard_mode == 0 || !unsafe { viewer_foreground() } {
             return;
         }
+        let op = match action {
+            0 => TextOp::Pull,
+            1 => TextOp::Push,
+            2 => TextOp::Copy,
+            3 => TextOp::Paste,
+            _ => return,
+        };
+        if let Some(p) = self.pending.as_mut() {
+            if op == TextOp::Paste && p.op == TextOp::Copy && p.target == target {
+                p.paste_after_copy = true;
+                return;
+            }
+        }
+        if let Err((_, message)) = self.start_text(peer, target, op, None, None) {
+            notice(message);
+        }
+    }
+    pub fn complete(
+        &mut self,
+        id: u64,
+        status: &str,
+        value: &str,
+        active: Option<(&Peer, TextTarget)>,
+    ) {
+        let Some(p) = self.pending.filter(|p| p.request == id) else {
+            return;
+        };
         self.pending = None;
-        let reply = if start.elapsed() > Duration::from_secs(4) {
+        let active = active.filter(|(_, target)| *target == p.target);
+        // A user may have switched to a local editor immediately after Ctrl+C.
+        // Accept the result there only if nothing newer was copied locally.
+        let unchanged = match p.local_sequence {
+            Some(seq) => seq == mini_host::clipboard_sequence(),
+            None => p.cli.is_some() || unsafe { viewer_foreground() },
+        };
+        let reply = if p.started.elapsed() > Duration::from_secs(4) {
             json!({"error":"timeout","message":"未收到文本确认，请检查远端后再试"})
-        } else if issued != epoch || !ready {
+        } else if active.is_none() || !unchanged {
             json!({"error":"stale_frame","message":"视图已变化"})
         } else if status == "disabled" {
-            json!({"error":"disabled","message":"被控端未开启文本剪贴板"})
-        } else if status != "ok" || (op == TextOp::Pull && !mini_host::clipboard_write(value)) {
+            json!({"error":"disabled","message":"请在被控端开启共享文本剪贴板"})
+        } else if status != "ok" || (p.op.returns_text() && !mini_host::clipboard_write(value)) {
             json!({"error":"failed","message":"文本操作未完成，请检查剪贴板格式和权限"})
         } else {
             json!({"accepted":true})
         };
-        let _ = writeln!(std::io::stdout(), "CLI {id} {reply}");
+        if let Some(cli) = p.cli {
+            let _ = writeln!(std::io::stdout(), "CLI {cli} {reply}");
+            return;
+        }
+        // Ctrl+C can also mean "interrupt" in a terminal.
+        if (p.op == TextOp::Copy && (!p.paste_after_copy || !unsafe { viewer_foreground() }))
+            || (p.op == TextOp::Paste && reply["error"] == "stale_frame")
+        {
+            return;
+        }
+        if let Some(message) = reply["message"].as_str() {
+            notice(message);
+        } else if p.op == TextOp::Pull {
+            notice("已取回远端剪贴板文字");
+        } else if let Some((peer, target)) = active.filter(|_| p.op != TextOp::Paste) {
+            // Manual push or a fast Ctrl+C, Ctrl+V pair awaiting its new copy.
+            for (scan, down) in [(29, true), (47, true), (47, false), (29, false)] {
+                if peer
+                    .send(&Msg::Key {
+                        lease: target.lease,
+                        epoch: target.epoch,
+                        id: target.id,
+                        scan,
+                        down,
+                    })
+                    .is_err()
+                {
+                    let _ = peer.send(&Msg::Release);
+                    notice("文字已发送，粘贴未完成");
+                    return;
+                }
+            }
+            notice("已向远端发送粘贴快捷键");
+        }
     }
     pub fn expire(&mut self) {
-        if let Some((id, _, _, start)) = self.pending {
-            if start.elapsed() > Duration::from_secs(4) {
-                self.complete(id, "timeout", "", 0, false);
+        if let Some(p) = self.pending {
+            if p.started.elapsed() > Duration::from_secs(4) {
+                self.complete(p.request, "timeout", "", None);
             }
         }
     }
     pub fn invalidate_input(&mut self) {
-        if let Some((id, ..)) = self.pending {
-            self.complete(id, "stale_frame", "", 0, false);
+        if let Some(p) = self.pending {
+            self.complete(p.request, "stale_frame", "", None);
+        }
+    }
+    pub fn cancel_clipboard(&mut self) {
+        if let Some(p) = self.pending.as_mut().filter(|p| p.op == TextOp::Copy) {
+            p.paste_after_copy = false;
+        } else if self.pending.is_some_and(|p| p.cli.is_none()) {
+            self.invalidate_input();
         }
     }
     fn command(&mut self, q: &Value, ctx: &mut Context<'_>, request: u64) -> Value {
@@ -194,44 +361,18 @@ impl ViewerState {
         }
         match op {
             "client.text" => {
-                if !ctx.peer.text {
-                    return json!({"error":"unsupported","message":"请升级被控端至 0.14.0"});
-                }
-                if self.pending.is_some() {
-                    return json!({"error":"busy","message":"文本操作进行中"});
-                }
                 let Ok(op) = serde_json::from_value::<TextOp>(q["op"].clone()) else {
                     return invalid;
                 };
-                let value = match op {
-                    TextOp::Pull => String::new(),
-                    TextOp::Push => match mini_host::clipboard_read() {
-                        Some(v) => v,
-                        None => {
-                            return json!({"error":"invalid_text","message":"本机剪贴板没有可传输的短文本"})
-                        }
-                    },
-                    TextOp::Input => match q["value"].as_str().filter(|s| valid_text(s)) {
-                        Some(v) => v.to_owned(),
-                        None => return invalid,
-                    },
+                let target = TextTarget {
+                    epoch: ctx.epoch,
+                    id: ctx.selected,
+                    lease: ctx.control.lease(),
                 };
-                if ctx
-                    .peer
-                    .send(&Msg::Text {
-                        lease: ctx.control.lease(),
-                        epoch: ctx.epoch,
-                        id: ctx.selected,
-                        request,
-                        op,
-                        value,
-                    })
-                    .is_err()
-                {
-                    return json!({"error":"failed","message":"文本通道不可用"});
+                match self.start_text(ctx.peer, target, op, q["value"].as_str(), Some(request)) {
+                    Ok(()) => Value::Null,
+                    Err((error, message)) => json!({"error":error,"message":message}),
                 }
-                self.pending = Some((request, op, ctx.epoch, Instant::now()));
-                Value::Null
             }
             "client.input" => {
                 let Ok(messages) = input(q, ctx) else {

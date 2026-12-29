@@ -13,6 +13,7 @@ struct Worker {
     host: Option<String>,
     owner: String,
     clipboard: bool,
+    copy: Option<(u64, u64, crate::text::FreshCopy)>,
     audio: BTreeMap<u64, Audio>,
     history: BTreeMap<u64, ConnectionLog>,
 }
@@ -35,6 +36,7 @@ impl Worker {
         match op {
             TextOp::Input => crate::text::type_text(&value).then(String::new),
             TextOp::Pull if self.clipboard && value.is_empty() => crate::clipboard_read(),
+            TextOp::Paste if self.clipboard => crate::text::paste(&value).then(String::new),
             TextOp::Push if self.clipboard && valid_text(&value) => {
                 crate::clipboard_write(&value).then(String::new)
             }
@@ -47,6 +49,9 @@ impl Worker {
                 ensure!(!line.contains(['\r', '\n']));
                 if let Some(id) = line.strip_prefix("LEFT ") {
                     let id: u64 = id.parse()?;
+                    if self.copy.as_ref().is_some_and(|(user, ..)| *user == id) {
+                        self.copy = None;
+                    }
                     self.audio.remove(&id);
                     self.history.remove(&id);
                 }
@@ -73,6 +78,18 @@ impl Worker {
                 value,
                 ..
             } => {
+                if op == TextOp::Copy
+                    && self.clipboard
+                    && value.is_empty()
+                    && active()
+                    && !crate::input::editing()
+                    && self.copy.is_none()
+                {
+                    if let Some(copy) = crate::text::FreshCopy::start() {
+                        self.copy = Some((user, serial, copy));
+                        return Ok(true);
+                    }
+                }
                 let reply = self.text(op, value);
                 self.pipe.write(&Command::Text(user, serial, reply))?;
             }
@@ -119,6 +136,10 @@ impl Worker {
                 let cmd = line.trim();
                 if let Some(arg) = cmd.strip_prefix("CLIPBOARD ") {
                     self.clipboard = arg == "ON";
+                    if !self.clipboard {
+                        self.copy = None;
+                    }
+                    self.pipe.write(&Command::Action(cmd.to_owned()))?;
                     continue;
                 }
                 if let Some(raw) = cmd.strip_prefix("POLICY ") {
@@ -148,6 +169,12 @@ impl Worker {
                 };
                 if !self.receive(event)? {
                     return Ok(());
+                }
+            }
+            if let Some((user, serial, copy)) = &self.copy {
+                if let std::task::Poll::Ready(value) = copy.poll() {
+                    self.pipe.write(&Command::Text(*user, *serial, value))?;
+                    self.copy = None;
                 }
             }
             for (&user, audio) in &mut self.audio {
@@ -206,6 +233,7 @@ pub fn desktop(ip: Ipv4Addr) -> Result<()> {
         host,
         owner,
         clipboard: false,
+        copy: None,
         audio: BTreeMap::new(),
         history: BTreeMap::new(),
     }
