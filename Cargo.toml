@@ -2,7 +2,7 @@
 members = ["core", "host", "client", "cli", "controller", "relay"]
 resolver = "2"
 [workspace.package]
-version = "0.39.0"
+version = "0.40.0"
 edition = "2021"
 [workspace.dependencies]
 anyhow = "1"

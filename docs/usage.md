@@ -1,4 +1,4 @@
-# mini-remote 0.39.0 使用指南
+# mini-remote 0.40.0 使用指南
 
 [返回项目首页](../README.md) · [文档中心](README.md) · [设计说明书](design/README.md)
 
@@ -25,10 +25,10 @@
 
 从 [GitHub Releases](https://github.com/whoarei/mini-remote/releases/latest) 下载对应平台的安装包。0.5.0 及更早版本需要手动升级一次。
 
-- **Android**　从同一 GitHub Release 下载 `mini-remote-android-0.39.0.apk`，安装前核对包名与签名。旧调试版用户先阅读[迁移说明](../android/README.md#旧调试版迁移)。
-- **Windows 安装版**　双击 `mini-remote_0.39.0_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`。首次安装应用无需管理员权限，更新已有远控服务需要管理员授权。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
-- **Windows 便携版**　解压 `mini-remote_0.39.0_windows-x64.zip` 到可写目录，保留同目录的 `mrctl.exe`、`datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
-- **Deepin**　退出旧托盘程序。在安装包所在目录执行 `sudo apt install ./mini-remote_0.39.0_arm64.deb` 后，从菜单打开「mini-remote 远程控制」。安装包依赖 WebKitGTK 4.1、Ayatana AppIndicator、libsqlite3-0、libpulse0、libopus0、GStreamer、H.264 解析和解码组件，离线环境请提前准备相应软件包。被控仍需原有 RK3588 驱动和 video 组权限。此 DEB 仅适用于支持的 ARM64 设备。
+- **Android**　从同一 GitHub Release 下载 `mini-remote-android-0.40.0.apk`，安装前核对包名与签名。旧调试版用户先阅读[迁移说明](../android/README.md#旧调试版迁移)。
+- **Windows 安装版**　双击 `mini-remote_0.40.0_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`。首次安装应用无需管理员权限，更新已有远控服务需要管理员授权。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
+- **Windows 便携版**　解压 `mini-remote_0.40.0_windows-x64.zip` 到可写目录，保留同目录的 `mrctl.exe`、`datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
+- **Deepin**　退出旧托盘程序。在安装包所在目录执行 `sudo apt install ./mini-remote_0.40.0_arm64.deb` 后，从菜单打开「mini-remote 远程控制」。安装包依赖 WebKitGTK 4.1、Ayatana AppIndicator、libsqlite3-0、libpulse0、libopus0、GStreamer、H.264 解析和解码组件，离线环境请提前准备相应软件包。被控仍需原有 RK3588 驱动和 video 组权限。此 DEB 仅适用于支持的 ARM64 设备。
 
 两种 Windows 包均需要 WebView2、Visual C++ x64 运行库、系统 Media Foundation H.264 编码器及支持 D3D11 视频处理的驱动。安装包不附带这些系统组件。
 
