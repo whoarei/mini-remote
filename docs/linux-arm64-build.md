@@ -27,11 +27,13 @@ Linux x64 构建机可安装 Rust 1.95.0 和 `aarch64-unknown-linux-gnu` 目标�
 构建 Deepin 包时，Windows 还需 WSL2，默认发行版为 `Ubuntu-24.04`，可用 `-WslDistro` 指定其他发行版。WSL 中安装 Rust、Docker 和交叉工具。首次运行需要在该发行版内访问 Docker 引擎。
 
 ```sh
-sudo apt-get install build-essential gcc-aarch64-linux-gnu pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libsqlite3-dev
+sudo apt-get install build-essential gcc-aarch64-linux-gnu libc6-dev-arm64-cross pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libsqlite3-dev
 rustup target add aarch64-unknown-linux-gnu
 # 先在仓库根目录生成离线手册，然后执行
 bash build/tauri-arm64.sh
 ```
+
+在 Linux x64 构建机上执行 `bash build/relay.sh`，可单独生成 Linux x64 和 ARM64 中继包。脚本在构建机上直接链接 ARM64 程序。使用 `--no-install-recommends` 安装交叉工具链时，需显式安装 `libc6-dev-arm64-cross`，它提供 `Scrt1.o` 和 `crti.o`。
 
 [交叉构建脚本](../build/tauri-arm64.sh)通过一次性 Debian 容器解包 arm64 开发库，缓存到 `~/.cache/mini-remote/tauri-bookworm-arm64`。可通过 `TAURI_SYSROOT` 指定缓存目录。构建后 `.cache/tauri-arm64/` 保存 Tauri 程序和链接阶段使用的 ARM64 SQLite 库。DEB 运行时使用系统的 libsqlite3-0。离线构建也要预先缓存 WSL 的 Rust 工具链、crate 和该目录。单独构建 Windows 无需 WSL。
 

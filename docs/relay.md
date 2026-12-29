@@ -10,7 +10,7 @@
 
 ### Linux
 
-本次预览包支持 x64 和 ARM64，要求 glibc 2.34 或更新版本。解压对应架构的中继包后，在解压目录运行下列命令。源码构建可使用 `cargo build --locked --release -p mini-relay`，可执行文件在 `target/release/`。
+Linux 中继包支持 x64 和 ARM64，要求 glibc 2.34 或更新版本。解压对应架构的中继包后，在解压目录运行下列命令。源码构建可使用 `cargo build --locked --release -p mini-relay`，可执行文件在 `target/release/`。
 
 ```sh
 ./mini-relay init 203.0.113.10:47324 office.mrh
