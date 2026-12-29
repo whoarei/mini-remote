@@ -490,6 +490,12 @@ fn receive_request(ip: Ipv4Addr, request: ApprovedRequest) -> Result<(Signal, Ip
 // A listener may outlive any number of hotplugs and login-screen changes.
 // Pin a layout for one handshake, never for the lifetime of the listener.
 fn admission_layout() -> Result<Vec<mini_core::Display>> {
+    #[cfg(unix)]
+    return Ok(super::Desktop::open_with_output(true)
+        .inspect_err(|e| mini_core::telemetry::failure("layout_unavailable", e))?
+        .list
+        .clone());
+    #[cfg(windows)]
     Ok(super::open_desktop()?.list.clone())
 }
 
@@ -497,7 +503,7 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
     let mode = std::env::args().nth(if cfg!(windows) { 3 } else { 2 });
     if mode.as_deref() == Some("--watch") {
         // Read-only invitations must stay bound to the original selection.
-        return publish_screen(ip, admission_layout()?);
+        return publish_screen(ip, super::open_desktop()?.list.clone());
     }
     let request = (mode.as_deref() == Some("--request"))
         .then(|| -> Result<ApprovedRequest> { Ok(serde_json::from_str(&input()?)?) })

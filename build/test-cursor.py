@@ -36,6 +36,8 @@ win.show_all()
 while Gtk.events_pending():
     Gtk.main_iteration()
 v.enabled = True
+v.watch = False
+v.control = dict(mode='owner', version=1, owner=1)
 v.layout = (20, 10, 360, 280)
 v.target = v.view = v.epoch = 1
 v.cursor = Gtk.Image()

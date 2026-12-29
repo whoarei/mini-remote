@@ -1,4 +1,5 @@
 use crate::input::Held;
+mod headless;
 use anyhow::{ensure, Result};
 use mini_core::Display;
 use std::time::{Duration, Instant};
@@ -35,6 +36,9 @@ pub struct Desktop {
 }
 impl Desktop {
     pub fn open() -> Result<Self> {
+        Self::open_with_output(false)
+    }
+    pub(super) fn open_with_output(allow_headless: bool) -> Result<Self> {
         let (x, n) = x11rb::connect(None)?;
         let root = x.setup().roots[n].root;
         // Subscribe before taking the snapshot. A denied subscription still
@@ -57,6 +61,10 @@ impl Desktop {
             next_power_check: None,
         };
         d.list = d.monitors()?;
+        if allow_headless && d.list.is_empty() {
+            d.prepare_headless();
+            d.list = d.monitors()?;
+        }
         ensure!(!d.list.is_empty(), "no display");
         Ok(d)
     }

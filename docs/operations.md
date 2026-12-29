@@ -8,6 +8,16 @@
 
 0.24.0 新增 Windows 无人值守服务，包含设备会话的文件传输协议更新，升级前请先完成传输。下文保留各次构建的历史实测数据，认证与权限边界见[安全设计](security-design.md)。
 
+## RK3588 无屏远控
+
+2026-12-29 在 Deepin RK3588、Linux 6.1.99、LightDM、X11 上，用 Windows 0.37.3 控制端和移植到被控端 0.38.0 的无屏补丁实测。两路 HDMI 均未接入显示器，重启 LightDM 后，连接前 `xrandr --listactivemonitors` 返回 0。仅查询音频和屏幕设置仍为 0。
+
+- 通过认证后，登录界面自动选取 1920×1080，日志 `headless_ready` 的 `configured=false`，耗时 88 毫秒。另一次关闭输出后，桌面未自动选择模式，被控端通过 RandR 启用输出，`configured=true`，耗时 437 毫秒。
+- Windows 收到真实登录画面，远程移动鼠标后核对了 X11 指针坐标。断开后接口恢复自动检测，接着重新连接成功。登录后同一会话记录 `desktop_resumed` 和新一轮 `first_frame_ack`，用户桌面保持 H.265 1080p、约 60 帧每秒。两路 HDMI 均报告 `disconnected` 时，X11 仍可保留活动布局。
+- 若仍报 `layout_unavailable`，在目标 X11 会话中检查 `xrandr --listactivemonitors`，并检查 `/sys/class/drm/card0-*/status`、`enabled` 和 `journalctl -b -u 'mini-remote@*'`。已连接但禁用的实体屏幕不会触发无屏输出。驱动必须能在无 EDID 时为 HDMI-1 提供可用模式。
+
+[接口状态测试](../build/test-rk-headless.cpp)使用临时目录模拟 DRM 接口，覆盖无屏、已连接但禁用、其他输出正在工作、状态未知、接口读取失败和 EDID 出现。实机测试未覆盖物理插拔。
+
 ## 多人输入与鼠标激活
 
 2026-12-29 在 Windows x64、WSL Ubuntu 24.04 的隔离 Xvfb 桌面和 Android 10 x86_64 模拟器上执行[交接测试](testing/README.md#控制权交接与本机优先)。Windows 原生窗口和 Android 外接鼠标使用合成消息。两条独立 WebRTC 连接验证了 5 秒空闲接管、接管首击不落到应用、拖拽或按键期间阻止远端抢占、抢回后拒绝旧版本按键，以及侧栏暂停和恢复命令。Windows 和 Android 均通过中继向虚拟桌面发送了配对的键鼠事件。

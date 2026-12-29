@@ -24,6 +24,7 @@
 #include <csignal>
 #include <ctime>
 #include "capture_sync.hpp"
+#include "rk_headless.hpp"
 #include "video_limits.hpp"
 using namespace std::chrono;
 namespace {
@@ -315,6 +316,20 @@ int main() {
                     "session_mismatch");
         }
         require(!locked || lock_view, "session_locked");
+        // A separate, local-only request. It can prepare an output but cannot
+        // deliver pixels. A subsequent video socket must authorize independently.
+        if (v.hevc == rk_headless::request) {
+            require(!(v.x | v.y | v.w | v.h | v.width | v.height | v.fps | v.mbps),
+                    "invalid_headless_request");
+            FD directory{open(rk_headless::runtime, O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
+            rk_headless::Output output;
+            require(directory.fd >= 0 && output.enable(), "headless_unavailable");
+            if (send(sock, "\1", 1, MSG_NOSIGNAL) == 1) {
+                shutdown(sock, SHUT_RDWR);
+                output.hold(directory.fd);
+            }
+            return 0;
+        }
         require(v.w >= 64 && v.h >= 64 && v.w <= 8192 && v.h <= 4320 && v.x <= 8192 && v.y <= 4320 &&
                     v.width >= 64 && v.width <= 3840 && v.height >= 64 && v.height <= 2160 &&
                     v.width <= v.w && v.height <= v.h &&
@@ -324,6 +339,7 @@ int main() {
                     (v.mbps == 4 || v.mbps == 8 || v.mbps == 16 || v.mbps == 30 ||
                      (v.mbps == 60 && v.width == 3840 && v.height == 2160)),
                 "invalid_quality");
+        rk_headless::Stream stream;
         FD drm{open("/dev/dri/card0", O_RDWR | O_CLOEXEC)};
         require(drm.fd >= 0, "open_drm");
         ok(drmSetClientCap(drm.fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1), "universal_planes");

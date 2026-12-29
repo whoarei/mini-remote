@@ -35,10 +35,19 @@ pub(super) struct Session<'a> {
 pub(super) fn check_recovery(control: &access::Control, deadline: Instant) -> Result<()> {
     ensure!(Instant::now() < deadline, "layout recovery timed out");
     let state = access::desktop_state();
+    // Only the supervised LightDM worker has an origin. It stops being
+    // active as soon as handoff begins. A lock on a user desktop, a change
+    // of login, or a revoked permission still ends recovery.
+    #[cfg(unix)]
+    let greeter = control.origin.is_some()
+        && control.lock_allowed.load(Ordering::Acquire)
+        && Desktop::headless_supported();
+    #[cfg(windows)]
+    let greeter = false;
     ensure!(
         active()
             && !control.cancelled.load(Ordering::Acquire)
-            && !state.locked
+            && (!state.locked || greeter)
             && !state.transitioning
             && state == control.admission,
         "desktop changed during layout recovery"
@@ -99,6 +108,12 @@ impl Session<'_> {
             );
         }
         let start = Instant::now();
+        // Keep the existing login-screen policy for resolution changes and
+        // read errors. Only loss of the last output may start this recovery.
+        #[cfg(unix)]
+        if control.admission.locked {
+            ensure!(d.monitors()?.is_empty(), "login layout changed");
+        }
         // Repeated changes before first-frame acknowledgement share one budget.
         let deadline = *self.deadline.get_or_insert(start + RECOVERY_LIMIT);
         check_recovery(control, deadline)?;
@@ -108,6 +123,8 @@ impl Session<'_> {
         }
         let mut stable = StableLayout::default();
         let mut probe = start;
+        #[cfg(unix)]
+        let mut tried_headless = false;
         if fault.is_none() {
             self.timeline.pause(peer)?;
         }
@@ -123,7 +140,18 @@ impl Session<'_> {
                 probe = now + PROBE;
                 // An RK framebuffer can shrink before RandR reports the new
                 // monitor origins. Do not restart on unrelated encoder errors.
-                let current = d.monitors().unwrap_or_default();
+                let sample = d.monitors();
+                // Give ordinary modesets time to finish. Only an explicit empty
+                // RandR reply on this authorized desktop may request an output.
+                #[cfg(unix)]
+                if !tried_headless
+                    && start.elapsed() >= CAPTURE_GRACE
+                    && matches!(&sample, Ok(displays) if displays.is_empty())
+                {
+                    tried_headless = true;
+                    d.prepare_headless();
+                }
+                let current = sample.unwrap_or_default();
                 match fault {
                     Some(_) if layout_changed(&d.list, &current, "capture") => {
                         self.timeline.pause(peer)?;

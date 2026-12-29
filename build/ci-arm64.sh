@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 mkdir -p .cache/ci dist
 g++ -std=c++20 -Wall -Wextra build/test-capture-sync.cpp -o .cache/ci/test-capture-sync
 .cache/ci/test-capture-sync
+g++ -std=c++20 -Wall -Wextra build/test-rk-headless.cpp -o .cache/ci/test-rk-headless
+.cache/ci/test-rk-headless
 npm ci --prefix build/help --ignore-scripts --no-audit --no-fund
 node build/help/generate.mjs
 rtc=libdatachannel-v0.25.0
