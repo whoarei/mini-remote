@@ -74,6 +74,7 @@ extern "C" {
     fn viewer_frame(b: *const u8, n: i32, display: bool) -> i32;
     fn mini_video_pending(hevc: bool) -> bool;
     fn viewer_video_modes(supported: bool, independent: bool);
+    fn viewer_virtual(epoch: u32, width: u16, height: u16, hz: u16, trial: bool, failed: bool);
     fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32);
     fn viewer_control(mode: i32, version: u32, owner: u64);
     fn viewer_desktop(count: i32, dual: bool);
@@ -406,6 +407,15 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     last_switch = Instant::now();
                     last = last_switch;
                     log("desktop_resumed", json!({"epoch":epoch,"display":current}));
+                }
+                Msg::VirtualState {
+                    epoch: e,
+                    mode,
+                    trial,
+                    failed,
+                } if peer.virtual_display && e == epoch && enabled && !switching => {
+                    let (w, h, hz) = mode.map_or((0, 0, 0), |m| (m.w, m.h, m.hz));
+                    unsafe { viewer_virtual(e, w, h, hz, trial, failed) };
                 }
                 Msg::InputState { status } if peer.input_control && status.version != 0 => {
                     if status.version != control.version {
@@ -798,6 +808,38 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 continue;
             }
             match kind {
+                15 | 16
+                    if peer.virtual_display
+                        && enabled
+                        && !switching
+                        && !recovering
+                        && control.owns()
+                        && version as u32 == control.version
+                        && d as u32 == epoch =>
+                {
+                    let message = if kind == 15 {
+                        let mode = mini_core::DisplayMode {
+                            w: a as u16,
+                            h: b as u16,
+                            hz: c as u16,
+                        };
+                        if !mode.valid() {
+                            continue;
+                        }
+                        Msg::VirtualSet {
+                            epoch,
+                            version: control.version,
+                            mode,
+                        }
+                    } else {
+                        Msg::VirtualDecide {
+                            epoch,
+                            version: control.version,
+                            keep: a != 0,
+                        }
+                    };
+                    peer.send(&message)?;
+                }
                 12 if !switching => {
                     edits.record(preferred, a, b, c, Instant::now());
                 }

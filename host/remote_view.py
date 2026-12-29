@@ -356,6 +356,8 @@ class Viewer:
         return False
 
     def send(self, kind, **data):
+        if kind in ('virtual_set', 'virtual_decide') and (self.watch or not self.owns_input()):
+            return
         if self.watch and kind in ('key','mouse','release','select','text','audio_select','input_request'):
             return
         if kind in ('key', 'mouse', 'text'):
@@ -723,17 +725,22 @@ class Viewer:
                 if self.text_pending:
                     clipboard_text.finish(self, self.text_pending[0], 'stale_frame')
                 self.control = updated
+                if not self.owns_input():
+                    self.picture_menu.virtual_state(None)
                 self.reset_input()
                 self.mouse_gate.active = claimed
                 if claimed:
                     self.mouse_gate.parked = parked
                 self.refresh_control()
                 self.apply_shape()
+        elif kind == 'virtual_state' and not self.watch and self.enabled and m['epoch'] == self.epoch:
+            self.picture_menu.virtual_state(m if self.owns_input() else None)
         elif kind == 'text_result':
             clipboard_text.finish(self, m['request'], m['status'], m['value'])
         elif kind == 'audio_state':
             self.audio.update(m)
         elif kind == 'desktop_pending':
+            self.picture_menu.virtual_state(None)
             if self.switching or m['epoch'] <= self.epoch:
                 raise ValueError()
             self.reset_input()

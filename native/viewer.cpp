@@ -56,6 +56,7 @@ constexpr UINT UpdateAudio = WM_APP + 4, UpdateTheme = WM_APP + 5;
 constexpr UINT UpdateDesktop = WM_APP + 6;
 constexpr UINT UpdatePointer = WM_APP + 7;
 constexpr UINT UpdateControl = WM_APP + 8;
+constexpr UINT UpdateVirtual = WM_APP + 9;
 struct SoundMenu {
     int generation = 0, selected = -2;
     std::wstring current = L"远端未提供声音";
@@ -364,6 +365,33 @@ bool applyPointer(bool client = false) {
     return handled;
 }
 LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == UpdateVirtual) {
+        const auto deadline = virtualPanel.deadline;
+        const bool page = virtualPanel.page;
+        virtualPanel = {};
+        if (LOWORD(wp) && inputMode == Owner) {
+            virtualPanel.epoch = uint32_t(uint64_t(lp) >> 32);
+            virtualPanel.width = LOWORD(wp);
+            virtualPanel.height = HIWORD(wp);
+            virtualPanel.hz = LOWORD(lp);
+            virtualPanel.failed = (HIWORD(lp) & 2) != 0;
+            virtualPanel.set(virtualPanel.width, virtualPanel.height, virtualPanel.hz);
+            virtualPanel.page = page;
+            if (HIWORD(lp) & 1) {
+                resetInput();
+                emit({4});
+                // A fresh video format can repeat the same trial under a new epoch.
+                virtualPanel.deadline = deadline ? deadline : GetTickCount64() + 15000;
+                virtualPanel.page = true;
+                displayPage = collapsed = false;
+                menu = Preset;
+            }
+        }
+        if (deadline && !virtualPanel.deadline)
+            menu = 0;
+        positionDock();
+        return 0;
+    }
     if (m == UpdateControl) {
         const auto version = uint32_t(uint64_t(wp) >> 32);
         const int mode = LOWORD(wp);
@@ -381,9 +409,13 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         inputMode = mode;
         inputVersion = version;
         inputOwner = uint64_t(lp);
-        if (lost)
+        if (lost) {
+            if (virtualPanel.deadline)
+                menu = 0;
+            virtualPanel = {};
             reveal();
-        if (mode == Watch)
+        }
+        if (mode == Watch || lost)
             positionDock();
         else
             InvalidateRect(dock, nullptr, FALSE);
@@ -472,6 +504,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
             leave(hwnd);
         }
         if (m == WM_LBUTTONDOWN && menu) {
+            if (virtualPanel.deadline) return 0;
             menu = 0;
             positionDock();
             return 0;
@@ -484,6 +517,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     }
     if (m == UpdateDesktop) {
         resetInput();
+        virtualPanel = {};
         allow = viewReady = false;
         switchingDesktop = true;
         menu = 0;
@@ -588,7 +622,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_KILLFOCUS || m == WM_CANCELMODE) {
         resetInput();
         std::fill_n(localKeys, 256, false);
-        menu = 0;
+        if (!virtualPanel.deadline) menu = 0;
         positionDock();
         emit({4});
     }
@@ -598,6 +632,11 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     }
     if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)) {
         bool down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+        if (virtualPanel.key(wp, down)) {
+            if (wp == VK_ESCAPE && down)
+                positionDock();
+            return 0;
+        }
         if (zoomKey(wp, lp, down))
             return 0;
         if (wp == VK_ESCAPE && menu) {
@@ -888,6 +927,11 @@ extern "C" void viewer_video_modes(bool supported, bool independent) {
 extern "C" bool viewer_hevc() { return hevcDecoder() != nullptr; }
 extern "C" void viewer_desktop(int count, bool dual) {
     PostMessageW(window, UpdateDesktop, count, dual);
+}
+extern "C" void viewer_virtual(uint32_t epoch, uint16_t width, uint16_t height, uint16_t hz,
+                               bool trial, bool failed) {
+    uint64_t data = (uint64_t(epoch) << 32) | (uint64_t(failed) << 17) | (uint64_t(trial) << 16) | hz;
+    PostMessageW(window, UpdateVirtual, MAKEWPARAM(width, height), LPARAM(data));
 }
 extern "C" void viewer_audio(int generation, int selected, const wchar_t *current,
                              const wchar_t *const *names, size_t n) {

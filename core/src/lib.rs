@@ -93,9 +93,43 @@ pub enum TextOp {
     Pull,
 }
 
+/// Physical pixels and scanout frequency. Independent of VideoOptions (encoding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisplayMode {
+    pub w: u16,
+    pub h: u16,
+    pub hz: u16,
+}
+impl DisplayMode {
+    pub fn valid(self) -> bool {
+        (800..=3840).contains(&self.w)
+            && (600..=2160).contains(&self.h)
+            && (self.w | self.h) & 1 == 0
+            && matches!(self.hz, 30 | 60)
+            && (self.w, self.h, self.hz) != (3840, 2160, 60)
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Msg {
+    VirtualState {
+        epoch: u32,
+        mode: Option<DisplayMode>,
+        trial: bool,
+        failed: bool,
+    },
+    VirtualSet {
+        epoch: u32,
+        version: u32,
+        mode: DisplayMode,
+    },
+    VirtualDecide {
+        epoch: u32,
+        version: u32,
+        keep: bool,
+    },
     InputState {
         status: control::Status,
     },
@@ -246,6 +280,51 @@ pub fn keyframe(bytes: &[u8], hevc: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn virtual_display_requests_are_bounded_and_never_carry_driver_parameters() {
+        for (w, h, hz, valid) in [
+            (800, 600, 30, true),
+            (3840, 2160, 30, true),
+            (2560, 1440, 60, true),
+            (3840, 2160, 60, false),
+            (1921, 1080, 60, false),
+            (1280, 721, 60, false),
+            (798, 600, 60, false),
+            (800, 598, 60, false),
+            (3842, 2160, 30, false),
+            (3840, 2162, 30, false),
+            (1280, 720, 120, false),
+        ] {
+            let mode = DisplayMode { w, h, hz };
+            assert_eq!(mode.valid(), valid);
+        }
+        assert!(!watch::allowed(&Msg::VirtualSet {
+            epoch: 2,
+            version: 3,
+            mode: DisplayMode {
+                w: 1280,
+                h: 720,
+                hz: 60
+            }
+        }));
+        assert!(!watch::allowed(&Msg::VirtualDecide {
+            epoch: 2,
+            version: 3,
+            keep: true
+        }));
+        let mut request = serde_json::json!({
+            "t": "virtual_set", "version": 3, "epoch": 2,
+            "mode": { "w": 1920, "h": 1080, "hz": 60 }
+        });
+        assert!(matches!(serde_json::from_value::<Msg>(request.clone()),
+            Ok(Msg::VirtualSet { epoch: 2, version: 3, mode }) if mode.valid()));
+        request["mode"]["dot_clock"] = 123.into();
+        assert!(serde_json::from_value::<Msg>(request).is_err());
+        assert!(
+            serde_json::from_str::<Msg>(r#"{"t":"virtual_decide","epoch":2,"keep":true}"#).is_err()
+        );
+    }
+
     #[test]
     fn bounded_text_fits_the_existing_control_channel() {
         assert!(valid_text("汉字 🌍\ntext"));

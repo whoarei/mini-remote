@@ -75,6 +75,8 @@ Deepin 从 /usr/lib/mini-remote/mini-remote 启动。旧自启项的 mini-remote
 
 ## 显示器变化通知
 
+RK3588 无屏连接的初次输出由[采集服务](../../native/rk_headless.hpp)准备。进入已解锁的单屏桌面后，当前操作者还可通过[虚拟显示器页签](virtual-display.md)调整分辨率。后续模式设置在桌面用户的 RandR 连接上完成，不向特权进程增加模式参数或外部命令接口。
+
 两个平台都把系统通知作为[复查会话布局](07-session.md#显示器布局与重连)的信号。空闲时无需维护布局缓存。各会话独立核对当前布局，避免一个控制者处理通知后其他控制者继续使用旧坐标。
 
 - **Windows**　[被控提示条](../../native/session_bar.hpp)收到 `WM_DISPLAYCHANGE` 或 `WM_SETTINGCHANGE` 后递增计数。普通进程直接读取计数。服务模式下，[控制台代理](../../native/console_agent.inc)通过现有 `PollDisconnect` 管道合并通知。调用者在第二个字段填 1 才会收到编号 0 的布局通知，正数编号仍表示现场断开指定成员，优先返回。[服务端](../../host/src/windows.rs)将通知传给所有会话，重新通过控制台代理查询显示器。旧版代理仍可依赖定时复查。

@@ -131,6 +131,7 @@ impl Channel {
                         | Msg::Restarting
                         | Msg::TextResult { .. }
                 ) || (peer.input_control && matches!(msg, Msg::InputState { .. }))
+                    || (peer.virtual_display && matches!(msg, Msg::VirtualState { .. }))
             );
             peer.send(&msg)?;
         } else {
@@ -160,6 +161,7 @@ impl Peer {
             cursor_shape: false,
             video_modes: false,
             picture_controls: false,
+            virtual_display: false,
             relay: Some(Channel::new(socket, true)?),
             _private: std::marker::PhantomData,
         })

@@ -425,6 +425,23 @@ int main() {
     positionDock();
     assert(!sideBySide && shortPanel && available(VideoTab) && !available(Larger));
     checkPanelBounds();
+    {
+        const int oldCount = chrome::count, oldMode = inputMode;
+        chrome::count = 1;
+        inputMode = Owner;
+        proc(window, UpdateVirtual, MAKEWPARAM(1920, 1080), (LPARAM(4) << 32) | 60);
+        assert(available(VideoTab) && available(VirtualTab) && available(DisplayTab));
+        menuSelect(VirtualTab);
+        assert(available(Mode1080) && !available(Larger) && !available(FullHD));
+        checkPanelBounds();
+        menuSelect(DisplayTab);
+        assert(available(Larger) && !available(Mode1080));
+        menuSelect(VideoTab);
+        proc(window, UpdateVirtual, 0, 0);
+        chrome::count = oldCount;
+        inputMode = oldMode;
+        positionDock();
+    }
     menuSelect(DisplayTab);
     checkPanelBounds();
     assert(available(Larger) && !available(ResetVideo));
@@ -451,6 +468,88 @@ int main() {
     proc(window, UpdateStatus, MAKEWPARAM(1,60), MAKELPARAM(9,0));
     assert(sideBySide && !available(DisplayTab) && available(ResetDisplay) && available(ResetVideo));
     checkPanelBounds();
+    {
+        const int oldCount = chrome::count, oldMode = inputMode;
+        const auto oldVersion = inputVersion;
+        chrome::count = 1;
+        inputMode = Owner;
+        inputVersion = 19;
+        assert(!available(VirtualTab));
+        proc(window, UpdateVirtual, MAKEWPARAM(1920,1080), (LPARAM(5)<<32)|60);
+        assert(available(VirtualTab) && available(ResetVideo));
+        menuSelect(VirtualTab);
+        assert(available(Mode720) && available(Mode1080) && available(Mode4K));
+        assert(!available(ApplyMode) && available(Larger) && !available(FullHD));
+        checkPanelBounds();
+        menuSelect(Mode4K);
+        assert(virtualPanel.rate == 30 && !available(Rate60));
+        menuSelect(Mode1080);
+        menuSelect(RatioLock);
+        menuSelect(WidthEdit);
+        for (auto digit : std::wstring(L"2560")) {
+            key(digit, 2, true);
+            key(digit, 2, false);
+        }
+        assert(virtualPanel.x == 2560 && virtualPanel.y == 1440);
+        menuSelect(ApplyMode);
+        bool sent = false;
+        while (viewer_poll(&opt) > 0) {
+            assert(opt.type != 2);
+            if (opt.type == 15) {
+                assert(opt.a == 2560 && opt.b == 1440 && opt.c == 30 && opt.d == 5 && opt.version == 19);
+                sent = true;
+            }
+        }
+        assert(sent);
+        proc(window, UpdateVirtual, MAKEWPARAM(2560,1440), (LPARAM(7)<<32)|MAKELPARAM(30,1));
+        assert(available(KeepMode) && available(RestoreMode) && !available(Mode4K));
+        checkPanelBounds();
+        action(RestoreMode);
+        bool restored = false;
+        while (viewer_poll(&opt) > 0)
+            restored |= opt.type == 16 && !opt.a && opt.d == 7 && opt.version == 19;
+        assert(restored);
+        auto confirm = [&](int epoch) {
+            proc(window, UpdateVirtual, MAKEWPARAM(2560, 1440),
+                 (LPARAM(epoch) << 32) | MAKELPARAM(30, 1));
+            assert(available(KeepMode) && available(RestoreMode));
+        };
+        auto decision = [&](int epoch, bool keep) {
+            int n = 0;
+            while (viewer_poll(&opt) > 0) {
+                assert(opt.type != 2);
+                if (opt.type == 16) {
+                    assert(opt.a == int(keep) && opt.d == epoch && opt.version == 19);
+                    ++n;
+                }
+            }
+            assert(n == 1 && !menu && !virtualPanel.deadline);
+        };
+        confirm(8);
+        const auto deadline = virtualPanel.deadline = GetTickCount64() + 5000;
+        confirm(9);
+        assert(virtualPanel.deadline == deadline);
+        action(KeepMode);
+        decision(9, true);
+        confirm(10);
+        virtualPanel.deadline = GetTickCount64() - 1;
+        action(KeepMode);
+        decision(10, false);
+        confirm(11);
+        key(VK_ESCAPE, 1, true);
+        key(VK_ESCAPE, 1, false);
+        decision(11, false);
+        confirm(12);
+        virtualPanel.deadline = GetTickCount64() - 1;
+        timer();
+        decision(12, false);
+        proc(window, UpdateVirtual, 0, 0);
+        chrome::count = oldCount;
+        inputMode = oldMode;
+        inputVersion = oldVersion;
+        action(Preset);
+        assert(!available(VirtualTab) && available(ResetVideo));
+    }
     menuSelect(NativeView);
     assert(zoomPermille == 1000 && pixelPerfect() && !available(SharpLevel + 3));
     assert(std::any_of(tools.begin(), tools.end(), [](const Tool &t) {

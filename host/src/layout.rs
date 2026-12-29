@@ -21,6 +21,8 @@ pub(super) enum End {
 
 pub(super) struct Session<'a> {
     pub member: Option<super::control::Member>,
+    // Fixed across each layout barrier. The original admission is immutable.
+    pub scope: access::DesktopState,
     pub timeline: &'a mut Timeline,
     pub ping: Instant,
     pub deadline: Option<Instant>,
@@ -32,7 +34,11 @@ pub(super) struct Session<'a> {
 }
 
 // A login transition must still go through the platform's authorization path.
-pub(super) fn check_recovery(control: &access::Control, deadline: Instant) -> Result<()> {
+pub(super) fn check_recovery(
+    control: &access::Control,
+    scope: access::DesktopState,
+    deadline: Instant,
+) -> Result<()> {
     ensure!(Instant::now() < deadline, "layout recovery timed out");
     let state = access::desktop_state();
     // Only the supervised LightDM worker has an origin. It stops being
@@ -49,7 +55,8 @@ pub(super) fn check_recovery(control: &access::Control, deadline: Instant) -> Re
             && !control.cancelled.load(Ordering::Acquire)
             && (!state.locked || greeter)
             && !state.transitioning
-            && state == control.admission,
+            && state == scope
+            && (scope == control.admission || control.lock_allowed.load(Ordering::Acquire)),
         "desktop changed during layout recovery"
     );
     Ok(())
@@ -111,12 +118,12 @@ impl Session<'_> {
         // Keep the existing login-screen policy for resolution changes and
         // read errors. Only loss of the last output may start this recovery.
         #[cfg(unix)]
-        if control.admission.locked {
+        if self.scope.locked {
             ensure!(d.monitors()?.is_empty(), "login layout changed");
         }
         // Repeated changes before first-frame acknowledgement share one budget.
         let deadline = *self.deadline.get_or_insert(start + RECOVERY_LIMIT);
-        check_recovery(control, deadline)?;
+        check_recovery(control, self.scope, deadline)?;
         self.check_owner()?;
         if let Some(audio) = self.audio.as_mut() {
             audio.pause();
@@ -129,7 +136,7 @@ impl Session<'_> {
             self.timeline.pause(peer)?;
         }
         loop {
-            check_recovery(control, deadline)?;
+            check_recovery(control, self.scope, deadline)?;
             if !wait_desktop(peer, &mut self.ping)? {
                 return Ok(false);
             }
@@ -138,6 +145,17 @@ impl Session<'_> {
             let now = Instant::now();
             if now >= probe {
                 probe = now + PROBE;
+                #[cfg(unix)]
+                if d.check_trial(|version| {
+                    self.member
+                        .as_ref()
+                        .is_some_and(|m| m.permit(Some(version)).is_some())
+                }) {
+                    stable = StableLayout::default();
+                    if fault.take().is_some() {
+                        self.timeline.pause(peer)?;
+                    }
+                }
                 // An RK framebuffer can shrink before RandR reports the new
                 // monitor origins. Do not restart on unrelated encoder errors.
                 let sample = d.monitors();
@@ -166,7 +184,7 @@ impl Session<'_> {
                     .filter(|list| super::shared::layout_drained(list))
                 {
                     self.check_owner()?;
-                    check_recovery(control, deadline)?;
+                    check_recovery(control, self.scope, deadline)?;
                     log(
                         "layout_stable",
                         json!({"elapsed_ms":start.elapsed().as_millis(),"displays":list}),

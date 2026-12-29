@@ -292,6 +292,8 @@ struct Timeline {
     video_modes: bool,
     #[serde(default)]
     picture_controls: bool,
+    #[serde(default)]
+    virtual_display: bool,
     epoch: u32,
     timestamp: u32,
 }
@@ -301,6 +303,7 @@ impl Timeline {
         self.cursor_shape = peer.cursor_shape;
         self.video_modes = peer.video_modes;
         self.picture_controls = peer.picture_controls;
+        self.virtual_display = peer.virtual_display;
         self.epoch = self
             .epoch
             .checked_add(1)
@@ -348,6 +351,7 @@ fn stream(
     timeline: &mut Timeline,
 ) -> Result<()> {
     let mut live = layout::Session {
+        scope: control.admission,
         member: screen.is_none().then(|| control::Member::join(user)),
         timeline,
         ping: Instant::now(),
@@ -385,7 +389,17 @@ fn stream(
             control,
             screen.as_ref(),
             &mut live,
-        )?;
+        );
+        // An unsupported encoder/plane must not strand an unattended desktop
+        // in the trial mode. Give the original layout its own recovery budget.
+        #[cfg(unix)]
+        let end = if matches!(end, Ok(layout::End::Capture(_))) && d.rollback_output() {
+            live.deadline = None;
+            Ok(layout::End::Changed)
+        } else {
+            end
+        };
+        let end = end?;
         if let Some(member) = live.member.as_ref() {
             member.release(&mut d);
         }
@@ -468,11 +482,42 @@ fn stream_layout(
             desktop = current;
         }
         if let Some(m) = member.as_mut() {
-            m.poll(peer, d)?;
+            let status = m.poll(peer, d)?;
+            #[cfg(unix)]
+            if peer.virtual_display {
+                // A managed connection may start on the lock screen. On an
+                // actual unlock of this same seat, retire its old frame epoch
+                // before offering controls. Never rebase a pending recovery,
+                // an unmanaged session, or the greeter's cross-user handoff.
+                if enabled
+                    && current != live.scope
+                    && !current.locked
+                    && !current.transitioning
+                    && live.deadline.is_none()
+                    && control.lock_allowed.load(Ordering::Acquire)
+                    && control.origin.is_none()
+                    && capture::login_session().is_some()
+                    && Desktop::headless_supported()
+                {
+                    d.rollback_output();
+                    live.scope = current;
+                    return Ok(End::Changed);
+                }
+                let owner = (status.owns()
+                    && !current.locked
+                    && !current.transitioning
+                    && current == live.scope)
+                    .then_some(status.version);
+                if d.poll_output(peer, epoch, owner, enabled)? {
+                    return Ok(End::Changed);
+                }
+            }
+            #[cfg(windows)]
+            let _ = status;
         }
         ensure!(ping.elapsed() < Duration::from_secs(5), "heartbeat timeout");
         if let Some(deadline) = live.deadline {
-            layout::check_recovery(control, deadline)?;
+            layout::check_recovery(control, live.scope, deadline)?;
         }
         ensure!(
             last_frame.elapsed() < Duration::from_secs(4),
@@ -555,6 +600,46 @@ fn stream_layout(
                 continue;
             }
             match m {
+                #[cfg(unix)]
+                Msg::VirtualSet {
+                    epoch: e, version, ..
+                }
+                | Msg::VirtualDecide {
+                    epoch: e, version, ..
+                } if peer.virtual_display
+                    && can_input
+                    && enabled
+                    && !format_pending
+                    && e == epoch
+                    && view == 1
+                    && selected == 1
+                    && !desktop.locked
+                    && !desktop.transitioning
+                    && desktop == live.scope =>
+                {
+                    let authorize = || {
+                        let permit = member.as_ref()?.permit(Some(version))?;
+                        (active()
+                            && desktop == access::desktop_state()
+                            && !cancelled.load(Ordering::Acquire))
+                        .then_some(permit)
+                    };
+                    let Some(permit) = authorize() else {
+                        continue;
+                    };
+                    let changed = match m {
+                        Msg::VirtualSet { mode, .. } => {
+                            drop(permit);
+                            d.change_output(version, mode, authorize)
+                        }
+                        Msg::VirtualDecide { keep, .. } => d.decide_output(epoch, version, keep),
+                        _ => unreachable!(),
+                    };
+                    // A refresh-only change also needs a fresh frame and epoch.
+                    if changed {
+                        return Ok(End::Changed);
+                    }
+                }
                 Msg::InputRequest {
                     epoch: e,
                     version,
@@ -706,6 +791,8 @@ fn stream_layout(
                     if e == epoch && !format_pending && first.is_none() && video.is_some() =>
                 {
                     if let Some(start) = ack_start.take() {
+                        #[cfg(unix)]
+                        d.acknowledge_output();
                         if live.deadline.take().is_some() {
                             log("layout_resumed", json!({"epoch":epoch,"display":view}));
                         }

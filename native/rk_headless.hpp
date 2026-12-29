@@ -46,13 +46,17 @@ inline bool disconnected(const fs::path &drm, bool holding = false) {
             continue;
         if (name == "card0-HDMI-A-1") {
             found = true;
-            if (holding) {
-                // A hotplug can populate EDID even while status is forced.
-                std::ifstream edid(entry.path() / "edid", std::ios::binary);
-                if (!edid || edid.peek() != EOF)
-                    return false;
-                continue;
-            }
+            // Xorg may retain an enabled CRTC after "detect". DDE still
+            // requires the connector to be present when shrinking a desktop.
+            // Never take over a real, disabled or newly plugged-in monitor.
+            std::ifstream edid(entry.path() / "edid", std::ios::binary);
+            if (!edid || edid.peek() != EOF || edid.bad())
+                return false;
+            const auto enabled = read(entry.path() / "enabled");
+            if (read(entry.path() / "status") != (holding ? "connected" : "disconnected") ||
+                (enabled != "disabled" && enabled != "enabled"))
+                return false;
+            continue;
         }
         if (read(entry.path() / "status") != "disconnected" ||
             read(entry.path() / "enabled") != "disabled")
@@ -109,7 +113,7 @@ struct Output {
         if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
             // Another authenticated controller already owns the override.
             // Its worker remains the only one allowed to release it.
-            return errno == EWOULDBLOCK && read(force_path) == "on" && read(status) == "connected" &&
+            return errno == EWOULDBLOCK && read(force_path) == "on" &&
                    disconnected("/sys/class/drm", true);
         }
         const auto force = read(force_path);

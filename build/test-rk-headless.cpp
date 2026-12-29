@@ -30,6 +30,13 @@ int main() {
     assert(!disconnected(drm));
     output(first, "disconnected", "disabled");
     assert(disconnected(drm));
+    output(first, "disconnected", "enabled");
+    assert(disconnected(drm)); // Xorg retained the virtual CRTC between sessions.
+    std::ofstream(first / "edid", std::ios::binary).put('\0');
+    assert(!disconnected(drm));
+    output(first, "connected", "disabled");
+    assert(!disconnected(drm));
+    output(first, "disconnected", "enabled");
     output(second, "connected", "disabled");
     assert(!disconnected(drm)); // Do not take over a plugged-in but disabled screen.
     output(second, "disconnected", "enabled");
@@ -41,7 +48,14 @@ int main() {
     assert(disconnected(drm));
     output(first, "connected", "enabled");
     assert(!disconnected(drm));
-    assert(disconnected(drm, true)); // Only the existing output owner ignores its own status.
+    assert(disconnected(drm, true)); // This is the expected status under our override.
+    output(first, "unknown", "enabled");
+    assert(!disconnected(drm, true));
+    output(first, "connected", "unknown");
+    assert(!disconnected(drm, true));
+    output(first, "disconnected", "enabled");
+    assert(!disconnected(drm, true));
+    output(first, "connected", "enabled");
     std::ofstream(first / "edid", std::ios::binary).put('\0');
     assert(!disconnected(drm, true));
     output(first, "connected", "enabled");

@@ -9,8 +9,8 @@ int targetFps = 30, targetMbps = 16;
 
 bool sideBySide = false, shortPanel = false, displayPage = false;
 bool settingsPanel() { return menu == Preset; }
-int popupWidth() { return settingsPanel() ? ColumnWidth * (sideBySide ? 2 : 1) : 222; }
-int panelHeight() { return shortPanel ? 196 : 224; }
+int popupWidth();
+int panelHeight();
 int rowY(int row) { return PanelTop + (shortPanel ? 38 + row * 33 : 45 + row * 39); }
 int rowHeight() { return shortPanel ? 29 : 33; }
 struct Choice {
@@ -18,6 +18,11 @@ struct Choice {
     std::wstring text;
     bool active, enabled;
 };
+#include "viewer_virtual.inc"
+int popupWidth() {
+    return settingsPanel() ? ColumnWidth * (sideBySide && !virtualPanel.deadline ? 2 : 1) : 222;
+}
+int panelHeight() { return virtualPanel.deadline ? 148 : shortPanel ? 196 : 224; }
 int visibleRate() {
     if (!videoModes || (!independentRates && preferences.quality == 0))
         return preferences.quality == 0 ? 15 : 30;
@@ -33,13 +38,33 @@ template <typename Callback> void visitColumns(Callback visit) {
         visit(popupX + (sideBySide ? ColumnWidth : 0), false);
 }
 template <typename Callback> void visitSettings(Callback visit) {
-    if (!sideBySide) {
+    if (virtualPanel.deadline) {
+        visit(Choice{RestoreMode, popupX + 16, PanelTop + 96, 176, 34, L"恢复原设置", false, true});
+        visit(Choice{KeepMode, popupX + 200, PanelTop + 96, 176, 34, L"保留更改", true, true});
+        return;
+    }
+    if (virtualPanel.available()) {
+        const bool left = sideBySide || !displayPage;
+        visit(Choice{VideoTab, popupX + 10, PanelTop + 6, 78, rowHeight(), L"远端传输",
+                     left && !virtualPanel.page, true});
+        visit(Choice{VirtualTab, popupX + 92, PanelTop + 6, 92, rowHeight(), L"虚拟显示器",
+                     left && virtualPanel.page, true});
+        if (!sideBySide)
+            visit(Choice{DisplayTab, popupX + 188, PanelTop + 6, 78, rowHeight(), L"本地显示",
+                         displayPage, true});
+    } else if (!sideBySide) {
         visit(Choice{VideoTab, popupX + 14, PanelTop + 6, 90, rowHeight(), L"远端传输", !displayPage,
                      true});
         visit(Choice{DisplayTab, popupX + 108, PanelTop + 6, 90, rowHeight(), L"本地显示", displayPage,
                      true});
     }
     visitColumns([&](int x, bool video) {
+        if (video && virtualPanel.activePage()) {
+            visit(Choice{VirtualReset, x + ColumnWidth - 109, PanelTop + 6, 95, rowHeight(), L"恢复默认",
+                         false, true});
+            visitVirtual(visit, x + 74, ColumnWidth - 90);
+            return;
+        }
         visit(Choice{video ? ResetVideo : ResetDisplay, x + ColumnWidth - 109, PanelTop + 6, 95,
                      rowHeight(), video ? L"恢复推荐" : L"恢复默认", false, true});
         const int left = x + 74, width = ColumnWidth - 90;
@@ -90,19 +115,26 @@ std::wstring scaleText() {
     return std::to_wstring(percent) + L"%";
 }
 void drawColumn(Graphics &g, int x, bool video) {
-    if (sideBySide)
+    if (sideBySide && !(video && virtualPanel.available()))
         label(g, video ? L"远端传输" : L"本地显示", x + 16, PanelTop + 6, 180, rowHeight(), Light, 16,
               true);
     auto heading = [&](int row, const wchar_t *s) {
         label(g, s, x + 16, rowY(row), 58, rowHeight(), Light, 13, true);
     };
-    heading(0, video ? L"分辨率" : L"比例");
-    heading(1, video ? L"帧率" : L"缩放");
-    heading(2, video ? L"画质" : L"锐化");
+    bool mode = video && virtualPanel.activePage();
+    heading(0, mode ? L"预设" : video ? L"分辨率" : L"比例");
+    heading(1, mode ? L"自定义" : video ? L"帧率" : L"缩放");
+    heading(2, mode ? L"刷新率" : video ? L"画质" : L"锐化");
     Pen divider{Color(Line)};
     int line = rowY(3) + 3;
     g.DrawLine(&divider, x + 16, line, x + ColumnWidth - 16, line);
     std::wstring primary, detail;
+    if (mode) {
+        label(g, L"当前  " + virtualPanel.size(), x + 16, line + 4, 277, 22, Light, 12, true);
+        label(g, virtualPanel.hint(), x + 16, line + 25, 277, 21,
+              virtualPanel.failed || !virtualPanel.valid() ? Red : Muted, 12);
+        return;
+    }
     if (video) {
         if (switchingDesktop || !viewReady || !allow) {
             primary = L"正在更新画面…";
@@ -142,15 +174,34 @@ void drawColumn(Graphics &g, int x, bool video) {
 }
 void drawSettings(Graphics &g) {
     constexpr DWORD choiceBg = 0xff253143, inactive = 0xff8795a8;
-    if (sideBySide) {
+    if (virtualPanel.deadline) {
+        auto now = GetTickCount64();
+        auto remaining = now < virtualPanel.deadline ? (virtualPanel.deadline - now + 999) / 1000 : 0;
+        label(g, L"保留新的显示设置？", popupX + 16, PanelTop + 9, 356, 30, Light, 16, true);
+        label(g, virtualPanel.size(), popupX + 16, PanelTop + 40, 356, 22, Light, 14);
+        label(g, std::to_wstring(remaining) + L" 秒后自动恢复原设置", popupX + 16, PanelTop + 63, 356, 22,
+              Muted, 13);
+    } else if (sideBySide) {
         Pen divider{Color(Line)};
         g.DrawLine(&divider, popupX + ColumnWidth, PanelTop + 14, popupX + ColumnWidth,
                    PanelTop + panelHeight() - 14);
     }
-    visitColumns([&](int x, bool video) { drawColumn(g, x, video); });
+    if (!virtualPanel.deadline)
+        visitColumns([&](int x, bool video) { drawColumn(g, x, video); });
     visitSettings([&](const Choice &item) {
         const bool hot = hover == item.id && item.enabled;
-        if (item.id == ResetVideo || item.id == ResetDisplay) {
+        if (virtualPanel.available() &&
+            (item.id == VirtualTab || item.id == VideoTab || item.id == DisplayTab)) {
+            label(g, item.text, item.x, item.y, item.width, item.height,
+                  item.active ? Light
+                  : hot       ? accent
+                              : Muted,
+                  sideBySide ? 15 : 13, item.active, true);
+            if (item.active)
+                roundRect(g, accent, item.x + 8, item.y + item.height - 2, item.width - 16, 2, 1);
+            return;
+        }
+        if (item.id == ResetVideo || item.id == ResetDisplay || item.id == VirtualReset) {
             if (hot)
                 roundRect(g, Hover, item.x, item.y, item.width, item.height, 7);
             Pen undo(Color(accent), 1.5f);
@@ -164,6 +215,13 @@ void drawSettings(Graphics &g) {
         const auto bg = item.active ? (item.enabled ? accent : Line) : (hot ? Hover : choiceBg);
         const auto textColor = !item.enabled ? inactive : item.active ? Bar : Light;
         roundRect(g, bg, item.x, item.y, item.width, item.height, 7);
+        if (item.id == RatioLock) {
+            int x = item.x + item.width / 2, y = item.y + item.height / 2;
+            Pen pen(Color(textColor), 1.6f);
+            g.DrawRectangle(&pen, x - 6, y - 1, 12, 9);
+            g.DrawArc(&pen, x - 4, y - 8, 8, 10, 155, item.active ? 230 : 160);
+            return;
+        }
         label(g, item.text, item.x, item.y, item.width, item.height, textColor,
               item.id == Smaller || item.id == Larger ? 18 : 13, item.active, true);
     });

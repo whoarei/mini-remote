@@ -251,6 +251,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                 }
                 Msg::Text { .. } if peer.text => (),
                 Msg::InputRequest { .. } if peer.input_control => (),
+                Msg::VirtualSet { .. } | Msg::VirtualDecide { .. } if peer.virtual_display => (),
                 Msg::Fallback { .. }
                 | Msg::Mouse { .. }
                 | Msg::Key { .. }
@@ -357,6 +358,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     continue;
                 }
                 Msg::InputState { status } if peer.input_control && status.version != 0 => (),
+                Msg::VirtualState { .. } if peer.virtual_display => (),
                 Msg::Cursor { .. } | Msg::TextResult { .. } => (),
                 _ => continue,
             }

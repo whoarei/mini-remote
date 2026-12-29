@@ -533,6 +533,15 @@ void reveal() {
     }
 }
 void timer() {
+    if (virtualPanel.deadline) {
+        if (GetTickCount64() >= virtualPanel.deadline) {
+            virtualPanel.choose(RestoreMode);
+            menu = 0;
+            positionDock();
+        } else {
+            InvalidateRect(dock, nullptr, FALSE);
+        }
+    }
     if (hidden || IsIconic(window))
         return;
     POINT p{};
@@ -811,6 +820,9 @@ void chooseSource() {
 void action(int id) {
     if (!id)
         return;
+    if (virtualPanel.deadline && id != KeepMode && id != RestoreMode && id != Disconnect)
+        return;
+    virtualPanel.edit = 0;
     reveal();
     resetInput();
     emit({4});
@@ -838,8 +850,15 @@ void action(int id) {
         return;
     }
     if (settingsPanel() && id >= Profile) {
-        if (id == VideoTab || id == DisplayTab) {
+        if (id == VideoTab || id == DisplayTab || id == VirtualTab) {
             displayPage = id == DisplayTab;
+            if (!displayPage) virtualPanel.page = id == VirtualTab && virtualPanel.available();
+        } else if (id >= VirtualReset && id <= KeepMode && virtualPanel.activePage()) {
+            virtualPanel.choose(id);
+            if (id == KeepMode || id == RestoreMode) {
+                menu = 0;
+                positionDock();
+            }
         } else if ((id >= Profile && id <= AutoProfile) || (id >= FullHD && id <= ResetVideo)) {
             auto &p = preferences;
             int previousQuality = p.quality, previousRate = p.frameRate, previousNative = p.nativeVideo;

@@ -1,5 +1,6 @@
 use crate::input::Held;
 mod headless;
+mod virtual_output;
 use anyhow::{ensure, Result};
 use mini_core::Display;
 use std::time::{Duration, Instant};
@@ -33,6 +34,7 @@ pub struct Desktop {
     cursor_theme: bool,
     timers_suspended: bool,
     next_power_check: Option<Instant>,
+    output: virtual_output::State,
 }
 impl Desktop {
     pub fn open() -> Result<Self> {
@@ -59,6 +61,7 @@ impl Desktop {
             cursor_theme: false,
             timers_suspended: false,
             next_power_check: None,
+            output: virtual_output::State::default(),
         };
         d.list = d.monitors()?;
         if allow_headless && d.list.is_empty() {
@@ -375,6 +378,7 @@ impl Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.finish_output();
         self.release();
         if self.timers_suspended {
             // Release only our own hold. Never overwrite the user's timeouts.

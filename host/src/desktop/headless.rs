@@ -11,7 +11,7 @@ use std::{
 };
 use x11rb::protocol::randr;
 
-fn request_output() -> Result<()> {
+pub(super) fn request_output() -> Result<()> {
     let state = crate::access::desktop_state();
     ensure!(!state.transitioning, "desktop transition");
     let mut socket = UnixStream::connect("/run/mini-remote/capture.sock")?;

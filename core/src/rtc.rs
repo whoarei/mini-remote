@@ -35,6 +35,17 @@ fn check(n: i32) -> Result<i32> {
     Ok(n)
 }
 const CURSOR_ATTRIBUTE: &str = "a=x-mini-cursor-shape:1";
+const VIRTUAL_ATTRIBUTE: &str = "a=x-mini-virtual:1";
+const DESKTOP_PLATFORM: bool = cfg!(any(target_os = "linux", target_os = "windows"));
+
+fn supports_virtual(sdp: &str, modern: bool, handoff: bool, input_control: bool) -> bool {
+    DESKTOP_PLATFORM
+        && modern
+        && handoff
+        && input_control
+        && sdp.lines().any(|line| line == VIRTUAL_ATTRIBUTE)
+}
+
 fn supports_cursor(sdp: &str, view_only: bool) -> bool {
     !view_only && sdp.lines().any(|line| line == CURSOR_ATTRIBUTE)
 }
@@ -142,6 +153,7 @@ pub struct Peer {
     pub cursor_shape: bool,
     pub video_modes: bool,
     pub picture_controls: bool,
+    pub virtual_display: bool,
     #[cfg(unix)]
     relay: Option<relay::Channel>,
     // The native adapter keeps one peer on its owning thread.
@@ -186,6 +198,7 @@ impl Peer {
             cursor_shape: false,
             video_modes: false,
             picture_controls: false,
+            virtual_display: false,
             #[cfg(unix)]
             relay: None,
             _private: std::marker::PhantomData,
@@ -221,6 +234,9 @@ impl Peer {
             if let Some(at) = sdp.find("\r\nm=").filter(|_| !s.view_only) {
                 sdp.insert_str(at + 2, "a=x-mini-handoff:1\r\n");
                 sdp.insert_str(at + 2, "a=x-mini-input-control:1\r\n");
+                if s.modern && DESKTOP_PLATFORM {
+                    sdp.insert_str(at + 2, &format!("{VIRTUAL_ATTRIBUTE}\r\n"));
+                }
                 sdp.insert_str(at + 2, "a=x-mini-text:1\r\n");
                 sdp.insert_str(at + 2, &format!("{CURSOR_ATTRIBUTE}\r\n"));
                 if !host {
@@ -247,6 +263,7 @@ impl Peer {
             p.handoff = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-handoff:1");
             p.input_control =
                 !s.view_only && sdp.lines().any(|line| line == "a=x-mini-input-control:1");
+            p.virtual_display = supports_virtual(&sdp, s.modern, p.handoff, p.input_control);
             p.audio = !s.view_only && host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
             let text = CString::new(sdp)?;
             check(unsafe { mini_remote(host as i32, text.as_ptr()) })?;
@@ -462,6 +479,17 @@ mod tests {
         assert!(native_port(&local.replace("38888", "0")).is_err());
         assert!(native_port(&format!("{local}{}", local.replace("38888", "513"))).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn virtual_display_requires_exact_version_handoff_and_input_control() {
+        let offer = "v=0\r\na=x-mini-virtual:1\r\nm=application\r\n";
+        assert_eq!(supports_virtual(offer, true, true, true), DESKTOP_PLATFORM);
+        assert!(!supports_virtual(offer, false, true, true));
+        assert!(!supports_virtual(offer, true, false, true));
+        assert!(!supports_virtual(offer, true, true, false));
+        assert!(!supports_virtual("a=x-mini-virtual:11", true, true, true));
+        assert!(!supports_virtual("a=x-mini-picture:1", true, true, true));
     }
 
     #[test]
