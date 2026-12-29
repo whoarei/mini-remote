@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="992" viewBox="0 0 1040 992" xml:lang="zh-CN" role="img" aria-labelledby="title desc" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, WenQuanYi Micro Hei, sans-serif">
+  <title id="title">从中继登记到首次键鼠输入</title>
+  <desc id="desc">被控端先登记，控制端随后接入。中继确认待机连接仍有效后进行配对。两端独立完成登录和协商，只有控制端显示当前首帧并收到输入目标后，才能发出有效点击。</desc>
+  <defs>
+    <marker id="arr-b" markerWidth="11" markerHeight="11" refX="10" refY="5.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L11 5.5L0 11Z" fill="#2257c7"/></marker>
+    <marker id="arr-g" markerWidth="11" markerHeight="11" refX="10" refY="5.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L11 5.5L0 11Z" fill="#08796b"/></marker>
+    <marker id="arr-v" markerWidth="11" markerHeight="11" refX="10" refY="5.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L11 5.5L0 11Z" fill="#6646ad"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="990" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7"/>
+    <text x="54" y="50" font-size="20" text-anchor="middle" font-weight="700" fill="#fff" font-family="Consolas,monospace">19</text>
+    <text x="92" y="53" font-size="27" text-anchor="start" font-weight="700" fill="#122942">从中继登记到首次键鼠输入</text>
+    <text x="1006" y="50" font-size="17" text-anchor="end" font-weight="600" fill="#455e76">连接时序</text>
+    <path d="M32 84H1008" stroke="#dbe4ee" stroke-width="1.5" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="participants">
+    <rect x="35" y="104" width="244" height="46" rx="10" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="157" y="134" font-size="20" text-anchor="middle" font-weight="700" fill="#2257c7">控制端</text>
+    <path d="M157 150V937" stroke="#526a83" stroke-width="1.4" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 7"/>
+    <rect x="398" y="104" width="244" height="46" rx="10" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="520" y="134" font-size="20" text-anchor="middle" font-weight="700" fill="#6646ad">中继服务器</text>
+    <path d="M520 150V449" stroke="#526a83" stroke-width="1.4" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 7"/>
+    <rect x="761" y="104" width="244" height="46" rx="10" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="883" y="134" font-size="20" text-anchor="middle" font-weight="700" fill="#08796b">被控端</text>
+    <path d="M883 150V937" stroke="#526a83" stroke-width="1.4" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 7"/>
+  </g>
+  <g id="pairing">
+    <rect x="32" y="166" width="976" height="40" rx="8" fill="#f3efff"/>
+    <text x="50" y="193" font-size="18" text-anchor="start" font-weight="700" fill="#6646ad" font-family="Consolas,monospace">01</text>
+    <text x="86" y="193" font-size="19" text-anchor="start" font-weight="700" fill="#6646ad">登记与配对</text>
+    <text x="987" y="192" font-size="16" text-anchor="end" font-weight="500" fill="#455e76">中继检查接入凭据，尚未授予桌面权限</text>
+    <text x="701.5" y="235" font-size="17" text-anchor="middle" font-weight="600" fill="#08796b">H · 被控端证明持有注册密钥</text>
+    <path d="M879 244H525" stroke="#08796b" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-g)"/>
+    <circle cx="883" cy="244" r="4" fill="#08796b"/>
+    <text x="701.5" y="274" font-size="17" text-anchor="middle" font-weight="600" fill="#6646ad">WAIT · 保留一条待机连接</text>
+    <path d="M524 283H878" stroke="#6646ad" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-v)"/>
+    <circle cx="520" cy="283" r="4" fill="#6646ad"/>
+    <rect x="188" y="219" width="302" height="64" rx="10" fill="#f6f9fc" stroke="#dbe4ee" stroke-width="1.5"/>
+    <text x="339" y="245" font-size="16" text-anchor="middle" font-weight="600" fill="#455e76">控制者核对连接码中的设备 ID</text>
+    <text x="339" y="268" font-size="16" text-anchor="middle" font-weight="400" fill="#455e76">点击连接后才会发起网络请求</text>
+    <text x="338.5" y="315" font-size="17" text-anchor="middle" font-weight="600" fill="#2257c7">J · 控制端接入同一路由</text>
+    <path d="M161 324H515" stroke="#2257c7" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-b)"/>
+    <circle cx="157" cy="324" r="4" fill="#2257c7"/>
+    <text x="701.5" y="355" font-size="17" text-anchor="middle" font-weight="600" fill="#6646ad">PAIR · 查询待机连接是否仍然有效</text>
+    <path d="M524 364H878" stroke="#6646ad" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-v)"/>
+    <circle cx="520" cy="364" r="4" fill="#6646ad"/>
+    <text x="701.5" y="395" font-size="17" text-anchor="middle" font-weight="600" fill="#08796b">PONG · 确认连接仍然可用</text>
+    <path d="M879 404H525" stroke="#08796b" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-g)"/>
+    <circle cx="883" cy="404" r="4" fill="#08796b"/>
+    <text x="338.5" y="435" font-size="17" text-anchor="middle" font-weight="600" fill="#6646ad">PAIR · 开始双向转发</text>
+    <path d="M516 444H162" stroke="#6646ad" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-v)"/>
+    <circle cx="520" cy="444" r="4" fill="#6646ad"/>
+    <rect x="550" y="425" width="301" height="29" rx="7" fill="#f6f9fc"/>
+    <text x="700" y="445" font-size="15" text-anchor="middle" font-weight="500" fill="#455e76">被控端可另行登记下一条待机连接</text>
+  </g>
+  <g id="login">
+    <rect x="32" y="469" width="976" height="40" rx="8" fill="#edf4ff"/>
+    <text x="50" y="496" font-size="18" text-anchor="start" font-weight="700" fill="#2257c7" font-family="Consolas,monospace">02</text>
+    <text x="86" y="496" font-size="19" text-anchor="start" font-weight="700" fill="#2257c7">端到端认证与协商</text>
+    <text x="987" y="495" font-size="16" text-anchor="end" font-weight="500" fill="#455e76">下方长箭头表示经过中继的消息</text>
+    <rect x="272" y="522" width="496" height="26" rx="0" fill="#fff"/>
+    <text x="520" y="542" font-size="17" text-anchor="middle" font-weight="600" fill="#2257c7">长期密码或可信绑定 · 双向设备签名</text>
+    <path d="M161 551H878" stroke="#2257c7" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-b)" marker-start="url(#arr-b)"/>
+    <rect x="272" y="565" width="496" height="26" rx="0" fill="#fff"/>
+    <text x="520" y="585" font-size="17" text-anchor="middle" font-weight="600" fill="#08796b">加密 SDP offer</text>
+    <path d="M879 594H162" stroke="#08796b" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-g)"/>
+    <circle cx="883" cy="594" r="4" fill="#08796b"/>
+    <rect x="272" y="608" width="496" height="26" rx="0" fill="#fff"/>
+    <text x="520" y="628" font-size="17" text-anchor="middle" font-weight="600" fill="#2257c7">加密 SDP answer</text>
+    <path d="M161 637H878" stroke="#2257c7" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-b)"/>
+    <circle cx="157" cy="637" r="4" fill="#2257c7"/>
+    <rect x="272" y="651" width="496" height="26" rx="0" fill="#fff"/>
+    <text x="520" y="671" font-size="17" text-anchor="middle" font-weight="600" fill="#2257c7">启用隧道，完成 ICE 与 DTLS 协商</text>
+    <path d="M161 680H878" stroke="#2257c7" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-b)" marker-start="url(#arr-b)"/>
+  </g>
+  <g id="input">
+    <rect x="32" y="703" width="976" height="40" rx="8" fill="#e7f8f3"/>
+    <text x="50" y="730" font-size="18" text-anchor="start" font-weight="700" fill="#08796b" font-family="Consolas,monospace">03</text>
+    <text x="86" y="730" font-size="19" text-anchor="start" font-weight="700" fill="#08796b">首帧与输入目标</text>
+    <text x="987" y="729" font-size="16" text-anchor="end" font-weight="500" fill="#455e76">控制端在最后一步完成前禁用键鼠</text>
+    <rect x="272" y="751" width="496" height="26" rx="0" fill="#fff"/>
+    <text x="520" y="771" font-size="17" text-anchor="middle" font-weight="600" fill="#08796b">Displays · 公布可用屏幕</text>
+    <path d="M879 780H162" stroke="#08796b" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-g)"/>
+    <circle cx="883" cy="780" r="4" fill="#08796b"/>
+    <rect x="272" y="790" width="496" height="26" rx="0" fill="#fff"/>
+    <text x="520" y="810" font-size="17" text-anchor="middle" font-weight="600" fill="#2257c7">View · 选择视图</text>
+    <path d="M161 819H878" stroke="#2257c7" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-b)"/>
+    <circle cx="157" cy="819" r="4" fill="#2257c7"/>
+    <rect x="272" y="829" width="496" height="26" rx="0" fill="#fff"/>
+    <text x="520" y="849" font-size="17" text-anchor="middle" font-weight="600" fill="#08796b">Ready 与首帧 · 两条通道分别到达</text>
+    <path d="M879 858H162" stroke="#08796b" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-g)"/>
+    <circle cx="883" cy="858" r="4" fill="#08796b"/>
+    <rect x="272" y="868" width="496" height="26" rx="0" fill="#fff"/>
+    <text x="520" y="888" font-size="17" text-anchor="middle" font-weight="600" fill="#2257c7">Ack · 已显示当前版本的首帧</text>
+    <path d="M161 897H878" stroke="#2257c7" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-b)"/>
+    <circle cx="157" cy="897" r="4" fill="#2257c7"/>
+    <rect x="272" y="907" width="496" height="26" rx="0" fill="#fff"/>
+    <text x="520" y="927" font-size="17" text-anchor="middle" font-weight="600" fill="#08796b">Selected · 确认实际输入屏幕</text>
+    <path d="M879 936H162" stroke="#08796b" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-g)"/>
+    <circle cx="883" cy="936" r="4" fill="#08796b"/>
+    <text x="520" y="972" font-size="17" text-anchor="middle" font-weight="600" fill="#122942">此后每次输入都携带视图版本和目标屏编号。切屏后重新确认。</text>
+  </g>
+</svg>

@@ -41,6 +41,10 @@ def password_hint(version):
     return hashlib.sha256(version.encode()).hexdigest() if version else None
 
 
+def relay_hash(registration):
+    return hashlib.sha256(registration.encode('ascii')).hexdigest() if registration else None
+
+
 def network(config):
     # Old desktop, login and metadata files stored one interface name.
     value = config.get('listen', {'mode': 'selected', 'ids': [config.get('interface')]})
@@ -76,6 +80,8 @@ def provision(api, request, owner):
     selected = [hashlib.sha256(key.encode()).hexdigest()[:16] for key in keys]
     status = dict(owner=owner, listen=listen, devices=selected, password=password_hint(version),
                   restricted=profile.get('scope') is not None, scope=profile.get('scope'))
+    if profile.get('relay'):
+        status['relay_hash'] = relay_hash(profile['relay'])
     STATE.mkdir(mode=0o711, parents=True, exist_ok=True)
     STATE.chmod(0o711)
     api.CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

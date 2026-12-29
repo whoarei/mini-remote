@@ -83,11 +83,12 @@ extern "C" int win_monitors(int (*out)[5], int count) {
     return EnumDisplayMonitors(nullptr, nullptr, addScreen, (LPARAM)&s) ? s.count : -1;
 }
 extern "C" bool win_unicode(const wchar_t *text, size_t len) {
-    if (!win_available() || !len || len > 1536)
+    if (!win_available() || !len || len > 1536 || session_bar::priority(GetTickCount64()))
         return false;
     std::vector<INPUT> keys(len * 2);
     for (size_t i = 0; i < keys.size(); ++i) {
         keys[i].type = INPUT_KEYBOARD;
+        keys[i].ki.dwExtraInfo = session_bar::InjectedTag;
         keys[i].ki.wScan = text[i / 2];
         keys[i].ki.dwFlags = KEYEVENTF_UNICODE | (i % 2 ? KEYEVENTF_KEYUP : 0);
     }
@@ -146,7 +147,8 @@ extern "C" bool win_cursor(int *x, int *y) {
     return true;
 }
 extern "C" bool win_inject(int kind, unsigned short code, bool down, int x, int y) {
-    if (!win_available() && !(!down && (kind == 1 || kind == 2)))
+    if ((!win_available() || session_bar::priority(GetTickCount64())) &&
+        !(!down && (kind == 1 || kind == 2)))
         return false;
     if (kind == 0) {
         // SetCursorPos alone leaves Windows in touch mode. Deliver the actual
@@ -162,6 +164,7 @@ extern "C" bool win_inject(int kind, unsigned short code, bool down, int x, int 
             if (dx >= 0 && dx < width && dy >= 0 && dy < height) {
                 INPUT motion{};
                 motion.type = INPUT_MOUSE;
+                motion.mi.dwExtraInfo = session_bar::InjectedTag;
                 motion.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
                 motion.mi.dx = LONG((2 * dx + 1) * 32768 / width);
                 motion.mi.dy = LONG((2 * dy + 1) * 32768 / height);
@@ -174,6 +177,7 @@ extern "C" bool win_inject(int kind, unsigned short code, bool down, int x, int 
     INPUT e{};
     if (kind == 1) {
         e.type = INPUT_KEYBOARD;
+        e.ki.dwExtraInfo = session_bar::InjectedTag;
         e.ki.wScan = code & 255;
         e.ki.dwFlags = KEYEVENTF_SCANCODE | ((code & 256) ? KEYEVENTF_EXTENDEDKEY : 0) |
                        (down ? 0 : KEYEVENTF_KEYUP);
@@ -185,6 +189,8 @@ extern "C" bool win_inject(int kind, unsigned short code, bool down, int x, int 
         e.mi.mouseData = (code == 4 || code == 7) ? WHEEL_DELTA : -WHEEL_DELTA;
     } else
         return false;
+    if (kind != 1)
+        e.mi.dwExtraInfo = session_bar::InjectedTag;
     return SendInput(1, &e, sizeof(e)) == 1;
 }
 

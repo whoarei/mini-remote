@@ -269,9 +269,10 @@ static void win_frame_times(unsigned *out) {
 #define win_frame(out, size) frameTest::frame(out, size)
 #define win_video_stop() frameTest::stop()
 #define win_bar_update(i, on) ((void)0)
-#define win_bar(i, address, callback, watch) true
+#define win_bar(i, address, callback, watch, relayed) true
 static unsigned layoutGeneration;
 static unsigned win_layout_generation() { return layoutGeneration; }
+static unsigned win_bar_priority(uint64_t id) { return id ? 1u : 0u; }
 static void selectVideo(int) {}
 #include "../native/console_agent.inc"
 #undef installedOwner
@@ -577,6 +578,10 @@ static void transitions() {
     unsigned id = 0;
     assert(handleRequest({PollDisconnect, 1}, reinterpret_cast<BYTE*>(&id), encoding) == 4 && id == 4);
     assert(handleRequest({PollDisconnect, 1}, reinterpret_cast<BYTE*>(&id), encoding) == 4 && id == 0);
+    assert(handleRequest({PollDisconnect, 1}, nullptr, encoding) == 0);
+    unsigned priority[2]{};
+    assert(handleRequest({PollDisconnect, 1, 1, 2}, reinterpret_cast<BYTE*>(priority), encoding) == 8);
+    assert(priority[0] == 1 && priority[1] == 0);
     assert(handleRequest({PollDisconnect, 1}, nullptr, encoding) == 0);
     assert(handleRequest({RemovePeer, 4}, nullptr, encoding) == 0);
     assert(handleRequest({AddPeer, 17, 1}, nullptr, encoding) == 0);

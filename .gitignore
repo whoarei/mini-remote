@@ -22,4 +22,5 @@ __pycache__/
 *.p12
 *.jks
 *.keystore
+*.mrh
 **/key.properties

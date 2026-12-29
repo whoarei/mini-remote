@@ -28,6 +28,9 @@ pub(super) struct Input<F = fn(Event) -> Result<(), Failure>> {
 }
 
 impl<F: FnMut(Event) -> Result<(), Failure>> Input<F> {
+    pub(super) fn held(&self) -> bool {
+        !self.held.is_empty()
+    }
     pub(super) fn new(send: F) -> Self {
         Self {
             send,
@@ -108,6 +111,9 @@ impl<F: FnMut(Event) -> Result<(), Failure>> Input<F> {
         button: u8,
         down: bool,
     ) -> Result<Option<(i32, i32)>> {
+        if (1..=3).contains(&button) && !down && !self.held.has_button(button) {
+            return Ok(None);
+        }
         // If positioning failed, a click would land at the old cursor location.
         if !self.dispatch(Event::Move(target.0, target.1))? {
             return Ok(None);

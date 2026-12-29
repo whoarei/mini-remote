@@ -153,18 +153,18 @@ fn authenticate(
     source: &impl PolicySource,
     limits: &mut Limits,
     retries: &HashMap<String, Instant>,
-    incoming: (TcpStream, Ipv4Addr, u8),
+    incoming: (TcpStream, Ipv4Addr, u8, bool),
 ) -> Result<(Signal, String)> {
-    let (s, remote, first) = incoming;
-    let identity = first == b'I';
-    let tag = if identity { method(&s)? } else { first };
+    let (s, remote, first, relayed) = incoming;
+    let protocol = Protocol::read(&s, first, relayed)?;
+    let tag = protocol.tag;
     let (password, trusted) = source.permitted()?.capabilities(policy);
     ensure!(match tag {
         PASSWORD => password,
         TRUSTED | RETRY => trusted,
         _ => false,
     });
-    let (mut link, key) = policy.authenticate(s, remote, limits, retries, true, (identity, tag))?;
+    let (mut link, key) = policy.authenticate(s, remote, limits, retries, true, protocol)?;
     ensure!(source.permitted()?.allows(&key));
     if tag != PASSWORD {
         ensure!(policy.allowed.contains(&key));
@@ -185,6 +185,7 @@ pub fn run(
     password: Option<PasswordFile>,
     source: &impl PolicySource,
     scope: direct::ControlScope,
+    relay: Option<RelayHost>,
 ) -> Result<()> {
     ensure!(!RUNNING.swap(true, Ordering::AcqRel));
     let policy = if grants.devices.is_empty() && password.is_none() {
@@ -199,6 +200,10 @@ pub fn run(
         Policy::machine(keys, grants, password)?
     };
     scope.validate()?;
+    ensure!(
+        relay.is_none() || scope.0.is_none(),
+        "限制来源时不能使用中继"
+    );
     let owner = mini_core::identity::current()?;
     let policy = Arc::new(policy);
     thread::scope(|threads| {
@@ -243,9 +248,10 @@ pub fn run(
                     let _ = task.interrupt.shutdown(std::net::Shutdown::Both);
                 }
             }
-            if let Some(incoming) = service.next(pending.is_none()) {
-                let (socket, remote) = incoming;
-                let auth = service.auth();
+            if let Some(incoming) = service.next(pending.is_none(), relay.as_ref()) {
+                let (socket, remote, relayed) = incoming;
+                let mut auth = service.auth();
+                auth.relayed = relayed;
                 let ui = auth.ui.clone();
                 let policy = auth.desktop.clone();
                 if let Ok(interrupt) = socket.try_clone() {
@@ -288,6 +294,7 @@ struct Verified {
     machine: bool,
 }
 struct Authentication {
+    relayed: bool,
     machine: Arc<Policy>,
     desktop: Option<Arc<Policy>>,
     once: Option<Once>,
@@ -310,7 +317,7 @@ impl Authentication {
                 source,
                 &mut self.limits.lock().unwrap(),
                 &self.retries,
-                (socket, remote, first),
+                (socket, remote, first, self.relayed),
             )?;
             let controller = Controller::new(remote, &link, key);
             return Ok(Verified {
@@ -322,6 +329,7 @@ impl Authentication {
         };
         ensure!(ui.active());
         if let Some(request) = self.once {
+            ensure!(!self.relayed);
             ensure!(request.remote == remote && Instant::now() < request.until);
             ensure!(socket.local_addr()?.ip() == IpAddr::V4(request.local));
             let link =
@@ -338,15 +346,15 @@ impl Authentication {
         }
         let policy = self.desktop.context("desktop policy absent")?;
         let first = method(&socket)?;
-        let identity = first == b'I';
-        let tag = if identity { method(&socket)? } else { first };
+        let protocol = Protocol::read(&socket, first, self.relayed)?;
+        let tag = protocol.tag;
         let (mut link, mut key) = policy.authenticate(
             socket,
             remote,
             &mut self.limits.lock().unwrap(),
             &self.retries,
             false,
-            (identity, tag),
+            protocol,
         )?;
         let mut grant = None;
         if key == "bind_password" {
@@ -404,6 +412,7 @@ fn machine_method(machine: &Policy, desktop: &Policy, key: &str) -> bool {
 }
 
 struct Service {
+    registration: Option<Registration>,
     listen: mini_core::network::Listen,
     bound: Vec<Ipv4Addr>,
     scope: direct::ControlScope,
@@ -444,6 +453,7 @@ impl Service {
         owner: String,
     ) -> Self {
         Self {
+            registration: None,
             listen,
             bound: vec![],
             scope,
@@ -465,6 +475,7 @@ impl Service {
     fn auth(&self) -> Authentication {
         let desktop = self.bridge.link.as_ref();
         Authentication {
+            relayed: false,
             machine: self.machine.clone(),
             desktop: desktop.and_then(|d| d.policy.clone()),
             ui: desktop.map(|d| d.ui.clone()),
@@ -558,7 +569,21 @@ impl Service {
 
     // Peek without blocking the accept loop. Queries never consume a ticket,
     // depend on a tray round-trip or wait behind an approval dialog.
-    fn next(&mut self, free: bool) -> Option<(TcpStream, Ipv4Addr)> {
+    fn next(
+        &mut self,
+        free: bool,
+        config: Option<&RelayHost>,
+    ) -> Option<(TcpStream, Ipv4Addr, bool)> {
+        let enabled = self.available
+            && self.advertised.is_some()
+            && self.sessions.len() < MAX_PEERS
+            && self.bridge.link.as_ref().is_none_or(|d| d.once.is_none());
+        let relay = relay_incoming(
+            &mut self.registration,
+            config.filter(|_| enabled),
+            &self.scope,
+            &self.bound,
+        );
         let listener = self.listener.as_ref()?;
         for _ in 0..8 {
             let Ok(Some((s, ip))) = listener.incoming(&self.scope) else {
@@ -568,7 +593,9 @@ impl Service {
                 self.queue.push((s, ip, Instant::now()));
             }
         }
-        self.consume(free)
+        self.consume(free && relay.is_none())
+            .map(|(s, ip)| (s, ip, false))
+            .or_else(|| relay.filter(|_| free).map(|(s, ip)| (s, ip, true)))
     }
 
     fn consume(&mut self, free: bool) -> Option<(TcpStream, Ipv4Addr)> {
@@ -865,7 +892,7 @@ impl Service {
             return;
         }
         for s in &self.sessions {
-            if windows::add_peer(s.id, s.controller.remote, false).is_err() {
+            if windows::add_peer(s.id, s.controller.remote, false, s.controller.relayed).is_err() {
                 self.console.take();
                 return;
             }
@@ -1025,6 +1052,7 @@ mod tests {
             id: 9001,
             local_ip: ip,
             controller: Controller {
+                relayed: false,
                 trace: None,
                 ui: None,
                 remote: ip,
@@ -1088,7 +1116,7 @@ mod tests {
                     source,
                     &mut Limits::default(),
                     &HashMap::new(),
-                    (socket, Ipv4Addr::LOCALHOST, first),
+                    (socket, Ipv4Addr::LOCALHOST, first, false),
                 )?;
                 link.send("offer")?;
                 Ok(kind)

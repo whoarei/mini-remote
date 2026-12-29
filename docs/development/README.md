@@ -14,7 +14,7 @@
 | 4 | [Peer::connect_while](../../core/src/rtc.rs)和 [mini_init](../../native/transport.cpp) | SDP 交换、传输就绪和能力标志 |
 | 5 | [stream](../../host/src/lib.rs)和 [Subscription::poll](../../host/src/shared.rs) | 视图编号、格式变化和关键帧 |
 | 6 | [Windows 渲染](../../native/viewer.cpp)或 [Deepin 渲染](../../host/remote_view.py) | 显示首帧后发出确认 |
-| 7 | [输入状态](../../host/src/input.rs)及 [Windows](../../host/src/windows.rs) 或 [X11](../../host/src/desktop.rs) 后端 | 当前目标、按键持有和释放 |
+| 7 | [控制权仲裁](../../host/src/control.rs)、[输入状态](../../host/src/input.rs)及 [Windows](../../host/src/windows.rs) 或 [X11](../../host/src/desktop.rs) 后端 | 当前操作者、控制权版本、选屏、按键持有和释放 |
 
 ## 修改前确认影响范围
 

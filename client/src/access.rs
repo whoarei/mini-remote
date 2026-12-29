@@ -83,6 +83,8 @@ pub struct Request {
     // Local viewer label, independent of the remote device's binding id.
     pub client_id: String,
     pub ip: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
     pub secret: String,
     pub mode: String,
     pub id: String,
@@ -94,6 +96,21 @@ pub struct Request {
     pub source: Option<mini_core::watch::Source>,
 }
 impl Request {
+    pub fn prepare_relay(&mut self) -> Result<()> {
+        if let Some(code) = &self.relay {
+            let invite: mini_core::relay::Invitation = code.parse()?;
+            anyhow::ensure!(
+                matches!(self.mode.as_str(), "password" | "trusted"),
+                "中继仅支持长期密码或已有绑定"
+            );
+            self.ip = invite.ip().to_string();
+            self.id = invite.binding;
+            self.expected = invite.expected;
+            self.identity = true;
+        }
+        Ok(())
+    }
+
     pub fn resolve(&self) -> Result<(Ipv4Addr, bool)> {
         Ok((
             self.ip.parse().context("请选择设备或输入 IPv4 地址")?,
@@ -103,6 +120,18 @@ impl Request {
 
     #[cfg(windows)]
     pub fn open(&self) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
+        if let Some(code) = &self.relay {
+            let invite: mini_core::relay::Invitation = code.parse()?;
+            return invite
+                .open(&self.mode, &self.secret, self.retry_ms > 0, |_| Ok(()))
+                .map_err(|e| {
+                    if self.retry_ms > 0 && e.is::<std::io::Error>() {
+                        e.context(Unavailable)
+                    } else {
+                        e
+                    }
+                });
+        }
         if self.mode == "request" {
             ensure!(self.secret.is_empty() && self.retry_ms == 0);
             return mini_core::chat::request::connect(self.ip.parse()?, &self.expected);

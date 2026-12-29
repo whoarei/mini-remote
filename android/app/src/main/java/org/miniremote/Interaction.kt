@@ -4,6 +4,41 @@ import androidx.compose.runtime.*
 import kotlin.math.abs
 import kotlin.math.hypot
 
+/** Android touch is deliberate. Only external mouse hover needs an entry delay. */
+internal class MouseGate {
+    var active = false
+    var claiming = false
+    private var start = 0L
+    private var last = -1L
+    private var startX = 0
+    private var startY = 0
+    private var lastX = 0
+    private var lastY = 0
+
+    fun leave() {
+        active = false
+        claiming = false
+        last = -1L
+    }
+
+    fun move(x: Int, y: Int, now: Long, delay: Int): Boolean {
+        if (delay == 0) active = true
+        if (active || delay < 0 || (last >= 0 && x == lastX && y == lastY)) return active
+        if (last < 0 || now - last > 120) {
+            start = now
+            startX = x
+            startY = y
+        }
+        lastX = x
+        lastY = y
+        last = now
+        val dx = x - startX
+        val dy = y - startY
+        active = now - start >= delay && dx * dx + dy * dy >= 144
+        return active
+    }
+}
+
 /** Only an acknowledgement for this exact edit may clear its session's draft. */
 internal class Draft {
     private var revision = 0L

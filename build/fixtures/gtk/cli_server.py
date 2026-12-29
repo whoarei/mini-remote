@@ -100,7 +100,7 @@ def dispatch(app, q):
     if cmd == 'client.route':
         cmd = q.get('operation')
         if (cmd not in ('client.status', 'client.disconnect', 'client.stats', 'client.displays',
-                        'client.select', 'client.snapshot', 'client.probe', 'client.input', 'client.text')
+                        'client.select', 'client.snapshot', 'client.probe', 'client.input', 'client.text', 'client.control')
                 or not isinstance(q.get('target'), str) or not q['target']):
             return INVALID
         q = dict(q, cmd=cmd)
@@ -149,7 +149,7 @@ def dispatch(app, q):
         return error('disabled', '请在设置中开启命令行管理')
     if app.installing or app.exiting or app.editing:
         return BUSY
-    if cmd in ('client.select', 'client.snapshot', 'client.probe', 'client.input', 'client.text', 'client.disconnect'):
+    if cmd in ('client.select', 'client.snapshot', 'client.probe', 'client.input', 'client.text', 'client.control', 'client.disconnect'):
         if app.locked and cmd != 'client.disconnect':
             return BUSY
         return route_client(app, q)

@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="718" viewBox="0 0 1040 718" xml:lang="zh-CN" role="img" aria-labelledby="title desc" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, WenQuanYi Micro Hei, sans-serif">
+  <title id="title">一个视频分片怎样穿过中继</title>
+  <desc id="desc">两端的 WebRTC 均只与自己的回环桥交换 UDP 数据报。发送端把每个数据报加密并写入 TCP，接收端读出完整记录，校验后送回本机 WebRTC。</desc>
+  <defs>
+    <marker id="arr-b" markerWidth="11" markerHeight="11" refX="10" refY="5.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L11 5.5L0 11Z" fill="#2257c7"/></marker>
+    <marker id="arr-g" markerWidth="11" markerHeight="11" refX="10" refY="5.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L11 5.5L0 11Z" fill="#08796b"/></marker>
+    <marker id="arr-v" markerWidth="11" markerHeight="11" refX="10" refY="5.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L11 5.5L0 11Z" fill="#6646ad"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="716" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7"/>
+    <text x="54" y="50" font-size="20" text-anchor="middle" font-weight="700" fill="#fff" font-family="Consolas,monospace">20</text>
+    <text x="92" y="53" font-size="27" text-anchor="start" font-weight="700" fill="#122942">一个视频分片怎样穿过中继</text>
+    <text x="1006" y="50" font-size="17" text-anchor="end" font-weight="600" fill="#455e76">数据路径与记录格式</text>
+    <path d="M32 84H1008" stroke="#dbe4ee" stroke-width="1.5" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="sender">
+    <rect x="32" y="109" width="684" height="154" rx="13" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <text x="52" y="141" font-size="19" text-anchor="start" font-weight="700" fill="#08796b">被控端 · 发送视频</text>
+    <text x="695" y="140" font-size="16" text-anchor="end" font-weight="550" fill="#455e76">本机 127.0.0.1</text>
+    <rect x="50" y="157" width="260" height="87" rx="11" fill="#fff" stroke="#9fd9cb" stroke-width="1.2"/>
+    <text x="180" y="191" font-size="19" text-anchor="middle" font-weight="700" fill="#122942">原生 WebRTC</text>
+    <text x="180" y="221" font-size="17" text-anchor="middle" font-weight="400" fill="#455e76">生成媒体数据报</text>
+    <rect x="438" y="157" width="260" height="87" rx="11" fill="#fff" stroke="#9fd9cb" stroke-width="1.2"/>
+    <text x="568" y="191" font-size="19" text-anchor="middle" font-weight="700" fill="#122942">本机隧道</text>
+    <text x="568" y="221" font-size="17" text-anchor="middle" font-weight="400" fill="#455e76">加密并写入一条记录</text>
+    <text x="374" y="187" font-size="16" text-anchor="middle" font-weight="600" fill="#08796b">回环 UDP</text>
+    <path d="M314 201H434" stroke="#08796b" stroke-width="2.3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-g)"/>
+  </g>
+  <g id="receiver">
+    <rect x="32" y="306" width="684" height="154" rx="13" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="52" y="338" font-size="19" text-anchor="start" font-weight="700" fill="#2257c7">控制端 · 接收视频</text>
+    <text x="695" y="337" font-size="16" text-anchor="end" font-weight="550" fill="#455e76">本机 127.0.0.1</text>
+    <rect x="50" y="354" width="260" height="87" rx="11" fill="#fff" stroke="#bbd3fa" stroke-width="1.2"/>
+    <text x="180" y="388" font-size="19" text-anchor="middle" font-weight="700" fill="#122942">原生 WebRTC</text>
+    <text x="180" y="418" font-size="17" text-anchor="middle" font-weight="400" fill="#455e76">重组并交给解码器</text>
+    <rect x="438" y="354" width="260" height="87" rx="11" fill="#fff" stroke="#bbd3fa" stroke-width="1.2"/>
+    <text x="568" y="388" font-size="19" text-anchor="middle" font-weight="700" fill="#122942">本机隧道</text>
+    <text x="568" y="418" font-size="17" text-anchor="middle" font-weight="400" fill="#455e76">读满记录并验证标签</text>
+    <text x="374" y="384" font-size="16" text-anchor="middle" font-weight="600" fill="#2257c7">回环 UDP</text>
+    <path d="M434 398H314" stroke="#2257c7" stroke-width="2.3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-b)"/>
+  </g>
+  <g id="bridge">
+    <rect x="814" y="109" width="194" height="351" rx="14" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="911" y="154" font-size="21" text-anchor="middle" font-weight="700" fill="#6646ad" font-family="Consolas,monospace">mini-relay</text>
+    <rect x="837" y="173" width="148" height="55" rx="9" fill="#fff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="911" y="207" font-size="17" text-anchor="middle" font-weight="650" fill="#122942">被控端连接</text>
+    <path d="M911 232V262" stroke="#6646ad" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-v)"/>
+    <text x="911" y="288" font-size="18" text-anchor="middle" font-weight="700" fill="#6646ad">复制字节流</text>
+    <text x="911" y="314" font-size="16" text-anchor="middle" font-weight="500" fill="#455e76">不解析视频帧</text>
+    <path d="M911 328V364" stroke="#6646ad" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-v)"/>
+    <rect x="837" y="370" width="148" height="55" rx="9" fill="#fff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="911" y="404" font-size="17" text-anchor="middle" font-weight="650" fill="#122942">控制端连接</text>
+    <path d="M699 201H833" stroke="#08796b" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-g)"/>
+    <text x="765" y="189" font-size="17" text-anchor="middle" font-weight="700" fill="#08796b" font-family="Consolas,monospace">TCP</text>
+    <path d="M833 398H699" stroke="#2257c7" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-b)"/>
+    <text x="765" y="385" font-size="17" text-anchor="middle" font-weight="700" fill="#2257c7" font-family="Consolas,monospace">TCP</text>
+    <text x="374" y="291" font-size="17" text-anchor="middle" font-weight="600" fill="#99520e">校验失败时关闭隧道，丢弃该记录</text>
+  </g>
+  <g id="framing">
+    <path d="M32 484H1008" stroke="#dbe4ee" stroke-width="1.5" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="33" y="522" font-size="21" text-anchor="start" font-weight="700" fill="#122942">隧道记录</text>
+    <text x="1006" y="521" font-size="16" text-anchor="end" font-weight="500" fill="#455e76">一个数据报对应一条记录 · 字段宽度仅作示意</text>
+    <rect x="32" y="543" width="211" height="89" rx="9" fill="#f3f6fa" stroke="#dbe4ee" stroke-width="1.5"/>
+    <text x="137.5" y="580" font-size="19" text-anchor="middle" font-weight="700" fill="#455e76">长度 N</text>
+    <text x="137.5" y="610" font-size="17" text-anchor="middle" font-weight="500" fill="#122942">2 字节 · 大端</text>
+    <rect x="253" y="543" width="511" height="89" rx="9" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <text x="508.5" y="580" font-size="19" text-anchor="middle" font-weight="700" fill="#2257c7">数据报密文</text>
+    <text x="508.5" y="610" font-size="17" text-anchor="middle" font-weight="500" fill="#122942">N 字节 · 1 ≤ N ≤ 2048</text>
+    <rect x="774" y="543" width="234" height="89" rx="9" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <text x="891" y="580" font-size="19" text-anchor="middle" font-weight="700" fill="#6646ad">认证标签</text>
+    <text x="891" y="610" font-size="17" text-anchor="middle" font-weight="500" fill="#122942">16 字节</text>
+    <text x="520" y="671" font-size="17" text-anchor="middle" font-weight="500" fill="#455e76">一个 1200 字节的数据报封装后占 1218 字节，尚未计入 TCP 和 IP 头。</text>
+  </g>
+</svg>

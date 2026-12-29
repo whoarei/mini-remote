@@ -193,6 +193,10 @@ internal val padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)
         }
     }
     fun select(c: Computer) { home.pick(c); showForm() }
+    var relayCode by remember { mutableStateOf<String?>(null) }
+    relayCode?.let { code ->
+        RelayDialog(home, code) { relayCode = null }
+    }
     var clearRecent by remember { mutableStateOf(false) }
     if (clearRecent) AlertDialog(onDismissRequest = { clearRecent = false },title = { Text("清除最近连接？") },
         text = { Text("将移除本机的地址记录，保留设备授权和已保存的偏好。") },
@@ -207,7 +211,10 @@ internal val padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)
                 Column(Modifier.weight(1f)) {
                     Title("mini-remote", if (home.address.isBlank()) "Android · IPv4 直连" else "本机 · ${home.address}")
                 }
-                ScanTarget(home) { code -> home.chooseTarget(code); showForm() }
+                ScanTarget(home) { code ->
+                    if (code.relay != null) relayCode = code.relay
+                    else { home.chooseTarget(code); showForm() }
+                }
                 IconButton(onClick = { home.refresh(manual = true) }, enabled = home.ready && !home.searching) {
                     if (home.searching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     else Icon(Icons.Default.Refresh,"刷新设备",tint = blue)
@@ -298,7 +305,8 @@ internal val padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)
                         shape = RoundedCornerShape(13.dp)) {
                         Text(when { home.adding -> "正在等待添加确认"; home.needsAdd -> "发送添加请求"; home.mode == "request" -> "请求控制"; else -> "连接电脑" }, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
-                    Row(row, horizontalArrangement = Arrangement.SpaceEvenly) {
+                    Row(row.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        TextButton(onClick = { relayCode = "" }, enabled = home.ready && !home.checkingAddress) { Text("中继连接") }
                         TextButton(onClick = home::talk, enabled = valid) { Text("聊天与传文件") }
                         if (!home.needsAdd) TextButton(onClick = home::add, enabled = valid && !home.adding) {
                             Text(if (home.adding) "等待添加…" else "跨网段添加")
@@ -359,7 +367,10 @@ internal val padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)
                 item { header() }
                 item {
                     if (manual || home.computers.isEmpty() || home.ip.isNotEmpty() || home.problem.isNotBlank()) form()
-                    else OutlinedButton(onClick = { manual = true }, modifier = row) { Text("手动输入电脑地址") }
+                    else Row(row, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { manual = true }, modifier = Modifier.weight(1f)) { Text("手动输入电脑地址") }
+                        OutlinedButton(onClick = { relayCode = "" }, enabled = home.ready) { Text("中继连接") }
+                    }
                 }
                 devices()
             }

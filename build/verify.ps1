@@ -4,6 +4,8 @@ $PSNativeCommandUseErrorActionPreference=$true
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
   cargo fmt --all --check
+  cargo test --locked -p mini-relay
+  cargo clippy --locked -p mini-relay --all-targets -- -D warnings
   cargo test --locked -p mrctl
   cargo clippy --locked -p mrctl --all-targets -- -D warnings
   cargo clippy --locked -p mrctl --target aarch64-unknown-linux-gnu -- -D warnings

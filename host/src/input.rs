@@ -162,6 +162,12 @@ impl CursorFeedback {
 #[derive(Default)]
 pub struct Held(BTreeSet<Control>);
 impl Held {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn has_button(&self, button: u8) -> bool {
+        self.0.contains(&(false, button.into()))
+    }
     pub fn toggle<E>(
         &mut self,
         control: Control,

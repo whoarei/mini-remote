@@ -1,8 +1,10 @@
-# mrctl 命令行指南 · 0.37.3
+# mrctl 命令行指南 · 0.38.0
 
 [返回首页](../README.md) · [使用指南](usage.md) · [权限说明](security-design.md)
 
 `mrctl` 管理**运行命令的这台电脑**上的 mini-remote。两台电脑均可作为远控端或被控端。远控端用 `client`，被控端用 `host`。CLI 和图形界面共享会话列表，命令返回后主程序继续运行。
+
+中继连接从界面发起，命令行可管理已连接的会话。中继会话的 JSON 行带有 `relay: true`，IP 字段表示中继设备。多个会话可共用这个地址，请用 `-s` 指定会话编号。状态输出不包含注册码或连接码。
 
 ## 准备
 
@@ -123,7 +125,9 @@ mrctl -s c2 client disconnect
 
 ## 在已连接的会话中操作桌面
 
-先用 `mrctl client stats --json` 检查 `input_ready`。只有收到首帧、被控端确认选屏、画面仍在更新时才会接受输入。桌面焦点由本机用户和所有控制端共享。与其他人协调后再操作，尤其是输入文字和快捷键前。
+先用 `mrctl client stats --json` 检查状态。`view_ready` 表示画面和选屏就绪，`input_ready` 还要求本连接持有控制权。旁观期间仍可选屏和截图。已取得控制权的命令行操作立即执行，不受鼠标移入延时影响。
+
+`input_control` 表示对端是否支持交接。`control.mode` 为 `owner` 时可以操作，`free` 和 `idle` 时可申请，`busy` 时可显式接管，`held` 需等待松开键鼠，`local` 或 `paused` 时请等待现场用户。`control.owner` 是被控端的连接编号。交接命令返回 `requested: true` 只表示已发出请求，请重新查询状态确认结果。
 
 Windows 和 Deepin 的 `quality` 返回实际档位，`automatic_quality` 表示本机是否选择了自动画质。`target_fps` 和 `target_mbps` 是协商目标，`fps` 和 `kbps` 是接收端测量值。目标为 60 fps 时，如果实际帧率明显较低，可对照被控端日志里的 `video_stats` 和 Windows 的 `video_pipeline` 或 Deepin 的 `capture_stats`、`video_queue`。
 
@@ -144,7 +148,10 @@ mrctl client click 420 280 --frame $shot.frame --after 500 -o after.png --json
 | 命令 | 用途 |
 | --- | --- |
 | `client display list` | 列出远端显示器、是否支持双屏、当前视图 `view` 和接收输入的屏幕 `selected` |
-| `client display select ID` | 切换视图。仅在支持双屏时可用 0 表示并排。等待 `stats` 返回目标视图且 `input_ready` 为 true |
+| `client display select ID` | 切换视图。仅在支持双屏时可用 0 表示并排。等待 `stats` 返回目标视图且 `view_ready` 为 true |
+| `client control claim` | 无人持有或当前操作者空闲满 5 秒时申请控制，不移动或点击鼠标 |
+| `client control take` | 主动接管。有人按住键鼠、本机优先或暂停时不可用 |
+| `client control release` | 释放当前连接的控制权，继续观看画面 |
 | `screenshot -o screen.png` | 保存解码画面，不含本机桌面、工具栏和本地叠加的光标 |
 | `screenshot --region 40,20,320,240 --width 160 -o crop.png` | 先按左上角 X、Y、宽、高裁剪，再等比缩小到 160×120，不放大 |
 | `click X Y`、`double-click X Y`、`right-click X Y` | 单击、双击、右击 |
@@ -157,7 +164,7 @@ mrctl client click 420 280 --frame $shot.frame --after 500 -o after.png --json
 | `wait change --timeout 5000 -o changed.png` | 对比画面采样，变化后可选保存截图。默认超时 5 秒，最大 60 秒 |
 | `wait stable --stable-ms 600 --timeout 5000` | 等待画面采样持续不变，默认 600 毫秒，最短 120 毫秒 |
 
-**坐标与截图。** 坐标从左上角的 (0,0) 起算。不带 `--frame` 时使用解码画面原始像素，与本机窗口的缩放比例无关。传入截图返回的 `frame` 后，使用这张图的像素坐标，裁剪偏移和缩放会自动换算。切屏、重连或画面格式切换后，旧编号会返回 `stale_frame`。编号只校验视图和坐标范围，不保证界面内容没变化。双屏并排时，只允许操作 `selected` 所在的半屏。要操作另一侧，请先单独选中该屏并重新截图。
+**坐标与截图。** 坐标从左上角的 (0,0) 起算。不带 `--frame` 时使用解码画面原始像素，与本机窗口的缩放比例无关。传入截图返回的 `frame` 后，使用这张图的像素坐标，裁剪偏移和缩放会自动换算。切屏、重连、画面格式切换或控制权版本变化后，旧编号会返回 `stale_frame`。编号校验视图、控制权版本和坐标范围，不保证界面内容没变化。双屏并排时，只允许操作 `selected` 所在的半屏。要操作另一侧，请先单独选中该屏并重新截图。
 
 **操作后核对。** 输入命令可附加 `--after 毫秒 -o 文件`，也可用 `--wait-change --timeout 毫秒 -o 文件`。两种等待方式互斥。变化检测使用 64×36 网格。等待首次变化时，采样间隔从 20 毫秒逐步增加到 120 毫秒。等待稳定仍间隔约 120 毫秒。小区域变化可能漏检，动画也可能提前触发。超时或保存失败时，若 `accepted` 为 true，输入已发出。长文本返回 `partial` 表示部分按键已发出。先核对画面再决定是否重试。
 

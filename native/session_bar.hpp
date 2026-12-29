@@ -12,10 +12,69 @@
 namespace session_bar {
 using namespace Gdiplus;
 using Disconnect = void (*)(uint64_t);
-constexpr UINT Add = WM_APP + 1, Connected = WM_APP + 2, Remove = WM_APP + 3;
+constexpr UINT Add = WM_APP + 1, Connected = WM_APP + 2, Remove = WM_APP + 3, AddRelay = WM_APP + 4;
 constexpr auto Prefs = L"Software\\mini-remote";
 std::atomic<bool> stopped{false};
 std::atomic<unsigned> layoutGeneration{0};
+// Hardware activity stays on the console desktop (including Winlogon).
+// Only a priority flag crosses the service pipe, never raw input data.
+constexpr DWORD InjectedTag = 0x4d52494e;
+std::atomic<ULONGLONG> localUntil{0};
+std::atomic<bool> paused{false}, physicalDrag{false};
+std::atomic<uint64_t> operatorId{0};
+inline unsigned priority(ULONGLONG now) {
+    return ((now < localUntil.load() || physicalDrag) ? 1u : 0u) | (paused ? 2u : 0u);
+}
+struct Activity {
+    LONG x = 0, y = 0, ax = 0, ay = 0;
+    ULONGLONG start = 0;
+    unsigned buttons = 0;
+    bool absolute = false;
+    void observe(const RAWINPUT &raw, ULONGLONG now) {
+        if (!raw.header.hDevice)
+            return;
+        if (raw.header.dwType == RIM_TYPEKEYBOARD) {
+            if (raw.data.keyboard.ExtraInformation != InjectedTag)
+                localUntil = now + 3000;
+            return;
+        }
+        if (raw.header.dwType != RIM_TYPEMOUSE)
+            return;
+        const auto &m = raw.data.mouse;
+        if (m.ulExtraInformation == InjectedTag)
+            return;
+        unsigned f = m.usButtonFlags;
+        if (f) {
+            buttons = (buttons | (f & 0x155u)) & ~((f >> 1) & 0x155u);
+            physicalDrag = buttons != 0;
+            localUntil = now + 3000;
+        }
+        LONG dx = m.lLastX, dy = m.lLastY;
+        if (m.usFlags & MOUSE_MOVE_ABSOLUTE) {
+            dx = absolute ? MulDiv(m.lLastX - ax, GetSystemMetrics(SM_CXVIRTUALSCREEN), 65535) : 0;
+            dy = absolute ? MulDiv(m.lLastY - ay, GetSystemMetrics(SM_CYVIRTUALSCREEN), 65535) : 0;
+            ax = m.lLastX;
+            ay = m.lLastY;
+            absolute = true;
+        }
+        if (now - start > 160) {
+            x = y = 0;
+            start = now;
+        }
+        x += std::clamp<LONG>(dx, -32, 32);
+        y += std::clamp<LONG>(dy, -32, 32);
+        if (abs(x) + abs(y) >= 6) {
+            localUntil = now + 3000;
+            start = now;
+            x = y = 0;
+        }
+    }
+};
+inline void observeDevices(HWND target) {
+    const DWORD flags = target ? RIDEV_INPUTSINK | RIDEV_DEVNOTIFY : RIDEV_REMOVE;
+    RAWINPUTDEVICE devices[] = {{1, 2, flags, target}, {1, 6, flags, target}};
+    RegisterRawInputDevices(devices, ARRAYSIZE(devices), sizeof(RAWINPUTDEVICE));
+}
 HWND window;
 struct Row {
     uint64_t id;
@@ -25,6 +84,7 @@ struct Row {
 };
 
 struct Drawer {
+    Activity activity;
     bool viewOnly = false;
     std::vector<Row> rows;
     Disconnect disconnect;
@@ -35,6 +95,7 @@ struct Drawer {
     float scale = 1;
     static constexpr int Header = 37, Step = 36, Width = 346, TabWidth = 30, Limit = 5;
     static constexpr uint64_t Handle = UINT64_MAX, All = Handle - 1, Page = Handle - 2;
+    static constexpr uint64_t Reclaim = Handle - 3, Pause = Handle - 4;
     uint64_t pressed = 0;
     int visible() const { return std::min(Limit, int(rows.size())); }
     int width() const {
@@ -91,9 +152,15 @@ struct Drawer {
         }
         g.FillEllipse(&red, 12, 13, 11, 11);
         bool live = std::any_of(rows.begin(), rows.end(), [](auto &r) { return r.start != 0; });
-        label(live ? (viewOnly ? L"仅观看" : L"远程控制中") : L"正在连接", 27, 18, 80, ui, white);
-        if (rows.size() > 1)
-            label(L"· " + std::to_wstring(rows.size()) + L" 台设备", 107, 18, 82, ui, blue);
+        label(live ? (viewOnly ? L"仅观看" : paused ? L"已暂停" :
+                      priority(GetTickCount64()) ? L"本机操作" : L"远程控制中") : L"正在连接",
+              27, 18, 80, ui, white);
+        if (!viewOnly) {
+            box(119, 5, 88, 26, 5, muted);
+            label(L"收回控制", 119, 18, 88, ui, white);
+            box(216, 5, 96, 26, 5, paused ? action : muted);
+            label(paused ? L"恢复控制" : L"暂停控制", 216, 18, 96, ui, white);
+        }
         for (int i = 0; i < visible(); ++i) {
             auto &r = rows[first + i];
             int y = Header + i * Step + Step / 2;
@@ -103,7 +170,10 @@ struct Drawer {
                 auto t = (GetTickCount64() - r.start) / 1000;
                 swprintf_s(time, L"%02llu:%02llu:%02llu", t / 3600, t / 60 % 60, t % 60);
             }
-            label(time, 144, y, 94, r.start ? digits : ui, blue);
+            if (!viewOnly && r.id == operatorId && !priority(GetTickCount64()))
+                label(L"操作中", 144, y, 94, ui, white);
+            else
+                label(time, 144, y, 94, r.start ? digits : ui, blue);
             box(246, y - 14, 89, 28, 5, r.closing ? muted : action);
             label(r.closing ? L"正在断开" : L"断开连接", 246, y, 89, ui, white);
         }
@@ -160,6 +230,10 @@ struct Drawer {
     uint64_t hit(int x, int y) const {
         if (x < 0 || y < 0 || x >= width() || y >= height())
             return 0;
+        if (open && !viewOnly && y >= 5 && y < 31) {
+            if (x >= 119 && x < 207) return Reclaim;
+            if (x >= 216 && x < 312) return Pause;
+        }
         if (!open || y < Header)
             return Handle;
         int i = (y - Header) / Step;
@@ -208,6 +282,23 @@ LRESULT CALLBACK proc(HWND win, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (!d)
         return DefWindowProcW(win, msg, wp, lp);
+    if (msg == WM_INPUT) {
+        RAWINPUT raw{};
+        UINT n = sizeof(raw);
+        if (!d->rows.empty() && !d->viewOnly) {
+            const UINT bytes = GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, &raw,
+                                               &n, sizeof(RAWINPUTHEADER));
+            // RAWKEYBOARD is smaller than RAWMOUSE in the RAWINPUT union.
+            if (bytes != UINT(-1) && bytes >= sizeof(RAWINPUTHEADER) && bytes == raw.header.dwSize)
+                d->activity.observe(raw, GetTickCount64());
+        }
+        return DefWindowProcW(win, msg, wp, lp);
+    }
+    if (msg == WM_INPUT_DEVICE_CHANGE && wp == GIDC_REMOVAL) {
+        d->activity = {};
+        physicalDrag = false;
+        return 0;
+    }
     POINT cursor{};
     GetCursorPos(&cursor);
     RECT rect{};
@@ -215,11 +306,14 @@ LRESULT CALLBACK proc(HWND win, UINT msg, WPARAM wp, LPARAM lp) {
     auto now = GetTickCount64();
     auto hit = [&] { return d->hit(int(GET_X_LPARAM(lp) / d->scale), int(GET_Y_LPARAM(lp) / d->scale)); };
     switch (msg) {
-    case Add: {
+    case Add:
+    case AddRelay: {
+        if (d->rows.empty() && !d->viewOnly)
+            observeDevices(win);
         wchar_t ip[20];
         unsigned a = unsigned(lp);
         swprintf_s(ip, L"%u.%u.%u.%u", a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255);
-        d->rows.push_back({wp, ip});
+        d->rows.push_back({wp, msg == AddRelay ? L"中继 · #" + std::to_wstring(wp) : std::wstring(ip)});
         d->page(int(d->rows.size()));
         d->toggle(true, 3000);
         if (!d->render(win))
@@ -236,8 +330,15 @@ LRESULT CALLBACK proc(HWND win, UINT msg, WPARAM wp, LPARAM lp) {
                 i->start = now;
             else
                 d->rows.erase(i);
-            if (d->rows.empty())
+            if (d->rows.empty()) {
+                if (!d->viewOnly) {
+                    observeDevices(nullptr);
+                    d->activity = {};
+                    physicalDrag = false;
+                    operatorId = 0;
+                }
                 ShowWindow(win, SW_HIDE);
+            }
             d->page(d->first);
             break;
         }
@@ -297,6 +398,12 @@ LRESULT CALLBACK proc(HWND win, UINT msg, WPARAM wp, LPARAM lp) {
                 return SendMessageW(win, WM_CLOSE, 0, 0);
             if (target == Drawer::Handle)
                 d->toggle(!d->open, 1000);
+            else if (target == Drawer::Reclaim)
+                localUntil = now + 3000;
+            else if (target == Drawer::Pause) {
+                localUntil = now + 3000;
+                paused = !paused;
+            }
             else if (target == Drawer::Page)
                 d->page(d->first + Drawer::Limit >= int(d->rows.size()) ? 0 : d->first + Drawer::Limit);
             else
@@ -329,11 +436,17 @@ LRESULT CALLBACK proc(HWND win, UINT msg, WPARAM wp, LPARAM lp) {
 }
 } // namespace session_bar
 
+extern "C" unsigned win_bar_priority(uint64_t owner) {
+    session_bar::operatorId = owner;
+    return session_bar::priority(GetTickCount64());
+}
+
 extern "C" unsigned win_layout_generation() {
     return session_bar::layoutGeneration.load();
 }
 
-extern "C" bool win_bar(uint64_t id, uint32_t ip, session_bar::Disconnect disconnect, bool viewOnly) {
+extern "C" bool win_bar(uint64_t id, uint32_t ip, session_bar::Disconnect disconnect, bool viewOnly,
+                        bool relayed) {
     using namespace session_bar;
     if (!window) {
         HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -376,7 +489,7 @@ extern "C" bool win_bar(uint64_t id, uint32_t ip, session_bar::Disconnect discon
         WaitForSingleObject(ready, INFINITE);
         CloseHandle(ready);
     }
-    return window && !stopped && SendMessageW(window, Add, WPARAM(id), ip);
+    return window && !stopped && SendMessageW(window, relayed ? AddRelay : Add, WPARAM(id), ip);
 }
 extern "C" void win_bar_update(uint64_t id, bool connected) {
     using namespace session_bar;

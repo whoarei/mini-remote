@@ -43,6 +43,29 @@ def decoder():
     raise RuntimeError('缺少 GStreamer H.264 解码器')
 
 
+class MouseGate:
+    """One continuous gesture in logical pixels. No delayed input queue."""
+    def __init__(self):
+        self.active = self.claiming = False
+        self.buttons = set()
+        self.last = None
+        self.parked = None
+
+    def move(self, x, y, now, delay):
+        if self.parked == (x, y):
+            return False
+        self.parked = None
+        if self.active or self.buttons or delay == 0:
+            self.active = True
+        elif delay > 0 and (self.last is None or self.point != (x, y)):
+            if self.last is None or now - self.last > 120:
+                self.start, self.origin = now, (x, y)
+            self.last, self.point = now, (x, y)
+            dx, dy = x - self.origin[0], y - self.origin[1]
+            self.active = now - self.start >= delay and dx*dx + dy*dy >= 144
+        return self.active
+
+
 class AudioMenu:
     """Only forward choices to the local player. Devices come from the remote allowlist."""
     def __init__(self, viewer):
@@ -128,6 +151,7 @@ class Viewer:
     def __init__(self, app, request):
         self.app = app
         self.ip = request['ip']
+        self.relayed = bool(request.get('relay'))
         self.watch = request['mode']=='watch'
         self.binding = request.get('id')
         self.expected = request.get('expected')
@@ -138,6 +162,7 @@ class Viewer:
                                   if self.gst.ElementFactory.find(name)), None)
         request['hevc'] = bool(self.hevc_decoder and self.gst.ElementFactory.find('h265parse'))
         self.closed = self.enabled = self.full = self.busy = False
+        self.input_stalled = False
         self.pipeline = self.frame = self.layout = self.pointer = None
         self.renderer = self.picture = None
         self.render_sequence = 0
@@ -166,6 +191,8 @@ class Viewer:
         self.keys_down = set()
         self.pending_ctrl = set()
         self.ctrl_local = False
+        self.control = dict(mode='paused', version=0, owner=0)
+        self.mouse_gate = MouseGate()
         self.menus = []
         self.input = queue.Queue(128)
         self.output = queue.Queue(8)
@@ -185,6 +212,8 @@ class Viewer:
         self.screens.get_accessible().set_name('选择显示器')
         self.profile_key = hashlib.sha256((self.expected or self.binding or self.ip).encode()).hexdigest()
         saved = self.window_state.video_for(self.profile_key)
+        delay = saved.get('mouse_delay', 300)
+        self.mouse_delay = delay if type(delay) is int and delay in (0, 300, 500, -1) else 300
         self.levels = dict(auto='自动',smooth='流畅',standard='标准',high='高清',ultra='极清')
         self.quality = Choices('画质', self.levels)
         selected = saved.get('quality')
@@ -217,6 +246,26 @@ class Viewer:
         self.display = DisplayMenu(self, saved)
         self.picture_menu = PictureMenu(self, video, self.display.panel)
         bar.pack_start(self.picture_button, False, False, 0)
+        self.control_button = Gtk.MenuButton(label='输入', can_focus=False, width_request=106)
+        self.control_menu = Gtk.Popover()
+        self.control_button.set_popover(self.control_menu)
+        self.local_menu(self.control_menu)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, border_width=14)
+        self.control_menu.add(panel)
+        self.control_action = Gtk.Button()
+        self.control_action.connect('clicked', self.toggle_control)
+        panel.add(self.control_action)
+        panel.add(Gtk.Label(label='鼠标移入画面', xalign=0))
+        delays = Gtk.ComboBoxText()
+        for code, title in [(0,'立即转发'), (300,'持续移动 300 ms（推荐）'),
+                            (500,'持续移动 500 ms'), (-1,'点击后激活')]:
+            delays.append(str(code), title)
+        delays.set_active_id(str(self.mouse_delay))
+        delays.connect('changed', self.set_delay)
+        panel.add(delays)
+        panel.show_all()
+        bar.pack_start(self.control_button, False, False, 0)
+        self.refresh_control()
         self.audio = AudioMenu(self)
         bar.pack_start(self.audio.button, False, False, 0)
         progress = ('等待对方允许本次控制…' if request['mode'] == 'request' else
@@ -242,7 +291,9 @@ class Viewer:
             overlay.set_overlay_pass_through(item, True)
         self.area.add(overlay)
         self.area.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK |
-                             Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.SCROLL_MASK)
+                             Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.SCROLL_MASK |
+                             Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.area.connect('leave-notify-event', self.leave_image)
         for name in ('motion-notify-event','button-press-event','button-release-event','scroll-event'):
             self.area.connect(name, self.mouse)
         self.area.connect('size-allocate', self.resize)
@@ -262,6 +313,7 @@ class Viewer:
         self.window.show_all()
         if self.watch:
             self.audio.button.hide()
+            self.control_button.hide()
         self.cursor.hide()
         self.area.grab_focus()
 
@@ -304,13 +356,64 @@ class Viewer:
         return False
 
     def send(self, kind, **data):
-        if self.watch and kind in ('key','mouse','release','select','text','audio_select'):
+        if self.watch and kind in ('key','mouse','release','select','text','audio_select','input_request'):
             return
+        if kind in ('key', 'mouse', 'text'):
+            if not self.owns_input():
+                return
+            if self.control['version']:
+                data['lease'] = self.control['version']
         if not self.closed:
             try:
                 self.input.put_nowait(dict(t=kind, **data))
             except queue.Full:
                 self.close(message='输入队列拥堵，会话已停止')
+
+    def set_delay(self, widget):
+        self.mouse_delay = int(widget.get_active_id())
+        self.leave_image()
+        self.remember_settings()
+
+    def owns_input(self):
+        return not self.watch and self.control['mode'] == 'owner'
+
+    def request_control(self, action):
+        modes = {'claim': ('free','idle'), 'take': ('free','idle','busy'), 'yield': ('owner',)}
+        if (not self.enabled or self.input_stalled or self.watch or not self.control['version'] or
+                self.control['mode'] not in modes.get(action, ())):
+            return False
+        self.send('input_request', epoch=self.epoch, version=self.control['version'], action=action)
+        return True
+
+    def toggle_control(self, *_):
+        self.request_control('yield' if self.owns_input() else 'take')
+        self.control_menu.popdown()
+
+    def refresh_control(self):
+        mode = self.control['mode']
+        owner = self.control['owner']
+        labels = dict(owner='已控制' if self.mouse_gate.active else '待激活',
+                      busy=f'#{owner} 操作中', held='操作中', free='可接管', idle='可接管',
+                      local='本机优先', paused='已暂停')
+        actions = dict(owner='释放控制', busy=f'接管控制 · 当前 #{owner}',
+                       held='请等待对方松开键鼠', local='对方正在本机操作', paused='对方已暂停远程输入')
+        title = labels.get(mode, '输入')
+        action = actions.get(mode, '接管控制 · 也可单击画面')
+        if not self.control['version']:
+            title, action = ('旧版共享', '旧版被控端 · 共享输入') if mode == 'owner' else ('输入', '正在连接')
+        self.control_button.set_label(title)
+        self.control_button.set_tooltip_text(action)
+        self.control_action.set_label(action)
+        self.control_action.set_sensitive(bool(self.control['version']) and
+                                          mode in ('owner', 'free', 'busy', 'idle'))
+
+    def leave_image(self, *_):
+        if not self.mouse_gate.buttons:
+            active = self.mouse_gate.active
+            self.mouse_gate = MouseGate()
+            if active:
+                self.refresh_control()
+        return False
 
     def local_menu(self, panel):
         self.menus.append(panel)
@@ -324,10 +427,15 @@ class Viewer:
     def editing_local(self):
         return self.screens.props.popup_shown or any(p.get_visible() for p in self.menus)
 
-    def release(self, *_):
+    def reset_input(self):
+        self.mouse_gate = MouseGate()
         self.keys_down.clear()
         self.pending_ctrl.clear()
         self.ctrl_local = False
+        self.refresh_control()
+
+    def release(self, *_):
+        self.reset_input()
         self.send('release')
         return False
 
@@ -396,7 +504,7 @@ class Viewer:
             self.close()
             return True
         scan = scan_code(event.hardware_keycode)
-        if self.enabled and scan:
+        if self.enabled and not self.input_stalled and self.owns_input() and scan:
             # Wait for the next action to distinguish a local zoom gesture
             # from a remote Ctrl shortcut. Do not leak an unmatched key-up.
             if scan in (0x1d, 0x11d):
@@ -417,7 +525,7 @@ class Viewer:
         return True
 
     def mouse(self, widget, event):
-        if self.editing_local() or not self.enabled or not self.layout:
+        if self.editing_local() or not self.enabled or self.input_stalled or not self.layout:
             return False
         if event.type == Gdk.EventType.SCROLL and (
                 self.pending_ctrl or getattr(event, 'state', 0) & Gdk.ModifierType.CONTROL_MASK):
@@ -427,6 +535,9 @@ class Viewer:
                                   (event.x, event.y))
             return True
         if event.type == Gdk.EventType.MOTION_NOTIFY:
+            if not self.window.is_active() and not self.mouse_gate.buttons:
+                self.leave_image()
+                return True
             self.display.motion()
         left, top, w, h = self.layout
         x, y = int(event.x)-left, int(event.y)-top
@@ -435,14 +546,17 @@ class Viewer:
         if not (0 <= x < w and 0 <= y < h and
                 0 <= event.x < self.area.get_allocated_width() and
                 0 <= event.y < self.area.get_allocated_height()):
-            if event.type == Gdk.EventType.BUTTON_RELEASE:
+            if event.type == Gdk.EventType.BUTTON_RELEASE and self.mouse_gate.buttons:
                 self.release()
+            self.leave_image()
             return True
         if not self.view:
             w //= 2
             screen = 1 + int(x >= w)
             if screen != self.target:
+                self.leave_image()
                 if down and event.button == 1:
+                    self.reset_input()
                     self.enabled = False
                     self.send('select', epoch=self.epoch, id=screen)
                 elif event.type == Gdk.EventType.BUTTON_RELEASE:
@@ -461,6 +575,30 @@ class Viewer:
             button = event.button
         else:
             return True
+        gate = self.mouse_gate
+        if not self.owns_input():
+            if button == 1 and down and self.request_control('claim'):
+                gate.claiming = True
+            if gate.claiming:
+                gate.parked = (int(event.x), int(event.y))
+            return True
+        active = gate.active
+        if not button:
+            if not gate.move(int(event.x), int(event.y), time.monotonic_ns() // 1_000_000, self.mouse_delay):
+                return True
+        elif button <= 3:
+            if down:
+                gate.buttons.add(button)
+                gate.active = True
+                gate.parked = None
+            elif button in gate.buttons:
+                gate.buttons.remove(button)
+            else:
+                return True
+        elif not gate.active or not self.window.is_active():
+            return True
+        if gate.active != active:
+            self.refresh_control()
         if button and down:
             self.flush_ctrl()
         self.sequence += 1
@@ -473,6 +611,8 @@ class Viewer:
     def remember_settings(self):
         settings = dict(quality=self.quality.get_active_id(), fps=self.prefer_rate,
                         native=self.prefer_native)
+        if self.mouse_delay != 300:
+            settings['mouse_delay'] = self.mouse_delay
         if self.display.zoom:
             settings['zoom_permille'] = self.display.zoom
         if self.display.sharpness != 2:
@@ -571,7 +711,24 @@ class Viewer:
             self.text_supported = m['supported']
             self.video_modes = m.get('video_modes',False)
             self.picture_controls = m.get('picture_controls',False)
+            if not m.get('input_control') and not self.watch:
+                self.control['mode'] = 'owner'
+                self.refresh_control()
             self.set_options_enabled(False)
+        elif kind == 'input_state' and not self.watch:
+            updated = m['status']
+            claimed = self.mouse_gate.claiming and updated['mode'] == 'owner'
+            parked = self.mouse_gate.parked
+            if updated != self.control:
+                if self.text_pending:
+                    clipboard_text.finish(self, self.text_pending[0], 'stale_frame')
+                self.control = updated
+                self.reset_input()
+                self.mouse_gate.active = claimed
+                if claimed:
+                    self.mouse_gate.parked = parked
+                self.refresh_control()
+                self.apply_shape()
         elif kind == 'text_result':
             clipboard_text.finish(self, m['request'], m['status'], m['value'])
         elif kind == 'audio_state':
@@ -579,6 +736,7 @@ class Viewer:
         elif kind == 'desktop_pending':
             if self.switching or m['epoch'] <= self.epoch:
                 raise ValueError()
+            self.reset_input()
             self.epoch = m['epoch']
             self.enabled = self.received = self.hevc = False
             self.busy = self.switching = True
@@ -698,7 +856,7 @@ class Viewer:
         if not window:
             return
         cursor = None
-        if self.shape and self.enabled and self.layout and self.shape_id == self.target:
+        if self.shape and self.enabled and self.owns_input() and self.layout and self.shape_id == self.target:
             left,top,w,h = self.layout
             if x is None:
                 device = self.area.get_display().get_default_seat().get_pointer()
@@ -826,6 +984,7 @@ class Viewer:
             self.convert_total += elapsed
             self.frames += 1
             self.last = time.monotonic()
+            self.input_stalled = False
             if not self.received:
                 self.received = True
                 self.send('ack',epoch=self.epoch)
@@ -853,7 +1012,8 @@ class Viewer:
                         self.app.refresh_binding_state()
                     self.connected = True
                     sid = next((key for key, viewer in self.app.viewers.items() if viewer is self), None)
-                    self.window.set_title('mini-remote · '+('仅观看 · ' if self.watch else '')+(sid+' · ' if sid else '')+self.ip)
+                    via = '中继 · ' if self.relayed else ''
+                    self.window.set_title('mini-remote · '+('仅观看 · ' if self.watch else '')+(sid+' · ' if sid else '')+via+self.ip)
                 elif tag == b'R':
                     self.rtt = int.from_bytes(data, 'little')
                 elif tag == b'J':
@@ -870,6 +1030,9 @@ class Viewer:
                 if self.pipeline.get_bus().pop_filtered(self.gst.MessageType.ERROR):
                     raise RuntimeError()
                 self.display_frame()
+                if self.enabled and not self.input_stalled and time.monotonic() - self.last >= 1:
+                    self.input_stalled = True
+                    self.release()
                 if time.monotonic()-self.last > (2 if self.hevc or self.extended else 5):
                     raise RuntimeError()
             elif time.monotonic()-self.last > (45 if self.switching else 8 if self.busy else 90):

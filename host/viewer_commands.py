@@ -22,16 +22,17 @@ def viewer_command(v, q):
     if not v or v.closed or not v.connected:
         return error('not_ready', '远控会话未连接')
     cmd = q['cmd']
-    gen = f'{v.generation:x}-{v.epoch}'
+    gen = f'{v.generation:x}-{v.epoch}-{v.control["version"]}'
     age = round((time.monotonic()-v.last)*1000)
     ready = bool(v.enabled and v.received and not v.busy and v.frame and age < 1000)
     watch = getattr(v,'watch',False)
-    if watch and cmd in ('client.select','client.input','client.text'):
+    if watch and cmd in ('client.select','client.input','client.text','client.control'):
         return error('read_only','仅观看，不能操作对方桌面')
     if cmd == 'client.displays':
-        return dict(displays=v.displays, dual=v.dual, view=v.view, selected=v.target, input_ready=ready and not watch)
+        return dict(displays=v.displays, dual=v.dual, view=v.view, selected=v.target, input_ready=ready and v.owns_input())
     if cmd == 'client.stats':
-        return dict(view=v.view, selected=v.target, generation=gen, input_ready=ready and not watch, text_supported=v.text_supported,
+        return dict(view=v.view, selected=v.target, generation=gen, input_ready=ready and v.owns_input(),
+                    view_ready=ready, control=v.control, input_control=bool(v.control['version']), text_supported=v.text_supported,
                     width=getattr(v, 'w', 0), height=getattr(v, 'h', 0), frame_age_ms=age,
                     codec='h265' if v.hevc else 'h264', quality=getattr(v,'effective_quality',v.quality.get_active_id()),
                     automatic_quality=v.quality.get_active_id()=='auto',
@@ -40,6 +41,10 @@ def viewer_command(v, q):
                     fps=v.fps, kbps=v.kbps, rtt_ms=v.rtt)
     if not ready:
         return error('not_ready', '等待首帧和选屏确认')
+    if cmd == 'client.control':
+        if q.get('action') not in ('take', 'yield', 'claim'):
+            return INVALID
+        return dict(requested=True) if v.request_control(q['action']) else dict(BUSY, control=v.control)
     if cmd == 'client.select':
         display = q.get('display')
         if display != v.view and not v.screens.set_active_id(str(display)):
@@ -47,6 +52,8 @@ def viewer_command(v, q):
         return dict(accepted=True, view=display)
     if q.get('generation') != gen:
         return error('stale_frame', '视图已变化，请重新截图')
+    if cmd in ('client.input', 'client.text') and not v.owns_input():
+        return dict(BUSY, control=v.control)
     if cmd == 'client.text':
         return clipboard_text.send(v, q)
     if cmd in ('client.snapshot', 'client.probe'):
@@ -77,6 +84,8 @@ def viewer_command(v, q):
         return BUSY
     v.sequence = sequence
     for event in batch:
+        if v.control['version']:
+            event['lease'] = v.control['version']
         v.input.put_nowait(dict(event, epoch=v.epoch, id=v.target))
     return ACCEPTED
 

@@ -5,6 +5,37 @@
 
 int main() {
     using namespace session_bar;
+    {
+        Activity state;
+        RAWINPUT raw{};
+        raw.header.dwType = RIM_TYPEMOUSE;
+        raw.data.mouse.lLastX = 30;
+        state.observe(raw, 100);
+        raw.header.hDevice = reinterpret_cast<HANDLE>(1);
+        raw.data.mouse.ulExtraInformation = InjectedTag;
+        state.observe(raw, 100);
+        assert(!priority(100));
+        raw.data.mouse.ulExtraInformation = 0;
+        raw.data.mouse.lLastX = 3;
+        state.observe(raw, 200);
+        assert(!priority(200));
+        state.observe(raw, 280);
+        assert(priority(3279) && !priority(3280));
+        raw.data.mouse.usButtonFlags = RI_MOUSE_LEFT_BUTTON_DOWN;
+        state.observe(raw, 4000);
+        assert(priority(14000));
+        raw.data.mouse.usButtonFlags = RI_MOUSE_LEFT_BUTTON_UP;
+        state.observe(raw, 15000);
+        assert(!priority(18000));
+        raw.header.dwType = RIM_TYPEKEYBOARD;
+        raw.data.keyboard.ExtraInformation = InjectedTag;
+        state.observe(raw, 18000);
+        assert(!priority(18000));
+        raw.data.keyboard.ExtraInformation = 0;
+        state.observe(raw, 18000);
+        assert(priority(18001));
+        localUntil = 0;
+    }
     GdiplusStartupInput input;
     ULONG_PTR token{};
     assert(GdiplusStartup(&token, &input, nullptr) == Ok);
@@ -40,6 +71,24 @@ int main() {
             }
         }
         assert(d.render(win));
+        assert(d.hit(144, 18) == Drawer::Reclaim && d.hit(254, 18) == Drawer::Pause);
+        d.viewOnly = true;
+        assert(d.hit(254, 18) == Drawer::Handle);
+        d.viewOnly = false;
+        const auto clickHeader = [&](int x) {
+            auto pt = MAKELPARAM(int(x * d.scale), int(18 * d.scale));
+            SendMessageW(win, WM_LBUTTONDOWN, 0, pt);
+            SendMessageW(win, WM_LBUTTONUP, 0, pt);
+        };
+        clickHeader(144);
+        assert(win_bar_priority(2) == 1 && operatorId == 2);
+        clickHeader(254);
+        assert(win_bar_priority(0) == 3);
+        localUntil = 0;
+        assert(win_bar_priority(0) == 2);
+        clickHeader(254);
+        assert(win_bar_priority(0) == 1);
+        localUntil = 0;
         assert(d.hit(270, 55) == 1 && d.hit(270, 91) == 2);
         assert(d.hit(80, 55) == 0 && d.hit(270, d.height() - 22) == Drawer::All);
         auto first = MAKELPARAM(int(270 * d.scale), int(55 * d.scale));

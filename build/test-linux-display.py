@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
 from display_menu import anchored_offset, edge_step, step_zoom
 from video_output import Converter, Readback, Renderer, SourceFrame, layout_for, tile
 from viewer_commands import encode_frame
+from remote_view import MouseGate
 import user_store
 from window_state import WindowState
 
@@ -168,6 +169,29 @@ def save_preferences():
         window.destroy()
 
 
+def mouse_entry():
+    gate = MouseGate()
+    assert not gate.move(0, 0, 0, 300)
+    assert not gate.move(70, 0, 20, 300)  # quick pass
+    assert not gate.move(70, 0, 700, 300)  # stationary
+    assert not gate.move(71, 0, 705, 300)  # fresh gesture
+    assert not gate.move(74, 0, 805, 300)
+    assert not gate.move(76, 0, 905, 300)
+    assert not gate.move(82, 0, 1005, 300)  # still below 12 DIP
+    assert gate.move(83, 0, 1006, 300)
+    assert gate.move(81, 0, 7000, 300)
+    gate = MouseGate()
+    for step in range(6):
+        assert gate.move(8*step, 0, step*100, 500) == (step == 5)
+    gate = MouseGate()
+    assert not gate.move(0, 0, 1000, -1)
+    assert gate.move(0, 0, 1001, 0)
+    gate.parked = (5, 5)
+    assert not gate.move(5, 5, 1002, 300)
+    assert gate.move(6, 5, 1003, 300)
+
+
+mouse_entry()
 geometry()
 images()
 save_preferences()

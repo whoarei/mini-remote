@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="642" viewBox="0 0 1040 642" xml:lang="zh-CN" role="img" aria-labelledby="title desc" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, WenQuanYi Micro Hei, sans-serif">
+  <title id="title">两端主动连出，中继只负责配对和转发</title>
+  <desc id="desc">控制端和被控端各自向同一台中继建立 TCP 连接。配对后，数据在两台终端之间加密传输，桌面准入和键鼠执行由被控端决定。</desc>
+  <defs>
+    <marker id="arr-b" markerWidth="11" markerHeight="11" refX="10" refY="5.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L11 5.5L0 11Z" fill="#2257c7"/></marker>
+    <marker id="arr-g" markerWidth="11" markerHeight="11" refX="10" refY="5.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L11 5.5L0 11Z" fill="#08796b"/></marker>
+    <marker id="arr-v" markerWidth="11" markerHeight="11" refX="10" refY="5.5" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L11 5.5L0 11Z" fill="#6646ad"/></marker>
+  </defs>
+    <rect x="1" y="1" width="1038" height="640" rx="18" fill="#fff" stroke="#dbe4ee" stroke-width="2"/>
+  <g id="heading">
+    <rect x="32" y="24" width="44" height="38" rx="9" fill="#2257c7"/>
+    <text x="54" y="50" font-size="20" text-anchor="middle" font-weight="700" fill="#fff" font-family="Consolas,monospace">18</text>
+    <text x="92" y="53" font-size="27" text-anchor="start" font-weight="700" fill="#122942">两端主动连出，中继只负责配对和转发</text>
+    <text x="1006" y="50" font-size="17" text-anchor="end" font-weight="600" fill="#455e76">三方架构</text>
+    <path d="M32 84H1008" stroke="#dbe4ee" stroke-width="1.5" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+  <g id="viewer">
+    <rect x="30" y="110" width="278" height="322" rx="16" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
+    <path d="M51 131H77V149H51Z M64 149V155 M57 155H71" stroke="#2257c7" stroke-width="2.4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="91" y="151" font-size="22" text-anchor="start" font-weight="700" fill="#2257c7">控制端</text>
+    <text x="50" y="182" font-size="16" text-anchor="start" font-weight="500" fill="#455e76">Windows / Deepin / Android</text>
+    <rect x="44" y="202" width="250" height="96" rx="10" fill="#fff" stroke="#bbd3fa" stroke-width="1.2"/>
+    <text x="169" y="240" font-size="19" text-anchor="middle" font-weight="700" fill="#122942">核对目标设备</text>
+    <text x="169" y="272" font-size="17" text-anchor="middle" font-weight="400" fill="#455e76">连接码与本机已有凭据</text>
+    <rect x="44" y="312" width="250" height="96" rx="10" fill="#fff" stroke="#bbd3fa" stroke-width="1.2"/>
+    <text x="169" y="350" font-size="19" text-anchor="middle" font-weight="700" fill="#122942">原生查看器</text>
+    <text x="169" y="382" font-size="17" text-anchor="middle" font-weight="400" fill="#455e76">解码显示 · 采集键鼠事件</text>
+  </g>
+  <g id="relay">
+    <rect x="390" y="110" width="260" height="322" rx="16" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
+    <path d="M410 131H437V140H410Z M410 145H437V154H410Z M415 135.5H417 M415 149.5H417" stroke="#6646ad" stroke-width="2.4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="451" y="151" font-size="22" text-anchor="start" font-weight="700" fill="#6646ad">mini-relay</text>
+    <text x="410" y="182" font-size="16" text-anchor="start" font-weight="500" fill="#455e76">独立进程 · TCP 47324 示例</text>
+    <rect x="404" y="202" width="232" height="96" rx="10" fill="#fff" stroke="#d2c4f8" stroke-width="1.2"/>
+    <text x="520" y="240" font-size="19" text-anchor="middle" font-weight="700" fill="#122942">按路由登记</text>
+    <text x="520" y="272" font-size="17" text-anchor="middle" font-weight="400" fill="#455e76">每条路由一个待机位置</text>
+    <rect x="404" y="312" width="232" height="96" rx="10" fill="#fff" stroke="#d2c4f8" stroke-width="1.2"/>
+    <text x="520" y="350" font-size="19" text-anchor="middle" font-weight="700" fill="#122942">按会话转发</text>
+    <text x="520" y="382" font-size="17" text-anchor="middle" font-weight="400" fill="#455e76">两条 TCP 连接双向复制</text>
+  </g>
+  <g id="host">
+    <rect x="732" y="110" width="278" height="322" rx="16" fill="#e7f8f3" stroke="#9fd9cb" stroke-width="1.5"/>
+    <path d="M754 135L766 130L778 135V143Q778 153 766 158Q754 153 754 143Z M760 143L765 148L773 139" stroke="#08796b" stroke-width="2.4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="793" y="151" font-size="22" text-anchor="start" font-weight="700" fill="#08796b">被控端</text>
+    <text x="752" y="182" font-size="16" text-anchor="start" font-weight="500" fill="#455e76">Windows / Deepin</text>
+    <rect x="746" y="202" width="250" height="96" rx="10" fill="#fff" stroke="#9fd9cb" stroke-width="1.2"/>
+    <text x="871" y="240" font-size="19" text-anchor="middle" font-weight="700" fill="#122942">远控服务判断准入</text>
+    <text x="871" y="272" font-size="17" text-anchor="middle" font-weight="400" fill="#455e76">设备身份 · 授权 · 锁屏策略</text>
+    <rect x="746" y="312" width="250" height="96" rx="10" fill="#fff" stroke="#9fd9cb" stroke-width="1.2"/>
+    <text x="871" y="350" font-size="19" text-anchor="middle" font-weight="700" fill="#122942">当前桌面</text>
+    <text x="871" y="382" font-size="17" text-anchor="middle" font-weight="400" fill="#455e76">采集编码 · 核准并执行输入</text>
+  </g>
+  <g id="connect">
+    <text x="349" y="232" font-size="16" text-anchor="middle" font-weight="700" fill="#2257c7" font-family="Consolas,monospace">TCP</text>
+    <path d="M310 249H387" stroke="#2257c7" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-b)"/>
+    <text x="349" y="277" font-size="17" text-anchor="middle" font-weight="600" fill="#2257c7">接入</text>
+    <text x="691" y="232" font-size="16" text-anchor="middle" font-weight="700" fill="#2257c7" font-family="Consolas,monospace">TCP</text>
+    <path d="M730 249H653" stroke="#2257c7" stroke-width="2.5" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-b)"/>
+    <text x="691" y="277" font-size="17" text-anchor="middle" font-weight="600" fill="#2257c7">登记</text>
+    <path d="M313 360H385" stroke="#6646ad" stroke-width="2.3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-v)" marker-start="url(#arr-v)"/>
+    <path d="M655 360H727" stroke="#6646ad" stroke-width="2.3" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-v)" marker-start="url(#arr-v)"/>
+  </g>
+  <g id="session">
+    <rect x="30" y="456" width="980" height="156" rx="14" fill="#f6f9fc" stroke="#dbe4ee" stroke-width="1.5"/>
+    <text x="55" y="488" font-size="19" text-anchor="start" font-weight="700" fill="#122942">配对后的逻辑数据流</text>
+    <text x="984" y="488" font-size="16" text-anchor="end" font-weight="500" fill="#455e76">两个方向都经过中继</text>
+    <rect x="52" y="535" width="118" height="30" rx="8" fill="#edf4ff"/>
+    <text x="111" y="556" font-size="18" text-anchor="middle" font-weight="650" fill="#2257c7">控制端</text>
+    <rect x="870" y="535" width="118" height="30" rx="8" fill="#e7f8f3"/>
+    <text x="929" y="556" font-size="18" text-anchor="middle" font-weight="650" fill="#08796b">被控端</text>
+    <path d="M848 539H192" stroke="#08796b" stroke-width="2.4" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-g)"/>
+    <text x="520" y="528" font-size="18" text-anchor="middle" font-weight="600" fill="#08796b">画面、光标、已授权的声音</text>
+    <path d="M192 561H848" stroke="#2257c7" stroke-width="2.4" fill="none" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arr-b)"/>
+    <text x="520" y="591" font-size="18" text-anchor="middle" font-weight="600" fill="#2257c7">键鼠事件、切屏请求、首帧确认</text>
+  </g>
+</svg>

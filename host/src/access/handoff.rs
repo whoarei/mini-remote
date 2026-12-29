@@ -40,6 +40,8 @@ pub(super) fn revoke() {
 #[derive(Clone, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Origin {
+    #[serde(default)]
+    relay: Option<String>,
     local: Ipv4Addr,
     remote: Ipv4Addr,
     host: String,
@@ -67,6 +69,13 @@ pub(super) fn origin(c: &Controller, local: Ipv4Addr, policy: &Policy) -> Result
         return Ok(None);
     }
     Ok(Some(Origin {
+        relay: if c.relayed {
+            Some(mini_core::relay::fingerprint(
+                policy.relay.as_ref().context("no relay")?,
+            ))
+        } else {
+            None
+        },
         local,
         remote: c.remote,
         host: policy.keys.as_ref().context("host absent")?.public.clone(),
@@ -191,6 +200,7 @@ impl Attached {
         }
         let mut peer = Peer::desktop(self.socket)?;
         peer.cursor_shape = self.time.cursor_shape;
+        peer.input_control = self.time.input_control;
         peer.video_modes = self.time.video_modes;
         peer.picture_controls = self.time.picture_controls;
         let desktop = crate::open_desktop()?;
@@ -210,10 +220,17 @@ impl Origin {
             .keys
             .as_ref()
             .is_some_and(|keys| keys.public == self.host));
-        ensure!(
-            policy.scope.allows(self.remote)
-                && registration(policy, &self.method)? == self.registration
-        );
+        if let Some(id) = &self.relay {
+            let host = policy.relay.as_ref().context("relay unavailable")?;
+            ensure!(
+                policy.scope.0.is_none()
+                    && *host.address().ip() == self.remote
+                    && *id == mini_core::relay::fingerprint(host)
+            );
+        } else {
+            ensure!(policy.scope.allows(self.remote));
+        }
+        ensure!(registration(policy, &self.method)? == self.registration);
         Ok(())
     }
 }
@@ -238,6 +255,7 @@ pub(super) fn admit(
     ensure!(ips.contains(&origin.local));
     ensure!(time.epoch > 0 && time.epoch < u32::MAX);
     let controller = Controller {
+        relayed: origin.relay.is_some(),
         remote: origin.remote,
         method: origin.method,
         device: origin.device,

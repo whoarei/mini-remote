@@ -86,6 +86,29 @@ section{max-width:876px;margin:0 auto;padding:26px 40px 22px}
 h1,h2{margin:0;font-size:19px;font-weight:600}
 h2{font-size:14px}
 .controller-title{margin-bottom:16px}
+#open-relay{white-space:nowrap}
+#relay-qr{width:min(460px,96vw);max-height:94vh}
+#relay-qr img{display:block;width:100%;object-fit:contain;max-height:60vh;image-rendering:pixelated;margin:12px auto}
+#relay-qr p{font-size:13px;color:var(--sub)}
+#relay{width:min(438px,96vw);padding:22px;max-height:94vh;overflow:auto}
+#relay h2{font-size:18px}
+#relay p{font-size:13px;line-height:1.65;color:var(--sub);margin:7px 0 0}
+#relay label{display:block;margin:16px 0 6px;font-weight:600}
+#relay input,#access-policy #relay-registration{display:block;width:100%;min-width:0;border-radius:7px;border:1px solid var(--edge);color:inherit;background:var(--paper);height:40px;padding:0 12px;font:inherit}
+#relay input::-ms-reveal,#relay-registration::-ms-reveal{display:none}
+#relay-target{background:var(--tint);color:var(--accent);border-radius:7px;margin-top:8px;padding:8px 10px;overflow-wrap:anywhere;white-space:pre-line;font-size:13px;user-select:text}
+#relay-target code{display:block;word-break:break-all;margin-top:3px;font-size:12px;color:var(--ink)}
+#relay #relay-error{color:var(--red)}
+#relay-error:empty{display:none}
+#relay .options{margin-top:20px}
+#relay-connect{min-width:88px;background:var(--accent);color:var(--paper);padding:8px 16px}
+#relay-connect:hover:enabled{background:var(--pressed)}
+#relay-settings{margin-top:14px;padding-top:4px;border-top:1px solid var(--border)}
+#relay-config{max-width:510px}
+#relay-config .row{justify-content:flex-start}
+#relay-config small{display:block;margin:6px 0;overflow-wrap:anywhere}
+#relay-status[data-online=true]{color:var(--green)}
+#relay-status[data-online=false]{color:var(--orange)}
 #chat-local:hover:enabled{background:var(--hover)}
 #access-policy{border:none;padding:0;margin:0;min-width:0;display:grid;gap:22px}
 #access-policy:disabled{opacity:.7}

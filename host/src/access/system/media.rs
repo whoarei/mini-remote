@@ -51,6 +51,7 @@ impl Ui {
     }
 }
 struct Pending {
+    version: u32,
     request: u64,
     op: TextOp,
     epoch: u32,
@@ -89,8 +90,8 @@ impl Media {
     pub fn text(
         &mut self,
         peer: &Peer,
-        epoch: u32,
-        screen: u32,
+        (epoch, screen): (u32, u32),
+        version: u32,
         request: u64,
         op: TextOp,
         value: String,
@@ -117,6 +118,7 @@ impl Media {
         if self
             .ui
             .send(Notice::Text {
+                version,
                 user: self.user,
                 serial,
                 op,
@@ -127,6 +129,7 @@ impl Media {
             return reject("disabled");
         }
         self.next = Some(Pending {
+            version,
             request,
             op,
             epoch,
@@ -143,6 +146,7 @@ impl Media {
                 && ready
                 && p.epoch == epoch
                 && p.screen == display
+                && crate::control::pending_text_allowed(self.user, p.version)
                 && Instant::now() < p.until
                 && !*crate::input::PAUSED.lock().unwrap();
             let data = if valid { p.rx.try_recv() } else { Ok(None) };

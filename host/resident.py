@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from service_router import STATE, RUNTIME, password_version, password_hint, network
+from service_router import STATE, RUNTIME, password_version, password_hint, network, relay_hash
 
 ROOT = Path(__file__).resolve().parent
 BRIDGE = ROOT/'desktop_bridge.py'
@@ -32,9 +32,14 @@ def desktop_policy(config, meta, mask):
         password = None
     if not devices and not password:
         return None
-    return dict(keys=config['keys'], permissions=dict(trust=True, devices=devices), password=password,
+    policy = dict(keys=config['keys'], permissions=dict(trust=True, devices=devices), password=password,
                 locked_methods=list(devices)+(['password'] if password else []),
                 scope=meta.get('scope'), listen=network(meta))
+    relay = config.get('relay')
+    if (isinstance(relay, str) and relay.isascii() and not meta.get('restricted')
+            and meta.get('relay_hash') and relay_hash(relay) == meta['relay_hash']):
+        policy['relay'] = relay
+    return policy
 
 
 def tray_running():

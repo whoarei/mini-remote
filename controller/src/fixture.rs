@@ -130,6 +130,15 @@ fn serve(
         list: vec![display(1), display(2)],
         dual: false,
     })?;
+    use mini_core::control::{Action, Mode, Status};
+    let mut status = Status {
+        version: 1,
+        mode: Mode::Owner,
+        owner: 1,
+    };
+    if peer.input_control {
+        peer.send(&Msg::InputState { status })?;
+    }
     let mut stamp = 0;
     let mut epoch = 0;
     // The lab decoder deliberately rejects both 4K configurations. Do not
@@ -234,11 +243,38 @@ fn serve(
                     peer.send(&Msg::Selected { epoch, id: screen })?;
                 }
                 Msg::Ping { ms } => peer.send(&Msg::Pong { ms })?,
-                Msg::Mouse { .. } | Msg::Key { .. } => {
-                    ensure!(active);
+                Msg::InputRequest {
+                    epoch: e,
+                    version,
+                    action,
+                } if active && e == epoch => {
+                    ensure!(
+                        peer.input_control && status.version == version && status.allows(action)
+                    );
+                    status.version += 1;
+                    status.mode = if action == Action::Yield {
+                        Mode::Free
+                    } else {
+                        Mode::Owner
+                    };
+                    status.owner = u64::from(status.owns());
+                    peer.send(&Msg::InputState { status })?;
+                }
+                Msg::Mouse { lease, .. } | Msg::Key { lease, .. } => {
+                    ensure!(
+                        active
+                            && status.owns()
+                            && lease == peer.input_control.then_some(status.version)
+                    );
                     notify(json!({"t":"observed","input":m}));
                 }
-                Msg::Text { request, value, .. } if active => {
+                Msg::Text {
+                    request,
+                    value,
+                    lease,
+                    ..
+                } if active => {
+                    ensure!(status.owns() && lease == peer.input_control.then_some(status.version));
                     peer.send(&Msg::TextResult {
                         request,
                         status: "ok".into(),

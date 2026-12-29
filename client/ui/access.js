@@ -28,6 +28,8 @@ window.hostAccess=(()=>{
     note.hidden=!note.textContent;
     const generate=$('#random-password');
     if(generate)generate.disabled=active();
+    for(const b of box.querySelectorAll('#copy-relay,#qr-relay'))b.disabled=active();
+    if(active()&&$('#relay-qr')?.open)$('#relay-qr').close();
     updateEye();
   }
   async function checkController(){
@@ -85,6 +87,8 @@ window.hostAccess=(()=>{
     eye.setAttribute('aria-pressed',String(show));
   }
   function clearSecrets(){
+    const relay=$('#relay-registration');
+    if(relay){relay.value='';relay.oninput?.()}
     const field=$('#new-password');
     if(field){field.value='';updateEye(false);box.oninput?.()}
   }
@@ -250,6 +254,20 @@ window.hostAccess=(()=>{
         <div id="service-grants"></div>
         <label><input type="checkbox" id="service-restrict">限制远控连接来源</label>
         <small>开启后只允许同网段和已保存的直连地址。更改直连列表后需更新服务配置。关闭时，任何能连接本机的 IPv4 地址都可发起认证。</small>
+        <div id="relay-settings">
+          <label><input type="checkbox" id="service-relay" aria-controls="relay-config">允许通过自建中继连接</label>
+          <small id="relay-rules"></small>
+          <div id="relay-config" hidden>
+            <input type="password" id="relay-registration" autocomplete="off" spellcheck="false" maxlength="100" aria-label="被控端中继注册码">
+            <small>注册码仅供本机使用。安装或更新服务后，复制连接码给控制端。对方仍需长期密码或已有可信绑定。</small>
+            <div class="row" id="relay-tools" hidden>
+              <button type="button" id="copy-relay">复制中继连接码</button>
+              <button type="button" id="qr-relay">手机扫码</button>
+              <button type="button" id="check-relay">检查中继</button>
+            </div>
+            <small id="relay-status" role="status"></small>
+          </div>
+        </div>
       </div>
       <small id="service-risk">请仅为可信人员勾选登录前、锁屏及后台访问方式。每人都能操作同一桌面，登录或解锁仍需系统验证。</small>
       <div class="row service-actions"><button id="service-manage" disabled>安装服务</button><button id="service-remove" hidden>卸载服务</button></div>
@@ -364,6 +382,61 @@ window.hostAccess=(()=>{
     const machinePassword=$('#service-password'),passwordHint=$('#service-password-hint');
     const restrict=$('#service-restrict');
     restrict.checked=!!saved.restricted;
+    const relay=$('#service-relay'),registration=$('#relay-registration');
+    const relayStatus=$('#relay-status'),checkRelay=$('#check-relay');
+    relay.checked=!!saved.relay;
+    registration.placeholder=saved.relay?'已配置 '+saved.relay+'，留空保留':'粘贴被控端注册码';
+    let relayAddress=saved.relay, relayRevision=0;
+    const relayEdited=()=>relay.checked!==!!saved.relay||(relay.checked&&!!registration.value.trim());
+    relay.onchange=()=>{if(!relay.checked)registration.value='';registration.oninput()};
+    registration.oninput=async()=>{
+      const revision=++relayRevision, code=registration.value.trim();
+      delete relayStatus.dataset.online;
+      relayStatus.textContent='';
+      relayAddress=code?null:saved.relay;
+      if(!code)return;
+      try{
+        const address=await invoke('inspect_registration',{code});
+        if(revision!==relayRevision)return;
+        relayAddress=address;
+        relayStatus.textContent='将连接 '+address+'。请确认这是可信的中继地址。';
+      }catch(e){
+        if(revision!==relayRevision)return;
+        relayStatus.dataset.online='false';
+        relayStatus.textContent=String(e);
+      }
+      showService(state);
+    };
+    $('#copy-relay').onclick=async()=>{
+      if(active()||relayEdited())return;
+      try{
+        const code=await invoke('relay_invitation',{qr:false});
+        if(!active()&&registration.isConnected&&!relayEdited())await copyText(code,'中继连接码');
+      }catch(e){relayStatus.textContent=String(e)}
+    };
+    $('#qr-relay').onclick=async()=>{
+      if(active()||relayEdited())return;
+      try{
+        const png=await invoke('relay_invitation',{qr:true});
+        if(active()||!registration.isConnected||relayEdited())return;
+        const dialog=$('#relay-qr'), image=dialog.querySelector('img');
+        const url=URL.createObjectURL(window.chatTransfers.png(png));
+        image.src=url;
+        dialog.onclose=()=>{URL.revokeObjectURL(url);image.removeAttribute('src')};
+        dialog.showModal();
+      }catch(e){relayStatus.textContent=String(e)}
+    };
+    checkRelay.onclick=async()=>{
+      checkRelay.disabled=true;
+      relayStatus.textContent='正在检查中继…';
+      delete relayStatus.dataset.online;
+      try{
+        const online=await invoke('relay_status');
+        relayStatus.dataset.online=String(online);
+        relayStatus.textContent=online?'中继已连接，等待远控认证。':'中继可达，本机未登记。请检查访问授权和出口网卡。';
+      }catch(e){relayStatus.dataset.online='false';relayStatus.textContent=String(e)}
+      finally{checkRelay.disabled=false}
+    };
     const chosen=()=>Array.from(choices.querySelectorAll('input:checked')).map(c=>c.value);
     const canUsePassword=!!saved.password&&!hostPaused;
     machinePassword.checked=canUsePassword&&saved.machine_password==='current';
@@ -374,7 +447,7 @@ window.hostAccess=(()=>{
       label.append(c,document.createTextNode(d.name+' · '+d.id.slice(0,8)));
       choices.append(label);
     }
-    const serviceEdited=()=>restrict.checked!==!!saved.restricted||machinePassword.checked!==(canUsePassword&&saved.machine_password==='current')||
+    const serviceEdited=()=>relayEdited()||restrict.checked!==!!saved.restricted||machinePassword.checked!==(canUsePassword&&saved.machine_password==='current')||
       Array.from(choices.querySelectorAll('input')).some(c=>c.checked!==c.defaultChecked);
     function showService(value){
       if(!secret.isConnected)return;
@@ -395,8 +468,15 @@ window.hostAccess=(()=>{
       pause.textContent=hostPaused?'恢复访问':'暂停访问';
       options.hidden=!available||hostPaused;
       machinePassword.disabled=!canUsePassword;
+      relay.disabled=restrict.checked;
+      restrict.disabled=relay.checked;
+      $('#relay-config').hidden=!relay.checked;
+      $('#relay-tools').hidden=!saved.relay||relayEdited()||state!=='ready';
+      $('#relay-rules').textContent=restrict.checked?'中继无法核对控制端来源 IP。启用中继前需取消上方的来源限制。':
+        relay.checked?'经中继连接时，本机显示中继地址。启用期间无法按控制端 IP 限制来源。':'两端无法直连或网络不支持双向 UDP 时，可通过中继远控。';
       const selected=chosen().length||machinePassword.checked;
-      manage.disabled=!available||!validIp||hostPaused||(!saved.password&&!saved.devices.some(d=>saved.trust_enabled&&!d.suspended))||dirty()||saved.readable===false;
+      manage.disabled=!available||!validIp||hostPaused||(!saved.password&&!saved.devices.some(d=>saved.trust_enabled&&!d.suspended))||dirty()||saved.readable===false||
+        (relay.checked&&(restrict.checked||!relayAddress));
       passwordHint.textContent=!saved.password?'请先在上方启用并保存长期密码。':
         saved.machine_password==='stale'?'原密码已失效。勾选后更新服务配置，才能使用新密码。':
         '勾选后，知道密码的人无需绑定即可控制整机。';
@@ -433,6 +513,7 @@ window.hostAccess=(()=>{
       const deleting=action==='remove',install=action==='install';
       if(!deleting&&(manage.disabled||dirty()))return;
       const devices=deleting?[]:chosen(),password=!deleting&&machinePassword.checked;
+      const relayChange=!deleting&&relayEdited()?{relay:relay.checked?registration.value.trim():''}:{};
       const methods=[password?'长期密码':'',devices.length?devices.length+' 台可信设备':''].filter(Boolean).join('和');
       const message=deleting?(state==='incomplete'?'清理剩余的远控服务。桌面绑定和密码会保留，清理后需重新安装服务。':
         '卸载远控服务并停止长期访问。桌面绑定和密码会保留。'):
@@ -440,12 +521,13 @@ window.hostAccess=(()=>{
         (methods?'允许通过'+methods+'在登录前、锁屏和退出托盘后控制本机。':'仅在桌面解锁且托盘运行时接受长期访问。')+
         (initial.mode==='all'?'将监听所有 IPv4 网卡，包括新接入的网络。':'监听网卡为 '+initial.ids.map(id=>rows.get(id)?.name||id).join('、')+'。')+
         (install?'将安装开机服务。':'将替换整机授权并重启访问服务，已有连接会断开。')+
+        (relay.checked?'本机会主动连接自建中继 '+relayAddress+'，持有连接码的设备可发起远控认证。':saved.relay?'将停止通过中继接入。':'')+
         (linuxDesktop?'':'防火墙规则适用于域、专用和公用网络。')+
         (restrict.checked?'仅允许本地子网和本次保存的直连地址。':'允许所有可达的 IPv4 地址发起认证，包括公网地址。');
       try{
         let result;
         if(await write(async()=>{
-          result=await invoke('remote_service_manage',{action,devices,password,restricted:restrict.checked,...protectedArgs()});
+          result=await invoke('remote_service_manage',{action,devices,password,restricted:restrict.checked,...relayChange,...protectedArgs()});
         },message))showToast(result==='ready'?(install?'远控服务已启用':'服务配置已更新'):result==='absent'?'已卸载远控服务':'请检查服务状态');
       }catch(e){
         // The helper may already have removed a registration before a cleanup error.

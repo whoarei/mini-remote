@@ -116,20 +116,22 @@ impl Channel {
                 ensure!(matches!(msg, Msg::Displays { .. }));
                 *attached = true;
             }
-            ensure!(matches!(
-                msg,
-                Msg::Displays { .. }
-                    | Msg::DesktopPending { .. }
-                    | Msg::Ready { .. }
-                    | Msg::Selected { .. }
-                    | Msg::Cursor { .. }
-                    | Msg::CursorShape { .. }
-                    | Msg::CursorPixels { .. }
-                    | Msg::Pong { .. }
-                    | Msg::Stop
-                    | Msg::Restarting
-                    | Msg::TextResult { .. }
-            ));
+            ensure!(
+                matches!(
+                    msg,
+                    Msg::Displays { .. }
+                        | Msg::DesktopPending { .. }
+                        | Msg::Ready { .. }
+                        | Msg::Selected { .. }
+                        | Msg::Cursor { .. }
+                        | Msg::CursorShape { .. }
+                        | Msg::CursorPixels { .. }
+                        | Msg::Pong { .. }
+                        | Msg::Stop
+                        | Msg::Restarting
+                        | Msg::TextResult { .. }
+                ) || (peer.input_control && matches!(msg, Msg::InputState { .. }))
+            );
             peer.send(&msg)?;
         } else {
             ensure!(*attached);
@@ -144,6 +146,7 @@ impl Peer {
     /// is checked by the host before consuming the broker-provided descriptor.
     pub fn desktop(socket: UnixStream) -> Result<Self> {
         Ok(Self {
+            tunnel: None,
             view_only: false,
             host: true,
             network_feedback: false,
@@ -153,6 +156,7 @@ impl Peer {
             // An attached desktop is only created after negotiated handoff.
             // It may repeat the barrier for a layout change on this desktop.
             handoff: true,
+            input_control: false,
             cursor_shape: false,
             video_modes: false,
             picture_controls: false,

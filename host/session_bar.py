@@ -34,6 +34,7 @@ class SessionBar(Gtk.Window):
     def __init__(self, app):
         super().__init__(application=app, title='mini-remote · 远程控制', name='session')
         self.app = app
+        self.owner, self.version, self.mode = '0', 0, 0
         self.set_decorated(False)
         self.set_resizable(False)
         self.set_accept_focus(False)
@@ -85,6 +86,14 @@ class SessionBar(Gtk.Window):
         self.reveal = False
         self.list.connect('size-allocate', self.reveal_latest)
         panel.add(self.scroll)
+        self.actions = Gtk.Box(spacing=8)
+        reclaim = Gtk.Button(name='all', label='收回控制')
+        self.pause = Gtk.Button(name='all', label='暂停控制')
+        reclaim.connect('clicked', lambda *_: app.input_action('RECLAIM'))
+        self.pause.connect('clicked', lambda *_: app.input_action('RESUME' if self.mode == 7 else 'PAUSE'))
+        self.actions.pack_start(reclaim, True, True, 0)
+        self.actions.pack_start(self.pause, True, True, 0)
+        panel.add(self.actions)
         self.footer = Gtk.Box()
         self.end_all = Gtk.Button(name='all', label='断开全部')
         self.end_all.connect('clicked', app.disconnect)
@@ -190,6 +199,11 @@ class SessionBar(Gtk.Window):
             self.expand(inside)
         return True
 
+    def input_status(self, version, owner, mode):
+        if version >= self.version:
+            self.version, self.owner, self.mode = version, owner, mode
+            self.pause.set_label('恢复控制' if mode == 7 else '暂停控制')
+
     def update(self, members):
         added = members.keys() - self.rows.keys()
         for sid in self.rows.keys() - members.keys():
@@ -206,7 +220,7 @@ class SessionBar(Gtk.Window):
                 self.list.add(row)
                 row.show_all()
                 self.rows[sid] = row, elapsed, button
-            self.rows[sid][1].set_text(duration(start) if start else '连接中')
+            self.rows[sid][1].set_text('操作中' if sid == self.owner else duration(start) if start else '连接中')
         count = len(members)
         self.count.set_text(str(count))
         self.count.set_visible(count > 1)
@@ -215,6 +229,9 @@ class SessionBar(Gtk.Window):
         self.role.set_text('观\n看' if viewing else '被\n控')
         if viewing:
             state='仅观看'
+        elif self.mode in (6,7):
+            state = '本机操作' if self.mode == 6 else '已暂停'
+        self.actions.set_visible(not viewing and hasattr(self.app, 'input_action'))
         self.status.set_text(f'{state} · {count} 台设备' if count > 1 else state)
         self.footer.set_visible(count > 1)
         row_height = next(iter(self.rows.values()))[0].get_preferred_height().natural_height
@@ -237,9 +254,10 @@ class SessionBar(Gtk.Window):
     def update_elapsed(self, members):
         for sid, (_, _, start) in members.items():
             if start:
-                self.rows[sid][1].set_text(duration(start))
+                self.rows[sid][1].set_text('操作中' if sid == self.owner else duration(start))
 
     def clear(self):
+        self.owner, self.version, self.mode = '0', 0, 0
         self.hide()
         if self.timer:
             GLib.source_remove(self.timer)

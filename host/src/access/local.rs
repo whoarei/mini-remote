@@ -79,6 +79,11 @@ impl Local {
                 while let Ok(line) = input() {
                     let cmd = line.trim();
                     #[cfg(unix)]
+                    if let Some(action) = cmd.strip_prefix("INPUT ") {
+                        crate::physical::command(action);
+                        continue;
+                    }
+                    #[cfg(unix)]
                     if let Some(state) = cmd.strip_prefix("DESKTOP ") {
                         super::DESKTOP.lock().unwrap().update(state);
                         if state != "OPEN" {

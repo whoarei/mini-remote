@@ -281,6 +281,9 @@ impl Desktop {
         btn: u8,
         down: bool,
     ) -> Result<Option<(i32, i32)>> {
+        if (1..=3).contains(&btn) && !down && !self.held.has_button(btn) {
+            return Ok(None);
+        }
         let d = self
             .list
             .iter()
@@ -346,6 +349,9 @@ impl Desktop {
             self.x.flush()?;
             Ok(())
         })
+    }
+    pub fn input_held(&self) -> bool {
+        !self.held.is_empty()
     }
     pub fn release(&mut self) {
         // LightDM can leave the same X server running for the new account.

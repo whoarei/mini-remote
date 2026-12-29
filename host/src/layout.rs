@@ -20,6 +20,7 @@ pub(super) enum End {
 }
 
 pub(super) struct Session<'a> {
+    pub member: Option<super::control::Member>,
     pub timeline: &'a mut Timeline,
     pub ping: Instant,
     pub deadline: Option<Instant>,

@@ -26,6 +26,11 @@ async function run(){
      window.setTimeout=(f,ms,...args)=>ms===15000?(window.retryListen=f):schedule(f,ms,...args);
     }
    let config={ip:local,password:false,confirm:true,enabled:false,devices:[]};
+   if(location.search==='?relay'){
+     window.broker='ready';
+     config={...config,password:true,restricted:true};
+     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}});
+   }
    if(['?residual','?incomplete'].includes(location.search)){
      window.broker=location.search.slice(1);
      config={...config,password:true,enabled:true,restricted:true};
@@ -81,6 +86,21 @@ async function run(){
      if(cmd==='direct_peers')return window.savedDirect||[];
      if(cmd==='needs_direct')return args.ip.startsWith('10.');
      if(cmd==='direct_status')return [{ip,source:local,device:{...rows[0],chat_reachable:true}}];
+     if(cmd==='inspect_relay'){
+       if(!args.code.startsWith('test-invitation'))throw '中继连接码无效';
+       return {ip:'192.0.2.42',address:'192.0.2.42:47324',expected:'mr1-'+'a'.repeat(64),id:'b'.repeat(64),saved:args.code.endsWith('-saved')};
+     }
+     if(cmd==='inspect_registration'){
+       if(args.code!=='test-only-host-registration')throw '中继注册码无效';
+       return '192.0.2.42:47324';
+     }
+     if(cmd==='relay_invitation')return 'test-invitation';
+     if(cmd==='relay_status')return true;
+     if(cmd==='connect'&&args.request.relay){
+       window.relayAttempt=args.request;
+       args.status.onmessage('CONNECTED 192.0.2.42');
+       return 'closed';
+     }
      if(cmd==='access_status')return {...config,service:window.broker||config.service,session_protocol:window.rdp?2:0};
      if(cmd==='remote_service_status'){
        window.serviceChecks=(window.serviceChecks||0)+1;
@@ -89,6 +109,7 @@ async function run(){
      if(cmd==='remote_service_manage'){
        if(window.cancelElevation)throw '已取消管理员授权';
        window.serviceRequest=args;
+       if('relay' in args)config.relay=args.relay?'192.0.2.42:47324':null;
        window.broker=args.action==='remove'?'absent':'ready';
        config={...config,restricted:args.restricted,service:window.broker,machine_password:args.password?'current':'off',
           machine_ip:config.ip,devices:config.devices.map(d=>({...d,machine:args.devices.includes(d.id)}))};
@@ -170,6 +191,58 @@ async function run(){
    if(process.env.MINI_UI_PREVIEW)await page.screenshot({animations:'disabled',path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
   };
   const url=pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href;
+  await page.goto(url+'?relay');
+  await click('#in');
+  await get('#service-manage').waitFor();
+  assert(await get('#service-relay').isDisabled());
+  await get('#service-restrict').uncheck();
+  await get('#service-relay').check();
+  assert(await get('#service-restrict').isDisabled());
+  assert(await get('#service-manage').isDisabled());
+  await get('#relay-registration').fill('test-invitation');
+  await get('#relay-status[data-online=false]').waitFor();
+  assert(await get('#service-manage').isDisabled());
+  await get('#relay-registration').fill('test-only-host-registration');
+  page.once('dialog',d=>d.accept());
+  await click('#service-manage');
+  await get('#copy-relay').waitFor();
+  assert.equal(await page.evaluate(()=>window.serviceRequest.relay),'test-only-host-registration');
+  assert.equal(await get('#relay-registration').inputValue(),'');
+  await click('#check-relay');
+  await get('#relay-status[data-online=true]').waitFor();
+  await click('#copy-relay');
+  assert.equal(await page.evaluate(()=>window.copied),'test-invitation');
+  await get('.machine-access').evaluate(e=>e.scrollIntoView({block:'end'}));
+  await shot('relay-host');
+  await get('#service-relay').uncheck();
+  page.once('dialog',d=>d.accept());
+  await click('#service-manage');
+  assert.equal(await page.evaluate(()=>window.serviceRequest.relay),'');
+  await click('#out');
+  await click('#open-relay');
+  await get('#relay-code').fill('invalid');
+  await get('#relay-error').waitFor();
+  assert(await get('#relay-connect').isDisabled());
+  await get('#relay-code').fill('test-invitation');
+  await get('#relay-target').waitFor();
+  assert.equal(await page.evaluate(()=>window.relayAttempt),undefined);
+  await get('#relay-password').fill('test-only-password');
+  await shot('relay-controller');
+  await click('#relay-connect');
+  await page.waitForFunction(()=>window.relayAttempt?.mode==='password');
+  assert.equal(await page.evaluate(()=>window.relayAttempt.secret),'test-only-password');
+  await page.waitForFunction(()=>!document.querySelector('#relay-code').value);
+  assert.equal(await get('#relay-password').inputValue(),'');
+  await click('#open-relay');
+  await get('#relay-code').fill('test-invitation-saved');
+  await get('#relay-target').waitFor();
+  assert.equal(await get('#relay-connect').textContent(),'免码连接');
+  await click('#relay-connect');
+  await page.waitForFunction(()=>window.relayAttempt?.mode==='trusted');
+  assert.equal(await page.evaluate(()=>window.relayAttempt.secret),'');
+  assert.doesNotMatch(await page.evaluate(()=>JSON.stringify([window.events,localStorage])),/test-only-|test-invitation/);
+  await page.evaluate(()=>localStorage.clear());
+  console.log('Manual relay choice, role separation, source restrictions and credential redaction passed');
   await page.goto(url+'?linux');
   await get('.chat-peer').first().waitFor();
   await get('.chat-peer').first().click();

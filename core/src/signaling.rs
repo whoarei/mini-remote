@@ -13,6 +13,7 @@ use std::{
 };
 const SERVICE: &str = "_miniremote._tcp.local.";
 pub mod direct;
+pub(crate) mod tunnel;
 pub struct Discovery {
     daemon: ServiceDaemon,
     label: String,
@@ -364,6 +365,7 @@ struct Duplex {
 // Legacy fixed record order: two confirmations, optional enrollment request/reply,
 // then the two SDP records. Each step uses a unique nonce per fresh key.
 pub struct Signal {
+    pub(crate) relayed: bool,
     pub(crate) view_only: bool,
     pub screen: Option<crate::Display>,
     pub modern: bool,
@@ -376,6 +378,26 @@ pub struct Signal {
     server: bool,
 }
 impl Signal {
+    /// Selected only by local relay admission. A network preface or SDP
+    /// attribute can never switch an ordinary connection to this transport.
+    pub fn via_relay(mut self) -> Result<Self> {
+        ensure!(
+            self.modern
+                && self.duplex.is_some()
+                && self.peer.is_some()
+                && !self.enrollment
+                && !self.view_only
+                && !self.relayed,
+            "中继连接必须通过设备身份验证"
+        );
+        self.relayed = true;
+        Ok(self)
+    }
+
+    pub fn is_relayed(&self) -> bool {
+        self.relayed
+    }
+
     /// The accepted socket selects the media interface, never the peer or UI.
     pub fn local_ipv4(&self) -> Result<Ipv4Addr> {
         let IpAddr::V4(ip) = self.socket.local_addr()?.ip() else {
@@ -426,6 +448,7 @@ impl Signal {
             (AeadBox::new_from_slice(&bytes[..32]).unwrap(), None)
         };
         let mut link = Self {
+            relayed: false,
             view_only: false,
             screen: None,
             modern: true,
@@ -475,10 +498,7 @@ impl Signal {
     fn nonce(&mut self, sending: bool) -> Result<[u8; 12]> {
         if let Some(d) = self.duplex.as_mut() {
             let counter = if sending { &mut d.send } else { &mut d.recv };
-            let mut nonce = [0; 12];
-            nonce[4..].copy_from_slice(&counter.to_be_bytes());
-            *counter = counter.checked_add(1).context("signal limit")?;
-            return Ok(nonce);
+            return next_nonce(counter);
         }
         let order: &[bool] = if self.enrollment {
             &[false, true, false, true, true, false]
@@ -589,6 +609,12 @@ impl Signal {
             .map_err(|_| anyhow!("signaling failed"))?;
         Ok(String::from_utf8(text)?)
     }
+}
+fn next_nonce(counter: &mut u64) -> Result<[u8; 12]> {
+    let mut nonce = [0; 12];
+    nonce[4..].copy_from_slice(&counter.to_be_bytes());
+    *counter = counter.checked_add(1).context("signal limit")?;
+    Ok(nonce)
 }
 #[cfg(test)]
 mod tests {

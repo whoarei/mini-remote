@@ -77,6 +77,11 @@ pub(super) fn notify(v: Value) {
 fn app(v: Value) -> Result<Value> {
     let op = v["op"].as_str().context("缺少操作")?.to_owned();
     match op.as_str() {
+        "inspect_relay" => {
+            let invite: mini_core::relay::Invitation =
+                v["code"].as_str().context("缺少连接码")?.parse()?;
+            return Ok(invite.preview());
+        }
         "read_code" => {
             let (ip, id) = mini_core::identity::read_connection_code(
                 v["code"].as_str().context("缺少连接码")?,
@@ -197,6 +202,7 @@ fn boundary<T: Default>(mut env: JNIEnv<'_>, f: impl FnOnce(&mut JNIEnv<'_>) -> 
             let network = matches!(&result, Ok(Err(e)) if e.is::<crate::session::LinkLost>() ||
                 e.downcast_ref::<std::io::Error>().is_some_and(|e| matches!(e.kind(),
                 std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionReset |
+                std::io::ErrorKind::NotConnected |
                 std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::TimedOut | std::io::ErrorKind::UnexpectedEof |
                 std::io::ErrorKind::HostUnreachable | std::io::ErrorKind::NetworkUnreachable | std::io::ErrorKind::NetworkDown)));
             let msg = match result {

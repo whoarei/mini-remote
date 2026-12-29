@@ -6,10 +6,12 @@
 
 | 设计 | 测试入口 | 重点核对 |
 | --- | --- | --- |
+| [自建中继](../relay.md) | [配对](../../relay/src/server/tests.rs) · [记录校验](../../core/src/signaling/tunnel.rs) · [隔离网络](../../build/test-relay.py) · [跨平台](../../build/test-relay-native.py) | 凭据分离、拒绝重放和错身份、首帧、键鼠、并发撤权和中继重启 |
 | [Android 控制端](../design/16-android.md) | [模拟器与 Windows 测试](../../android/test.ps1) · [ARM64 隔离测试](../../android/test-phone.ps1) · [真机远控记录与构建](../../android/README.md) | 原生发现、二维码解析、审批取消、虚拟鼠标、快捷切屏、原样输入、草稿回执、H.264 与 H.265、弱网与撤权、批量文件与只读分享 |
 | [发现](../design/04-discovery.md) | [地址与探测单测](../../core/src/signaling/direct.rs) · [直连联调](../../build/test-direct.py) | 旧版探测跳过、取消添加、回执丢失后重试 |
 | [身份与授权](../design/06-authentication.md) | [身份测试](../../core/src/identity/tests.rs) · [权限测试](../../build/test-access.py) | 换地址、身份冲突、暂停和撤销 |
-| [会话与输入](../design/07-session.md) | [持键测试](../../host/src/input.rs) · [会话测试](../../build/test-session.py) · [文本测试](../../build/test-text.py) | 切屏、丢失首帧、共享按键释放 |
+| [会话与输入](../design/07-session.md) | [持键测试](../../host/src/input.rs) · [会话测试](../../build/test-session.py) · [文本测试](../../build/test-text.py) | 切屏、丢失首帧、按键释放 |
+| [鼠标激活和控制权](../design/10-input.md) | [仲裁测试](../../host/src/control.rs) · [Windows 查看器](../../build/test-viewer.cpp) · [双控制端](../../build/test-linux-view.py) · [Android](../../android/app/src/androidTest/java/org/miniremote/ProtocolTest.kt) | 连续移动、接管首击、长按保护、旧输入丢弃与本机优先 |
 | [Windows 键鼠输入](../design/10-input.md) | [输入拒绝测试](../../host/src/windows/input/tests.rs) · [代理管道测试](../../build/test-session-service.cpp) | 定位失败、清理按键、继续传帧、桌面切换 |
 | [视频](../design/08-video.md)与[声音](../design/09-audio.md) | [媒体传输](../../build/test-audio.cpp) · [帧率策略](../../host/src/shared.rs) · [播放缓冲](../../core/src/audio/player.rs) · [声音界面](../../build/test-audio-ui.py) | H.264 和 H.265 分片丢失、乱序与关键帧恢复，慢订阅者、音源切换和授权撤销 |
 | [文件](../design/11-transfer.md)与[存储](../design/12-storage.md) | [文件流测试](../../core/src/chat/tests/stream.rs) · [存储测试](../../core/src/storage/tests.rs) | 窗口推进、异常中止、历史迁移与恢复 |
@@ -18,6 +20,24 @@
 | [更新](../design/15-update.md) | [Windows](../../build/test-windows-update.ps1) · [Deepin](../../build/test-update.py) | 错误包、文件冲突、安装失败 |
 
 [持续集成工作流](../../.github/workflows/release.yml)列出了构建前后的检查顺序与依赖。[运行与验收](../operations.md)另列实际测试环境、操作步骤和已知限制。记录实测结果时注明两端构建、角色、桌面状态及观测日志，便于区分协议不兼容和平台问题。
+
+## 自建中继
+
+运行 `cargo test --locked -p mini-relay -p mini-core` 和 `./build/verify.ps1`。桌面界面用 `./build/verify-interactions.ps1 -WindowsOnly` 检查。Linux 联调需与下文相同的本机架构 mini-host、带 GTK 和 H.264 解码器的 GStreamer、Xvfb、xev、iproute2、dbus-run-session 和一帧 640 × 480 的 H.264 IDR。所有目录和凭据均使用临时测试数据。
+
+```sh
+cargo build --locked -p mini-relay
+export LAB_RELAY="${CARGO_TARGET_DIR:-$PWD/target}/debug/mini-relay"
+# LAB_BIN 和 LAB_FRAME 分别为 mini-host 与测试帧的绝对路径
+timeout 70 unshare -Urn /usr/bin/python3 build/test-relay.py
+LAB_RELAY_WAN=1 timeout 70 unshare -Urn /usr/bin/python3 build/test-relay.py
+```
+
+脚本将中继、被控机和控制端放在三个独立网络命名空间，验证两台端点互无直达路由。第二条测试还用 netem 对四个方向分别加 20 ms 延迟、3 ms 抖动和 0.2% 丢包。测试包括错误密码、错误设备 ID、实际解码、虚拟桌面键鼠、两种凭据并发、撤销其中一台、断线和重新登记。
+
+Windows 设置相同的三个环境变量，取 WSL 中的绝对路径。先编译调试版 Windows 程序，准备同目录的 `datachannel.dll`，然后运行 `python build/test-relay-native.py`。执行 `android/test.ps1` 安装实验 APK 后，可运行 `python build/test-relay-native.py emulator-5556`（替换模拟器编号）。测试只在 WSL 虚拟网卡上临时开放一次中继转发，凭据经匿名管道或实验应用私有文件传递，桌面采集和输入均在隔离 Xvfb 内完成。
+
+设置 `MINI_EXE` 指向解压后的 Windows 便携程序后，运行 `python build/test-relay-native.py --package` 可验证发布版原生解码和首帧确认。只有调试版会向 Xvfb 发送测试输入。用 Android 模拟器运行时，实验应用会先解析桌面端生成的二维码，再用解析出的连接码完成认证。
 
 ## 视频传输
 
@@ -52,6 +72,20 @@ unshare -Urn sh -ec 'ip link set lo up
 ## Linux 主窗口和原生会话回归
 
 `sh build/verify-gtk.sh --ui-only` 包含[显示管线回归](../../build/test-linux-display.py)。需要 Xvfb、GTK 3、Python GI、GStreamer GI、基础和 good 插件。测试使用合成像素，检查首帧预滚、红蓝逐帧配对、原始比例、四档锐化、缩放锚点、裁剪、HiDPI、截图与探测网格。下方的双控制端测试另覆盖本地菜单按键隔离、Ctrl 快捷键及协商目标。
+
+### 控制权交接与本机优先
+
+准备本机架构的 `LAB_BIN`、`LAB_CLI` 和一帧 640 × 480 的 H.264 `LAB_FRAME`，均填写绝对路径。下列测试只在 Xvfb 投递合成输入。
+
+```sh
+cargo test --locked -p mini-host --lib control::tests
+xvfb-run -a env MINI_XVFB_TEST=1 cargo test --locked -p mini-host --lib physical::tests::xtest_does_not_reclaim -- --ignored
+LAB_CONTROL=1 LAB_LOCAL_EDIT=1 LAB_CURSOR=1 unshare -Urn sh build/test-dual.sh
+```
+
+两名使用同一 IP 的控制者分别取得画面。验证旁观者能截图但不能直接点击，按住 Shift 时不能抢占，松手 5 秒后左击只接管，主动接管后旧版本按键被拒绝。再检查暂停、本机保护期、恢复后重新申请及操作者断开。登录接续使用 `LAB_TAURI=1 LAB_HANDOFF=1`，验证新桌面只分配一份控制权。布局变化使用 `LAB_TAURI=1 LAB_LAYOUT=1`，该用例的 `LAB_FRAME` 需要换成 **1920 × 1080**。
+
+Windows 使用 `build/test-display.ps1` 验证激活阈值、同位置重绘、按键清理和侧栏。Android 使用 `externalMouseIgnoresPassThroughAndRestartsAfterExit` 和 `releasingAndReclaimingConsumesTheFirstTap` 验证外接鼠标和接管手势。实体设备验收时，分别检查本机键鼠、触控板、切换登录桌面和长时间拖拽。核对本机移动能收回控制，远端注入不能触发本机保护，停止现场操作 3 秒后才能重新申请。
 
 先按[构建说明](../linux-arm64-build.md)安装开发依赖并生成离线手册。运行 `bash build/test-tauri-linux.sh` 在独立网络、Xvfb 和会话总线上加载真实 WebKitGTK，检查旧设置、访问页面和 mrctl。安装 xdotool 后还会点击标题栏的最小化按钮，并通过本机命令恢复窗口。工作目录需允许创建非特权用户和网络命名空间。
 

@@ -481,6 +481,27 @@ internal class Home(private val context: Context) {
     }
     fun connect() = route(mode == "request", ::startRemote)
 
+    // The relay is not the computer's IP. Never put it in direct discovery,
+    // address history or chat. The native worker re-parses and verifies the code.
+    fun connectRelay(target: RelayTarget, secret: String) {
+        if (!ready || !visible || checkingAddress || remote != null || page != 0) return
+        if (!(secret.isEmpty() && target.saved) && !passwordValid(secret)) return
+        password = ""
+        problem = ""
+        needsAdd = false
+        val login = command("open", "mode" to if (secret.isEmpty()) "trusted" else "password",
+            "relay" to target.code, "secret" to secret, "ip" to target.ip,
+            "label" to "中继 · " + target.peer.drop(4).take(8),
+            "identity" to true, "expected" to target.peer, "host" to target.binding,
+            "quality" to wireQuality(quality), "allowHevc" to allowHevc,
+            "video" to videoOptions(controls.getBoolean("native/${target.peer}",true),
+                controls.getInt("fps/${target.peer}",30).takeIf { it in listOf(15,30,60) } ?: 30, quality))
+        remote = Remote(context, login, ::notice, onFailure = { problem = it }) {
+            remote = null
+            if (visible) refresh()
+        }
+    }
+
     private fun startRemote() {
         val device = current
         if (mode == "trusted" && (device?.bound != true || device.paused)) { problem = "请选择授权有效的已绑定电脑"; return }

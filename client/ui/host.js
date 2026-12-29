@@ -262,9 +262,11 @@ async function beginHost(standby=false, watch=null, request=null) {
   }
   const clock = setInterval(updateDurations, 1000);
   function addPeer(id, address,auth) {
+    const relay = address.startsWith('中继·');
+    if (relay) address = address.slice(3);
     const row = document.createElement('div'), name = document.createElement('span');
     const duration = document.createElement('time'), stop = document.createElement('button');
-    name.textContent = address;
+    name.textContent = relay ? '中继 · #'+id+' · '+address : address;
     name.className = 'state';
     duration.textContent = '连接中';
     stop.textContent = '断开';
@@ -276,7 +278,7 @@ async function beginHost(standby=false, watch=null, request=null) {
     };
     row.append(name, duration, stop);
     peerList.append(row);
-    peers.set(id, {row, duration, address,auth});
+    peers.set(id, {row, duration, address,auth,relay});
   }
   function showPeers() {
     $('#peers').hidden = !peers.size;
@@ -327,6 +329,8 @@ async function beginHost(standby=false, watch=null, request=null) {
       scan();publishState();return;
     }
     if(fields[0]==='APPROVE'||fields[0]==='ADMITTED'){
+      if ($('#relay').open) $('#relay').close();
+      if ($('#relay-qr').open) $('#relay-qr').close();
       window.hostAccess?.clearSecrets();
       if(!$('#host').hidden)$('main').scrollTop=0;
       window.devicesPage?.dismissControl();
@@ -435,7 +439,7 @@ async function beginHost(standby=false, watch=null, request=null) {
 function hostSnapshot() {
   const h = hostSession;
   const peers = Array.from(h?.peers || [], ([id, p]) => ({
-    id:'s'+h.prefix+'-'+id, ip:p.address, auth:p.auth,
+    id:'s'+h.prefix+'-'+id, ip:p.address, auth:p.auth, ...(p.relay ? {relay:true} : {}),
     state:p.connected ? 'connected' : 'connecting',
     duration_s:p.connected ? Math.floor((performance.now()-p.start)/1000) : 0
   }));

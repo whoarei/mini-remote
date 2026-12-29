@@ -16,6 +16,8 @@ use std::{
 #[derive(Clone, Deserialize, Default)]
 pub(super) struct Policy {
     #[cfg(unix)]
+    pub relay: Option<mini_core::relay::Host>,
+    #[cfg(unix)]
     pub listen: Option<mini_core::network::Listen>,
     #[serde(default)]
     pub scope: mini_core::signaling::direct::ControlScope,
@@ -82,6 +84,7 @@ impl Policy {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Login {
+            relay: Option<mini_core::relay::Host>,
             password: Option<PasswordFile>,
             keys: Option<Keys>,
             identity: Option<serde_json::Value>,
@@ -114,9 +117,11 @@ impl Policy {
             login.scope.unwrap_or_default()
         };
         scope.validate()?;
+        ensure!(login.relay.is_none() || (!legacy && scope.0.is_none()));
         ensure!(!login.permissions.paused && (login.password.is_some() || !allowed.is_empty()));
         Ok(Self {
             legacy,
+            relay: login.relay,
             listen: login.listen,
             scope,
             allowed,
@@ -133,6 +138,11 @@ impl Policy {
         let mut policy: Self = serde_json::from_str(&super::input()?)
             .map_err(|_| anyhow::anyhow!("invalid access policy"))?;
         policy.scope.validate()?;
+        #[cfg(unix)]
+        ensure!(
+            policy.relay.is_none() || policy.scope.0.is_none(),
+            "限制来源时不能使用中继"
+        );
         #[cfg(unix)]
         if let Some(listen) = &policy.listen {
             listen.validate()?;
@@ -178,11 +188,13 @@ impl Policy {
 
 #[derive(Default)]
 pub(super) struct Limits {
-    sources: HashMap<Ipv4Addr, (Instant, u32)>,
+    // The relay has no trustworthy per-viewer source IP. All viewers share
+    // one failure budget, independent of direct connections on the same IP.
+    sources: HashMap<Option<Ipv4Addr>, (Instant, u32)>,
     global: Option<(Instant, u32)>,
 }
 impl Limits {
-    fn check(&mut self, ip: Ipv4Addr) -> Result<()> {
+    fn check(&mut self, ip: Option<Ipv4Addr>) -> Result<()> {
         let now = Instant::now();
         self.sources
             .retain(|_, v| now.duration_since(v.0) < Duration::from_secs(300));
@@ -205,6 +217,27 @@ pub(super) fn method(s: &TcpStream) -> Result<u8> {
     let mut first = [0];
     (&*s).read_exact(&mut first)?;
     Ok(first[0])
+}
+
+/// The socket's local origin selects this policy, never a client-controlled
+/// byte. Relayed access always requires a signed device identity and may
+/// neither request enrollment nor use a one-shot control or watch ticket.
+pub(super) struct Protocol {
+    pub identity: bool,
+    pub tag: u8,
+    pub relayed: bool,
+}
+impl Protocol {
+    pub fn read(s: &TcpStream, first: u8, relayed: bool) -> Result<Self> {
+        let identity = first == b'I';
+        let tag = if identity { method(s)? } else { first };
+        ensure!(!relayed || (identity && matches!(tag, PASSWORD | TRUSTED | RETRY)));
+        Ok(Self {
+            identity,
+            tag,
+            relayed,
+        })
+    }
 }
 
 impl Policy {
@@ -260,9 +293,13 @@ impl Policy {
         limits: &mut Limits,
         retry: &HashMap<String, Instant>,
         locked: bool,
-        protocol: (bool, u8),
+        protocol: Protocol,
     ) -> Result<(Signal, String)> {
-        let (identity, tag) = protocol;
+        let Protocol {
+            identity,
+            tag,
+            relayed,
+        } = protocol;
         if locked {
             ensure!(
                 self.unattended() && matches!(tag, PASSWORD | TRUSTED | RETRY),
@@ -276,7 +313,7 @@ impl Policy {
                     "password unavailable"
                 );
                 let file = self.password.as_ref().context("password disabled")?;
-                limits.check(ip)?;
+                limits.check((!relayed).then_some(ip))?;
                 if tag == PASSWORD_ENROLL {
                     ensure!(self.keys.is_some(), "trust disabled");
                     (
@@ -306,13 +343,40 @@ impl Policy {
             }
             _ => bail!("unsupported method"),
         };
-        Ok((link, kind))
+        if relayed && tag == PASSWORD {
+            // Do not exponentially delay unrelated successful logins. The
+            // service-wide cap still counts every password attempt.
+            limits.sources.remove(&None);
+        }
+        Ok((if relayed { link.via_relay()? } else { link }, kind))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_identified_password_and_existing_grants_can_enter_from_relay() -> Result<()> {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut client = TcpStream::connect(listener.local_addr()?)?;
+        let (socket, _) = listener.accept()?;
+        for tag in [PASSWORD, TRUSTED, RETRY, PASSWORD_ENROLL, b'?', b'X'] {
+            assert!(Protocol::read(&socket, tag, true).is_err());
+            client.write_all(&[tag])?;
+            assert_eq!(
+                Protocol::read(&socket, b'I', true).is_ok(),
+                matches!(tag, PASSWORD | TRUSTED | RETRY)
+            );
+        }
+        let mut limits = Limits::default();
+        limits.check(None)?;
+        assert!(limits.check(None).is_err());
+        limits.check(Some(Ipv4Addr::LOCALHOST))?;
+        assert!(limits.check(Some(Ipv4Addr::LOCALHOST)).is_err());
+        Ok(())
+    }
     #[cfg(windows)]
     #[test]
     fn machine_requires_a_live_grant_and_rechecks_the_retry_window() -> Result<()> {

@@ -71,6 +71,7 @@ internal class Remote(
     val draft = Draft()
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     fun openKeyboard() {
+        if (!ownsInput) { notice(controlLabel); return }
         release()
         typing = true
     }
@@ -86,8 +87,38 @@ internal class Remote(
         }
     }
     var enabled by mutableStateOf(false)
+    var controlMode by mutableStateOf("pending")
+        private set
+    var controlVersion by mutableLongStateOf(0L)
+        private set
+    private var operator by mutableLongStateOf(0L)
+    val ownsInput get() = controlMode == "owner"
+    val canClaim get() = controlMode == "free" || controlMode == "idle"
+    val canTake get() = canClaim || controlMode == "busy"
+    val controlLabel get() = when (controlMode) {
+        "owner" -> if (controlVersion == 0L) "旧版共享输入" else "你正在操作"
+        "busy" -> "#$operator 正在操作"
+        "held" -> "请等待对方松开键鼠"
+        "local" -> "对方正在本机操作"
+        "paused" -> "对方已暂停远程输入"
+        "free", "idle" -> "轻点画面接管控制"
+        else -> "正在确认控制权"
+    }
+    fun requestControl(action: String) {
+        if (!enabled || controlVersion == 0L) return
+        if (action == "yield") release()
+        video.post(command("input_request", "epoch" to epoch, "version" to controlVersion, "action" to action))
+    }
     private val prefs = context.getSharedPreferences("remote-controls", Context.MODE_PRIVATE)
     private var profile = ""
+    var mouseDelay by mutableIntStateOf(300)
+        private set
+    fun chooseDelay(value: Int) {
+        if (value !in listOf(0,300,500,-1)) return
+        release()
+        mouseDelay = value
+        prefs.edit { putInt(personalized("mouseDelay"), value) }
+    }
     var savedZoom = 1f
         private set
     fun rememberZoom(value: Float) {
@@ -98,6 +129,7 @@ internal class Remote(
     private fun restoreProfile(id: String) {
         if (id.isEmpty() || profile == id) return
         profile = id
+        mouseDelay = prefs.getInt("mouseDelay/$id",300).takeIf { it in listOf(0,300,500,-1) } ?: 300
         sensitivity = prefs.getFloat("speed/$id",prefs.getFloat("speed",1.35f)).coerceIn(.5f,3f)
         pointerSize = prefs.getFloat("pointer/$id",prefs.getFloat("pointer",.8f)).coerceIn(.5f,1.5f)
         picture = PictureMode.entries.find { it.name == prefs.getString("picture/$id",prefs.getString("picture","")) } ?: PictureMode.FIT
@@ -242,7 +274,7 @@ internal class Remote(
         prefs.edit { putBoolean("fullscreen", immersive) }
     }
     fun externalKey(e: KeyEvent): Boolean {
-        if (!enabled || typing || settings || switching || confirmExit || e.isSystem || e.device?.isVirtual != false) return false
+        if (!enabled || !ownsInput || typing || settings || switching || confirmExit || e.isSystem || e.device?.isVirtual != false) return false
         if (e.action != KeyEvent.ACTION_DOWN && e.action != KeyEvent.ACTION_UP) return false
         val code = pcScan(e.scanCode)
         if (code == 0) return false
@@ -317,6 +349,8 @@ internal class Remote(
                 }
             }
             "connected" -> {
+                controlVersion = 0
+                controlMode = if (m.optBoolean("inputControl")) "pending" else "owner"
                 val id = if (m.isNull("peer")) "" else m.getString("peer")
                 videoModes = m.optBoolean("videoModes")
                 independentRates = m.optBoolean("pictureControls")
@@ -324,6 +358,7 @@ internal class Remote(
                 onConnected(id)
                 opening = false
                 login.remove("secret")
+                login.remove("relay")
                 textAvailable = m.optBoolean("text")
                 status = "正在获取显示器"
                 if (m.optBoolean("once")) notice("电脑仅允许本次控制")
@@ -353,6 +388,21 @@ internal class Remote(
                 val target = if (limits != null) " · 最高 ${limits.getInt("fps")} fps · ${limits.getInt("mbps")} Mbps" else ""
                 details = "$width × $height   $format · $decoder · ${qualities[quality]}$target"
                 status = "正在显示首帧"
+            }
+            "input_stalled" -> display?.cancelInput()
+            "input_state" -> {
+                val info = m.getJSONObject("status")
+                val mode = info.getString("mode")
+                val version = info.getLong("version")
+                if (version != controlVersion || mode != controlMode) {
+                    pull = -1L
+                    draft.cancel(clear = false)
+                    display?.ownershipChanged(mode == "owner")
+                    if (mode != "owner") typing = false
+                    controlMode = mode
+                    controlVersion = version
+                    operator = info.getLong("owner")
+                }
             }
             "selected" -> { firstMs = m.optLong("firstMs"); enabled = true; status = "" }
             "cursor" -> display?.echo(m.getInt("x"), m.getInt("y"))
@@ -388,7 +438,7 @@ internal class Remote(
             "video" to videoOptions(nativeVideo, frameRate, choice)))
     }
     fun key(vararg scans: Int) {
-        if (!enabled) return
+        if (!enabled || !ownsInput) return
         fun send(scan: Int, down: Boolean) = video.post(command("key", "epoch" to epoch, "scan" to scan, "down" to down))
         scans.forEach { send(it, true) }
         scans.reversed().forEach { send(it, false) }
@@ -403,7 +453,7 @@ internal class Remote(
         if (audio) video.post(command("sound","volume" to volume.roundToInt()))
     }
     fun text(action: String, input: String = "") {
-        if (!enabled || !textAvailable) return
+        if (!enabled || !textAvailable || !ownsInput) return
         val value = if (action == "push") clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty() else input
         if (action != "pull" && (value.isEmpty() || value.toByteArray().size > 1536)) {
             notice("请提供 1 至 1536 字节的文字")
@@ -480,7 +530,15 @@ internal class Remote(
                         Text(r.stats.ifEmpty { "正在采样" }, color = Color(0xff91e4d0), fontSize = 12.sp)
                     }
                 }
-                if (r.showGuide && !r.typing && !r.settings && !r.switching && !r.confirmExit) {
+                if (!r.ownsInput && !r.settings) {
+                    Surface(Modifier.align(Alignment.TopCenter).padding(8.dp),
+                        color=Color(0xf016293d), shape=RoundedCornerShape(14.dp)) {
+                        Row(Modifier.padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Text(r.controlLabel, color=Color.White, fontSize=13.sp, modifier=Modifier.padding(vertical=10.dp))
+                            if (r.canTake) Tool("接管", Color(0xff74dece)) { r.requestControl("take") }
+                        }
+                    }
+                } else if (r.showGuide && !r.typing && !r.settings && !r.switching && !r.confirmExit) {
                     LaunchedEffect(r) { delay(9000); r.hideGuide() }
                     Surface(Modifier.align(Alignment.TopCenter).padding(8.dp).widthIn(max=470.dp),
                         color=Color(0xf016293d),shape=RoundedCornerShape(16.dp)) {
@@ -640,6 +698,15 @@ internal class Remote(
                     IconButton(onClick = { r.settings = false }) { Icon(Icons.Default.Close, "关闭设置") }
                 }
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Text(r.controlLabel, Modifier.weight(1f), color=Color(0xff8de9d5), fontSize=14.sp)
+                        if (r.controlVersion != 0L && (r.ownsInput || r.canTake)) {
+                            Tool(if (r.ownsInput) "释放控制" else "接管控制") {
+                                r.requestControl(if (r.ownsInput) "yield" else "take")
+                                r.settings = false
+                            }
+                        }
+                    }
                     Text(r.details, color = Color(0xff8de9d5), fontSize = 14.sp)
                     Text(r.stats, fontSize = 13.sp)
                     if (r.pipeline.isNotEmpty()) Text(r.pipeline, color = Color(0xffb6cbe2),fontSize = 12.sp)
@@ -665,6 +732,11 @@ internal class Remote(
                         r.videoMode(choice = qualities.keys.elementAt(it))
                     }
                     Tool("恢复推荐设置") { r.videoMode(true, 60, "auto") }
+                    Text("外接鼠标移入画面", fontSize = 14.sp)
+                    val delays = listOf(0,300,500,-1)
+                    Choices(listOf("立即", "300 ms", "500 ms", "点击后"), delays.indexOf(r.mouseDelay)) {
+                        r.chooseDelay(delays[it])
+                    }
                     Text("触控板指针速度   %.2f ×".format(r.sensitivity), fontSize = 14.sp)
                     Slider(r.sensitivity, r::speed, valueRange = .5f..3f, steps = 49, colors = sliderColors())
                     Row(verticalAlignment = Alignment.CenterVertically) {

@@ -96,6 +96,13 @@ password = secrets.token_urlsafe(24)
 def helper(flag, value=None):
     return json.loads(subprocess.check_output([binary,flag],input=json.dumps(value)+'\n',text=True))
 policy = dict(keys=helper('--keys'),password=helper('--password',password))
+if os.getenv('LAB_RELAY_CODE'):
+    policy.update(permissions={}, relay=Path(os.environ['LAB_RELAY_CODE']).read_text().strip())
+    if os.getenv('LAB_TRUSTED'):
+        policy['permissions'] = dict(trust=True, devices={os.environ['LAB_TRUSTED']:'Test controller'})
+    if os.getenv('LAB_RELAY_LOCKED'):
+        policy.update(locked=True, login_session='lab-seat', locked_methods=[os.environ['LAB_TRUSTED']])
+    invite = helper('--relay-invite', [policy['relay'],policy['keys']['public']])
 if os.getenv('LAB_LOCAL_EDIT'):
     policy.update(permissions={})
 command = [binary]
@@ -110,6 +117,20 @@ with subprocess.Popen([*command, os.environ['LAB_IP'], '--access'],
             p.stdin.write('DESKTOP OPEN\nCLIPBOARD ON\n')
         def disconnect_first():
             while p.poll() is None:
+                if os.getenv('LAB_CONTROL'):
+                    for action in ('pause', 'resume', 'reclaim'):
+                        trigger = Path.home()/('input-' + action)
+                        if trigger.exists():
+                            trigger.unlink()
+                            p.stdin.write('INPUT ' + action.upper() + '\n')
+                            p.stdin.flush()
+                revoke = Path.home()/'revoke-relay-trust'
+                if os.getenv('LAB_RELAY_CODE') and revoke.exists():
+                    revoke.unlink()
+                    update = dict(host=policy['keys']['public'], serial=74, permissions={},
+                                  password=policy['password'], locked_methods=[])
+                    p.stdin.write('POLICY ' + json.dumps(update)+'\n')
+                    p.stdin.flush()
                 if layout:
                     trigger = Path.home()/'resize'
                     if trigger.exists():
@@ -142,7 +163,10 @@ with subprocess.Popen([*command, os.environ['LAB_IP'], '--access'],
             if fields == ['POLICY_APPLIED', '73']:
                 (Path.home() / 'rotated').touch()
             elif fields[0] == 'READY':
-                print(('LAB_ACCESS ' if os.getenv('LAB_LOCAL_EDIT') else '') + password, flush=True)
+                if os.getenv('LAB_RELAY_CODE'):
+                    print(json.dumps([invite,password]), flush=True)
+                else:
+                    print(('LAB_ACCESS ' if os.getenv('LAB_LOCAL_EDIT') else '') + password, flush=True)
             elif fields[0] == 'LEFT' and os.environ.get('LAB_TAURI') == '1':
                 p.stdin.write('STOP\n')
             elif fields[0] == 'APPROVE':

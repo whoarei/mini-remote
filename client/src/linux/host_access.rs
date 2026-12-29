@@ -22,6 +22,8 @@ use std::{
 static STORE: Mutex<()> = Mutex::new(());
 #[derive(Serialize, Deserialize, Default)]
 struct Store {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<mini_core::relay::Host>,
     interface: Option<String>,
     #[serde(default)]
     listen: Option<Listen>,
@@ -183,15 +185,19 @@ impl Store {
         let rows = adapters();
         let ips = listen.addresses(&rows);
         let meta = metadata().ok().flatten().filter(mine).unwrap_or_default();
+        let relay = self.approved_relay(&meta).map(|host| host.address());
         let (_, password) = self.authorized(&meta);
         let devices = self.rules.devices.iter().map(|(key,name)| {
             json!({"id":fingerprint(key),"name":name,"suspended":self.rules.blocked.contains(key),"machine":meta["devices"].as_array().is_some_and(|a|a.contains(&json!(fingerprint(key))))})
         }).collect::<Vec<_>>();
-        json!({"devices":devices,"service":service_status(),"restricted":meta["restricted"], "listen":listen,"adapters":rows,"listen_ips":ips,"machine_listen":network_of(&meta),
+        json!({"devices":devices,"service":service_status(),"restricted":meta["restricted"],"relay":relay, "listen":listen,"adapters":rows,"listen_ips":ips,"machine_listen":network_of(&meta),
             "bound_ips":mini_core::network::routed_addresses(),
             "machine_password":if password {"current"} else if meta["password"].is_null() {"off"} else {"stale"},"ip":ips.first(),
             "trust_enabled":self.rules.trust,"paused":self.rules.paused,"password":self.password.is_some(),
             "enabled":!self.rules.paused && listen!=Listen::Pending && (self.password.is_some()||!self.rules.allowed().is_empty())})
+    }
+    fn approved_relay(&self, meta: &Value) -> Option<&mini_core::relay::Host> {
+        crate::relay::approved(self.relay.as_ref(), meta["relay_hash"].as_str())
     }
     fn update(&mut self, change: Change) -> Result<()> {
         match change {
@@ -296,9 +302,16 @@ pub fn use_service(ip: Ipv4Addr) -> Result<bool> {
         _ => anyhow::bail!("请检查服务状态和管理账户"),
     }
 }
-pub fn profile(selected: &[String], password: bool, restricted: bool) -> Result<Value> {
+pub fn profile(
+    selected: &[String],
+    password: bool,
+    restricted: bool,
+    relay: Option<&str>,
+) -> Result<Value> {
     let _lock = STORE.lock().unwrap();
     let s = Store::read(&path()?)?;
+    let meta = metadata()?.filter(mine).unwrap_or_default();
+    let relay = crate::relay::configure(s.approved_relay(&meta), relay, restricted)?;
     let listen = s.network();
     listen.validate()?;
     ensure!(!listen.current().is_empty(), "请先连接选中的网卡");
@@ -317,8 +330,27 @@ pub fn profile(selected: &[String], password: bool, restricted: bool) -> Result<
     let scope = mini_core::signaling::direct::ControlScope::snapshot(restricted)?;
     Ok(json!({"action":"provision","listen":listen,"profile":{
         "permissions":permissions,"keys":keys,"identity":identity,
-        "password":s.password.filter(|_|password),"scope":scope
+        "password":s.password.filter(|_|password),"scope":scope,"relay":relay
     }}))
+}
+
+pub fn relay_settings() -> Result<(mini_core::relay::Host, String)> {
+    let s = Store::read(&path()?)?;
+    let meta = metadata()?.filter(mine).context("请先安装远控服务")?;
+    ensure!(!s.rules.paused, "远程访问已暂停");
+    let host = s.approved_relay(&meta).context("请先更新中继配置")?.clone();
+    Ok((host, s.keys.context("缺少本机密钥")?.public))
+}
+
+pub fn save_relay(relay: Option<mini_core::relay::Host>) -> Result<()> {
+    let _lock = STORE.lock().unwrap();
+    let file = path()?;
+    let mut s = Store::read(&file)?;
+    if s.relay.is_some() || relay.is_some() {
+        s.relay = relay;
+        s.save(&file)?;
+    }
+    Ok(())
 }
 pub fn check_enabled() -> Result<()> {
     ensure!(!Store::read(&path()?)?.rules.paused, "远控已暂停");
@@ -334,8 +366,10 @@ pub fn policy(ip: Ipv4Addr) -> Result<Value> {
         s.save(&path)?;
     }
     let (scope, locked_methods) = effective_methods(&s)?;
+    let meta = metadata()?.filter(mine).unwrap_or_default();
+    let relay = s.approved_relay(&meta);
     Ok(
-        json!({"listen":s.network(),"keys":s.keys,"permissions":s.rules,"password":s.password,"scope":scope,"locked_methods":locked_methods}),
+        json!({"listen":s.network(),"keys":s.keys,"permissions":s.rules,"password":s.password,"scope":scope,"locked_methods":locked_methods,"relay":relay}),
     )
 }
 pub fn desktop_update(serial: u64) -> Result<mini_core::host_policy::DesktopUpdate> {
@@ -425,7 +459,16 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(s.rules.allowed(), std::slice::from_ref(&peer));
+        let host = mini_core::relay::Host::generate("192.0.2.8:47324".parse()?)?;
+        let registration = host.code();
+        let join = host.join().code();
+        let meta = json!({"relay_hash": mini_core::relay::fingerprint(&host)});
+        s.relay = Some(host);
+        assert!(s.approved_relay(&meta).is_some());
+        assert!(s.approved_relay(&json!({})).is_none());
         let status = s.snapshot();
+        assert!(!status.to_string().contains(&registration));
+        assert!(!status.to_string().contains(&join));
         assert_eq!(status["password"], true);
         assert!(status.get("keys").is_none());
         assert!(!status.to_string().contains(&peer));
@@ -436,7 +479,9 @@ mod tests {
         for field in ["keys", "password", "interface", "devices"] {
             assert_eq!(saved[field], legacy[field]);
         }
-        assert!(Store::read(&file)?.rules.allowed().is_empty());
+        let updated = Store::read(&file)?;
+        assert!(updated.rules.allowed().is_empty());
+        assert!(updated.approved_relay(&meta).unwrap().code() == registration);
         assert_eq!(fs::metadata(file)?.permissions().mode() & 0o777, 0o600);
         Ok(())
     }

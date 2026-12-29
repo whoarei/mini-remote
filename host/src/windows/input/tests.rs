@@ -38,7 +38,9 @@ fn rejected_inputs_are_dropped_and_fresh_events_still_work() -> Result<()> {
     assert!(input.held.controls().is_empty());
     blocked.set(false);
     input.dispatch(Key(30, false))?;
-    input.mouse((3, 4), 2, false)?;
+    // A rejected press (or a click used only for transfer) must not move
+    // the pointer on the unmatched release either.
+    assert_eq!(input.mouse((3, 4), 2, false)?, None);
     input.dispatch(Key(30, true))?;
     input.mouse((5, 6), 2, true)?;
     input.mouse((7, 8), 5, true)?;
@@ -48,7 +50,6 @@ fn rejected_inputs_are_dropped_and_fresh_events_still_work() -> Result<()> {
         [
             Move(1, 2),
             Move(1, 2),
-            Move(3, 4),
             Key(30, true),
             Move(5, 6),
             Button(2, true),

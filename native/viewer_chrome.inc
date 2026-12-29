@@ -20,6 +20,9 @@ enum {
     Close,
     Show,
     More,
+    InputMenu,
+    ControlAction,
+    MouseDelay,
     Profile = 300,
     SharpLevel = 310,
     FitView = 320,
@@ -54,6 +57,55 @@ bool viewReady = false, switchingDesktop = false;
 bool localKeys[256]{};
 int ctrlScan = 0;
 bool ctrlSent = false, ctrlLocal = false;
+// Values 1..7 match mini_core::control::Mode. 0 and 8 are local-only.
+enum InputMode { Legacy, Owner, Free, Busy, Idle, Held, Local, Paused, Watch };
+int inputMode = Legacy;
+uint64_t inputOwner = 0;
+desktop::MouseGate mouseGate;
+constexpr int delays[] = {0, 300, 500, -1};
+bool ownsInput() { return inputMode == Owner || inputMode == Legacy; }
+bool canClaim() { return inputMode == Free || inputMode == Idle; }
+bool canChangeOwner() { return canClaim() || inputMode == Busy || inputMode == Owner; }
+void resetInput() {
+    mouseGate = {};
+    ctrlScan = wheelCarry = 0;
+    ctrlSent = ctrlLocal = false;
+    if (GetCapture() == window)
+        ReleaseCapture();
+}
+std::wstring controlLabel(bool compact) {
+    switch (inputMode) {
+    case Legacy: return L"旧版共享";
+    case Owner: return mouseGate.active ? L"已控制" : L"待激活";
+    case Busy:
+        return compact ? L"他人操作" : L"#" + std::to_wstring(inputOwner) + L" 操作中";
+    case Held: return L"操作中";
+    case Idle:
+    case Free: return L"可接管";
+    case Local: return L"本机优先";
+    case Watch: return L"仅观看";
+    default: return L"已暂停";
+    }
+}
+std::wstring controlActionLabel() {
+    switch (inputMode) {
+    case Legacy: return L"旧版被控端 · 共享输入";
+    case Owner: return L"释放控制";
+    case Busy: return L"接管控制 · 当前 #" + std::to_wstring(inputOwner);
+    case Free:
+    case Idle: return L"接管控制 · 也可单击画面";
+    case Held: return L"请等待对方松开键鼠";
+    case Local: return L"对方正在本机操作";
+    case Watch: return L"仅观看";
+    default: return L"对方已暂停远程输入";
+    }
+}
+void leaveImage() {
+    const bool active = mouseGate.active;
+    mouseGate.leave();
+    if (active != mouseGate.active)
+        InvalidateRect(dock, nullptr, FALSE);
+}
 int shownWidth = 0, shownHeight = 0;
 bool pixelPerfect() { return shownWidth == layoutWidth && shownHeight == layoutHeight; }
 ULONGLONG lastTouch = 0;
@@ -285,8 +337,10 @@ template <class F> void paint(HWND hwnd, int height, F draw) {
     EndPaint(hwnd, &ps);
 }
 #include "viewer_picture.inc"
-int options() { return menu == Sound ? 5 : count + (dual ? 1 : 0); }
+int options() { return menu == Sound || menu == InputMenu ? 5 : count + (dual ? 1 : 0); }
 int optionId(int i) {
+    if (menu == InputMenu)
+        return i ? MouseDelay + i - 1 : (canChangeOwner() && allow ? ControlAction : 0);
     if (menu == Sound)
         return i == 0 ? 0 : Gain + i - 1;
     return Monitor + (i < count ? i + 1 : 0);
@@ -354,6 +408,14 @@ void drawDock(Graphics &g, int width) {
         if (current || hover == t.id || enabled)
             roundRect(g, current ? accent : (enabled ? (accent & 0x30ffffff) : Hover), t.x, 7, t.width, 36, 8);
         DWORD color = t.id == Disconnect ? Red : current ? Bar : (enabled ? accent : Light);
+        if (t.id == InputMenu) {
+            auto text = controlLabel(t.width < 100);
+            label(g, text, t.x + 1, 7, t.width - 2, 36,
+                  current ? Bar : ownsInput() && mouseGate.active ? Green : canClaim() ? accent : Light,
+                  13, true, true);
+            prev = t.x + t.width;
+            continue;
+        }
         glyph(g, t.id, t.x + (t.name.empty() ? t.width / 2 : 18), 25, color);
         if (!t.name.empty())
             label(g, t.name, t.x + 32, 7, t.width - 34, 36, color, 13);
@@ -365,7 +427,18 @@ void drawDock(Graphics &g, int width) {
         }
         prev = t.x + t.width;
     }
-    if (menu == Sound) {
+    if (menu == InputMenu) {
+        const std::wstring names[] = {controlActionLabel(), L"鼠标移入立即转发",
+                                     L"持续移动 300 ms（推荐）", L"持续移动 500 ms", L"点击后激活"};
+        for (int i = 0; i < 5; i++) {
+            const int id = optionId(i), y = 62 + i * 36;
+            const bool active = i && delays[i - 1] == preferences.mouseDelay;
+            if (active || (id && hover == id))
+                roundRect(g, active ? (accent & 0x30ffffff) : Hover, popupX + 6, y, 210, 34, 6);
+            label(g, names[i], popupX + 16, y, 194, 34,
+                  !id ? Muted : active || !i ? accent : Light, 13, !i || active);
+        }
+    } else if (menu == Sound) {
         drawSound(g);
     } else if (settingsPanel()) {
         drawSettings(g);
@@ -408,7 +481,9 @@ void positionDock() {
         }
         x += narrow ? 10 : 14;
     }
-    add(Preset, 160, L"画面设置  " + scaleText());
+    add(Preset, narrow ? 122 : 160, narrow ? L"画面设置" : L"画面设置  " + scaleText());
+    if (inputMode != Watch)
+        add(InputMenu, narrow ? 68 : 106);
     add(Sound, narrow ? 36 : 88, narrow ? L"" : L"声音");
     add(Expand, compact ? 38 : 76, compact ? L"" : full ? L"还原" : L"全屏");
     x += narrow ? 10 : 14;
@@ -480,6 +555,8 @@ void timer() {
     }
 }
 void updateStatus(WPARAM a, LPARAM b) {
+    if (!LOWORD(a) || selected != LOWORD(a))
+        resetInput();
     allow = LOWORD(a) != 0;
     if (allow)
         selected = LOWORD(a);
@@ -560,6 +637,7 @@ void layout(const POINT *anchor = nullptr) {
 }
 void noteSettings() { emit({9, zoomPermille, sharpness, pinned}); }
 void zoomTo(int value, const POINT *cursor = nullptr) {
+    resetInput();
     RECT v;
     GetClientRect(viewport, &v);
     POINT anchor{v.right / 2, top() + v.bottom / 2};
@@ -610,14 +688,14 @@ void followEdge() {
     SetScrollPos(viewport, SB_VERT, y, TRUE);
     placeCanvas(v.right, v.bottom);
     p.y += top();
-    if (PtInRect(&area, p))
+    if (ownsInput() && mouseGate.active && !mouseGate.waitMotion && PtInRect(&area, p))
         emit({1, MulDiv(p.x - area.left, 65535, std::max(1, shownWidth - 1)),
               MulDiv(p.y - area.top, 65535, std::max(1, shownHeight - 1)), 0, 0});
 }
 // Delay the Ctrl press until the next action distinguishes a local zoom
 // gesture from a remote shortcut. Never forward the local key-up either.
 void flushCtrl() {
-    if (ctrlScan && !ctrlSent && allow && !settingsPanel()) {
+    if (ctrlScan && !ctrlSent && !ctrlLocal && allow && !menu && ownsInput()) {
         emit({2, ctrlScan, 1});
         ctrlSent = true;
     }
@@ -627,7 +705,7 @@ bool zoomKey(WPARAM key, LPARAM flags, bool down) {
         if (down) {
             if (!ctrlScan)
                 ctrlScan = int((flags >> 16) & 511);
-            if (settingsPanel())
+            if (menu || !allow || !ownsInput())
                 ctrlLocal = true;
         } else {
             if (!ctrlLocal)
@@ -662,12 +740,17 @@ bool zoomWheel(WPARAM state, LPARAM loc) {
     POINT p{GET_X_LPARAM(loc), GET_Y_LPARAM(loc)};
     ScreenToClient(window, &p);
     ctrlLocal = true;
+    if (ctrlSent)
+        emit({2, ctrlScan, 0});
     ctrlSent = false;
     wheelCarry += GET_WHEEL_DELTA_WPARAM(state);
     int steps = wheelCarry / WHEEL_DELTA;
     wheelCarry %= WHEEL_DELTA;
-    if (steps)
+    if (steps) {
+        const int carry = wheelCarry;
         stepZoom(steps, &p);
+        wheelCarry = carry;
+    }
     return true;
 }
 void fullscreen() {
@@ -729,9 +812,14 @@ void action(int id) {
     if (!id)
         return;
     reveal();
+    resetInput();
     emit({4});
     SetFocus(window);
-    if (id == Preset || id == More || id == Sound) {
+    if (id == ControlAction && allow && canChangeOwner())
+        emit({13, inputMode == Owner ? 3 : 2});
+    if (id >= MouseDelay && id < MouseDelay + 4)
+        preferences.mouseDelay = delays[id - MouseDelay];
+    if (id == Preset || id == More || id == Sound || id == InputMenu) {
         menu = menu == id ? 0 : id;
         if (settingsPanel()) {
             ctrlScan = wheelCarry = 0;
@@ -836,6 +924,7 @@ LRESULT CALLBACK dockProc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (m == WM_MOUSEMOVE) {
+        leaveImage();
         bool was = collapsed;
         reveal();
         leave(hwnd);

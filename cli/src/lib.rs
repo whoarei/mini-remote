@@ -18,6 +18,7 @@ mrctl [--json] [-s <会话ID|IPv4>] [--record LOG.jsonl] <command>
   client sessions | client status | client disconnect [--all]
   client connect <IPv4> --password-stdin | --trusted
   client stats | client display list | client display select ID
+  client control claim | client control take | client control release
   client screenshot -o FILE [--width W] [--region X,Y,W,H]
   client click X Y | double-click X Y | right-click X Y | move X Y
   client drag X1 Y1 X2 Y2 | scroll STEPS [X Y] | key ctrl+s | type TEXT
@@ -58,6 +59,10 @@ fn parse(args: &[&str]) -> Result<Value> {
         ["client", "sessions"] => "client.sessions",
         ["client", "disconnect", "--all"] => "client.disconnect_all",
         ["client", "stats"] => "client.stats",
+        ["client", "control", op @ ("claim" | "take" | "release")] => {
+            let action = if *op == "release" { "yield" } else { *op };
+            return Ok(json!({"cmd":"client.control","action":action}));
+        }
         ["client", "display", "list"] => "client.displays",
         ["client", "display", "select", id] => {
             let id = id.parse::<u32>().context("无效屏幕编号")?;
@@ -204,7 +209,7 @@ fn scoped(args: &[&str]) -> Result<Value> {
             }
             Some(
                 "client.status" | "client.disconnect" | "client.stats" | "client.select"
-                | "client.displays",
+                | "client.displays" | "client.control",
             ) => {
                 request = route(request, Some(target));
             }
@@ -363,6 +368,13 @@ mod tests {
     }
     #[test]
     fn session_selection() {
+        for (op, action) in [("claim", "claim"), ("take", "take"), ("release", "yield")] {
+            assert_eq!(
+                scoped(&["-s", "c2", "client", "control", op]).unwrap(),
+                json!({"cmd":"client.route","operation":"client.control","target":"c2","action":action})
+            );
+        }
+        assert!(scoped(&["client", "control", "force"]).is_err());
         let q = scoped(&["-s", "c2", "client", "disconnect"]).unwrap();
         assert_eq!(
             q,

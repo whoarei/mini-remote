@@ -92,7 +92,12 @@ impl Binding {
         Ok(())
     }
 
-    fn sync(&self, dir: &Path, _remote: Ipv4Addr, denial: Option<TrustDenied>) -> Result<()> {
+    fn sync(
+        &self,
+        dir: &Path,
+        _remote: Option<Ipv4Addr>,
+        denial: Option<TrustDenied>,
+    ) -> Result<()> {
         modify(dir, || {
             let mut current = Self::read(dir, &self.id)?;
             if current.keys.public != self.keys.public {
@@ -106,12 +111,12 @@ impl Binding {
             let paused = denial == Some(TrustDenied::Paused);
             let changed = current.paused != paused;
             #[cfg(windows)]
-            let changed = changed || current.ip != _remote;
+            let changed = changed || _remote.is_some_and(|ip| current.ip != ip);
             if changed {
                 current.paused = paused;
                 #[cfg(windows)]
-                {
-                    current.ip = _remote;
+                if let Some(ip) = _remote {
+                    current.ip = ip;
                 }
                 current.write(dir)?;
             }
@@ -123,6 +128,17 @@ impl Binding {
         let std::net::IpAddr::V4(remote) = socket.peer_addr()?.ip() else {
             anyhow::bail!("IPv4 required");
         };
+        self.login_at(socket, retry, target, Some(remote))
+    }
+
+    /// A relay endpoint must never replace the last known direct address.
+    pub(crate) fn login_at(
+        &self,
+        socket: TcpStream,
+        retry: bool,
+        target: Option<&str>,
+        direct: Option<Ipv4Addr>,
+    ) -> Result<Signal> {
         let result = self.keys.login_device(socket, &self.id, retry, target);
         let denial = match &result {
             Ok(_) => None,
@@ -131,7 +147,7 @@ impl Binding {
                 None => return result,
             },
         };
-        self.sync(&bindings_dir()?, remote, denial)
+        self.sync(&bindings_dir()?, direct, denial)
             .context("无法更新本机绑定，请刷新设备列表")?;
         result
     }
@@ -161,13 +177,15 @@ mod tests {
         let host = "ab".repeat(32);
         let first = record(&host)?;
         let other = record(&"cd".repeat(32))?;
-        let ip = Ipv4Addr::LOCALHOST;
+        let ip = Some(Ipv4Addr::new(192, 0, 2, 90));
         first.write(&dir)?;
         other.write(&dir)?;
         first.sync(&dir, ip, Some(TrustDenied::Paused))?;
         assert!(Binding::read(&dir, &host)?.paused);
-        first.sync(&dir, ip, None)?;
+        first.sync(&dir, None, None)?;
         assert!(!Binding::read(&dir, &host)?.paused);
+        #[cfg(windows)]
+        assert_eq!(Some(Binding::read(&dir, &host)?.ip), ip);
         let replacement = record(&host)?;
         replacement.write(&dir)?;
         first.sync(&dir, ip, Some(TrustDenied::Removed))?;

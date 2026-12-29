@@ -235,6 +235,7 @@ def host(policy):
 
     app.disconnect = lambda *_: command('DISCONNECT_ALL')
     app.disconnect_peer = lambda _, sid: command('DISCONNECT '+sid)
+    app.input_action = lambda action: command('INPUT ' + action)
     bar = session_bar.SessionBar(app)
 
     def event(line):
@@ -245,12 +246,18 @@ def host(policy):
         if not fields:
             return False
         kind = fields[0]
+        if kind == 'INPUT':
+            bar.input_status(int(fields[1]), fields[2], int(fields[3]))
+            if app.members:
+                bar.update(app.members)
+            return False
         if kind == 'APPROVE':
             app.prompt = True
         elif kind in ('REJECTED', 'ADMITTED'):
             app.prompt = False
         if kind == 'ADMITTED':
-            app.members[fields[2]] = (fields[1], fields[3], None)
+            label = '中继 · #' + fields[2] if fields[1].startswith('中继·') else fields[1]
+            app.members[fields[2]] = (label, fields[3], None)
         elif kind == 'CONNECTED' and fields[1] in app.members:
             address, method, _ = app.members[fields[1]]
             app.members[fields[1]] = (address, method, time.monotonic())

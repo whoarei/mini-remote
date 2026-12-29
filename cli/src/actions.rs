@@ -460,7 +460,8 @@ pub fn execute(q: Value) -> Result<Value> {
     if s.get("error").is_some() {
         return Ok(s);
     }
-    if s["input_ready"] != true {
+    let input = !matches!(q["op"].as_str(), Some("screenshot" | "wait"));
+    if s["input_ready"] != true && s["view_ready"] != true {
         return Ok(err("not_ready", "等待首帧和选屏确认"));
     }
     let gen = s["generation"].as_str().context("不支持的会话版本")?;
@@ -487,6 +488,9 @@ pub fn execute(q: Value) -> Result<Value> {
     } else {
         Geometry::new(&Value::Null, w, h)?
     };
+    if input && s["input_ready"] != true {
+        return Ok(err("busy", "当前没有控制权，请先查看 client stats"));
+    }
     let query = |cmd: &str| exchange(route(json!({"cmd":cmd,"generation":gen}), selected));
     let baseline = if q["wait"] == true || q["stable"] == true {
         let probe = query("client.probe")?;
@@ -497,7 +501,6 @@ pub fn execute(q: Value) -> Result<Value> {
     } else {
         None
     };
-    let input = !matches!(q["op"].as_str(), Some("screenshot" | "wait"));
     if let Some(op) = q["transfer"].as_str() {
         if s["text_supported"] != true {
             return Ok(err("unsupported", "文本传输需要两端更新至 0.14.0"));

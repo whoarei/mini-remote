@@ -164,6 +164,7 @@ pub async fn remote_service_manage(
     devices: Vec<String>,
     password: bool,
     restricted: bool,
+    relay: Option<String>,
 ) -> Result<String, String> {
     crate::policy_edit::check(edit_id)?;
     if !desktop_available() || crate::SESSION.lock().unwrap().host.is_some() {
@@ -173,10 +174,15 @@ pub async fn remote_service_manage(
     let request = match (action.as_str(), state) {
         ("remove", "ready" | "stopped" | "legacy") => json!({"action":"disable"}),
         ("install", "absent") | ("update", "ready" | "stopped" | "legacy") => {
-            host_access::profile(&devices, password, restricted).map_err(|e| e.to_string())?
+            host_access::profile(&devices, password, restricted, relay.as_deref())
+                .map_err(|e| e.to_string())?
         }
         _ => return Err("服务状态或管理账户已变化".into()),
     };
+    let configured =
+        serde_json::from_value(request["profile"]["relay"].clone()).map_err(|_| "中继配置无效")?;
     rpc("--login-configure", request).await?;
+    host_access::save_relay(configured)
+        .map_err(|_| "服务已更改，但未能保存本机中继配置，请重新配置")?;
     Ok(host_access::service_status().to_owned())
 }

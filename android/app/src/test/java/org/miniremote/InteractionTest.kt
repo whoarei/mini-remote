@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InteractionTest {
+    @Test fun continuousHoverRequiresTimeAndDistance() {
+        val gate = MouseGate()
+        assertFalse(gate.move(0, 0, 0, 300))
+        assertFalse(gate.move(200, 0, 100, 300))
+        assertFalse(gate.move(200, 0, 500, 300))
+        assertFalse(gate.move(201, 0, 501, 300))
+        assertFalse(gate.move(205, 0, 601, 300))
+        assertFalse(gate.move(211, 0, 701, 300))
+        assertFalse(gate.move(212, 0, 801, 300))
+        assertTrue(gate.move(213, 0, 802, 300))
+        assertTrue(gate.move(102, 0, 9000, 300))
+        gate.leave()
+        assertFalse(gate.move(100, 0, 9210, -1))
+        assertTrue(gate.move(100, 0, 9210, 0))
+    }
     private fun picture() = Geometry().apply {
         imageWidth = 1920
         imageHeight = 1080

@@ -33,7 +33,9 @@ internal fun loadRecents(json: String): List<Recent> = runCatching {
     }
 }.getOrDefault(emptyList())
 
-internal data class TargetCode(val ip: String, val peer: String)
+internal data class TargetCode(val ip: String, val peer: String, val relay: String? = null) {
+    override fun toString() = "TargetCode(ip=$ip, peer=$peer)"
+}
 internal fun decodeTarget(bitmap: Bitmap): TargetCode {
     val w = bitmap.width
     val h = bitmap.height
@@ -41,8 +43,18 @@ internal fun decodeTarget(bitmap: Bitmap): TargetCode {
     val pixels = IntArray(w*h)
     bitmap.getPixels(pixels,0,w,0,0,w,h)
     val source = BinaryBitmap(HybridBinarizer(RGBLuminanceSource(w,h,pixels)))
-    val text = QRCodeReader().decode(source,mapOf(DecodeHintType.TRY_HARDER to true)).text
-    require(text.length in 32..155)
+    val text = try {
+        QRCodeReader().decode(source,mapOf(DecodeHintType.TRY_HARDER to true)).text
+    } catch (_: ReaderException) {
+        // A dense, perfectly square screenshot can confuse the perspective
+        // detector. Try the exact module grid before rejecting the picture.
+        QRCodeReader().decode(source,mapOf(DecodeHintType.PURE_BARCODE to true)).text
+    }
+    require(text.length in 32..256)
+    if (text.startsWith("mini-remote:relay:1:")) {
+        val relay = Native.run("inspect_relay","code" to text)
+        return TargetCode(relay.getString("ip"), relay.getString("expected"), text)
+    }
     val value = Native.run("read_code","code" to text)
     return TargetCode(if(value.isNull("ip")) "" else value.getString("ip"),value.getString("id"))
 }
@@ -68,10 +80,11 @@ private fun readPicture(context: Context, uri: Uri): Bitmap {
         loading = true
         scope.launch {
             try {
-                proposal = withContext(Dispatchers.IO) {
+                val result = withContext(Dispatchers.IO) {
                     val image = load()
                     try { decodeTarget(image) } finally { image.recycle() }
                 }
+                if (result.relay != null) select(result) else proposal = result
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { home.notice("无法识别，请拍清完整的 mini-remote 连接码，或从相册选择") }
             finally { loading = false }
@@ -115,6 +128,7 @@ private fun readPicture(context: Context, uri: Uri): Bitmap {
 }
 
 internal fun guidance(error: String): String = when {
+    "中继" in error -> "请对方在「本机 → 远控服务」检查中继，核对连接码和授权。"
     "拒绝、忙碌或确认超时" in error -> "请确认电脑端能收到请求，且没有在控制另一台设备。"
     "忙" in error || "正在控制" in error -> "请等对方结束当前控制，再重新申请。"
     "网卡" in error || "UDP" in error -> "检查两端是否可双向传输 UDP，切换网络后先刷新设备。"

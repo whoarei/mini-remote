@@ -6,6 +6,7 @@ edition.workspace = true
 android-lab = []
 [dependencies]
 anyhow.workspace = true
+mini-relay.workspace = true
 argon2 = "0.5"
 qrcode = {version="0.14.1", default-features=false}
 ed25519-dalek = { version="2.2", default-features=false, features=["std","zeroize"] }

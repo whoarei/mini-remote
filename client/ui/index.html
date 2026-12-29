@@ -13,6 +13,7 @@
 <script defer src="host.js"></script>
 <script defer src="cli.js"></script>
 <script defer src="access.js"></script>
+<script defer src="relay.js"></script>
 <script defer src="diagnostics.js"></script>
 <script defer src="transfers.js"></script>
 <script defer src="devices.js"></script>
@@ -59,6 +60,7 @@
   <section id="conversations" role="tabpanel" aria-labelledby="chats" hidden></section>
   <section id="controller" role="tabpanel" aria-labelledby="out">
     <div class="row controller-title"><h1>控制其他设备</h1>
+      <button id="open-relay" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="17" r="3"/><circle cx="12" cy="6" r="3"/><circle cx="19" cy="17" r="3"/><path d="m6.6 14.5 3.8-6m3.2 0 3.8 6"/></svg>中继连接</button>
     </div>
     <form>
       <div class="entry">
@@ -122,7 +124,7 @@
       <button id="local-finish" hidden>结束修改并恢复远程输入</button>
     </div>
     <fieldset id="access-policy" aria-label="远程访问设置"></fieldset>
-    <div id="instructions">临时协助只需告知对方本机 IP，核对请求后允许本次控制。同一桌面最多支持 16 人共同操作。</div>
+    <div id="instructions">临时协助只需告知对方本机 IP，核对请求后允许本次控制。同一桌面最多 16 人连接，一次由一人远程操作，本机优先。</div>
   </section>
   <section id="preferences" role="tabpanel" aria-labelledby="settings" hidden>
     <div class="row settings-heading"><h1>设置</h1>
@@ -187,6 +189,29 @@
     </div>
   </section>
 </main>
+<dialog class="box" id="relay-qr" aria-labelledby="relay-qr-title">
+  <h2 id="relay-qr-title">中继连接码</h2>
+  <img alt="手机中继连接码">
+  <p>用手机端「扫码」选择本机。此码可重复使用，只给可信人员查看。</p>
+  <form method="dialog" class="options"><button autofocus>关闭</button></form>
+</dialog>
+<dialog class="box" id="relay" aria-labelledby="relay-title">
+  <h2 id="relay-title">通过中继控制电脑</h2>
+  <p>请对方在「本机 → 远控服务」复制中继连接码，通过可信渠道发给你。</p>
+  <form autocomplete="off">
+    <label for="relay-code">中继连接码</label>
+    <input id="relay-code" type="password" autocomplete="off" placeholder="粘贴完整连接码" maxlength="256" spellcheck="false" autofocus required>
+    <div id="relay-target" role="status" hidden></div>
+    <label for="relay-password">长期密码</label>
+    <input id="relay-password" type="password" autocomplete="off" placeholder="输入被控电脑的长期密码" maxlength="256" required>
+    <p id="relay-note">连接前请核对设备 ID。连接码和密码不会保存到设备列表。</p>
+    <p id="relay-error" role="alert"></p>
+    <div class="options">
+      <button type="button" id="relay-cancel">取消</button>
+      <button id="relay-connect" class="main-action" disabled>连接</button>
+    </div>
+  </form>
+</dialog>
 <dialog class="box" id="direct" aria-labelledby="direct-title">
   <div class="direct-head">
     <h2 id="direct-title">添加设备</h2>

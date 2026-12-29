@@ -1,0 +1,16 @@
+[package]
+name = "mini-relay"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.23"
+hmac = "0.12"
+rand = "0.9"
+serde.workspace = true
+sha2 = "0.10"
+socket2 = "0.6"
+
+[dev-dependencies]
+tempfile = "3"

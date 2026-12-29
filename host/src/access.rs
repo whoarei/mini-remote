@@ -12,13 +12,14 @@ pub mod system;
 
 use super::active;
 use anyhow::{ensure, Context, Result};
-use auth::{method, Limits, Policy};
+use auth::{method, Limits, Policy, Protocol};
 #[cfg(unix)]
 pub use config::configure;
 use local::Local;
 use mini_core::{
     access::*,
     host_policy::{after_session, AfterSession, MAX_PEERS, RETRY_TTL},
+    relay::{Host as RelayHost, Registration},
     signaling::*,
     telemetry::log,
 };
@@ -121,6 +122,7 @@ pub(super) extern "C" fn disconnect(id: u64) {
 }
 
 struct Controller {
+    relayed: bool,
     #[cfg(unix)]
     origin: Option<handoff::Origin>,
     #[cfg(windows)]
@@ -135,6 +137,7 @@ struct Controller {
 impl Controller {
     fn new(remote: Ipv4Addr, link: &Signal, method: String) -> Self {
         Self {
+            relayed: link.is_relayed(),
             remote,
             #[cfg(unix)]
             origin: None,
@@ -145,6 +148,11 @@ impl Controller {
             device: link.identity().map(|(id, _)| id),
             method,
         }
+    }
+
+    fn admitted(&self, id: u64) -> String {
+        let via = if self.relayed { "中继·" } else { "" };
+        format!("ADMITTED {via}{} {id} {}", self.remote, self.method)
     }
 
     fn matches(&self, other: &Self) -> bool {
@@ -235,8 +243,9 @@ impl Session {
             id,
             remote,
             matches!(&link, Connection::Network(s) if s.screen.is_some()),
+            controller.relayed,
         )?;
-        println!("ADMITTED {remote} {id} {}", controller.method);
+        println!("{}", controller.admitted(id));
         let live = control.clone();
         let worker = thread::spawn(move || {
             if let Some(trace) = trace {
@@ -267,6 +276,25 @@ impl Session {
             worker,
         })
     }
+}
+
+/// A relay cannot prove the viewer's source IPv4. Never treat the address
+/// of the relay as an allowed LAN device, even if it is on our own subnet.
+fn relay_incoming(
+    slot: &mut Option<Registration>,
+    config: Option<&RelayHost>,
+    scope: &direct::ControlScope,
+    ips: &[Ipv4Addr],
+) -> Option<(TcpStream, Ipv4Addr)> {
+    let config = config.filter(|_| scope.0.is_none());
+    Registration::update(slot, config, ips);
+    let socket = slot.as_ref()?.accept()?;
+    let relay = config?.address();
+    let IpAddr::V4(local) = socket.local_addr().ok()?.ip() else {
+        return None;
+    };
+    (ips.contains(&local) && socket.peer_addr().ok()? == relay.into())
+        .then_some((socket, *relay.ip()))
 }
 
 // Only the access advertisement follows the control socket.
@@ -494,6 +522,8 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
     let mut limits = Limits::default();
     let mut next_id = 0;
     let mut listener: Option<Listener> = None;
+    #[cfg(unix)]
+    let mut registration = None;
     let mut last_network_check = Instant::now();
     #[cfg(unix)]
     let selection = policy.listen.clone();
@@ -634,6 +664,10 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
             if local.admission != desktop {
                 local.admission = desktop;
                 listener = None;
+                #[cfg(unix)]
+                {
+                    registration = None;
+                }
                 if !policy.unattended() {
                     retries.clear();
                 }
@@ -649,6 +683,10 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
             {
                 // No new sessions while a lock is pending or a local approval
                 // would be required. Existing controllers keep their transport.
+                #[cfg(unix)]
+                {
+                    registration = None;
+                }
                 thread::sleep(Duration::from_millis(40));
                 continue;
             }
@@ -659,6 +697,10 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
             }
             let room = sessions.len() < MAX_PEERS;
             if !room {
+                #[cfg(unix)]
+                {
+                    registration = None;
+                }
                 // Refuse excess arrivals rather than keeping queued handshakes
                 // across authorization changes. Also detect a dead broker.
                 if let Some(ref l) = listener {
@@ -669,6 +711,10 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
             }
             if !standby || (policy.allowed.is_empty() && policy.password.is_none()) {
                 listener = None;
+                #[cfg(unix)]
+                {
+                    registration = None;
+                }
                 thread::sleep(Duration::from_millis(40));
                 continue;
             }
@@ -697,7 +743,25 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
                 }
                 continue;
             }
-            let Some((s, remote, first)) = incoming.accept(&policy.scope)? else {
+            #[cfg(unix)]
+            let relayed = relay_incoming(
+                &mut registration,
+                policy.relay.as_ref(),
+                &policy.scope,
+                &ips,
+            );
+            #[cfg(windows)]
+            let relayed: Option<(TcpStream, Ipv4Addr)> = None;
+            let next = match relayed {
+                Some((s, remote)) => {
+                    let first = method(&s).unwrap_or_default();
+                    Some((s, remote, first, true))
+                }
+                None => incoming
+                    .accept(&policy.scope)?
+                    .map(|(s, remote, first)| (s, remote, first, false)),
+            };
+            let Some((s, remote, first, relayed)) = next else {
                 thread::sleep(Duration::from_millis(40));
                 continue;
             };
@@ -714,26 +778,18 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
                     policy.allowed.retain(|key| *key != s.controller.method);
                 }
             }
-            let identity = first == b'I';
+            let Ok(protocol) = Protocol::read(&s, first, relayed) else {
+                continue;
+            };
+            let Protocol { identity, tag, .. } = protocol;
             if identity && greeter && policy.legacy_greeter() {
                 continue;
             }
-            let tag = if identity {
-                method(&s).unwrap_or_default()
-            } else {
-                first
-            };
             if tag == PASSWORD_ENROLL && std::env::args().any(|v| v == "--background") {
                 continue;
             }
-            let auth = policy.authenticate(
-                s,
-                remote,
-                &mut limits,
-                &retries,
-                desktop.locked,
-                (identity, tag),
-            );
+            let auth =
+                policy.authenticate(s, remote, &mut limits, &retries, desktop.locked, protocol);
 
             if let Ok(raw) = local.updates.try_recv() {
                 refresh = Some(raw);
@@ -863,6 +919,8 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
         Ok(())
     })();
     super::STOP.store(true, Ordering::Release);
+    #[cfg(unix)]
+    drop(registration);
     drop(listener);
     for s in sessions {
         if !s.revoked
@@ -881,8 +939,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn relay_cannot_bypass_the_source_allowlist_or_no_available_interface() -> Result<()> {
+        let ip = Ipv4Addr::LOCALHOST;
+        let local = TcpListener::bind((ip, 0))?;
+        let host =
+            RelayHost::generate(std::net::SocketAddrV4::new(ip, local.local_addr()?.port()))?;
+        let restricted = direct::ControlScope(Some([ip].into_iter().collect()));
+        let mut slot = None;
+        assert!(relay_incoming(&mut slot, Some(&host), &restricted, &[ip]).is_none());
+        assert!(slot.is_none());
+        assert!(relay_incoming(&mut slot, Some(&host), &direct::ControlScope(None), &[]).is_none());
+        assert!(slot.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn one_control_per_device_across_credentials_and_addresses() {
         let controller = |ip, device: Option<&str>, method: &str| Controller {
+            relayed: false,
             #[cfg(unix)]
             origin: None,
             #[cfg(windows)]

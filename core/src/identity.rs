@@ -304,7 +304,7 @@ pub fn read_connection_code(value: &str) -> Result<(Option<std::net::Ipv4Addr>, 
     Ok((Some(ip), device.to_owned()))
 }
 
-fn qr_png(payload: &str) -> Result<String> {
+pub(crate) fn qr_png(payload: &str) -> Result<String> {
     use base64::prelude::*;
     let code = qrcode::QrCode::new(payload)?;
     let side = code.width() + 8;

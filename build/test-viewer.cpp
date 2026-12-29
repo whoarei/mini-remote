@@ -19,6 +19,83 @@ static void checkNoRemoteInput() {
         assert(event.type != 1 && event.type != 2);
     }
 }
+static void checkMouseGate() {
+    desktop::MouseGate g;
+    assert(!g.move(0, 0, 0, 300));
+    assert(!g.move(100, 0, 80, 300));
+    assert(!g.move(100, 0, 580, 300));
+    assert(!g.move(101, 0, 581, 300));
+    assert(!g.move(104, 0, 681, 300));
+    assert(!g.move(111, 0, 781, 300));
+    assert(!g.move(112, 0, 881, 300));
+    assert(g.move(113, 0, 882, 300));
+    assert(g.move(111, 0, 9000, 300));
+    g.buttons = 2;
+    g.leave();
+    assert(g.active);
+    g.buttons = 0;
+    g.leave();
+    assert(!g.active && !g.move(12, 12, 9500, -1));
+    assert(g.move(12, 12, 9510, 0));
+    g.leave();
+    for (int i = 0; i <= 5; ++i)
+        assert(g.move(i * 8, 0, i * 100, 500) == (i == 5));
+}
+static void checkTakeover(POINT mouse, POINT screen) {
+    auto sendState = [](int mode, unsigned version) {
+        proc(window, UpdateControl, WPARAM((uint64_t(version) << 32) | mode), 2);
+    };
+    const auto pt = MAKELPARAM(mouse.x, mouse.y);
+    const auto outside = MAKELPARAM(1, 1);
+    Event e{};
+    sendState(Busy, 7);
+    proc(window, WM_MOUSEMOVE, 0, pt);
+    proc(window, WM_LBUTTONDOWN, 0, pt);
+    proc(window, WM_LBUTTONUP, 0, pt);
+    shortcut('C', 46);
+    assert(!viewer_poll(&e));
+    sendState(Idle, 7);
+    proc(window, WM_LBUTTONDOWN, 0, pt);
+    assert(viewer_poll(&e) == 1 && e.type == 13 && e.a == 1 && e.version == 7);
+    // Host confirms while the button is still down. No position on release.
+    sendState(Owner, 8);
+    proc(window, WM_LBUTTONUP, 0, pt);
+    assert(!viewer_poll(&e) && mouseGate.active);
+    proc(window, WM_MOUSEMOVE, 0, pt);
+    assert(!viewer_poll(&e));
+    proc(window, WM_MOUSEMOVE, 0, MAKELPARAM(mouse.x + px(2), mouse.y));
+    assert(viewer_poll(&e) == 1 && e.type == 1 && !e.c && e.version == 8);
+    proc(window, WM_MOUSELEAVE, 0, 0);
+    proc(window, WM_MOUSEMOVE, 0, pt);
+    proc(window, WM_MOUSEWHEEL, MAKEWPARAM(0, 120), MAKELPARAM(screen.x, screen.y));
+    assert(!viewer_poll(&e) && !mouseGate.active);
+    proc(window, WM_RBUTTONDOWN, 0, pt);
+    assert(viewer_poll(&e) == 1 && e.c == 3 && e.d && mouseGate.active);
+    proc(window, WM_MOUSEMOVE, 0, outside);
+    assert(mouseGate.active);
+    proc(window, WM_RBUTTONUP, 0, outside);
+    assert(viewer_poll(&e) == 1 && e.type == 4 && !mouseGate.active);
+    assert(!viewer_poll(&e));
+    sendState(Free, 9);
+    proc(window, WM_LBUTTONDOWN, 0, pt);
+    proc(window, WM_LBUTTONUP, 0, pt);
+    proc(window, WM_MOUSELEAVE, 0, 0);
+    sendState(Owner, 10);
+    assert(!mouseGate.active && viewer_poll(&e) == 1 && e.type == 13);
+    action(InputMenu);
+    assert(hitDock(popupX + 32, 75) == ControlAction);
+    action(MouseDelay);
+    assert(!menu && preferences.mouseDelay == 0);
+    checkNoRemoteInput();
+    key(VK_CONTROL, 29, true);
+    key('C', 46, true);
+    key('C', 46, false);
+    proc(window, WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, 60), MAKELPARAM(screen.x, screen.y));
+    key(VK_CONTROL, 29, false);
+    for (int scan : {29, 46, -46, -29})
+        assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == abs(scan) && e.b == (scan > 0));
+    checkNoRemoteInput();
+}
 static void menuSelect(int option) {
     if (!settingsPanel()) {
         auto it = std::find_if(tools.begin(), tools.end(), [](const Tool &t) { return t.id == Preset; });
@@ -202,6 +279,7 @@ static void checkCursorShapes() {
 }
 
 int main() {
+    checkMouseGate();
     assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
     hidden = true;
     preferences = {800, 520, 0, 0, 2, 0, 2};
@@ -277,7 +355,7 @@ int main() {
     assert(requested);
     action(Sound);
     SetWindowPos(window, nullptr, 0, 0, px(960), px(520), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    assert(tools.size() == 6 && tools[1].id == Sound);
+    assert(tools.size() == 7 && tools[1].id == InputMenu && tools[2].id == Sound);
     menuSelect(FitView);
     assert(sideBySide && popupWidth() > barWidth);
     checkPanelBounds();
@@ -361,6 +439,7 @@ int main() {
             SetWindowPos(window, nullptr, 0, 0, px(width), px(310),
                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             positionDock();
+            assert(barWidth <= width);
             assert(sideBySide == (width >= 800) && shortPanel);
             checkPanelBounds();
         }
@@ -411,6 +490,7 @@ int main() {
     assert(std::abs(v * (shownHeight - 1) - (mouse.y - area.top)) <= .51);
     checkNoRemoteInput();
     assert(!viewer_pending() && viewer_wake());
+    checkTakeover(mouse, screen);
     ResetEvent(viewer_wake());
     proc(window, WM_MOUSEMOVE, 0, MAKELPARAM(mouse.x, mouse.y));
     assert(viewer_pending() && WaitForSingleObject(viewer_wake(), 0) == WAIT_OBJECT_0);

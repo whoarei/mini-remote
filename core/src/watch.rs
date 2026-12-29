@@ -121,6 +121,7 @@ mod tests {
             view(0),
             view(2),
             Msg::Key {
+                lease: None,
                 epoch: 1,
                 id: 1,
                 scan: 2,
@@ -128,6 +129,7 @@ mod tests {
             },
             Msg::Select { epoch: 1, id: 1 },
             Msg::Mouse {
+                lease: None,
                 epoch: 1,
                 id: 1,
                 x: 1,
@@ -141,11 +143,17 @@ mod tests {
                 volume: 100,
             },
             Msg::Release,
+            Msg::InputRequest {
+                epoch: 1,
+                version: 1,
+                action: crate::control::Action::Take,
+            },
         ] {
             assert!(!allowed(&m));
         }
         for op in [TextOp::Input, TextOp::Push, TextOp::Pull] {
             assert!(!allowed(&Msg::Text {
+                lease: None,
                 epoch: 1,
                 id: 1,
                 request: 1,

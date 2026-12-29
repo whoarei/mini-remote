@@ -30,6 +30,7 @@ impl std::error::Error for LinkLost {}
 #[derive(Deserialize)]
 pub struct Login {
     ip: Ipv4Addr,
+    relay: Option<String>,
     mode: String,
     #[serde(default)]
     secret: String,
@@ -62,6 +63,20 @@ impl Login {
             !self.retry || (self.mode == "trusted" && self.secret.is_empty()),
             "此连接需要重新授权"
         );
+        if let Some(code) = &self.relay {
+            let invitation: mini_core::relay::Invitation = code.parse()?;
+            ensure!(
+                invitation.ip() == ip
+                    && invitation.expected == self.expected
+                    && invitation.binding == self.host,
+                "中继目标已更改，请重新核对设备"
+            );
+            let (signal, local, remote) =
+                invitation.open(&self.mode, &self.secret, self.retry, |socket| {
+                    attempt.track(socket, false)
+                })?;
+            return Ok((signal, local, remote, None));
+        }
         let port = 47321;
         #[cfg(feature = "test-peer")]
         let port = self.port.unwrap_or(port);
@@ -142,6 +157,11 @@ impl Login {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Command {
+    InputRequest {
+        epoch: u32,
+        version: u32,
+        action: mini_core::control::Action,
+    },
     Rendered {
         epoch: u32,
     },
@@ -160,6 +180,7 @@ pub enum Command {
         volume: u8,
     },
     Mouse {
+        lease: Option<u32>,
         epoch: u32,
         x: u16,
         y: u16,
@@ -167,11 +188,13 @@ pub enum Command {
         down: bool,
     },
     Key {
+        lease: Option<u32>,
         epoch: u32,
         scan: u16,
         down: bool,
     },
     Text {
+        lease: Option<u32>,
         epoch: u32,
         action: TextOp,
         value: String,
@@ -180,6 +203,7 @@ pub enum Command {
 }
 
 pub struct Session {
+    control: mini_core::control::Status,
     peer: Peer,
     view: View,
     preferences: mini_core::VideoOptions,
@@ -190,6 +214,7 @@ pub struct Session {
     ping: Instant,
     pong: Instant,
     video: Instant,
+    stalled: bool,
     stats: Instant,
     rtt: u32,
     switch: Instant,
@@ -201,8 +226,13 @@ impl Session {
         ensure!(attempt.running(), "连接已取消");
         let (link, local, ip, enrolled) = request.authenticate(attempt)?;
         let identity = link.identity().map(|(peer, _)| peer);
-        let peer = Peer::connect_while(link, false, local, ip, || attempt.running())
-            .context("视频连接失败，请检查两端网卡和双向 UDP")?;
+        let peer = Peer::connect_while(link, false, local, ip, || attempt.running()).context(
+            if request.relay.is_some() {
+                "中继视频连接失败，请检查中继服务和网络"
+            } else {
+                "视频连接失败，请检查两端网卡和双向 UDP"
+            },
+        )?;
         let now = Instant::now();
         let mut audio = Player::default();
         audio.set("follow".into(), 0);
@@ -212,9 +242,10 @@ impl Session {
         view.options = request
             .video
             .for_peer(peer.video_modes, peer.picture_controls);
-        let result = json!({"peer":identity,"videoModes":peer.video_modes,"pictureControls":peer.picture_controls,"text":peer.text,"enrolled":enrolled,"once":request.mode=="enroll" && enrolled.is_none()});
+        let result = json!({"peer":identity,"inputControl":peer.input_control,"videoModes":peer.video_modes,"pictureControls":peer.picture_controls,"text":peer.text,"enrolled":enrolled,"once":request.mode=="enroll" && enrolled.is_none()});
         Ok((
             Self {
+                control: mini_core::control::Status::initial(peer.input_control, peer.view_only()),
                 peer,
                 view,
                 preferences: request.video,
@@ -225,6 +256,7 @@ impl Session {
                 ping: now,
                 pong: now,
                 video: now,
+                stalled: false,
                 stats: now,
                 rtt: 0,
                 switch: now,
@@ -243,9 +275,26 @@ impl Session {
     fn enabled(&self, epoch: u32) -> bool {
         self.view.active(epoch) && self.video.elapsed() < Duration::from_secs(1)
     }
+    fn accepts_input(&self, epoch: u32, lease: Option<u32>) -> bool {
+        self.enabled(epoch) && self.control.owns() && self.control.lease() == lease
+    }
     pub fn command(&mut self, c: Command) -> Result<()> {
         let id = self.view.id;
         let msg = match c {
+            Command::InputRequest {
+                epoch,
+                version,
+                action,
+            } if self.enabled(epoch)
+                && self.control.version == version
+                && self.control.allows(action) =>
+            {
+                Some(Msg::InputRequest {
+                    epoch,
+                    version,
+                    action,
+                })
+            }
             Command::Rendered { epoch } => self.view.rendered(epoch),
             Command::Release => Some(Msg::Release),
             Command::Fallback { epoch } => {
@@ -280,14 +329,16 @@ impl Session {
                 None
             }
             Command::Mouse {
+                lease,
                 epoch,
                 x,
                 y,
                 button,
                 down,
-            } if button <= 7 && self.enabled(epoch) => {
+            } if button <= 7 && self.accepts_input(epoch, lease) => {
                 self.seq += 1;
                 Some(Msg::Mouse {
+                    lease,
                     epoch,
                     id,
                     x,
@@ -297,18 +348,25 @@ impl Session {
                     down,
                 })
             }
-            Command::Key { epoch, scan, down } if self.enabled(epoch) => Some(Msg::Key {
+            Command::Key {
+                epoch,
+                lease,
+                scan,
+                down,
+            } if self.accepts_input(epoch, lease) => Some(Msg::Key {
+                lease,
                 epoch,
                 id,
                 scan,
                 down,
             }),
             Command::Text {
+                lease,
                 epoch,
                 action,
                 value,
                 request,
-            } if self.enabled(epoch) => {
+            } if self.accepts_input(epoch, lease) => {
                 ensure!(self.peer.text, "对方不支持文本操作");
                 ensure!(
                     if action == TextOp::Pull {
@@ -319,6 +377,7 @@ impl Session {
                     "内容为空、包含控制字符或超过 1536 字节"
                 );
                 Some(Msg::Text {
+                    lease,
                     epoch,
                     id,
                     request,
@@ -361,6 +420,9 @@ impl Session {
                 self.video = Instant::now();
             }
             Msg::Selected { epoch, id } if self.view.select(*epoch, *id) => {}
+            Msg::InputState { status } if self.peer.input_control && status.version != 0 => {
+                self.control = *status;
+            }
             Msg::DesktopPending { epoch } if self.peer.handoff => {
                 self.view.handoff(*epoch)?;
                 self.video = Instant::now();
@@ -388,6 +450,15 @@ impl Session {
     // -1 means a control event must be consumed before another frame.
     pub fn poll(&mut self, buf: &mut [u8]) -> Result<i32> {
         self.peer.pump()?;
+        if !self.stalled
+            && self.view.active(self.view.epoch)
+            && self.video.elapsed() >= Duration::from_secs(1)
+        {
+            self.peer.send(&Msg::Release)?;
+            self.stalled = true;
+            self.event = Some(json!({"t":"input_stalled"}));
+            return Ok(-1);
+        }
         if self.pong.elapsed() > Duration::from_secs(6) {
             return Err(LinkLost("心跳超时，请检查网络".into()).into());
         }
@@ -428,6 +499,7 @@ impl Session {
         }
         if let Some((size, ts)) = self.peer.frame(buf, self.view.hevc)? {
             if self.view.frame(ts, &buf[..size]) {
+                self.stalled = false;
                 self.video = Instant::now();
                 self.bytes += size as u64;
                 return Ok(size as i32);

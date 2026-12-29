@@ -5,7 +5,7 @@ const fail = (error,message) => ({error,message});
 // Capture synchronously, in transition order. The feed never sees credentials,
 // clipboard contents, input commands or pixels.
 function sessionState() {
-  const rows=Array.from(clients.values(),({id,ip,state})=>({id,ip:ip||null,state,last_error:null}));
+  const rows=Array.from(clients.values(),({id,ip,state,relay})=>({id,ip:ip||null,state,last_error:null,...(relay?{relay:true}:{})}));
   const client=rows.length===1 ? rows[0] : {
     state:rows.length?'multiple':'idle',count:rows.length,ip:null,last_error:lastClientError||null
   };
@@ -22,7 +22,7 @@ cliEnabled.onchange=publishState;
 async function cliCommand(q) {
   const cmd = q.cmd==='client.route' ? q.operation : q.cmd;
   const targeted = ['client.status','client.displays','client.stats','client.select',
-    'client.input','client.text','client.snapshot','client.probe','client.disconnect'].includes(cmd);
+    'client.input','client.text','client.control','client.snapshot','client.probe','client.disconnect'].includes(cmd);
   if (q.cmd==='client.route' && (!targeted || typeof q.target!=='string' || !q.target))
     return fail('invalid_args','无效的会话选择');
   const {host,clients:rows,client:summary}=sessionState();
@@ -94,9 +94,10 @@ async function cliCommand(q) {
     case 'client.snapshot':
     case 'client.probe':
     case 'client.input':
+    case 'client.control':
     case 'client.text':
     case 'client.select':
-      if(clients.get(client.id)?.watch && ['client.select','client.input','client.text'].includes(cmd))
+      if(clients.get(client.id)?.watch && ['client.select','client.input','client.text','client.control'].includes(cmd))
         return fail('read_only','仅观看，不能操作对方桌面');
       return client.state==='connected' ? {worker:true,session:client.id} : fail('not_ready','远控会话未连接');
     case 'host.stop':

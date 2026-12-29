@@ -19,6 +19,8 @@ struct Grant {
 }
 #[derive(Serialize, Deserialize)]
 struct Store {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<mini_core::relay::Host>,
     keys: Keys,
     // Only present in legacy profiles. Explicit changes discard this rollback hint.
     ip: Option<Ipv4Addr>,
@@ -48,6 +50,7 @@ fn path() -> Result<PathBuf> {
 impl Store {
     fn new() -> Result<Self> {
         Ok(Self {
+            relay: None,
             keys: Keys::new()?,
             ip: None,
             listen: Some(Listen::All),
@@ -147,6 +150,7 @@ impl Store {
     }
 
     fn snapshot(&self) -> Value {
+        let relay = self.approved_relay().map(|host| host.address());
         let approved = crate::session_service::approved();
         let devices: Vec<_> = self
             .devices
@@ -170,7 +174,7 @@ impl Store {
         json!({
             "listen":listen,"adapters":rows,"listen_ips":ips,"machine_listen":machine_listen,"bound_ips":bound,
             "session_protocol": protocol,
-            "service": service,"restricted":crate::session_service::restricted(),
+            "service": service,"restricted":crate::session_service::restricted(), "relay":relay,
             "machine_password":machine_password, "machine_ip":machine_ip,
             "ip":ips.first(),"password":self.password.is_some(),
             "paused":self.paused,"trust_enabled":self.trust,
@@ -178,6 +182,12 @@ impl Store {
                 (self.password.is_some() || !self.permissions().allowed().is_empty()),
             "devices":devices
         })
+    }
+    fn approved_relay(&self) -> Option<&mini_core::relay::Host> {
+        crate::relay::approved(
+            self.relay.as_ref(),
+            crate::session_service::approved_relay().as_deref(),
+        )
     }
     fn update(&mut self, change: Change) -> Result<()> {
         match change {
@@ -218,8 +228,10 @@ pub fn machine_profile(
     selected: &[String],
     password: bool,
     restricted: bool,
+    relay: Option<&str>,
 ) -> Result<crate::session_service::Profile> {
     let store = Store::load()?;
+    let relay = crate::relay::configure(store.approved_relay(), relay, restricted)?;
     let listen = store.network();
     listen.validate()?;
     let local = mini_core::desktop::local();
@@ -237,6 +249,7 @@ pub fn machine_profile(
     let identity = mini_core::identity::service_snapshot(&store.keys.public, &rules.allowed())
         .context("无法准备设备身份，请检查本机身份和所选设备")?;
     Ok(crate::session_service::Profile {
+        relay,
         scope: mini_core::signaling::direct::ControlScope::snapshot(restricted)?,
         ip: None,
         listen: Some(listen),
@@ -246,6 +259,22 @@ pub fn machine_profile(
         identity,
         password: if password { store.password } else { None },
     })
+}
+
+pub fn relay_settings() -> Result<(mini_core::relay::Host, String)> {
+    let store = Store::load()?;
+    ensure!(!store.paused, "远程访问已暂停");
+    let host = store.approved_relay().context("请先更新中继配置")?.clone();
+    Ok((host, store.keys.public))
+}
+
+pub fn save_relay(relay: Option<mini_core::relay::Host>) -> Result<()> {
+    let mut store = Store::load()?;
+    if store.relay.is_some() || relay.is_some() {
+        store.relay = relay;
+        store.write(&path()?)?;
+    }
+    Ok(())
 }
 
 fn machine_permissions(store: &Store, selected: &[String], password: bool) -> Result<Permissions> {
@@ -476,15 +505,24 @@ mod tests {
         let mut store = Store::read(&path)?;
         let initial = store.keys.public.clone();
         store.password = Some(PasswordFile::register("example-access-password")?);
+        let relay = mini_core::relay::Host::generate("192.0.2.8:47324".parse()?)?;
+        let registration = relay.code();
+        let join = relay.join().code();
+        store.relay = Some(relay);
         store.ip = Some(Ipv4Addr::LOCALHOST);
         store.write(&path)?;
         let bytes = fs::read(&path)?;
         assert!(!String::from_utf8_lossy(&bytes).contains(&initial));
+        assert!(!String::from_utf8_lossy(&bytes).contains(&registration));
         let mut loaded = Store::read(&path)?;
+        assert!(loaded.relay.as_ref().unwrap().code() == registration);
+        let status = loaded.snapshot().to_string();
+        assert!(!status.contains(&registration) && !status.contains(&join));
         assert!(loaded.password.is_some());
         assert_eq!(loaded.keys.public, initial);
         assert!(!loaded.snapshot().to_string().contains("record"));
         loaded.update(Change::Reset)?;
+        assert!(loaded.relay.is_none());
         loaded.write(&path)?;
         let reset = Store::read(&path)?;
         assert_ne!(reset.keys.public, initial);

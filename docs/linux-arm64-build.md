@@ -16,10 +16,10 @@ Windows 和 Deepin 共用 client/ui 及 client/src 的 Tauri 2 主窗口。Windo
 
 [CI & Release](https://github.com/whoarei/mini-remote/actions/workflows/release.yml) 在 PR 和主分支推送时测试并构建 Windows x64 安装程序、便携 ZIP、Deepin ARM64 DEB 与 Android 双 ABI APK。发布前修改 `Cargo.toml`，执行 `python build/version.py --write` 更新桌面配置，同步 `Cargo.lock` 与安装文档并提交。发布正式版有两种方式。
 
-- **标签发布**　推送对应提交和标签，例如 `git tag -a v0.37.3 -m "mini-remote 0.37.3"` 后执行 `git push origin v0.37.3`。
+- **标签发布**　推送对应提交和标签，例如 `git tag -a v0.38.0 -m "mini-remote 0.38.0"` 后执行 `git push origin v0.38.0`。
 - **手动发布**　在 Actions → CI & Release → Run workflow 选择 master 分支。标签留空时使用工作区版本，也可输入匹配的 `vX.Y.Z`。构建成功后自动补建标签。已有标签须指向同一提交，已发布版本不会被覆盖。
 
-只有发布任务使用内置 `GITHUB_TOKEN` 的仓库内容写权限。三端检查通过后为 APK 单独签名，发布四个包、`mini-remote-help.html`、`ANDROID-CERT-SHA256.txt` 和 `SHA256SUMS`。详见[签名准备](../android/README.md#正式签名)。新版本的文件命名和更新规则见[发布与在线更新设计](updates.md)。
+只有发布任务使用内置 `GITHUB_TOKEN` 的仓库内容写权限。三端检查通过后为 APK 单独签名，发布四个客户端包、三个中继包、`mini-remote-help.html`、`ANDROID-CERT-SHA256.txt` 和 `SHA256SUMS`。详见[签名准备](../android/README.md#正式签名)。新版本的文件命名和更新规则见[发布与在线更新设计](updates.md)。
 
 Linux x64 构建机可安装 Rust 1.95.0 和 `aarch64-unknown-linux-gnu` 目标后运行 `bash build/ci-arm64.sh`，需要 Docker、curl 和 unzip。CI 从固定提交下载 MPP 1.1.0 与 librga 1.10.6，按 SHA-256 校验，在容器中交叉编译 MPP 并将用于链接的 librga 副本的 SONAME 设为设备使用的 `librga.so.2`。链接及打包阶段禁用网络。两份板级运行库均由目标系统提供，CI 不读取设备或本地 SDK。交叉编译和动态依赖检查不能替代 RK3588 硬件验收。
 
@@ -48,9 +48,9 @@ rustup target add aarch64-unknown-linux-gnu
 - [release.ps1](../build/release.ps1) 默认生成两端发布物。首次需要网络，下载固定版本的官方 libdatachannel 0.25.0 源码与 Windows 动态库并校验 SHA256。Cargo 使用锁文件。后续可用 `-Offline` 复用本机缓存和 `mini-remote-cross:rtc` 镜像。单独构建 Windows 用 `-Target client`，单独构建设备用 `-Target host -Sdk <路径>`。重建前退出 dist 目录下正在使用的客户端。
 - Windows 构建自动下载 Tauri 提供的 NSIS 3.13，校验 SHA-256 后从 `.cache/` 运行，无需全局安装。EXE 安装包与 ZIP 使用相同的客户端、DLL 和许可证。CI 在干净账户下运行 `./build/test-installer.ps1`，检查静默安装、文件哈希、占用保护、自启动设置、修复和卸载。测试候选包时加 `-Stage`。
 - 退出 Windows 托盘程序后，可用 `./build/test-windows-tray.ps1` 检查隐藏启动、重复启动恢复原窗口、最小化和关闭到托盘。测试候选包时加 `-Stage`。在已解锁且可访问任务栏通知区域的 Windows 桌面上，加 `-Menu` 还可验证双击恢复和右键菜单退出。
-- 构建容器通过只读挂载读取源代码和 SDK，最终链接及打包阶段无网络连接。构建 SDK 不随包发布。发行文件在 `dist/`，包含 ARM64 DEB、Windows x64 安装程序、便携 ZIP、独立手册和 SHA256SUMS。Windows 需要保留 DLL 和 EXE 同目录。
+- 构建容器通过只读挂载读取源代码和 SDK，最终链接及打包阶段无网络连接。构建 SDK 不随包发布。发行文件在 `dist/`，包含 ARM64 DEB、Windows x64 安装程序、便携 ZIP、独立手册和 SHA256SUMS。Windows 需要保留 DLL 和 EXE 同目录。Windows 中继单独打包。Linux x64 和 ARM64 中继使用 `bash build/relay.sh` 构建，需要安装对应 Rust 目标与 `aarch64-linux-gnu-gcc`，无需图形库。
 - 若当前客户端运行中，给 `release.ps1` 传入 `-Stage` 将候选包单独生成到 `.cache/candidate/`。切换版本前在客户端和设备端结束旧会话，成对更新 DEB 和 Windows 程序。
-- `./build/verify.ps1` 执行格式检查、共享模块、CLI 与 Windows 应用单元测试，以及四个模块的 Clippy 检查。Linux 模块使用 ARM64 目标。
+- `./build/verify.ps1` 执行格式检查、共享模块、CLI 与 Windows 应用单元测试，中继服务单元测试和各模块的 Clippy 检查。Linux 模块使用 ARM64 目标。
 - 单独开发命令行可执行 `cargo build --locked -p mrctl`。Windows 安装包与 ZIP 在主程序旁放置 `mrctl.exe`。ARM64 交叉构建用 `cargo build --locked --release --target aarch64-unknown-linux-gnu -p mini-host -p mrctl --lib`，由打包脚本链接 `libmrctl.a` 和 `native/cli_main.cpp`，安装到 `/usr/bin/mrctl`。Linux 主程序通过 `client/src/linux/socket.rs` 提供本机接口。
 - 在 Visual Studio x64 开发者 PowerShell 执行 `./build/test-display.ps1`，验证 GPU 缩放和锐化、视口裁剪、快捷键、滚轮锚点与输入映射。测试使用本机隐藏窗口，不连接被控电脑。
 - 当前已在本机运行 Docker 构建、DEB 安装和跨机验证。基础镜像标签和 APT 包尚未锁定到镜像摘要及快照，不保证不同日期逐字节复现。

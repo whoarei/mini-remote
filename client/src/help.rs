@@ -16,6 +16,7 @@ const MANUAL: &[u8] = include_bytes!("../../dist/mini-remote-help.html");
 const TOPICS: &[&str] = &[
     "top",
     "controller",
+    "relay",
     "conversations",
     "trust",
     "host",

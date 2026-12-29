@@ -85,6 +85,9 @@ pub(super) enum Notice {
         commit: Option<bool>,
     },
     Text {
+        // Only the service-side outgoing queue uses this field.
+        #[serde(skip)]
+        version: u32,
         user: u64,
         serial: u64,
         op: TextOp,
@@ -317,9 +320,7 @@ impl DesktopLink {
         for session in sessions {
             let id = session.id;
             let connected = self.members.entry(id).or_insert_with(|| {
-                let remote = session.controller.remote;
-                let method = &session.controller.method;
-                self.ui.status(format!("ADMITTED {remote} {id} {method}"));
+                self.ui.status(session.controller.admitted(id));
                 false
             });
             if !*connected && session.control.connected.load(Ordering::Acquire) {
@@ -454,6 +455,18 @@ impl Bridge {
             let Ok(event) = link.events.try_recv() else {
                 break;
             };
+            if let Notice::Text {
+                user,
+                version,
+                serial,
+                ..
+            } = &event
+            {
+                if !crate::control::pending_text_allowed(*user, *version) {
+                    link.ui.receive_media(Command::Text(*user, *serial, None))?;
+                    continue;
+                }
+            }
             pipe.write(&event)?;
             if matches!(event, Notice::End) {
                 self.close();

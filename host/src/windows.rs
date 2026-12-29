@@ -24,8 +24,15 @@ extern "C" {
     fn win_console_close();
     fn win_console_call(command: *const i32, buffer: *mut u8, capacity: u32) -> i32;
     fn win_available() -> bool;
-    fn win_bar(id: u64, ip: u32, disconnect: extern "C" fn(u64), view_only: bool) -> bool;
+    fn win_bar(
+        id: u64,
+        ip: u32,
+        disconnect: extern "C" fn(u64),
+        view_only: bool,
+        relayed: bool,
+    ) -> bool;
     fn win_bar_update(id: u64, connected: bool);
+    fn win_bar_priority(owner: u64) -> u32;
     fn win_layout_generation() -> u32;
     fn win_monitors(out: *mut [i32; 5], count: i32) -> i32;
     fn win_cursor(x: *mut i32, y: *mut i32) -> bool;
@@ -84,18 +91,34 @@ pub fn available() -> bool {
     }
     unsafe { win_available() }
 }
-pub fn add_peer(id: u64, ip: Ipv4Addr, view_only: bool) -> Result<()> {
+pub fn add_peer(id: u64, ip: Ipv4Addr, view_only: bool, relayed: bool) -> Result<()> {
     if super::unattended() {
         ensure!(
             !view_only
                 && available()
-                && call(&[8, i32::try_from(id)?, u32::from(ip) as i32], &mut []) == 0,
+                && call(
+                    &[
+                        8,
+                        i32::try_from(id)?,
+                        u32::from(ip) as i32,
+                        i32::from(relayed)
+                    ],
+                    &mut []
+                ) == 0,
             "console indicator unavailable"
         );
         return Ok(());
     }
     ensure!(
-        unsafe { win_bar(id, u32::from(ip), super::access::disconnect, view_only) },
+        unsafe {
+            win_bar(
+                id,
+                u32::from(ip),
+                super::access::disconnect,
+                view_only,
+                relayed,
+            )
+        },
         "cannot show local disconnect control"
     );
     Ok(())
@@ -138,6 +161,17 @@ pub fn console_state() -> Option<(u32, Station)> {
 // The service's indicator runs in the console agent. Fan its notifications
 // out to all sessions without a separate pipe round-trip per frame.
 static CONSOLE_LAYOUT: AtomicU32 = AtomicU32::new(0);
+static CONSOLE_PRIORITY: AtomicU32 = AtomicU32::new(0);
+static CONSOLE_OWNER: AtomicU32 = AtomicU32::new(0);
+pub fn priority(owner: u64) -> (bool, bool) {
+    let flags = if super::unattended() {
+        CONSOLE_OWNER.store(owner as u32, Ordering::Relaxed);
+        CONSOLE_PRIORITY.load(Ordering::Relaxed)
+    } else {
+        unsafe { win_bar_priority(owner) }
+    };
+    (flags & 1 != 0, flags & 2 != 0)
+}
 fn layout_generation() -> u32 {
     if super::unattended() {
         CONSOLE_LAYOUT.load(Ordering::Relaxed)
@@ -146,11 +180,19 @@ fn layout_generation() -> u32 {
     }
 }
 pub fn poll_disconnect() -> Option<u64> {
-    let mut id = [0; 4];
-    if call(&[10, 1], &mut id) != 4 {
-        return None;
+    let mut data = [0; 8];
+    let owner = CONSOLE_OWNER.load(Ordering::Relaxed);
+    let size = call(&[10, 1, 1, owner as i32], &mut data);
+    let id = u32::from_le_bytes(data[..4].try_into().unwrap());
+    match size {
+        8 => {
+            CONSOLE_PRIORITY.store(id, Ordering::Relaxed);
+            return None;
+        }
+        4 => (),
+        _ => return None,
     }
-    match u32::from_le_bytes(id) {
+    match id {
         0 => {
             CONSOLE_LAYOUT.fetch_add(1, Ordering::Relaxed);
             None
@@ -281,6 +323,9 @@ impl Desktop {
     ) -> Result<Option<(i32, i32)>> {
         let target = self.list[(id - 1) as usize].map(x, y);
         self.input.mouse(target, button, down)
+    }
+    pub fn input_held(&self) -> bool {
+        self.input.held()
     }
     pub fn release(&mut self) {
         let _ = self.input.release();

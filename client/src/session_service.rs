@@ -114,6 +114,12 @@ pub fn approved_network() -> Option<Listen> {
     let raw: String = key.get_value("ApprovedListen").ok()?;
     serde_json::from_str(&raw).ok()
 }
+pub fn approved_relay() -> Option<String> {
+    HKLM.open_subkey_with_flags(RULES, KEY_QUERY_VALUE)
+        .ok()?
+        .get_value("ApprovedRelay")
+        .ok()
+}
 // For the address picker only. Socket ownership and authorization are
 // independently enforced by the service and the elevated updater.
 pub fn listening() -> Option<Vec<Ipv4Addr>> {
@@ -225,6 +231,8 @@ pub fn sync_grants(
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<mini_core::relay::Host>,
     pub scope: mini_core::signaling::direct::ControlScope,
     pub ip: Option<Ipv4Addr>,
     #[serde(default)]
@@ -337,6 +345,14 @@ fn serve() -> Result<()> {
         .unwrap_or_default();
     rules.set_value("ApprovedPassword", &hint)?;
     rules.set_value("ApprovedListen", &serde_json::to_string(&listen)?)?;
+    rules.set_value(
+        "ApprovedRelay",
+        &profile
+            .relay
+            .as_ref()
+            .map(mini_core::relay::fingerprint)
+            .unwrap_or_default(),
+    )?;
     rules.set_value("Listening", &"[]")?;
     let _ = rules.delete_value("ApprovedIp");
     rules.set_value("Restricted", &(profile.scope.0.is_some() as u32))?;
@@ -349,6 +365,7 @@ fn serve() -> Result<()> {
         profile.password,
         &gate,
         profile.scope,
+        profile.relay,
     )
 }
 extern "C" fn network_main() -> i32 {
@@ -463,6 +480,7 @@ pub async fn remote_service_manage(
     devices: Vec<String>,
     password: bool,
     restricted: Option<bool>,
+    relay: Option<String>,
 ) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let guard = crate::SESSION.try_lock().map_err(|_| "请稍后重试")?;
@@ -476,12 +494,13 @@ pub async fn remote_service_manage(
         }
         let profile = (action != ServiceAction::Remove)
             .then(|| {
-                crate::host_access::machine_profile(&devices, password, restricted.unwrap_or(true))
+                crate::host_access::machine_profile(&devices, password, restricted.unwrap_or(true), relay.as_deref())
             })
             .transpose()
             .map_err(|e| e.to_string())?;
         match setup(action, profile.as_ref()).map_err(|e| e.to_string())? {
             0 => {
+                let configured = profile.as_ref().and_then(|p| p.relay.clone());
                 if let Some(profile) = profile {
                     let mask = Mask::new(
                         &profile.keys.public,
@@ -494,6 +513,7 @@ pub async fn remote_service_manage(
                     );
                     save_mask(&mask).map_err(|_| "配置已写入，未能启用访问，请重新更新服务配置")?;
                 }
+                crate::host_access::save_relay(configured).map_err(|_| "服务已更改，但未能保存本机中继配置，请重新配置")?;
                 Ok(status())
             }
             12 => Err("无法停止访问服务，原配置未更改，请稍后重试".into()),

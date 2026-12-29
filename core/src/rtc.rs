@@ -1,4 +1,8 @@
-use crate::{signaling::Signal, telemetry::log, Msg};
+use crate::{
+    signaling::{tunnel::Tunnel, Signal},
+    telemetry::log,
+    Msg,
+};
 use anyhow::{ensure, Context, Result};
 use serde_json::json;
 #[cfg(unix)]
@@ -58,6 +62,48 @@ fn clean_sdp(sdp: &str, ip: Ipv4Addr) -> Result<String> {
     );
     Ok(out)
 }
+
+const TUNNEL_SDP: &str = "mini-remote/relay/1\r\n";
+
+// Only the local native adapter chooses the destination of incoming UDP.
+// BUNDLE gives all media and data channels the same ICE socket.
+fn native_port(sdp: &str) -> Result<u16> {
+    let mut port = None;
+    for line in sdp.lines().filter(|l| l.starts_with("a=candidate:")) {
+        let candidate: u16 = line
+            .split_ascii_whitespace()
+            .nth(5)
+            .context("missing ICE port")?
+            .parse()?;
+        ensure!(
+            candidate != 0 && port.is_none_or(|p| p == candidate),
+            "expected a single bundled ICE port"
+        );
+        port = Some(candidate);
+    }
+    port.context("missing loopback candidate")
+}
+
+fn tunnel_sdp(raw: &str, port: u16) -> Result<String> {
+    let description = raw
+        .strip_prefix(TUNNEL_SDP)
+        .context("中继协议不匹配，请升级两端")?;
+    let sdp = clean_sdp(description, Ipv4Addr::LOCALHOST)?;
+    let mut out = String::new();
+    for line in sdp.lines() {
+        if line.starts_with("a=candidate:") {
+            // Never pass along the remote port, address, extensions or priority.
+            out.push_str(&format!(
+                "a=candidate:1 1 UDP 2130706431 127.0.0.1 {port} typ host\r\n"
+            ));
+        } else {
+            ensure!(!line.contains(['\r', '\0']) && !line.starts_with("a=remote-candidates:"));
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    Ok(out)
+}
 #[derive(Default, serde::Serialize)]
 #[repr(C)]
 struct PacketStats {
@@ -84,6 +130,7 @@ pub struct Network {
 }
 
 pub struct Peer {
+    tunnel: Option<Tunnel>,
     view_only: bool,
     host: bool,
     network_feedback: bool,
@@ -91,6 +138,7 @@ pub struct Peer {
     pub text: bool,
     pub audio: bool,
     pub handoff: bool,
+    pub input_control: bool,
     pub cursor_shape: bool,
     pub video_modes: bool,
     pub picture_controls: bool,
@@ -115,8 +163,18 @@ impl Peer {
         running: impl Fn() -> bool,
     ) -> Result<Self> {
         ensure!(running(), "connection cancelled");
+        // Complete all fallible socket setup before acquiring the native
+        // thread slot. Peer::drop calls mini_stop, which requires mini_init.
+        let bridge = signal.relayed.then(Tunnel::bind).transpose()?;
+        let bind_ip = if bridge.is_some() {
+            Ipv4Addr::LOCALHOST
+        } else {
+            ip
+        };
+        let bind = CString::new(bind_ip.to_string())?;
         ensure!(!USED.replace(true), "one peer per thread");
         let mut p = Self {
+            tunnel: None,
             host,
             network_feedback: false,
             adaptive: !host && crate::storage::value("adaptiveBitrate") != Some(json!("false")),
@@ -124,6 +182,7 @@ impl Peer {
             text: false,
             audio: false,
             handoff: false,
+            input_control: false,
             cursor_shape: false,
             video_modes: false,
             picture_controls: false,
@@ -132,7 +191,6 @@ impl Peer {
             _private: std::marker::PhantomData,
         };
         let begin = Instant::now();
-        let bind = CString::new(ip.to_string())?;
         check(unsafe {
             mini_init(
                 bind.as_ptr(),
@@ -148,7 +206,11 @@ impl Peer {
             let mut b = vec![0; 65536];
             check(unsafe { mini_local(host as i32, b.as_mut_ptr(), b.len() as i32) })?;
             let text = CStr::from_bytes_until_nul(&b)?.to_str()?;
-            let mut sdp = clean_sdp(text, ip)?;
+            let mut sdp = clean_sdp(text, bind_ip)?;
+            if let Some(socket) = &bridge {
+                socket.connect((Ipv4Addr::LOCALHOST, native_port(&sdp)?))?;
+                sdp.insert_str(0, TUNNEL_SDP);
+            }
             if let Some(at) = sdp.find("\r\nm=") {
                 sdp.insert_str(at + 2, "a=x-mini-network:1\r\n");
                 if s.modern {
@@ -158,6 +220,7 @@ impl Peer {
             // Older senders ignore this optional attribute. Never extend their strict JSON messages.
             if let Some(at) = sdp.find("\r\nm=").filter(|_| !s.view_only) {
                 sdp.insert_str(at + 2, "a=x-mini-handoff:1\r\n");
+                sdp.insert_str(at + 2, "a=x-mini-input-control:1\r\n");
                 sdp.insert_str(at + 2, "a=x-mini-text:1\r\n");
                 sdp.insert_str(at + 2, &format!("{CURSOR_ATTRIBUTE}\r\n"));
                 if !host {
@@ -167,7 +230,14 @@ impl Peer {
             s.send(&sdp)
         };
         let mut remote = |s: &mut Signal| -> Result<()> {
-            let sdp = clean_sdp(&s.recv()?, other)?;
+            let raw = s.recv()?;
+            let sdp = match &bridge {
+                Some(socket) => tunnel_sdp(&raw, socket.local_addr()?.port())?,
+                None => {
+                    ensure!(!raw.starts_with(TUNNEL_SDP), "unexpected relay offer");
+                    clean_sdp(&raw, other)?
+                }
+            };
             p.video_modes = s.modern && sdp.lines().any(|line| line == "a=x-mini-video:1");
             p.picture_controls =
                 p.video_modes && sdp.lines().any(|line| line == "a=x-mini-picture:1");
@@ -175,6 +245,8 @@ impl Peer {
             p.text = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-text:1");
             p.cursor_shape = supports_cursor(&sdp, s.view_only);
             p.handoff = !s.view_only && sdp.lines().any(|line| line == "a=x-mini-handoff:1");
+            p.input_control =
+                !s.view_only && sdp.lines().any(|line| line == "a=x-mini-input-control:1");
             p.audio = !s.view_only && host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
             let text = CString::new(sdp)?;
             check(unsafe { mini_remote(host as i32, text.as_ptr()) })?;
@@ -187,13 +259,23 @@ impl Peer {
             remote(&mut signal)?;
             local(&mut signal)?;
         }
-        drop(signal);
-        log("sdp_ok", json!({"elapsed_ms":begin.elapsed().as_millis()}));
+        if let Some(socket) = bridge {
+            p.tunnel = Some(Tunnel::start(signal, socket)?);
+        } else {
+            drop(signal);
+        }
+        log(
+            "sdp_ok",
+            json!({"elapsed_ms":begin.elapsed().as_millis(),"relay":p.tunnel.is_some()}),
+        );
         // The viewer may wait up to 45 seconds for approval before receiving
         // the offer. Give ICE/DTLS its own budget after the SDP exchange.
         let transport_start = Instant::now();
         while check(unsafe { mini_ready() })? == 0 {
             ensure!(running(), "connection cancelled");
+            if let Some(tunnel) = &p.tunnel {
+                tunnel.check()?;
+            }
             ensure!(
                 transport_start.elapsed() < Duration::from_secs(15),
                 "ICE/DTLS timeout"
@@ -232,6 +314,9 @@ impl Peer {
         wake::wait(network, local.and_then(wake::FrameReady::handle), ms);
     }
     pub fn pump(&self) -> Result<()> {
+        if let Some(tunnel) = &self.tunnel {
+            tunnel.check()?;
+        }
         #[cfg(unix)]
         if self.relay.is_some() {
             return Ok(());
@@ -353,6 +438,7 @@ impl Drop for Peer {
         if self.relay.is_some() {
             return;
         }
+        drop(self.tunnel.take());
         unsafe { mini_stop() }
         USED.set(false);
     }
@@ -361,6 +447,22 @@ impl Drop for Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tunnel_candidates_are_local_only_and_use_our_bridge_port() -> Result<()> {
+        let local = "v=0\r\na=fingerprint:sha-256 AA\r\na=candidate:7 1 UDP 42 127.0.0.1 38888 typ host\r\n";
+        let remote =
+            format!("{TUNNEL_SDP}{local}a=candidate:8 1 UDP 43 192.0.2.1 9090 typ host\r\n");
+        let rewritten = tunnel_sdp(&remote, 40404)?;
+        assert_eq!(native_port(local)?, 38888);
+        assert_eq!(native_port(&rewritten)?, 40404);
+        assert!(!rewritten.contains("38888") && !rewritten.contains("192.0.2.1"));
+        assert!(tunnel_sdp(local, 1).is_err());
+        assert!(tunnel_sdp(&remote.replace("127.0.0.1", "10.0.0.2"), 1).is_err());
+        assert!(native_port(&local.replace("38888", "0")).is_err());
+        assert!(native_port(&format!("{local}{}", local.replace("38888", "513"))).is_err());
+        Ok(())
+    }
 
     #[test]
     fn cursor_extension_requires_matching_version_and_control_access() {

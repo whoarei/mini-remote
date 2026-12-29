@@ -1,10 +1,13 @@
 mod access;
 #[cfg(unix)]
 mod capture;
+mod control;
 #[cfg(unix)]
 mod desktop;
 mod input;
 mod layout;
+#[cfg(unix)]
+mod physical;
 mod text;
 #[cfg(windows)]
 pub use text::{clipboard_read, clipboard_write};
@@ -223,6 +226,8 @@ fn session(
 #[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Timeline {
     #[serde(default)]
+    input_control: bool,
+    #[serde(default)]
     cursor_shape: bool,
     #[serde(default)]
     video_modes: bool,
@@ -233,6 +238,7 @@ struct Timeline {
 }
 impl Timeline {
     fn pause(&mut self, peer: &Peer) -> Result<()> {
+        self.input_control = peer.input_control;
         self.cursor_shape = peer.cursor_shape;
         self.video_modes = peer.video_modes;
         self.picture_controls = peer.picture_controls;
@@ -266,24 +272,15 @@ fn wait_desktop(peer: &Peer, ping: &mut Instant) -> Result<bool> {
 
 fn stream(
     peer: &Peer,
-    mut d: Desktop,
+    d: Desktop,
     user: u64,
     modern: bool,
     control: &access::Control,
     screen: Option<mini_core::Display>,
     timeline: &mut Timeline,
 ) -> Result<()> {
-    // Hold once per authorized controller, across view changes and layout
-    // recovery. Probes and read-only invitations do not affect display power.
-    #[cfg(unix)]
-    if screen.is_none()
-        && active()
-        && !control.cancelled.load(Ordering::Acquire)
-        && control.admission == access::desktop_state()
-    {
-        d.keep_display_on();
-    }
     let mut live = layout::Session {
+        member: screen.is_none().then(|| control::Member::join(user, peer)),
         timeline,
         ping: Instant::now(),
         deadline: None,
@@ -296,6 +293,19 @@ fn stream(
             .as_ref()
             .map(|ui| system::Media::new(ui.clone(), user, peer.audio)),
     };
+    // Drop the desktop (and release any held input) before leaving the room,
+    // including all error exits from stream_layout.
+    let mut d = d;
+    // Hold once per authorized controller, across view changes and layout
+    // recovery. Probes and read-only invitations do not affect display power.
+    #[cfg(unix)]
+    if screen.is_none()
+        && active()
+        && !control.cancelled.load(Ordering::Acquire)
+        && control.admission == access::desktop_state()
+    {
+        d.keep_display_on();
+    }
     loop {
         // All view-local state, including the old subscription, is dropped
         // before waiting for the new geometry. Keep the same desktop handle.
@@ -308,7 +318,9 @@ fn stream(
             screen.as_ref(),
             &mut live,
         )?;
-        d.release();
+        if let Some(member) = live.member.as_ref() {
+            member.release(&mut d);
+        }
         if !live.recover(peer, &mut d, control, modern && screen.is_none(), end)? {
             return Ok(());
         }
@@ -326,6 +338,12 @@ fn stream_layout(
 ) -> Result<layout::End> {
     use layout::End;
     let timeline = &mut *live.timeline;
+    let member = &mut live.member;
+    let release = |member: &Option<control::Member>, d: &mut Desktop| {
+        if let Some(m) = member {
+            m.release(d);
+        }
+    };
     let cancelled = &control.cancelled;
     let dual = screen.is_none() && d.dual();
     let visible = match screen {
@@ -378,8 +396,11 @@ fn stream_layout(
             break;
         }
         if current != desktop || input::editing() || *input::PAUSED.lock().unwrap() {
-            d.release();
+            release(member, d);
             desktop = current;
+        }
+        if let Some(m) = member.as_mut() {
+            m.poll(peer, d)?;
         }
         ensure!(ping.elapsed() < Duration::from_secs(5), "heartbeat timeout");
         if let Some(deadline) = live.deadline {
@@ -399,7 +420,7 @@ fn stream_layout(
                 || ping.elapsed() > Duration::from_secs(2))
         {
             stalled = true;
-            d.release();
+            release(member, d);
             log("input_paused", json!({"epoch":epoch}));
         }
         if stalled
@@ -413,11 +434,11 @@ fn stream_layout(
             let phase = if notified { "event" } else { "poll" };
             match d.monitors() {
                 Ok(current) if layout_changed(&d.list, &current, phase) => {
-                    d.release();
+                    release(member, d);
                     return Ok(End::Changed);
                 }
                 Err(e) => {
-                    d.release();
+                    release(member, d);
                     mini_core::telemetry::failure("layout_unavailable", &e);
                     return Ok(End::Changed);
                 }
@@ -430,8 +451,17 @@ fn stream_layout(
             && !input::editing()
             && !format_pending
             && last_frame.elapsed() < Duration::from_secs(1);
-        if screen.is_none() {
-            text.poll(peer, d, epoch, selected, can_input && !desktop.locked)?;
+        if let Some(lease) = text.pending_lease() {
+            // On X11 GTK may finish claiming the selection after a transfer.
+            // Keep the same permit through the final paste.
+            let permit = member.as_ref().and_then(|m| m.permit(lease));
+            text.poll(
+                peer,
+                d,
+                epoch,
+                selected,
+                can_input && !desktop.locked && permit.is_some(),
+            )?;
         }
         #[cfg(windows)]
         if let Some(media) = interactive.as_mut() {
@@ -457,13 +487,30 @@ fn stream_layout(
                 continue;
             }
             match m {
+                Msg::InputRequest {
+                    epoch: e,
+                    version,
+                    action,
+                } if peer.input_control => {
+                    if let Some(m) = member.as_mut() {
+                        if e == epoch && can_input && enabled && !format_pending {
+                            m.request(version, action);
+                        }
+                        m.poll(peer, d)?;
+                    }
+                }
                 Msg::Text {
+                    lease,
                     epoch: e,
                     id,
                     request,
                     op,
                     value,
                 } if peer.text => {
+                    let Some(mut permit) = member.as_ref().and_then(|m| m.permit(lease)) else {
+                        text::result(peer, request, "not_ready", String::new())?;
+                        continue;
+                    };
                     if desktop.locked {
                         text::result(peer, request, "disabled", String::new())?;
                     } else if !can_input
@@ -474,16 +521,17 @@ fn stream_layout(
                     {
                         text::result(peer, request, "not_ready", String::new())?;
                     } else {
+                        permit.record(d);
                         #[cfg(windows)]
                         if unattended() {
                             if let Some(media) = interactive.as_mut() {
-                                media.text(peer, e, id, request, op, value)?;
+                                media.text(peer, (e, id), permit.version(), request, op, value)?;
                             } else {
                                 text::result(peer, request, "disabled", String::new())?;
                             }
                             continue;
                         }
-                        text.start(peer, user, e, id, request, op, value)?;
+                        text.start(peer, user, e, id, request, op, value, lease)?;
                     }
                 }
                 Msg::AudioSelect { mode, volume } => {
@@ -501,7 +549,7 @@ fn stream_layout(
                     peer.send(&Msg::Pong { ms })?;
                 }
                 Msg::Stop => return Ok(End::Closed),
-                Msg::Release => d.release(),
+                Msg::Release => release(member, d),
                 Msg::Capabilities { hevc } if modern && video.is_none() => hevc_ok = hevc,
                 Msg::Feedback {
                     rtt_ms,
@@ -557,7 +605,7 @@ fn stream_layout(
                         );
                     }
                     last_switch = Some(Instant::now());
-                    d.release();
+                    release(member, d);
                     enabled = false;
                     requested = quality;
                     if view == id {
@@ -607,7 +655,7 @@ fn stream_layout(
                 Msg::Select { epoch: e, id }
                     if enabled && e == epoch && view == 0 && d.list.iter().any(|m| m.id == id) =>
                 {
-                    d.release();
+                    release(member, d);
                     epoch = epoch
                         .checked_add(1)
                         .ok_or_else(|| anyhow::anyhow!("view epochs exhausted"))?;
@@ -616,6 +664,7 @@ fn stream_layout(
                     peer.send(&Msg::Selected { epoch, id })?;
                 }
                 Msg::Mouse {
+                    lease,
                     epoch: e,
                     id,
                     x,
@@ -627,8 +676,13 @@ fn stream_layout(
                     && !stalled
                     && e == epoch
                     && selected == id
+                    && button <= 7
+                    && (button <= 3 || down)
                     && (button != 0 || s > seq) =>
                 {
+                    let Some(mut permit) = member.as_ref().and_then(|m| m.permit(lease)) else {
+                        continue;
+                    };
                     seq = seq.max(s);
                     let paused = input::PAUSED.lock().unwrap();
                     if !*paused && !input::editing() && !desktop.transitioning && active() {
@@ -636,17 +690,23 @@ fn stream_layout(
                             cursor.injected(Instant::now(), target);
                             shapes.motion(Instant::now());
                         }
+                        permit.record(d);
                     }
                 }
                 Msg::Key {
+                    lease,
                     epoch: e,
                     id,
                     scan,
                     down,
                 } if enabled && !stalled && e == epoch && selected == id => {
+                    let Some(mut permit) = member.as_ref().and_then(|m| m.permit(lease)) else {
+                        continue;
+                    };
                     let paused = input::PAUSED.lock().unwrap();
                     if !*paused && !input::editing() && !desktop.transitioning && active() {
                         d.key(scan, down)?;
+                        permit.record(d);
                     }
                 }
                 _ => {}
@@ -688,7 +748,7 @@ fn stream_layout(
                     format,
                 } => {
                     extended = format.fps == 60 || h > 1080 || (view != 0 && w > 1920);
-                    d.release();
+                    release(member, d);
                     enabled = false;
                     format_pending = false;
                     hevc_active = hevc;
@@ -770,7 +830,7 @@ fn stream_layout(
         #[cfg(unix)]
         peer.wait(3, video.as_ref().map(|v| &v.ready));
     }
-    d.release();
+    release(member, d);
     drop(video);
     #[cfg(unix)]
     if access::handoff::leaving() && peer.handoff {
@@ -802,6 +862,9 @@ pub extern "C" fn mini_host() -> i32 {
         Some("--nearby" | "--presence") => "discovery",
         Some(
             "--validate-service"
+            | "--relay-invite"
+            | "--relay-qr"
+            | "--relay-status"
             | "--storage"
             | "--diagnostics"
             | "--direct-peers"

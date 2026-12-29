@@ -17,6 +17,7 @@ use std::{
 
 #[derive(serde::Deserialize)]
 struct Request {
+    relay: Option<String>,
     #[serde(default)]
     id: String,
     ip: String,
@@ -125,6 +126,22 @@ fn connect() -> Result<()> {
     } else {
         bail!("未知连接方式");
     }
+    let (link, local, remote) = if let Some(code) = &r.relay {
+        let invite: mini_core::relay::Invitation = code.parse()?;
+        invite.open(&r.mode, &r.secret, false, |_| Ok(()))?
+    } else {
+        connect_direct(&r, password)?
+    };
+    let identity = link.identity();
+    let peer =
+        Peer::connect(link, false, local, remote).context("未建立连接，请检查本机授权及网络")?;
+    peer.send(&Msg::Capabilities { hevc: r.hevc })?;
+    let _history = mini_core::storage::history::ConnectionLog::start(remote, true, identity);
+    packet(b'I', remote.to_string().as_bytes())?;
+    view(peer, r.hevc)
+}
+
+fn connect_direct(r: &Request, password: bool) -> Result<(Signal, Ipv4Addr, Ipv4Addr)> {
     let remote = r.ip.parse::<Ipv4Addr>().context("请填写设备 IPv4 地址")?;
     ensure!(is_device_ipv4(remote), "请填写对方设备的 IPv4 单播地址");
     if matches!(r.mode.as_str(), "request" | "watch") {
@@ -134,33 +151,29 @@ fn connect() -> Result<()> {
         !mini_core::desktop::local().addresses.contains(&remote),
         "不能连接本机"
     );
-    let (link, local, remote) = if r.mode == "request" {
-        mini_core::chat::request::connect(remote, &r.expected)?
+    if r.mode == "request" {
+        mini_core::chat::request::connect(remote, &r.expected)
     } else if r.mode == "watch" {
-        mini_core::watch::connect(remote, &r.secret, r.source.as_ref())?
+        mini_core::watch::connect(remote, &r.secret, r.source.as_ref())
     } else {
         let socket = TcpStream::connect_timeout(&(remote, 47321).into(), Duration::from_secs(5))
             .context("无法连接，请检查设备和端口")?;
         let IpAddr::V4(local) = socket.local_addr()?.ip() else {
             bail!("需要 IPv4 地址")
         };
-        let link = if r.mode == "trusted" || r.mode.starts_with("enroll_") {
-            binding(socket, &r)?
+        let link = if !password {
+            binding(socket, r)?
         } else {
             password_login_for(socket, &r.secret, r.target()).context("密码验证失败")?
         };
-        (link, local, remote)
-    };
-    let identity = link.identity();
-    let peer =
-        Peer::connect(link, false, local, remote).context("未建立连接，请检查本机授权及网络")?;
-    peer.send(&Msg::Capabilities { hevc: r.hevc })?;
-    let _history = mini_core::storage::history::ConnectionLog::start(remote, true, identity);
-    packet(b'I', remote.to_string().as_bytes())?;
+        Ok((link, local, remote))
+    }
+}
+fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
     packet(
         b'J',
         &serde_json::to_vec(
-            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes,"picture_controls":peer.picture_controls}),
+            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes,"picture_controls":peer.picture_controls,"input_control":peer.input_control}),
         )?,
     )?;
     let (tx, rx) = sync_channel(64);
@@ -236,6 +249,7 @@ fn connect() -> Result<()> {
                     waiting = true;
                 }
                 Msg::Text { .. } if peer.text => (),
+                Msg::InputRequest { .. } if peer.input_control => (),
                 Msg::Fallback { .. }
                 | Msg::Mouse { .. }
                 | Msg::Key { .. }
@@ -297,7 +311,7 @@ fn connect() -> Result<()> {
                     displays.clone_from(list);
                     if let Some(epoch) = switching.take() {
                         peer.send(&Msg::DesktopAck { epoch })?;
-                        peer.send(&Msg::Capabilities { hevc: r.hevc })?;
+                        peer.send(&Msg::Capabilities { hevc: allow_hevc })?;
                         last = Instant::now();
                     }
                 }
@@ -341,6 +355,7 @@ fn connect() -> Result<()> {
                     }
                     continue;
                 }
+                Msg::InputState { status } if peer.input_control && status.version != 0 => (),
                 Msg::Cursor { .. } | Msg::TextResult { .. } => (),
                 _ => continue,
             }

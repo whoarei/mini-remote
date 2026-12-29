@@ -210,6 +210,7 @@ try:
         app.refresh_viewers()
     wait(lambda: second.enabled)
     assert second.received and second.frame.get_width() == 640 and v.enabled
+    assert v.owns_input() and not second.owns_input() and v.control['version'] > 0
     if os.environ.get('LAB_CLI'):
         assert [s['id'] for s in cli('client', 'sessions')] == [first_id, second_id]
         assert cli('status')['client']['state'] == 'multiple'
@@ -220,6 +221,8 @@ try:
         assert cli('client', 'disconnect', expected=1)['error'] == 'ambiguous_session'
         assert cli('click', '30', '40', expected=1)['error'] == 'ambiguous_session'
         assert cli('-s',second_id,'click','1','2','--frame',snap['frame'],expected=1)['error']=='stale_frame'
+        assert cli('-s',second_id,'click','1','2',expected=1)['error']=='busy'
+        assert cli('-s',second_id,'screenshot','-o',str(Path.home()/'observer.png'))['session']==second_id
         selected = cli('-s', first_id, 'screenshot', '-o', str(out))
         assert selected['session'] == first_id and selected['frame'].split(':')[0] == snap['frame'].split(':')[0]
         assert cli('client', 'stats', '--session', second_id)['session'] == second_id
@@ -253,8 +256,11 @@ try:
     if test_input:
         def move(viewer, fraction):
             left, top, w, h = viewer.layout
-            viewer.mouse(None, SimpleNamespace(type=gdk.EventType.MOTION_NOTIFY,
-                                               x=left+w*fraction, y=top+h/2))
+            with patch.object(viewer.window, 'is_active', return_value=True):
+                for step in ([0] if viewer.mouse_gate.active else [-3, -2, -1, 0]):
+                    with patch.object(time, 'monotonic_ns', return_value=(1000+step*100)*1000000):
+                        viewer.mouse(None, SimpleNamespace(type=gdk.EventType.MOTION_NOTIFY,
+                                                           x=left+w*fraction+step*5, y=top+h/2))
             # Simulate a delayed pointer packet on the unordered channel.
             viewer.event(dict(t='cursor', epoch=viewer.epoch, id=viewer.target, x=1, y=1))
             assert viewer.pointer is None and not viewer.cursor.get_visible()
@@ -295,11 +301,56 @@ try:
         move(v, .25)
         wait(lambda: second.pointer and 15500 < second.pointer[1] < 17000)
         assert second.cursor.get_visible() and v.pointer is None
-        # One move during the first controller's quiet period must survive it.
+        # A second viewer cannot take control by moving, even over 300 ms.
+        left, top, w, h = second.layout
+        point = dict(button=1, x=left+w*.65, y=top+h/2)
+        with patch.object(second.window, 'is_active', return_value=True):
+            for dx in range(5):
+                second.mouse(None, SimpleNamespace(type=gdk.EventType.MOTION_NOTIFY,
+                                                     x=point['x']+dx*6, y=point['y']))
+        assert not second.owns_input() and not second.mouse_gate.active
+        v.send_key(42, True)
+        wait(lambda: second.control['mode'] == 'held')
+        assert not second.request_control('take')
+        v.send_key(42, False)
+        wait(lambda: second.control['mode'] == 'busy')
+        for kind in (gdk.EventType.BUTTON_PRESS, gdk.EventType.BUTTON_RELEASE):
+            second.mouse(None, SimpleNamespace(type=kind, **point))
+        assert not second.mouse_gate.claiming
+        wait(lambda: second.control['mode'] == 'idle', 7)
+        old = v.control['version']
+        recorded = Path(os.environ['EVENTS'])
+        before = recorded.read_text().count('button 1,')
+        second.mouse(None, SimpleNamespace(type=gdk.EventType.BUTTON_PRESS, **point))
+        wait(lambda: second.owns_input() and not v.owns_input())
+        second.mouse(None, SimpleNamespace(type=gdk.EventType.BUTTON_RELEASE, **point))
+        assert second.mouse_gate.active and not second.mouse_gate.buttons
+        with patch.object(second.window, 'is_active', return_value=True):
+            second.mouse(None, SimpleNamespace(type=gdk.EventType.MOTION_NOTIFY, **point))
+        assert recorded.read_text().count('button 1,') == before
+        assert second.pointer and 15500 < second.pointer[1] < 17000
         move(second, .75)
         wait(lambda: v.pointer and v.pointer[1] > 45000)
         assert v.cursor.get_visible() and second.pointer is None
-        print('Cursor handoff between two controllers passed', flush=True)
+        if os.environ.get('LAB_CLI'):
+            assert cli('-s', first_id, 'client', 'control', 'take')['requested']
+        else:
+            assert v.request_control('take')
+        wait(lambda: v.owns_input() and not second.owns_input())
+        # Same operator and view again, but a queued pre-transfer input is stale.
+        for down in (True, False):
+            v.input.put_nowait(dict(t='key', epoch=v.epoch, id=v.target, lease=old, scan=44, down=down))
+        if os.getenv('LAB_CONTROL'):
+            (Path.home()/'input-pause').touch()
+            wait(lambda: v.control['mode'] == second.control['mode'] == 'paused')
+            assert not second.request_control('take')
+            (Path.home()/'input-resume').touch()
+            wait(lambda: v.control['mode'] == 'local')
+            assert not v.request_control('take')
+            wait(lambda: v.control['mode'] == 'free', 5)
+            assert v.request_control('claim')
+            wait(v.owns_input)
+        print('Exclusive input, held keys, idle claim and explicit takeover passed', flush=True)
         left,top,w,h=v.layout
         for kind in (gdk.EventType.BUTTON_PRESS,gdk.EventType.BUTTON_RELEASE):
             v.mouse(None,SimpleNamespace(type=kind,button=1,x=left+w/2,y=top+h/2))
@@ -310,6 +361,7 @@ try:
     if test_input:
         assert v.pointer is None and not v.cursor.get_visible()
         assert second.pointer and 30000 < second.pointer[1] < 36000
+        assert 'keycode 52 ' not in recorded.read_text()
     epoch = v.epoch
     v.quality.set_active_id('smooth')
     wait(lambda: v.enabled and v.epoch > epoch and second.enabled and second.effective_quality == 'smooth')
@@ -336,6 +388,9 @@ try:
         wait(lambda: app.viewer is None and app.action.get_sensitive(), 4)
     assert second.enabled
     if test_input:
+        wait(lambda: second.control['mode'] == 'free')
+        assert second.request_control('claim')
+        wait(second.owns_input)
         left, top, w, h = second.layout
         for kind in (gdk.EventType.BUTTON_PRESS, gdk.EventType.BUTTON_RELEASE):
             second.mouse(None, SimpleNamespace(type=kind, button=3, x=left+w/3, y=top+h/3))

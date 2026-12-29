@@ -65,6 +65,46 @@ class ProtocolTest {
         val list = Native.run("events").getJSONArray("events")
         return (0 until list.length()).map { list.getJSONObject(it) }
     }
+    // build/test-relay-native.py supplies a fresh, isolated Xvfb desktop.
+    // Keep temporary credentials out of instrumentation arguments and logs.
+    @Test fun relayDesktop() {
+        if (InstrumentationRegistry.getArguments().getString("relay") != "1") return
+        val file = java.io.File(context.dataDir, "relay-test.json")
+        val supplied = try { org.json.JSONArray(file.readText()) } finally { file.delete() }
+        val bytes = android.util.Base64.decode(supplied.getString(2), android.util.Base64.DEFAULT)
+        val image = android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size)
+        val scanned = try { decodeTarget(image) } finally { image.recycle() }
+        assertTrue(scanned.relay == supplied.getString(0))
+        val target = RelayTarget.parse(checkNotNull(scanned.relay))
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val activity = inst.startActivitySync(Intent(context, LabActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as LabActivity
+        activity.video = video
+        val surface = checkNotNull(activity.surface.poll(6, TimeUnit.SECONDS))
+        val login = command("open", "mode" to "password", "ip" to target.ip, "relay" to target.code,
+            "host" to target.binding, "expected" to target.peer, "secret" to supplied.getString(1),
+            "quality" to "high", "allowHevc" to false)
+        val worker = video.start(surface, login)
+        try {
+            assertEquals(target.peer, await("connected").getString("peer"))
+            val ready = await("ready")
+            assertEquals(640, ready.getInt("w"))
+            assertEquals(480, ready.getInt("h"))
+            val epoch = await("selected").getLong("epoch")
+            for (down in listOf(true, false)) {
+                video.post(command("mouse", "epoch" to epoch, "x" to 16384, "y" to 32768,
+                    "button" to 1, "down" to down))
+                video.post(command("key", "epoch" to epoch, "scan" to 30, "down" to down))
+            }
+            await("stats")
+        } finally {
+            video.stop()
+            worker.join(3000)
+            surface.release()
+            inst.runOnMainSync { activity.finish() }
+            assertFalse(worker.isAlive)
+        }
+    }
     @Test fun fullHdStream() {
         val seconds = InstrumentationRegistry.getArguments().getString("duration")?.toIntOrNull()?.coerceIn(2,1800) ?: 3
         val host = Native.run("fixture", "secret" to password, "hd" to true, "seconds" to seconds + 40)
@@ -206,6 +246,32 @@ class ProtocolTest {
         }
     }
 
+    @Test fun releasingAndReclaimingConsumesTheFirstTap() {
+        withDisplay { remote, pane ->
+            assertTrue(remote.ownsInput)
+            val old = remote.controlVersion
+            assertTrue(old > 0)
+            inst.runOnMainSync { remote.requestControl("yield") }
+            waitFor("已释放控制") { remote.canClaim }
+            observed()
+            inst.runOnMainSync {
+                remote.key(30)
+                pane.performClick()
+            }
+            waitFor("重新取得控制权") { remote.ownsInput }
+            assertTrue(remote.controlVersion > old)
+            inst.runOnMainSync {
+                remote.video.post(command("key", "epoch" to remote.epoch, "lease" to old,
+                    "scan" to 28, "down" to true))
+                pane.performClick()
+            }
+            Thread.sleep(400)
+            val input = observed().filter { it.optString("t") == "observed" }.map { it.getJSONObject("input") }
+            assertEquals(listOf(true, false), input.map { it.getBoolean("down") })
+            assertTrue(input.all { it.getString("t") == "mouse" && it.getLong("lease") == remote.controlVersion })
+        }
+    }
+
     @Test fun stage3EnrollAndTrustedReconnect() {
         val host = Native.run("fixture", "secret" to password, "trust" to true)
         remote(host, "enroll") {}
@@ -312,6 +378,42 @@ class ProtocolTest {
             block(r,pane)
         } finally {
             inst.runOnMainSync { if (r.direct) r.toggleDirect(); r.finish(); a.finish() }
+        }
+    }
+
+    @Test fun externalMouseIgnoresPassThroughAndRestartsAfterExit() {
+        withDisplay { r, pane ->
+            val t = android.os.SystemClock.uptimeMillis()
+            val step = 6 * pane.resources.displayMetrics.density
+            fun hover(ms: Long, n: Int, exit: Boolean = false) {
+                val e = android.view.MotionEvent.obtain(t, t+ms,
+                    if (exit) android.view.MotionEvent.ACTION_HOVER_EXIT else android.view.MotionEvent.ACTION_HOVER_MOVE,
+                    pane.width/2f+n*step, pane.height/2f, 0)
+                e.source = android.view.InputDevice.SOURCE_MOUSE
+                pane.onGenericMotionEvent(e)
+                e.recycle()
+            }
+            waitFor("窗口焦点") { pane.hasWindowFocus() }
+            observed()
+            inst.runOnMainSync {
+                r.chooseDelay(300)
+                hover(0,0)
+                hover(50,5)
+                hover(500,6)
+                hover(600,7)
+                hover(700,8)
+            }
+            Thread.sleep(200)
+            assertFalse(observed().any { it.optString("t") == "observed" })
+            inst.runOnMainSync {
+                hover(800,9)
+                hover(810,9,exit=true)
+                hover(820,10)
+            }
+            Thread.sleep(300)
+            val input = observed().filter { it.optString("t") == "observed" }.map { it.getJSONObject("input") }
+            assertEquals(1, input.size)
+            assertEquals(0,input.single().getInt("button"))
         }
     }
 
@@ -615,14 +717,32 @@ class ProtocolTest {
             waitFor("后台断开") { home.remote == null }
         } finally { inst.runOnMainSync { activity.finish() } }
     }
-    @Test fun scanConnectionCodeAndConfirmBeforeSharing() {
-        val peer = "mr1-"+"12".repeat(32)
-        val code = "mini-remote:connect:1:192.0.2.42:$peer"
+    private fun scanCode(code: String): TargetCode {
         val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(code, com.google.zxing.BarcodeFormat.QR_CODE,512,512)
         val bitmap=android.graphics.Bitmap.createBitmap(512,512,android.graphics.Bitmap.Config.ARGB_8888)
         for (y in 0 until 512) for (x in 0 until 512)
             bitmap.setPixel(x,y,if (matrix[x,y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
-        val target = try { decodeTarget(bitmap) } finally { bitmap.recycle() }
+        return try { decodeTarget(bitmap) } finally { bitmap.recycle() }
+    }
+    @Test fun relayQrIsSeparateFromDirectTargetsAndDoesNotExposeTheToken() {
+        val peer = "mr1-"+"12".repeat(32)
+        val key = "a5".repeat(32)
+        val token = "A".repeat(42)+"E"
+        val code = "mini-remote:relay:1:192.0.2.42:47324:$token:$peer:$key"
+        val target = scanCode(code)
+        assertTrue(target.relay == code)
+        assertFalse(target.toString().contains(token))
+        assertEquals(peer,target.peer)
+        val parsed = RelayTarget.parse(code)
+        assertEquals("192.0.2.42:47324",parsed.address)
+        assertEquals(key,parsed.binding)
+        assertFalse(parsed.saved)
+        assertTrue(runCatching { RelayTarget.parse(code.replace(":relay:",":host:")) }.isFailure)
+    }
+    @Test fun scanConnectionCodeAndConfirmBeforeSharing() {
+        val peer = "mr1-"+"12".repeat(32)
+        val code = "mini-remote:connect:1:192.0.2.42:$peer"
+        val target = scanCode(code)
         assertEquals(TargetCode("192.0.2.42",peer),target)
         val own=context.packageName+".received"
         for (bad in listOf("file:///tmp/not-shared","content://$own/secret","https://example.invalid")) {

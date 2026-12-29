@@ -18,6 +18,7 @@ pub struct ViewerState {
     pending: Option<(u64, TextOp, u32, Instant)>,
 }
 pub struct Context<'a> {
+    pub control: mini_core::control::Status,
     pub peer: &'a Peer,
     pub list: &'a [Display],
     pub dual: bool,
@@ -41,6 +42,7 @@ fn input(q: &Value, ctx: &mut Context<'_>) -> Result<Vec<Msg>> {
         if e.get("scan").is_some() {
             let scan = serde_json::from_value(e["scan"].clone())?;
             out.push(Msg::Key {
+                lease: ctx.control.lease(),
                 epoch,
                 id,
                 scan,
@@ -53,6 +55,7 @@ fn input(q: &Value, ctx: &mut Context<'_>) -> Result<Vec<Msg>> {
             let y = serde_json::from_value(e["y"].clone())?;
             *ctx.seq += 1;
             out.push(Msg::Mouse {
+                lease: ctx.control.lease(),
                 epoch,
                 id,
                 x,
@@ -121,9 +124,14 @@ impl ViewerState {
             }
         }
     }
+    pub fn invalidate_input(&mut self) {
+        if let Some((id, ..)) = self.pending {
+            self.complete(id, "stale_frame", "", 0, false);
+        }
+    }
     fn command(&mut self, q: &Value, ctx: &mut Context<'_>, request: u64) -> Value {
         let (w, h) = self.size;
-        let generation = format!("{:x}-{}", self.started, ctx.epoch);
+        let generation = format!("{:x}-{}-{}", self.started, ctx.epoch, ctx.control.version);
         let op = q["cmd"].as_str().unwrap_or("");
         let invalid = json!({"error":"invalid_args","message":"无效的控制参数"});
         ctx.stats["generation"] = json!(generation);
@@ -132,7 +140,10 @@ impl ViewerState {
         ctx.stats["text_supported"] = ctx.peer.text.into();
         if ctx.peer.view_only() {
             ctx.stats["input_ready"] = false.into();
-            if matches!(op, "client.input" | "client.select" | "client.text") {
+            if matches!(
+                op,
+                "client.input" | "client.select" | "client.text" | "client.control"
+            ) {
                 return json!({"error":"read_only","message":"仅观看，不能操作对方桌面"});
             }
         }
@@ -140,10 +151,28 @@ impl ViewerState {
             return ctx.stats.take();
         }
         if op == "client.displays" {
-            return json!({"displays":ctx.list,"dual":ctx.dual,"view":ctx.stats["view"],"selected":ctx.selected,"input_ready":ctx.ready&&!ctx.peer.view_only()});
+            return json!({"displays":ctx.list,"dual":ctx.dual,"view":ctx.stats["view"],"selected":ctx.selected,"input_ready":ctx.ready&&ctx.control.owns()});
         }
         if !ctx.ready {
             return json!({"error":"not_ready","message":"等待首帧和选屏确认"});
+        }
+        if op == "client.control" {
+            let Ok(action) = serde_json::from_value(q["action"].clone()) else {
+                return invalid;
+            };
+            if !ctx.control.allows(action) {
+                return json!({"error":"busy","message":"当前不能切换控制权","control":ctx.control});
+            }
+            let m = Msg::InputRequest {
+                epoch: ctx.epoch,
+                version: ctx.control.version,
+                action,
+            };
+            return if ctx.peer.send(&m).is_ok() {
+                json!({"requested":true})
+            } else {
+                json!({"error":"failed","message":"控制通道不可用"})
+            };
         }
         if op == "client.select" {
             let Ok(id) = serde_json::from_value::<u32>(q["display"].clone()) else {
@@ -159,6 +188,9 @@ impl ViewerState {
         }
         if q["generation"] != generation {
             return json!({"error":"stale_frame","message":"视图已变化，请重新截图"});
+        }
+        if matches!(op, "client.input" | "client.text") && !ctx.control.owns() {
+            return json!({"error":"busy","message":"当前没有控制权","control":ctx.control});
         }
         match op {
             "client.text" => {
@@ -187,6 +219,7 @@ impl ViewerState {
                 if ctx
                     .peer
                     .send(&Msg::Text {
+                        lease: ctx.control.lease(),
                         epoch: ctx.epoch,
                         id: ctx.selected,
                         request,

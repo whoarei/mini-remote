@@ -44,8 +44,11 @@ pub fn configure(action: &str) -> Result<()> {
             let rules: Permissions = serde_json::from_value(raw["permissions"].clone())?;
             let _password: Option<PasswordFile> = serde_json::from_value(raw["password"].clone())?;
             let scope: direct::ControlScope = serde_json::from_value(raw["scope"].clone())?;
+            let relay: Option<mini_core::relay::Host> =
+                serde_json::from_value(raw["relay"].clone())?;
             rules.validate()?;
             scope.validate()?;
+            anyhow::ensure!(relay.is_none() || scope.0.is_none());
             anyhow::ensure!(
                 mini_core::access::valid_key(&keys.public)
                     && !rules.paused
@@ -53,6 +56,20 @@ pub fn configure(action: &str) -> Result<()> {
                     && rules.devices.len() == rules.allowed().len()
             );
             mini_core::identity::use_service_snapshot(raw["identity"].clone())?;
+        }
+        "--relay-invite" | "--relay-qr" => {
+            let (host, binding): (mini_core::relay::Host, String) =
+                serde_json::from_str(&input()?)?;
+            let invite = if action == "--relay-qr" {
+                mini_core::relay::invitation_qr(&host, &binding)?
+            } else {
+                mini_core::relay::invitation(&host, &binding)?
+            };
+            println!("{}", json!(invite));
+        }
+        "--relay-status" => {
+            let host: mini_core::relay::Host = serde_json::from_str(&input()?)?;
+            println!("{}", host.online()?);
         }
         "--storage" => {
             let mut line = String::new();

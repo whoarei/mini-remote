@@ -19,6 +19,7 @@ mod help;
 mod host_access;
 mod host_session;
 mod policy_edit;
+mod relay;
 #[cfg(windows)]
 mod session_service;
 #[cfg(windows)]
@@ -141,12 +142,18 @@ enum Activity {
     Viewing(usize),
 }
 
+#[derive(PartialEq, Eq)]
+enum ControlTarget {
+    Direct(std::net::Ipv4Addr),
+    Relay(String),
+}
+
 #[derive(Default)]
 struct ViewSession {
     // The slot remains reserved while a trusted connection is rediscovered.
     pipe: Option<std::process::ChildStdin>,
     pid: Option<u32>,
-    control_ip: Option<std::net::Ipv4Addr>,
+    target: Option<ControlTarget>,
     cancelled: Arc<AtomicBool>,
 }
 impl ViewSession {
@@ -164,15 +171,15 @@ struct Sessions {
     viewers: BTreeMap<String, ViewSession>,
 }
 impl Sessions {
-    fn claim_address(&mut self, id: &str, ip: std::net::Ipv4Addr) -> Result<Option<String>> {
+    fn claim_target(&mut self, id: &str, target: ControlTarget) -> Result<Option<String>> {
         if let Some((existing, _)) = self
             .viewers
             .iter()
-            .find(|(key, viewer)| key.as_str() != id && viewer.control_ip == Some(ip))
+            .find(|(key, viewer)| key.as_str() != id && viewer.target.as_ref() == Some(&target))
         {
             return Ok(Some(existing.clone()));
         }
-        self.viewers.get_mut(id).context("会话已结束")?.control_ip = Some(ip);
+        self.viewers.get_mut(id).context("会话已结束")?.target = Some(target);
         Ok(None)
     }
 
@@ -361,6 +368,7 @@ fn view_loop(
     status: tauri::ipc::Channel<String>,
 ) -> Result<String> {
     request.client_id = id.to_string();
+    request.prepare_relay()?;
     let mut deadline = Instant::now();
     let mut retried_handshake = false;
     let mut resumed_update = false;
@@ -370,7 +378,12 @@ fn view_loop(
             if cancelled.load(Ordering::SeqCst) {
                 return Ok("closed".into());
             }
-            if let Some(existing) = SESSION.lock().unwrap().claim_address(id, ip)? {
+            let target = if request.relay.is_some() {
+                ControlTarget::Relay(request.expected.clone())
+            } else {
+                ControlTarget::Direct(ip)
+            };
+            if let Some(existing) = SESSION.lock().unwrap().claim_target(id, target)? {
                 return Ok(format!("existing {existing}"));
             }
             if request.retry_ms > 0 {
@@ -384,6 +397,10 @@ fn view_loop(
             return Ok("closed".into());
         }
         if result == "restarting" {
+            ensure!(
+                request.relay.is_none(),
+                "对方正在更新，完成后请使用中继连接码重新连接"
+            );
             // A restarted listener has no transport-retry ticket. Wait for
             // the desktop, then perform one normal, pinned trusted login.
             ensure!(!resumed_update, "对方再次重启，请手动连接");
@@ -454,7 +471,10 @@ fn view_loop(
             .send("RETRYING".into())
             .map_err(|_| anyhow::anyhow!("主窗口已关闭"))?;
         // Discovery can change the address, never the saved identity.
-        if let Ok(devices) = desktop::nearby() {
+        if request.relay.is_some() {
+            // Never probe the relay as a desktop or switch to a LAN route.
+            std::thread::sleep(Duration::from_millis(900));
+        } else if let Ok(devices) = desktop::nearby() {
             if let Some(found) = devices.iter().find(|d| {
                 (d.trust_status || d.trusted) && d.id.as_deref() == Some(request.id.as_str())
             }) {
@@ -745,6 +765,10 @@ fn main() {
             host_access::access_status,
             host_access::access_change,
             host_access::set_access_paused,
+            relay::inspect_relay,
+            relay::inspect_registration,
+            relay::relay_invitation,
+            relay::relay_status,
             conversation::chat,
             conversation::chat_action,
             conversation::chat_file_bytes,
@@ -797,14 +821,27 @@ mod tests {
         }
         let b = "192.168.1.2".parse()?;
         let c = "192.168.1.3".parse()?;
-        assert_eq!(sessions.claim_address("c1", b)?, None);
-        assert_eq!(sessions.claim_address("c1", b)?, None);
-        assert_eq!(sessions.claim_address("c2", b)?.as_deref(), Some("c1"));
-        assert_eq!(sessions.claim_address("c2", c)?, None);
+        use ControlTarget::{Direct, Relay};
+        assert_eq!(sessions.claim_target("c1", Direct(b))?, None);
+        assert_eq!(sessions.claim_target("c1", Direct(b))?, None);
+        assert_eq!(
+            sessions.claim_target("c2", Direct(b))?.as_deref(),
+            Some("c1")
+        );
+        assert_eq!(sessions.claim_target("c2", Direct(c))?, None);
         sessions.viewers.get_mut("c1").unwrap().stop()?;
-        assert_eq!(sessions.claim_address("c2", b)?.as_deref(), Some("c1"));
+        assert_eq!(
+            sessions.claim_target("c2", Direct(b))?.as_deref(),
+            Some("c1")
+        );
+        assert_eq!(sessions.claim_target("c1", Relay("A".into()))?, None);
+        assert_eq!(sessions.claim_target("c2", Relay("B".into()))?, None);
+        assert_eq!(
+            sessions.claim_target("c2", Relay("A".into()))?.as_deref(),
+            Some("c1")
+        );
         sessions.viewers.remove("c1");
-        assert_eq!(sessions.claim_address("c2", b)?, None);
+        assert_eq!(sessions.claim_target("c2", Direct(b))?, None);
         Ok(())
     }
 }

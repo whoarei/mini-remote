@@ -235,7 +235,7 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
         if (r[1] <= 0 || !r[2] || std::find(members.begin(), members.end(), unsigned(r[1])) != members.end())
             return -1;
         auto slot = std::find(members.begin(), members.end(), 0u);
-        if (slot == members.end() || !win_bar(r[1], r[2], endByUser, false))
+        if (slot == members.end() || !win_bar(r[1], r[2], endByUser, false, r[3] == 1))
             return -1;
         *slot = r[1];
         return 0;
@@ -269,6 +269,12 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
                 memcpy(out, &hint, sizeof(hint));
                 return sizeof(hint);
             }
+        }
+        if (r[2] == 1 && r[3] >= 0) {
+            // Explicit opt-in, so an old polling client never sees 8 bytes.
+            const unsigned snapshot[] = {win_bar_priority(unsigned(r[3])), 0};
+            memcpy(out, snapshot, sizeof(snapshot));
+            return sizeof(snapshot);
         }
         return 0;
     default:

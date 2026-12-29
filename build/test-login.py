@@ -220,6 +220,17 @@ def shared_profile():
         assert check([],version)['password'] == record
         assert check(meta['devices'],None)['password'] is None
         assert check(meta['devices'],version)['permissions']['devices'] == {key:'Office'}
+        with patch.dict(user, relay='test-only-registration'):
+            mask = dict(devices=meta['devices'],password=version)
+            assert 'relay' not in resident.desktop_policy(user,meta,mask)
+            with patch.dict(meta,relay_hash=router.relay_hash(user['relay'])):
+                assert resident.desktop_policy(user,meta,mask)['relay'] == user['relay']
+                with patch.dict(meta,restricted=True):
+                    assert 'relay' not in resident.desktop_policy(user,meta,mask)
+                with patch.dict(user,relay='different'):
+                    assert 'relay' not in resident.desktop_policy(user,meta,mask)
+                with patch.dict(user,paused=True):
+                    assert resident.desktop_policy(user,meta,mask) is None
         with patch.dict(user,listen={'mode':'all'}):
             assert resident.desktop_policy(user,meta,dict(devices=meta['devices'],password=version)) is None
         with patch.dict(user,listen={'mode':'selected','ids':['test0']}):

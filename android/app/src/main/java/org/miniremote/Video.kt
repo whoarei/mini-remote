@@ -45,6 +45,7 @@ internal class Video(
     private val info = MediaCodec.BufferInfo()
     @Volatile private var attempt = 0
     @Volatile private var accepting = false
+    @Volatile private var visibleLease = 0L
     @Volatile private var awaiting: Pair<Long, Long>? = null
 
     // Software decoders may omit OnFrameRendered. Ignore texture updates from
@@ -63,6 +64,12 @@ internal class Video(
     private fun JSONObject.motion() = optString("op") == "mouse" && optInt("button") == 0
     @Synchronized fun post(value: JSONObject) {
         if (stopped.get() || !accepting) return
+        val lease = visibleLease
+        if (lease != 0L && !value.has("lease")) {
+            when (value.optString("op")) {
+                "mouse", "key", "text" -> value.put("lease", lease)
+            }
+        }
         val last = pending.peekLast()
         if (value.motion() && last != null && last.motion() && last.optLong("epoch") == value.optLong("epoch")) {
             // Remove that exact item only. The worker may already have consumed it.
@@ -84,7 +91,16 @@ internal class Video(
     }
     private fun emit(data: JSONObject) {
         val current = attempt
-        main.post { if (!stopped.get() && attempt == current) report(data) }
+        main.post {
+            if (stopped.get() || attempt != current) return@post
+            // Stamp input at UI enqueue time, never upgrade queued input when
+            // the worker learns that control has moved to another session.
+            when (data.optString("t")) {
+                "connected" -> visibleLease = 0L
+                "input_state" -> visibleLease = data.getJSONObject("status").getLong("version")
+            }
+            report(data)
+        }
     }
 
     fun start(surface: Surface, login: JSONObject): Thread {

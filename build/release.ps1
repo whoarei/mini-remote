@@ -54,7 +54,10 @@ try {
  if ($Target -ne 'host'){
     Get-BuildArchive nsis-3.13.zip ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13'
     tar -xf .cache/nsis-3.13.zip -C .cache
-    cargo build -p mini-remote -p mrctl --release --locked -j 3
+    cargo build -p mini-remote -p mrctl -p mini-relay --release --locked -j 3
+    # Relay deployments are independent. Never install the relay on a desktop
+    # or add it to the auto-updater's client inventory.
+    Compress-Archive -LiteralPath 'target/release/mini-relay.exe','docs/relay.md' -DestinationPath (Join-Path $out "mini-relay_${version}_windows-x64.zip") -Force
     # Only inventory files deliberately staged for this build. A previous
     # release or user-added files in the runnable copy must never ship.
     $stagingRoot=(Resolve-Path -LiteralPath .cache).Path
@@ -82,5 +85,5 @@ try {
     if ($built.Parent.FullName -ne $stagingRoot -or $built.Name -notmatch '^package-[0-9a-f]{32}$' -or $built.LinkType) {throw 'Unexpected staging path'}
     Remove-Item -LiteralPath $built.FullName -Recurse -Force
  }
- Get-ChildItem -File -Path "$out/mini-remote_${version}_*","$out/mini-remote-help.html" | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" } | Set-Content -Encoding ascii "$out/SHA256SUMS"
+ Get-ChildItem -File -Path "$out/mini-remote_${version}_*","$out/mini-relay_${version}_*","$out/mini-remote-help.html" | ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" } | Set-Content -Encoding ascii "$out/SHA256SUMS"
 } finally { Pop-Location }

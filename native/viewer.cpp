@@ -35,7 +35,9 @@ void check(HRESULT hr) {
 }
 struct Event {
     int type, a, b, c, d;
+    uint32_t version;
 };
+uint32_t inputVersion = 0;
 std::deque<Event> events;
 std::mutex eventLock;
 // The UI and command readers can outlive an individual decoder.
@@ -53,6 +55,7 @@ constexpr UINT ChangeView = WM_APP + 1, UpdateStatus = WM_APP + 2, Finish = WM_A
 constexpr UINT UpdateAudio = WM_APP + 4, UpdateTheme = WM_APP + 5;
 constexpr UINT UpdateDesktop = WM_APP + 6;
 constexpr UINT UpdatePointer = WM_APP + 7;
+constexpr UINT UpdateControl = WM_APP + 8;
 struct SoundMenu {
     int generation = 0, selected = -2;
     std::wstring current = L"远端未提供声音";
@@ -64,6 +67,7 @@ std::mutex themeLock;
 std::wstring pendingIcon;
 DWORD pendingAccent = 0x92baff;
 void emit(Event e) {
+    e.version = inputVersion;
     std::lock_guard<std::mutex> guard(eventLock);
     if (e.type == 1 && e.c == 0 && !events.empty() && events.back().type == 1 && events.back().c == 0)
         events.pop_back();
@@ -360,6 +364,32 @@ bool applyPointer(bool client = false) {
     return handled;
 }
 LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == UpdateControl) {
+        const auto version = uint32_t(uint64_t(wp) >> 32);
+        const int mode = LOWORD(wp);
+        const bool granted = mode == Owner && mouseGate.claiming;
+        const bool lost = inputMode == Owner && mode != Owner;
+        if (version != inputVersion || mode != inputMode) {
+            const auto before = mouseGate;
+            resetInput();
+            if (granted) {
+                mouseGate.active = mouseGate.waitMotion = true;
+                mouseGate.lastX = before.lastX;
+                mouseGate.lastY = before.lastY;
+            }
+        }
+        inputMode = mode;
+        inputVersion = version;
+        inputOwner = uint64_t(lp);
+        if (lost)
+            reveal();
+        if (mode == Watch)
+            positionDock();
+        else
+            InvalidateRect(dock, nullptr, FALSE);
+        redrawTitle();
+        return 0;
+    }
     if (m == UpdatePointer) {
         applyPointer();
         return 0;
@@ -426,6 +456,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
             return HTCAPTION;
         return HTCLIENT;
     }
+    if (m == WM_MOUSELEAVE || m == WM_NCMOUSEMOVE)
+        leaveImage();
     if (m == WM_MOUSELEAVE && titleHover) {
         titleHover = 0;
         redrawTitle();
@@ -451,6 +483,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         }
     }
     if (m == UpdateDesktop) {
+        resetInput();
         allow = viewReady = false;
         switchingDesktop = true;
         menu = 0;
@@ -465,6 +498,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (m == ChangeView) {
+        resetInput();
         layoutWidth = std::clamp(int(LOWORD(wp)), 1, 3840);
         layoutHeight = std::clamp(int(HIWORD(wp)), 1, 2160);
         int next = LOWORD(lp);
@@ -523,6 +557,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (m == WM_ENTERSIZEMOVE) {
+        resetInput();
         dragStart = GetTickCount64();
         emit({4});
         emit({5});
@@ -551,11 +586,14 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (m == WM_KILLFOCUS || m == WM_CANCELMODE) {
-        ctrlScan = wheelCarry = 0;
-        ctrlSent = ctrlLocal = false;
+        resetInput();
         std::fill_n(localKeys, 256, false);
         menu = 0;
         positionDock();
+        emit({4});
+    }
+    if (m == WM_CAPTURECHANGED && mouseGate.buttons) {
+        mouseGate = {};
         emit({4});
     }
     if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)) {
@@ -582,19 +620,19 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
             running = false;
             return 0;
         }
-        if (settingsPanel()) {
+        if (menu || !ownsInput() || !allow) {
             // Consume the matching release even if the user closes the panel first.
             if (wp < 256)
                 localKeys[wp] = down;
             return 0;
         }
-        if (allow)
+        if (allow && ownsInput())
             emit({2, int((lp >> 16) & 511), down});
         return 0;
     }
     if (m == WM_MOUSEWHEEL && zoomWheel(wp, lp))
         return 0;
-    if (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST && allow && !dragStart) {
+    if (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST && allow && !dragStart && !menu) {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         if (m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL)
             ScreenToClient(hwnd, &p);
@@ -632,24 +670,71 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         RECT bounds;
         GetClientRect(viewport, &bounds);
         OffsetRect(&bounds, 0, top());
-        if (!PtInRect(&area, p) || !PtInRect(&bounds, p)) {
-            if (!down && btn) {
+        if (m == WM_MOUSEMOVE)
+            leave(hwnd);
+        if (!PtInRect(&area, p) || !PtInRect(&bounds, p) ||
+            (!hidden && GetForegroundWindow() != hwnd)) {
+            if (!down && btn && mouseGate.buttons) {
+                resetInput();
                 emit({4});
-                ReleaseCapture();
+            }
+            leaveImage();
+            return 0;
+        }
+        const int x = int((p.x - area.left) * 65535 / std::max(1L, area.right - area.left - 1));
+        const int y = int((p.y - area.top) * 65535 / std::max(1L, area.bottom - area.top - 1));
+        if (view == 0 && selected != (x < 32768 ? 1 : 2)) {
+            leaveImage();
+            if (btn == 1 && down && !mouseGate.buttons) {
+                resetInput();
+                emit({14, x < 32768 ? 1 : 2});
+            } else if (btn && !down && mouseGate.buttons) {
+                resetInput();
+                emit({4});
             }
             return 0;
         }
-        if (btn && down)
-            flushCtrl();
-        if (btn && btn <= 3) {
+        if (!ownsInput()) {
+            mouseGate.lastX = dip(p.x);
+            mouseGate.lastY = dip(p.y);
+            if (btn == 1 && down && canClaim()) {
+                mouseGate.claiming = true;
+                emit({13, 1});
+                leave(hwnd);
+            } else if (btn && down && btn <= 3)
+                reveal();
+            return 0;
+        }
+        const bool wasActive = mouseGate.active;
+        if (btn == 0) {
+            if (!mouseGate.move(dip(p.x), dip(p.y), GetTickCount64(), preferences.mouseDelay))
+                return 0;
+        } else if (btn <= 3) {
+            const unsigned bit = 1u << btn;
             if (down) {
+                leave(hwnd);
+                mouseGate.active = true;
+                mouseGate.waitMotion = false;
+                mouseGate.buttons |= bit;
                 SetFocus(hwnd);
                 SetCapture(hwnd);
-            } else
-                ReleaseCapture();
+            } else {
+                // A claim, display selection or local menu may have consumed
+                // the corresponding press. An orphan up also moves the cursor.
+                if (!(mouseGate.buttons & bit))
+                    return 0;
+                mouseGate.buttons &= ~bit;
+                if (!mouseGate.buttons)
+                    ReleaseCapture();
+            }
+        } else if (!mouseGate.active) {
+            return 0;
         }
-        emit({1, int((p.x - area.left) * 65535 / std::max(1L, area.right - area.left - 1)),
-              int((p.y - area.top) * 65535 / std::max(1L, area.bottom - area.top - 1)), btn, down});
+        if (wasActive != mouseGate.active)
+            InvalidateRect(dock, nullptr, FALSE);
+        if (btn && down)
+            flushCtrl();
+        emit({1, x, y, btn, down});
         return 0;
     }
     return DefWindowProcW(hwnd, m, wp, lp);
@@ -930,6 +1015,9 @@ extern "C" void viewer_theme(uint32_t rgb, const wchar_t *file) {
 extern "C" void viewer_status(int id, int fps, int rtt, int active, uint32_t kbps) {
     PostMessageW(window, UpdateStatus, MAKEWPARAM(active ? id : 0, fps),
                  LPARAM((uint64_t(kbps) << 16) | uint16_t(rtt)));
+}
+extern "C" void viewer_control(int mode, uint32_t version, uint64_t owner) {
+    PostMessageW(window, UpdateControl, WPARAM((uint64_t(version) << 32) | uint32_t(mode)), LPARAM(owner));
 }
 extern "C" HANDLE viewer_wake() { return eventReady.get(); }
 extern "C" void viewer_notify() { wakeViewer(); }

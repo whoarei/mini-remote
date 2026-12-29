@@ -26,6 +26,8 @@ internal class RemoteDisplay(context: Context, private val remote: Remote) :
     private var surface: Surface? = null
     private var epoch = 0L
     private var touchEpoch = -1L
+    private val mouseGate = MouseGate()
+    private var claimButtonDown = false
     private var multi = false
     private var drag = false
     private var touching = false
@@ -48,13 +50,17 @@ internal class RemoteDisplay(context: Context, private val remote: Remote) :
     }
     fun virtualButton(code: Int) {
         if (!remote.enabled || touching || drag || buttons != 0 || code !in 1..3 || epoch != remote.epoch) return
+        if (!remote.ownsInput) {
+            if (remote.canClaim && code == 1) remote.requestControl("claim")
+            return
+        }
         if (remote.holding) return
         touchEpoch = epoch
         mouse(code,true)
         mouse(code,false)
     }
     fun toggleHold() {
-        if (!remote.enabled || buttons != 0 || touching || drag || epoch != remote.epoch) return
+        if (!remote.enabled || !remote.ownsInput || buttons != 0 || touching || drag || epoch != remote.epoch) return
         touchEpoch = epoch
         remote.holding = !remote.holding
         mouse(1,remote.holding)
@@ -148,12 +154,13 @@ internal class RemoteDisplay(context: Context, private val remote: Remote) :
         } else cursor.invalidate()
     }
     private fun mouse(button: Int, down: Boolean) {
-        if (touchEpoch != epoch || !remote.enabled) return
+        if (touchEpoch != epoch || !remote.enabled || !remote.ownsInput) return
         remote.video.post(command("mouse", "epoch" to epoch, "button" to button,
             "x" to map.remoteX, "y" to map.remoteY, "down" to down))
         cursor.invalidate()
     }
-    private fun target(e: MotionEvent) = !remote.direct || map.direct(e.x, e.y)
+    private fun target(e: MotionEvent) = !remote.direct ||
+        if (remote.ownsInput) map.direct(e.x, e.y) else map.contains(e.x, e.y)
     private fun press(e: MotionEvent, button: Int) {
         if (!multi && target(e)) {
             mouse(button, true)
@@ -190,6 +197,7 @@ internal class RemoteDisplay(context: Context, private val remote: Remote) :
     private var lastX = 0f
     private var lastY = 0f
     private fun move(e: MotionEvent, release: Boolean = false) {
+        if (!remote.ownsInput) return
         if (remote.direct) {
             if (drag) map.dragTo(e.x, e.y)
             else if (!map.direct(e.x, e.y)) return
@@ -208,6 +216,10 @@ internal class RemoteDisplay(context: Context, private val remote: Remote) :
     override fun performClick(): Boolean {
         super.performClick()
         if (!remote.enabled) return false
+        if (!remote.ownsInput) {
+            if (remote.canClaim) remote.requestControl("claim")
+            return true
+        }
         touchEpoch = epoch
         mouse(1, true)
         mouse(1, false)
@@ -216,7 +228,13 @@ internal class RemoteDisplay(context: Context, private val remote: Remote) :
 
     private var buttons = 0
     private var wheel = 0f
+    fun ownershipChanged(owner: Boolean) {
+        val activate = owner && mouseGate.claiming
+        cancelInput()
+        mouseGate.active = activate
+    }
     fun cancelInput() {
+        mouseGate.leave()
         touching = false
         remote.holding = false
         dismissLens()
@@ -236,10 +254,38 @@ internal class RemoteDisplay(context: Context, private val remote: Remote) :
 
     private fun externalMouse(e: MotionEvent): Boolean {
         if (!remote.enabled || remote.holding || touching) return false
-        val inside = map.direct(e.x, e.y)
+        if (!hasWindowFocus() || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            claimButtonDown = false
+            if (buttons != 0) remote.release() else mouseGate.leave()
+            return true
+        }
+        if (e.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
+            if (buttons == 0) mouseGate.leave()
+            return true
+        }
+        val inside = map.contains(e.x, e.y)
         touchEpoch = epoch
         // Release even after dragging into the letterbox. Never press there.
-        val current = if (e.actionMasked == MotionEvent.ACTION_CANCEL) 0 else e.buttonState
+        val current = e.buttonState
+        // Some mice emit both ACTION_DOWN and ACTION_BUTTON_PRESS. The
+        // acknowledgement may arrive between those two events.
+        if (claimButtonDown) {
+            if (current and MotionEvent.BUTTON_PRIMARY == 0) claimButtonDown = false
+            if (!inside) mouseGate.leave()
+            if (e.actionMasked != MotionEvent.ACTION_MOVE && e.actionMasked != MotionEvent.ACTION_HOVER_MOVE)
+                return true
+        }
+        if (!remote.ownsInput) {
+            if (!inside) mouseGate.leave()
+            else if (remote.canClaim && !mouseGate.claiming &&
+                current and MotionEvent.BUTTON_PRIMARY != 0 &&
+                (e.actionMasked == MotionEvent.ACTION_DOWN || e.actionMasked == MotionEvent.ACTION_BUTTON_PRESS)) {
+                mouseGate.claiming = true
+                claimButtonDown = true
+                remote.requestControl("claim")
+            }
+            return true
+        }
         for (button in 1..3) {
             val flag = when (button) {
                 1 -> MotionEvent.BUTTON_PRIMARY
@@ -247,22 +293,35 @@ internal class RemoteDisplay(context: Context, private val remote: Remote) :
                 else -> MotionEvent.BUTTON_SECONDARY
             }
             if (buttons and flag != 0 && current and flag == 0) {
+                if (inside) map.direct(e.x, e.y)
                 mouse(button,false)
                 buttons = buttons and flag.inv()
             } else if (inside && buttons and flag == 0 && current and flag != 0 &&
                 e.actionMasked in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS)) {
                 buttons = buttons or flag
+                mouseGate.active = true
+                map.direct(e.x, e.y)
                 mouse(button,true)
             }
         }
-        if (!inside) return false
+        if (!inside) {
+            if (buttons == 0) mouseGate.leave()
+            return false
+        }
         if (e.actionMasked == MotionEvent.ACTION_SCROLL) {
+            if (!mouseGate.active) return true
+            map.direct(e.x,e.y)
             wheel += e.getAxisValue(MotionEvent.AXIS_VSCROLL).coerceIn(-8f,8f)
             val steps = wheel.toInt()
             repeat(abs(steps)) { mouse(if (steps > 0) 4 else 5,true) }
             wheel -= steps
         } else if (e.actionMasked == MotionEvent.ACTION_HOVER_MOVE || e.actionMasked == MotionEvent.ACTION_MOVE) {
-            mouse(0,false)
+            val scale = resources.displayMetrics.density
+            if (buttons != 0 || mouseGate.move((e.x/scale).toInt(), (e.y/scale).toInt(),
+                                                e.eventTime, remote.mouseDelay)) {
+                map.direct(e.x,e.y)
+                mouse(0,false)
+            }
         }
         return true
     }
@@ -271,6 +330,7 @@ internal class RemoteDisplay(context: Context, private val remote: Remote) :
         if (!remote.enabled) return true
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) return externalMouse(e)
         if (buttons != 0) return true
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) mouseGate.leave()
         if (e.actionMasked == MotionEvent.ACTION_DOWN) touching = true
         if (remote.holding) {
             // A latched press consumes exactly one stroke. It cannot also generate a tap.

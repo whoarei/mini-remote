@@ -163,6 +163,7 @@ document.addEventListener('keydown',e=>{
   if (e.key!=='F1' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
   e.preventDefault();
   if (e.repeat) return;
+  if ($('#relay').open || $('#relay-qr').open || document.activeElement?.closest('#relay-settings')) return openHelp('relay');
   const dialog=$('dialog[open]');
   const context={audio:'allow-sound',update:'update',diagnostics:'faq',direct:'missing',rename:'controller','device-name':'host',out:'controller',in:'host',settings:'settings',chats:'conversations','conversation-box':'conversations'};
   if (!dialog && document.activeElement?.closest('#access-policy')) return openHelp('trust');
@@ -790,9 +791,9 @@ $('#remove').onclick = async () => {
 // Only the GUI follows the footer selection. CLI callers select by ID or IP.
 const clients = new Map(), picker = $('#client-picker');
 let nextClient = 1;
-function findControl({ip, id, expected}) {
+function findControl({ip, id, expected, relay}) {
   return Array.from(clients.values()).find(c => !c.watch &&
-    ((ip && c.ip === ip) || (id && c.binding === id) || (expected && c.expected === expected)));
+    ((!relay && !c.relay && ip && c.ip === ip) || (id && c.binding === id) || (expected && c.expected === expected)));
 }
 function showControl(c) {
   if (!c) return false;
@@ -811,7 +812,7 @@ function renderClients(selectedId = picker.value) {
   window.hostAccess?.updateAvailability();
   publishState();
   const current = clients.get(selectedId) || all.at(-1);
-  picker.replaceChildren(...all.map(c => new Option(c.id+' · '+(c.ip || '连接中'),c.id)));
+  picker.replaceChildren(...all.map(c => new Option(c.id+' · '+(c.relay ? c.name : c.ip || '连接中'),c.id)));
   picker.hidden = all.length < 2;
   if (current) picker.value = current.id;
   $('#out').classList.toggle('active', connecting);
@@ -942,7 +943,7 @@ function startClient(request, fromCli = false) {
   lastClientError = null;
   const id='c'+nextClient++;
   const c={id,ip:request.ip,binding:request.id,expected:request.expected,
-    state:'connecting',name:request.name,watch:request.mode==='watch'};
+    state:'connecting',name:request.name,watch:request.mode==='watch',relay:!!request.relay};
   clients.set(id,c);
   renderClients(id);
   if (request.mode.startsWith('enroll')) info.textContent='等待对方确认可信设备申请…';

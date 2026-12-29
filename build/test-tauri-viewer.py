@@ -29,7 +29,8 @@ def join(i):
             assert line.strip().split()[1] == os.environ['LAB_IP']
             break
         raise AssertionError(line)
-    stats(p)
+    initial = stats(p)
+    assert initial['input_control'] and (i != 1 or initial['input_ready'])
     return p
 
 
@@ -38,7 +39,7 @@ def stats(p, ready=True):
     for line in p.stdout:
         if line.startswith('CLI 1 '):
             result = json.loads(line.split(' ',2)[2])
-            if result.get('input_ready') is ready:
+            if result.get('view_ready') is ready:
                 size = (1920,1080) if os.getenv('LAB_LAYOUT') == '1' else (640,480)
                 assert (result['width'],result['height']) == size
                 return result
@@ -66,6 +67,7 @@ def layout_test(first):
 
     time.sleep(1.1)
     second = join(2)
+    assert stats(first)['input_ready'] and not stats(second)['input_ready']
     assert command('client.displays')['displays'][1]['x'] == 1920
     for width in (4096, 3840):
         before = [stats(p)['generation'] for p in (first, second)]
@@ -108,6 +110,7 @@ try:
         assert cancelled.wait(timeout=5)==0
         for p, old in zip(viewers,before):
             assert stats(p)['generation'] != old
+        assert sum(stats(p)['input_ready'] for p in (first, second)) == 1
         (Path.home()/'resumed').touch()
         first.wait(timeout=8)
         end = time.monotonic()+3
@@ -122,7 +125,7 @@ try:
         # All viewers share one source IP. Respect the password rate limiter.
         time.sleep(1.1)
         second=join(2)
-        stats(first)
+        assert stats(first)['input_ready'] and not stats(second)['input_ready']
         first.stdin.write('STOP\n')
         assert first.wait(timeout=5)==0
         stats(second)
@@ -139,7 +142,7 @@ try:
         # Same viewer identity, same listener, new primary layout.
         time.sleep(4.1)
         replacement=join(2)
-        stats(replacement)
+        assert stats(replacement)['input_ready']
         (Path.home()/'group-ok').touch()
         print('Login controllers, startup layout change, live RandR and reconnect passed')
     else:

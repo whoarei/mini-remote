@@ -80,11 +80,34 @@ const spec = {
   subtitle: '软件设计说明书', documentId: 'mini-remote-design-book', version,
   eyebrow: 'Windows x64 / Deepin ARM64 / Android',
   introHtml: '<p class="lead">从发现同事的电脑到第一次点击远端桌面，沿一次双屏协助读懂两端的实现。</p>' +
-    '<p class="small">本文对应 v' + version + '，包含双平台远控服务、Android 控制端、后台授权和跨网段访问。正文与插图可离线阅读，源码和专题链接需保留仓库目录。</p>',
+    '<p class="small">本文对应 v' + version + '，包含双平台远控服务、Android 控制端、后台授权和<a href="#17-relay">自建中继架构与技术路线</a>。正文与插图可离线阅读，源码和专题链接需保留仓库目录。</p>',
   sections
 };
-const input = join(root, '.cache/help/design.json');
-const output = join(root, 'dist/mini-remote-design-book.html');
-mkdirSync(join(root, '.cache/help'), {recursive:true});
-writeFileSync(input, JSON.stringify(spec));
-execFileSync(process.execPath, [renderer, '--input', input, '--output', output, '--force'], {stdio:'inherit'});
+function render(name, document) {
+  const input = join(root, '.cache/help', name + '.json');
+  const output = join(root, 'dist', document.documentId + '.html');
+  mkdirSync(join(root, '.cache/help'), {recursive:true});
+  writeFileSync(input, JSON.stringify(document));
+  execFileSync(process.execPath, [renderer, '--input', input, '--output', output, '--force'], {stdio:'inherit'});
+}
+
+// Use the exact same content and figures for the short review copy. Its
+// section links are local, while links to other chapters open the full book.
+const relay = sections.find(s => s.id === '17-relay');
+assert(relay, 'Missing relay design chapter');
+const [intro, ...topics] = relay.html
+  .replaceAll('href="#', 'href="mini-remote-design-book.html#')
+  .split(/<h3 id="[^"]+">([^<]+)<\/h3>/);
+assert(topics.length && topics.length % 2 === 0, 'Expected relay section headings');
+const relaySections = [];
+for (let i = 0; i < topics.length; i += 2) {
+  relaySections.push({id: 'relay-' + (i / 2 + 1), title: topics[i], html: topics[i + 1]});
+}
+render('design', spec);
+render('relay-design', {
+  project: spec.project, title: relay.title, subtitle: '远程控制设计专题',
+  documentId: 'mini-remote-relay-design', version,
+  eyebrow: 'mini-remote / Windows · Deepin · Android',
+  introHtml: intro.replace('<p>', '<p class="lead">'),
+  sections: relaySections
+});

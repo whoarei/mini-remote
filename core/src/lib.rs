@@ -1,6 +1,7 @@
 pub mod access;
 pub mod audio;
 pub mod chat;
+pub mod control;
 pub mod cursor;
 pub mod desktop;
 pub mod device_name;
@@ -9,6 +10,7 @@ pub mod host_policy;
 pub mod identity;
 pub mod local_edit;
 pub mod network;
+pub mod relay;
 pub mod rtc;
 pub mod signaling;
 pub mod storage;
@@ -94,7 +96,17 @@ pub enum TextOp {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Msg {
+    InputState {
+        status: control::Status,
+    },
+    InputRequest {
+        epoch: u32,
+        version: u32,
+        action: control::Action,
+    },
     Text {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lease: Option<u32>,
         epoch: u32,
         id: u32,
         request: u64,
@@ -174,6 +186,8 @@ pub enum Msg {
         id: u32,
     },
     Mouse {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lease: Option<u32>,
         epoch: u32,
         id: u32,
         x: u16,
@@ -183,6 +197,8 @@ pub enum Msg {
         down: bool,
     },
     Key {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lease: Option<u32>,
         epoch: u32,
         id: u32,
         scan: u16,
@@ -238,6 +254,7 @@ mod tests {
         let value = "\\".repeat(1536);
         assert!(valid_text(&value));
         let bytes = serde_json::to_vec(&Msg::Text {
+            lease: Some(u32::MAX),
             epoch: u32::MAX,
             id: 16,
             request: u64::MAX,

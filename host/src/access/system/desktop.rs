@@ -71,6 +71,7 @@ impl Worker {
                 serial,
                 op,
                 value,
+                ..
             } => {
                 let reply = self.text(op, value);
                 self.pipe.write(&Command::Text(user, serial, reply))?;

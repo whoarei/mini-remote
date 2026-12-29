@@ -77,6 +77,7 @@ pub fn reply(line: &str) {
 }
 #[cfg(unix)]
 struct Pending {
+    lease: Option<u32>,
     token: u64,
     request: u64,
     op: TextOp,
@@ -98,6 +99,12 @@ pub struct Transfer {
     pending: Option<Pending>,
 }
 impl Transfer {
+    pub fn pending_lease(&self) -> Option<Option<u32>> {
+        #[cfg(unix)]
+        return self.pending.as_ref().map(|p| p.lease);
+        #[cfg(windows)]
+        None
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         &mut self,
@@ -108,6 +115,7 @@ impl Transfer {
         request: u64,
         op: TextOp,
         value: String,
+        _lease: Option<u32>,
     ) -> Result<()> {
         if (op == TextOp::Pull && !value.is_empty()) || (op != TextOp::Pull && !valid_text(&value))
         {
@@ -155,6 +163,7 @@ impl Transfer {
             let (tx, rx) = mpsc::sync_channel(1);
             REPLIES.lock().unwrap().insert(token, tx);
             self.pending = Some(Pending {
+                lease: _lease,
                 token,
                 request,
                 op,

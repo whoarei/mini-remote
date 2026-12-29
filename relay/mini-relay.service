@@ -1,0 +1,27 @@
+[Unit]
+Description=mini-remote TCP relay
+After=network.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+LoadCredential=office.mrh:/etc/mini-relay/office.mrh
+ExecStart=/usr/local/bin/mini-relay serve 0.0.0.0:47324 %d/office.mrh
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+LimitCORE=0
+TasksMax=512
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

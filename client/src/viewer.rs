@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use mini_core::{
+    control::{Action, Status},
     rtc::Peer,
     telemetry::{init_version, log},
     Msg, Quality, MAX_VIDEO,
@@ -29,6 +30,10 @@ pub fn run(smoke: bool) {
         let _ = std::io::stdin().read_line(&mut password);
         Request {
             ip: line.trim().into(),
+            relay: line
+                .trim()
+                .starts_with("mini-remote:relay:")
+                .then(|| line.trim().to_owned()),
             secret: password.trim_end_matches(['\r', '\n']).into(),
             mode: "password".into(),
             ..Default::default()
@@ -70,6 +75,7 @@ extern "C" {
     fn mini_video_pending(hevc: bool) -> bool;
     fn viewer_video_modes(supported: bool, independent: bool);
     fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32);
+    fn viewer_control(mode: i32, version: u32, owner: u64);
     fn viewer_desktop(count: i32, dual: bool);
     fn viewer_cursor(x: i32, y: i32);
     fn viewer_shape(screen: i32, kind: i32, w: i32, h: i32, x: i32, y: i32, rgba: *const u8);
@@ -123,12 +129,15 @@ impl std::fmt::Display for Lost {
     }
 }
 fn session(request: &Request, smoke: bool) -> Result<()> {
+    if smoke && request.relay.is_some() {
+        mini_core::storage::initialize()?;
+    }
     let (link, local, remote) = request.open()?;
     let identity = link.identity();
     let profile_key = display::device_key(
         identity
             .as_ref()
-            .filter(|(_, verified)| *verified)
+            .filter(|(_, verified)| *verified || request.relay.is_some())
             .map(|(key, _)| key.as_str()),
         &request.id,
         remote,
@@ -172,7 +181,12 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     };
     if !smoke {
         let id: Vec<_> = request.client_id.encode_utf16().chain([0]).collect();
-        let address: Vec<_> = remote.to_string().encode_utf16().chain([0]).collect();
+        let address = if request.relay.is_some() {
+            format!("中继 · {remote}")
+        } else {
+            remote.to_string()
+        };
+        let address: Vec<_> = address.encode_utf16().chain([0]).collect();
         unsafe { viewer_identity(id.as_ptr(), address.as_ptr()) };
         if let Ok(value) = std::env::var("MINI_REMOTE_WINDOW_THEME") {
             if let Ok(theme) = value.parse() {
@@ -190,6 +204,15 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let mut options = project(preferred);
     unsafe { viewer_video_modes(peer.video_modes, peer.picture_controls) };
     native(unsafe { viewer_init(list.len() as i32, dual as i32, hidden as i32, &prefs) })?;
+    let mut control = Status::initial(peer.input_control, peer.view_only());
+    let initial_mode = if peer.view_only() {
+        8
+    } else if peer.input_control {
+        control.mode as i32
+    } else {
+        0
+    };
+    unsafe { viewer_control(initial_mode, 0, 0) };
     let _v = Viewer {
         prefs,
         key: (!smoke).then_some(profile_key),
@@ -249,7 +272,6 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let mut need_ack = false;
     let mut first = 0;
     let mut key_focus = true;
-    let mut suppress = false;
     let mut seq = 0;
     let mut ping = t;
     let mut pong = t;
@@ -272,6 +294,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let mut shapes = mini_core::cursor::Receiver::default();
     let mut cursor_after = t;
     let mut recovering = false;
+    let mut input_stalled = false;
     let mut recovery_count = 0;
     let mut last_loop = t;
     // Exercise a suspended video consumer in the headless regression test only.
@@ -299,7 +322,13 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             let _ = peer.send(&Msg::Stop);
             return Ok(());
         }
-        peer.pump().context(Lost { switching })?;
+        peer.pump().map_err(|e| {
+            if request.relay.is_some() && !e.is::<std::io::Error>() {
+                e
+            } else {
+                e.context(Lost { switching })
+            }
+        })?;
         sound.player.pump(&peer);
         let gap = last_loop.elapsed();
         last_loop = Instant::now();
@@ -337,7 +366,6 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     recovering = false;
                     pending = true;
                     need_ack = false;
-                    suppress = false;
                     last_cursor = None;
                     reset_pointer();
                     shapes = Default::default();
@@ -378,6 +406,16 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     last = last_switch;
                     log("desktop_resumed", json!({"epoch":epoch,"display":current}));
                 }
+                Msg::InputState { status } if peer.input_control && status.version != 0 => {
+                    if status.version != control.version {
+                        automation.invalidate_input();
+                    }
+                    if status.owns() && !control.owns() {
+                        key_focus = true;
+                    }
+                    control = status;
+                    unsafe { viewer_control(status.mode as i32, status.version, status.owner) };
+                }
                 Msg::TextResult {
                     request,
                     status,
@@ -387,7 +425,11 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     &status,
                     &value,
                     epoch,
-                    enabled && !pending && !recovering && last.elapsed() < Duration::from_secs(1),
+                    control.owns()
+                        && enabled
+                        && !pending
+                        && !recovering
+                        && last.elapsed() < Duration::from_secs(1),
                 ),
                 Msg::AudioState { .. } => sound.update(&msg),
                 Msg::Ready {
@@ -598,11 +640,37 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             }
         }
         let mut change = None;
+        // A suppressed key-up must not pin a lease indefinitely when only
+        // the local renderer stalls. Never replay input on the next frame.
+        let stalled = enabled && (recovering || last.elapsed() >= Duration::from_secs(1));
+        if stalled != input_stalled {
+            if stalled {
+                peer.send(&Msg::Release)?;
+            }
+            input_stalled = stalled;
+            unsafe {
+                viewer_status(
+                    selected as i32,
+                    fps,
+                    rtt,
+                    (enabled && !stalled) as i32,
+                    kbps,
+                )
+            };
+        }
         if stat.elapsed() >= Duration::from_secs(1) {
             let seconds = stat.elapsed().as_secs_f64();
             fps = (presented as f64 / seconds).round() as i32;
             kbps = (video_bytes as f64 * 0.008 / seconds).round() as u32;
-            unsafe { viewer_status(selected as i32, fps, rtt, enabled as i32, kbps) };
+            unsafe {
+                viewer_status(
+                    selected as i32,
+                    fps,
+                    rtt,
+                    (enabled && !stalled) as i32,
+                    kbps,
+                )
+            };
             if !smoke {
                 // The viewer may outlive the launcher and its status pipe.
                 let _ = writeln!(std::io::stdout(), "STATS {fps} {rtt}");
@@ -636,6 +704,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             for down in [true, false] {
                 seq += 1;
                 peer.send(&Msg::Mouse {
+                    lease: control.lease(),
                     epoch,
                     id: selected,
                     x: 16384,
@@ -645,6 +714,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     down,
                 })?;
                 peer.send(&Msg::Key {
+                    lease: control.lease(),
                     epoch,
                     id: selected,
                     scan: 30,
@@ -652,6 +722,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 })?;
             }
             peer.send(&Msg::Key {
+                lease: control.lease(),
                 epoch,
                 id: selected,
                 scan: 42,
@@ -689,7 +760,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             stall = 0;
         }
         loop {
-            let mut event = [0; 5];
+            let mut event = [0; 6];
             match unsafe { viewer_poll(event.as_mut_ptr()) } {
                 -1 => {
                     let _ = peer.send(&Msg::Stop);
@@ -721,7 +792,10 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             if smoke {
                 continue;
             }
-            let [kind, a, b, c, d] = event;
+            let [kind, a, b, c, d, version] = event;
+            if matches!(kind, 1 | 2 | 13) && version as u32 != control.version {
+                continue;
+            }
             match kind {
                 12 if !switching => {
                     edits.record(preferred, a, b, c, Instant::now());
@@ -734,9 +808,36 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 }
                 4 => {
                     peer.send(&Msg::Release)?;
-                    suppress = false;
                 }
-                1 if enabled && !recovering && last.elapsed() < Duration::from_secs(1) => {
+                13 if enabled && !recovering && last.elapsed() < Duration::from_secs(1) => {
+                    let action = match a {
+                        1 => Action::Claim,
+                        2 => Action::Take,
+                        3 => Action::Yield,
+                        _ => continue,
+                    };
+                    if control.allows(action) {
+                        peer.send(&Msg::InputRequest {
+                            epoch,
+                            version: control.version,
+                            action,
+                        })?;
+                    }
+                }
+                14 if enabled && current == 0 && matches!(a, 1 | 2) && a as u32 != selected => {
+                    peer.send(&Msg::Select {
+                        epoch,
+                        id: a as u32,
+                    })?;
+                    enabled = false;
+                    key_focus = false;
+                    unsafe { viewer_status(0, 0, rtt, 0, 0) };
+                }
+                1 if enabled
+                    && control.owns()
+                    && !recovering
+                    && last.elapsed() < Duration::from_secs(1) =>
+                {
                     let (id, x) = if current == 0 {
                         (
                             if a < 32768 { 1 } else { 2 },
@@ -745,21 +846,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     } else {
                         (current, a as u16)
                     };
-                    if suppress {
-                        if c != 0 && d == 0 {
-                            suppress = false
-                        }
-                        continue;
-                    }
                     if id != selected {
-                        if c == 1 && d != 0 {
-                            peer.send(&Msg::Select { epoch, id })?;
-                            enabled = false;
-                            key_focus = false;
-                            suppress = true;
-                        } else if c > 0 && d == 0 {
-                            peer.send(&Msg::Release)?;
-                        }
                         continue;
                     }
                     if c > 0 && d != 0 {
@@ -767,6 +854,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     }
                     seq += 1;
                     peer.send(&Msg::Mouse {
+                        lease: control.lease(),
                         epoch,
                         id,
                         x,
@@ -780,22 +868,20 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     unsafe { viewer_cursor(-1, 0) }
                 }
                 2 if enabled
+                    && control.owns()
                     && !recovering
                     && key_focus
                     && last.elapsed() < Duration::from_secs(1) =>
                 {
                     peer.send(&Msg::Key {
+                        lease: control.lease(),
                         epoch,
                         id: selected,
                         scan: a as u16,
                         down: b != 0,
                     })?
                 }
-                _ => {
-                    if kind == 1 && c != 0 && d == 0 {
-                        suppress = false;
-                    }
-                }
+                _ => (),
             }
         }
         if let Ok(command) = inbox.try_recv() {
@@ -805,11 +891,13 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 && !need_ack
                 && change.is_none()
                 && last.elapsed() < Duration::from_secs(1);
-            let stats = json!({"view":current,"selected":selected,"input_ready":ready,
+            let stats = json!({"view":current,"selected":selected,"input_ready":ready && control.owns(),
+                "view_ready":ready, "control":control, "input_control":peer.input_control,
                 "fps":fps,"rtt_ms":rtt,"kbps":kbps,"codec":if hevc{"h265"}else{"h264"},
                 "quality":quality,"automatic_quality":preferred.quality==display::AUTO,"target_fps":target_fps,"target_mbps":target_mbps,"frame_age_ms":last.elapsed().as_millis()});
             let mut ctx = viewer_cli::Context {
                 peer: &peer,
+                control,
                 epoch,
                 selected,
                 ready,

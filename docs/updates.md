@@ -2,6 +2,14 @@
 
 [设计目录](design/README.md) · [15　构建、发布与在线升级](design/15-update.md)
 
+## 升级到 0.38.0
+
+**建议一起升级控制端和被控端。** 升级前结束传输，保留其他登录方式。Windows 无人值守访问还需更新远控服务，才能在登录和锁屏桌面检测本机键鼠并使用侧栏的收回和暂停按钮。
+
+新版控制端默认在鼠标持续移动 300 毫秒且位移达到 12 个逻辑像素后开始转发位置。旧版被控端显示「旧版共享」。旧控制端连接新版被控端后无法主动接管，失去控制权时请升级控制端，或在其他控制者退出后重新连接。详见[交接与本机优先](design/10-input.md#同一桌面上的控制权)。
+
+原有设备保持直连，升级不会自动启用中继。需要中继时，请按[自建中继说明](relay.md)配置独立服务器。注册码、控制端连接码和长期密码用途不同，不能相互替换。
+
 ## 升级到 0.37.3
 
 请升级 Deepin 25 ARM64（RK3588、X11）被控端。远控期间，系统会临时暂停屏保和自动熄屏计时。多人连接时，最后一位控制者离开后才解除保亮。程序不改写节能设置，异常退出时系统也能释放保亮请求。
@@ -122,6 +130,8 @@ Windows 和 Deepin 的主窗口左上角均显示当前版本。默认在每个�
 | Windows 安装版 | `mini-remote_X.Y.Z_windows-x64-setup.exe`，供手动安装、修复与在线更新，最大 64 MiB |
 | Windows 便携版 | `mini-remote_X.Y.Z_windows-x64.zip`，最大 64 MiB |
 | Deepin | `mini-remote_X.Y.Z_arm64.deb`，最大 128 MiB |
+| Android | `mini-remote-android-X.Y.Z.apk`，正式签名，支持 arm64-v8a 和 x86_64 |
+| 独立中继 | `mini-relay_X.Y.Z_windows-x64.zip`、`mini-relay_X.Y.Z_linux-x64.tar.gz`、`mini-relay_X.Y.Z_linux-arm64.tar.gz`，只需在中继服务器上单独部署 |
 | 使用手册 | `mini-remote-help.html` 同时作为独立附件提供，随程序包更新，无需单独下载 |
 | 完整性 | 文件长度和 SHA-256 必须与该资产的 `size`、`digest` 一致。另附 `SHA256SUMS` 供手动核对 |
 
