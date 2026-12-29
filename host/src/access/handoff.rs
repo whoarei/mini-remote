@@ -254,13 +254,12 @@ pub(super) fn admit(
     origin.validate(policy)?;
     ensure!(ips.contains(&origin.local));
     ensure!(time.epoch > 0 && time.epoch < u32::MAX);
-    let controller = Controller {
-        relayed: origin.relay.is_some(),
-        remote: origin.remote,
-        method: origin.method,
-        device: origin.device,
-        origin: None,
-    };
+    let controller = Controller::from_peer(
+        origin.remote,
+        origin.relay.is_some(),
+        origin.device,
+        origin.method,
+    )?;
     ensure!(!sessions.iter().any(|s| s.controller.matches(&controller)));
     let layout = admission_layout()?;
     ensure!(active() && desktop_state() == desktop);

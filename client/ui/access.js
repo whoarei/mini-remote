@@ -547,7 +547,7 @@ window.hostAccess=(()=>{
   });
   function canMaintain(){
     return (!linuxDesktop||['OPEN','LOCKED'].includes(desktopState))&&
-      !accessBusy&&!sharing&&!connecting&&!hostPaused&&accessPolicy.enabled&&
+      !accessBusy&&!sharing&&!watching()&&!hostPaused&&accessPolicy.enabled&&
       !document.querySelector('dialog[open]')&&!checking;
   }
   const eligible=()=>canMaintain()&&accessPolicy.service==='ready'&&!needsNetworkUpdate(accessPolicy);

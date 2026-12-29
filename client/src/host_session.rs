@@ -74,6 +74,13 @@ impl Session {
         self.activity == Activity::Listening && self.pending.is_none()
     }
 
+    pub fn allows_control(&self) -> bool {
+        matches!(self.activity, Activity::Listening | Activity::Hosting)
+            && self.pending.is_none()
+            && !self.closing
+            && !self.stopped()
+    }
+
     pub fn stop_for_update(&mut self) -> std::io::Result<()> {
         if let Input::Running(pipe) = &mut self.input {
             writeln!(pipe, "UPDATE_STOP")?;
@@ -244,20 +251,21 @@ pub fn share(
     } else {
         Activity::Starting
     };
-    {
+    let combined = {
         let mut sessions = SESSION
             .try_lock()
             .map_err(|_| "正在更新或启动会话，请稍后再试")?;
-        if !sessions.idle() || EXITING.load(Ordering::SeqCst) {
+        if !sessions.can_host(watch.is_some()) || EXITING.load(Ordering::SeqCst) {
             return Err("请先结束当前会话或等待退出".into());
         }
         let mut host = Session::new(activity);
         host.standby = access.is_some();
         sessions.host = Some(host);
         GENERATION.fetch_add(1, Ordering::Release);
-    }
+        sessions.activity()
+    };
     let clear = ClearSession(window.app_handle().clone(), None);
-    tray::activity(window.app_handle(), Some(activity));
+    tray::activity(window.app_handle(), combined);
     let events = status.clone();
     let worker = tauri::async_runtime::spawn_blocking(move || {
         let _clear = clear;
@@ -307,6 +315,14 @@ fn share_worker(
     let standby = access == Some(DesktopMode::Standby);
     let viewing = watch.is_some();
     let requested = request.is_some();
+    if let Some(request) = request.as_ref() {
+        let remote = serde_json::from_value(request["remote"].clone())?;
+        mini_core::control::direction::Direction::Incoming.check(
+            remote,
+            false,
+            request["expected"].as_str(),
+        )?;
+    }
     #[cfg(target_os = "linux")]
     if let Some(request) = request.as_ref() {
         host_access::check_request_source(request)?;
@@ -465,7 +481,8 @@ fn share_worker(
                 active.activity = Activity::Listening;
                 active.pending = None;
             }
-            tray::activity(window.app_handle(), Some(Activity::Listening));
+            let activity = SESSION.lock().unwrap().activity();
+            tray::activity(window.app_handle(), activity);
         }
         if line.starts_with("APPROVE ") {
             if let Some(active) = SESSION.lock().unwrap().host.as_mut() {
@@ -504,7 +521,8 @@ fn share_worker(
                 active.pending = None;
                 active.closing = false;
             }
-            tray::activity(window.app_handle(), Some(activity));
+            let combined = SESSION.lock().unwrap().activity();
+            tray::activity(window.app_handle(), combined);
         }
         if status.send(line).is_err() {
             if let Ok(mut guard) = SESSION.lock() {

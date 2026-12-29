@@ -133,6 +133,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         mini_core::storage::initialize()?;
     }
     let (link, local, remote) = request.open()?;
+    let _direction = mini_core::control::direction::viewer(&link, remote)?;
     let identity = link.identity();
     let profile_key = display::device_key(
         identity

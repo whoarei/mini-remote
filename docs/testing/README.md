@@ -73,6 +73,12 @@ unshare -Urn sh -ec 'ip link set lo up
 
 `sh build/verify-gtk.sh --ui-only` 包含[显示管线回归](../../build/test-linux-display.py)。需要 Xvfb、GTK 3、Python GI、GStreamer GI、基础和 good 插件。测试使用合成像素，检查首帧预滚、红蓝逐帧配对、原始比例、四档锐化、缩放锚点、裁剪、HiDPI、截图与探测网格。下方的双控制端测试另覆盖本地菜单按键隔离、Ctrl 快捷键及协商目标。
 
+### 被控期间控制其他设备
+
+将 `LAB_BIN` 和 `LAB_FRAME` 分别设为本机架构的 mini-host 和一帧 640 × 480 H.264 测试图的绝对路径。运行 `LAB_DEVICES=1 unshare -Urn sh build/test-dual.sh`。[三台设备的测试](../../build/test-device-flow.py)使用独立的身份目录和 Xvfb 桌面，检查 A → B 与 B → C 都能确认首帧和取得控制权，B → A 会被拒绝，关掉 C 后 A 仍保持连接，结束 A → B 后可以换向。
+
+运行 `cargo test --locked -p mini-core control::direction` 检查直连与中继换路、共用地址、旧协议和同时发起连接。运行 `./build/verify-interactions.ps1 -WindowsOnly` 检查界面、命令行及两个方向分别断开。
+
 ### 控制权交接与本机优先
 
 准备本机架构的 `LAB_BIN`、`LAB_CLI` 和一帧 640 × 480 的 H.264 `LAB_FRAME`，均填写绝对路径。下列测试只在 Xvfb 投递合成输入。

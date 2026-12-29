@@ -88,7 +88,7 @@ async function cliCommand(q) {
   const disabled = fail('disabled','请在设置中开启命令行管理');
   const missing = fail('not_found','目标不存在或已结束');
   if (!cliEnabled.checked) return disabled;
-  if (hostSession?.stopPending) return busy;
+  if (hostSession?.stopPending && cmd.startsWith('host.')) return busy;
   if (cmd==='client.connect' && (checking || updateDialog.open || audioDialog.open)) return busy;
   switch (cmd) {
     case 'client.snapshot':
@@ -126,11 +126,12 @@ async function cliCommand(q) {
       if(!await window.hostAccess.change({kind:'device',id:q.id,action:cmd.endsWith('revoke')?'remove':'pause'}))return busy;
       break;
     case 'client.connect': {
-      if (sharing && !standbyIdle) return busy;
+      if (controlBlocked()) return busy;
       const {mode,ip,secret} = q;
       if (typeof ip !== 'string' || !ip || !modes.includes(mode) ||
           (mode==='password' && (typeof secret!=='string' || !secret))) return fail('invalid_args','连接参数无效');
       const duplicate = fail('busy','已有该设备的远控会话，请用 client sessions 查看');
+      if (controlsHere({ip})) return fail('busy',mutualControlMessage);
       if (findControl({ip})) return duplicate;
       let id = '',identity;
       if (mode === 'trusted') {
@@ -138,13 +139,10 @@ async function cliCommand(q) {
         if (matches.length !== 1) return fail('not_found','找不到唯一的已绑定在线设备');
         id = matches[0].id;identity=matches[0].identity;
       }
-      // Discovery can take longer than the standby restart interval. Resolve
-      // the binding first and only release an idle listener at the handoff.
-      const blocked=()=>!cliEnabled.checked || checking || updateDialog.open || audioDialog.open ||
-        (sharing && !standbyIdle) || hostSession?.stopPending;
-      if (blocked() || findControl({ip})) return busy;
-      if (standbyIdle) await stopIdle();
-      if (blocked() || sharing) return busy;
+      // Discovery may finish after a controller has joined or left.
+      if (!cliEnabled.checked || checking || updateDialog.open || audioDialog.open ||
+          controlBlocked() || findControl({ip})) return busy;
+      if (controlsHere({ip})) return fail('busy',mutualControlMessage);
       const session=startClient({mode,ip,identity,secret:mode==='trusted' ? '' : secret,id,name:''},true);
       if (!session) return duplicate;
       activate($('#out'));
@@ -156,7 +154,7 @@ async function cliCommand(q) {
       return {accepted:true,session:client.id};
     case 'client.disconnect_all':
       if (!connecting) return missing;
-      await invoke('disconnect');
+      await invoke('disconnect',{scope:'viewers'});
       break;
     case 'host.review':
     case 'host.reject':

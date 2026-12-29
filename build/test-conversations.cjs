@@ -724,6 +724,13 @@ async function run(){
   await page.evaluate(()=>{window.rejectReply=false});
   await click('#trust-once');assert.deepEqual(await page.evaluate(()=>window.decision),{request:3,allow:true,trust:true});
   await page.evaluate(()=>{window.hostEvent('ADMITTED 192.168.2.9 1 trusted');window.hostEvent('CONNECTED 1')});
+  await click('#out');
+  await click('#open-relay');
+  await get('#relay-code').fill('test-invitation-saved');
+  await get('#relay-target').waitFor();
+  await click('#relay-connect');
+  await page.waitForFunction(()=>window.relayAttempt?.mode==='trusted');
+  assert.equal(await page.evaluate(()=>hostSession.peers.size),1);
   await click('#settings');await click('#settings-access');
   assert(await get('#host #access-policy').isVisible());
   assert(await get('#peers').isVisible());

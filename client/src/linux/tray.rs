@@ -230,14 +230,7 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
             }
             "disconnect" => {
                 if let Ok(mut sessions) = SESSION.try_lock() {
-                    let pause = sessions
-                        .host
-                        .as_ref()
-                        .is_some_and(|h| h.activity == Activity::Listening);
-                    let _ = sessions.stop_all(!pause);
-                    if let Some(h) = sessions.host.as_mut() {
-                        h.pause_on_exit = pause;
-                    }
+                    let _ = sessions.stop_from_tray();
                 }
             }
             "quit" => quit(app),

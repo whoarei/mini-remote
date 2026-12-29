@@ -18,6 +18,7 @@ pub use config::configure;
 use local::Local;
 use mini_core::{
     access::*,
+    control::direction::{self, Direction},
     host_policy::{after_session, AfterSession, MAX_PEERS, RETRY_TTL},
     relay::{Host as RelayHost, Registration},
     signaling::*,
@@ -122,6 +123,7 @@ pub(super) extern "C" fn disconnect(id: u64) {
 }
 
 struct Controller {
+    _direction: Option<direction::Guard>,
     relayed: bool,
     #[cfg(unix)]
     origin: Option<handoff::Origin>,
@@ -135,9 +137,27 @@ struct Controller {
 }
 
 impl Controller {
-    fn new(remote: Ipv4Addr, link: &Signal, method: String) -> Self {
-        Self {
-            relayed: link.is_relayed(),
+    fn new(remote: Ipv4Addr, link: &Signal, method: String) -> Result<Self> {
+        Self::from_peer(
+            remote,
+            link.is_relayed(),
+            link.identity().map(|p| p.0),
+            method,
+        )
+    }
+
+    fn from_peer(
+        remote: Ipv4Addr,
+        relayed: bool,
+        device: Option<String>,
+        method: String,
+    ) -> Result<Self> {
+        let direction = (method != "watch")
+            .then(|| Direction::Incoming.reserve(remote, relayed, device.as_deref()))
+            .transpose()?;
+        Ok(Self {
+            _direction: direction,
+            relayed,
             remote,
             #[cfg(unix)]
             origin: None,
@@ -145,9 +165,9 @@ impl Controller {
             trace: None,
             #[cfg(windows)]
             ui: None,
-            device: link.identity().map(|(id, _)| id),
+            device,
             method,
-        }
+        })
     }
 
     fn admitted(&self, id: u64) -> String {
@@ -414,7 +434,7 @@ fn publish_screen(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()>
                 ensure!(active());
                 let session = Session::start(
                     1,
-                    Controller::new(remote, &link, "watch".into()),
+                    Controller::new(remote, &link, "watch".into())?,
                     ip,
                     link,
                     displays,
@@ -559,7 +579,7 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
             next_id += 1;
             sessions.push(Session::start(
                 next_id,
-                Controller::new(remote, &link, "request".into()),
+                Controller::new(remote, &link, "request".into())?,
                 ip,
                 link,
                 displays,
@@ -809,7 +829,10 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
             }
             // Admission is serial. Reserve the controller through negotiation
             // and teardown, and reject repeats before prompting or saving trust.
-            let mut controller = Controller::new(remote, &link, kind);
+            let Ok(mut controller) = Controller::new(remote, &link, kind) else {
+                log("control_direction_refused", json!({}));
+                continue;
+            };
             if sessions.iter().any(|s| s.controller.matches(&controller)) {
                 log("duplicate_controller", json!({}));
                 continue;
@@ -956,6 +979,7 @@ mod tests {
     #[test]
     fn one_control_per_device_across_credentials_and_addresses() {
         let controller = |ip, device: Option<&str>, method: &str| Controller {
+            _direction: None,
             relayed: false,
             #[cfg(unix)]
             origin: None,

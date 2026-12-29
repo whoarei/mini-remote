@@ -136,6 +136,7 @@ pub fn activity(app: &AppHandle, active: Option<Activity>) {
         Some(Activity::Listening) => ("暂停访问", "mini-remote · 等待连接"),
         Some(Activity::Starting) => ("取消连接", "mini-remote · 正在连接"),
         Some(Activity::Hosting) => ("断开全部", "mini-remote · 正在被控"),
+        Some(Activity::HostingAndViewing) => ("断开全部", "mini-remote · 正在被控和远控"),
         Some(Activity::Sharing) => ("停止分享", "mini-remote · 仅分享画面"),
         Some(Activity::Viewing(1)) => ("断开连接", "mini-remote · 远控"),
         Some(Activity::Viewing(_)) => ("断开全部", "mini-remote · 多个远控会话"),
@@ -261,17 +262,7 @@ pub fn setup(app: &tauri::App, silent: bool) -> Result<(), Box<dyn std::error::E
                 let result = SESSION
                     .try_lock()
                     .map_err(|_| "会话繁忙，请重试".to_owned())
-                    .and_then(|mut state| {
-                        let pause = state
-                            .host
-                            .as_ref()
-                            .is_some_and(|h| h.activity == Activity::Listening);
-                        state.stop_all(!pause)?;
-                        if let Some(host) = state.host.as_mut() {
-                            host.pause_on_exit = pause;
-                        }
-                        Ok(())
-                    });
+                    .and_then(|mut state| state.stop_from_tray());
                 if let Err(error) = result {
                     show(app);
                     message(&error, false);

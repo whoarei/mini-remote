@@ -46,6 +46,17 @@ let hostSession, lastClientError, lastHostError, hostPaused = false;
 let sessionTask;
 const addresses = $('#addresses'), share = $('#share'), endShare = $('#end-share');
 const hostMessage = $('#host-message'), localStatus = $('#sharing'), approval = $('#approval');
+const mutualControlMessage = '不能与同一台设备互相控制，请先断开原连接';
+function controlBlocked() {
+  if (!sharing) return false;
+  const h = hostSession;
+  return !h || h.watch || h.pending || h.stopPending || h.stopping ||
+    (!standbyIdle && !Array.from(h.peers.values()).some(p => p.connected));
+}
+function controlsHere({ip, relay}) {
+  return !relay && !!hostSession && !hostSession.watch &&
+    Array.from(hostSession.peers.values()).some(p => !p.relay && p.address === ip);
+}
 const checkUpdate = $('#check-update'), updateDialog = $('#update');
 const dismissUpdate = $('#dismiss-update'), installUpdate = $('#install-update');
 const updateMessage = $('#update-message'), progress = $('#update progress');
@@ -191,12 +202,12 @@ async function copyText(text, label) {
 }
 async function stopForUpdate() {
   if (!connecting && !sharing) return;
-  const task = sharing ? sessionTask : Promise.allSettled(Array.from(clients.values(), c=>c.task));
-  await invoke('disconnect', {forUpdate:true});
+  const task = Promise.allSettled([...(sharing ? [sessionTask] : []), ...Array.from(clients.values(), c=>c.task)]);
+  await invoke('disconnect', {scope:'update'});
   let timer;
   try {
     await Promise.race([
-      task.catch(() => {}), // A cancelled connection attempt can reject.
+      task,
       new Promise((_, reject) => {
         timer = setTimeout(() => reject('会话尚未结束，请稍后重试'), 10000);
       })
@@ -500,7 +511,7 @@ function updateEnrollment() {
   if ($('.remember').hidden) remember.checked = false;
 }
 function choose(next) {
-  if ((sharing && !standbyIdle)) return;
+  if (controlBlocked()) return;
   if (next !== mode) remember.checked = false;
   mode = next;
   $('#confirm-forget').hidden = true;
@@ -659,7 +670,7 @@ function render(devices) {
     row.querySelector('.detail').textContent = device.ip + (device.offline ? ' · 上次地址' : '');
     row.classList.toggle('idle', !!device.idle);
     select.onclick = () => {
-      if ((sharing && !standbyIdle)) return;
+      if (controlBlocked()) return;
       if (!selected || key(selected) !== key(device)) {
         password.value = '';
         remember.checked = false;
@@ -672,7 +683,7 @@ function render(devices) {
       if (!trusted && !device.password) info.textContent = '仅填 IP 请求本次控制，需对方同意';
     };
     quick.onclick = () => {
-      if ((sharing && !standbyIdle)) return;
+      if (controlBlocked()) return;
       if (!device.offline && showControl(findControl(device))) return;
       select.click();
       if (device.offline) {
@@ -685,7 +696,7 @@ function render(devices) {
       } else if (trusted) $('form').requestSubmit();
     };
     select.ondblclick = () => {
-      if (device.offline || (sharing && !standbyIdle) || showControl(findControl(device))) return;
+      if (device.offline || controlBlocked() || showControl(findControl(device))) return;
       if (trusted) $('form').requestSubmit();
     };
     fragment.append(row);
@@ -704,10 +715,10 @@ function refreshBindings() {
   else void scan();
 }
 async function scan() {
-  if (scanning || (sharing && !standbyIdle) || document.hidden || $('#controller').hidden) return;
+  if (scanning || controlBlocked() || document.hidden || $('#controller').hidden) return;
   // A hidden WebView can still report document.visibilityState === 'visible'.
   try {
-    if (!await appWindow.isVisible() || scanning || (sharing && !standbyIdle) || $('#controller').hidden) return;
+    if (!await appWindow.isVisible() || scanning || controlBlocked() || $('#controller').hidden) return;
   } catch {
     if(!$('#controller').hidden)info.textContent='无法读取窗口状态，请重新刷新';
     return;
@@ -718,12 +729,12 @@ async function scan() {
   refresh.setAttribute('aria-busy','true');
   try {
     const devices = await invoke('list_devices');
-    if (!rescanBindings && !(sharing && !standbyIdle) && !$('#controller').hidden) {
+    if (!rescanBindings && !controlBlocked() && !$('#controller').hidden) {
       if (['查找失败，请检查网络后刷新','无法读取窗口状态，请重新刷新'].includes(info.textContent)) info.textContent='';
       render(controlHistory(devices));
     }
   } catch {
-    if (!(sharing && !standbyIdle) && !connecting && !$('#controller').hidden) {
+    if (!controlBlocked() && !connecting && !$('#controller').hidden) {
       info.textContent = '查找失败，请检查网络后刷新';
       troubleshoot.dataset.error=info.textContent;
       render(controlHistory([],true));
@@ -732,15 +743,15 @@ async function scan() {
     }
   } finally {
     scanning = false;
-    refresh.disabled = (sharing && !standbyIdle);
+    refresh.disabled = controlBlocked();
     refresh.setAttribute('aria-busy','false');
-    if (!(sharing && !standbyIdle) && !$('#controller').hidden) scheduled = setTimeout(scan, rescanBindings ? 0 : 5000);
+    if (!controlBlocked() && !$('#controller').hidden) scheduled = setTimeout(scan, rescanBindings ? 0 : 5000);
   }
 }
 
 ip.oninput = () => {
   controlTarget=controlAddress="";
-  if (!(sharing && !standbyIdle) && !connecting) info.textContent = '';
+  if (!controlBlocked() && !connecting) info.textContent = '';
   if (mode !== 'trusted' && selected) {
     selected = undefined;
     remember.checked = false;
@@ -752,7 +763,7 @@ ip.oninput = () => {
   updateEntry();
 };
 $('#controller form').addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || (sharing && !standbyIdle)) return;
+  if (event.key !== 'Escape' || controlBlocked()) return;
   if (!$('#confirm-forget').hidden) {
     $('#keep').click();
     return;
@@ -790,6 +801,7 @@ $('#remove').onclick = async () => {
 };
 // Only the GUI follows the footer selection. CLI callers select by ID or IP.
 const clients = new Map(), picker = $('#client-picker');
+const watching = () => Array.from(clients.values()).some(c => c.watch);
 let nextClient = 1;
 function findControl({ip, id, expected, relay}) {
   return Array.from(clients.values()).find(c => !c.watch &&
@@ -808,6 +820,7 @@ function showControl(c) {
 function renderClients(selectedId = picker.value) {
   const all = Array.from(clients.values());
   connecting = all.length > 0;
+  updateDisconnectLabels();
   updateDeviceStates();
   window.hostAccess?.updateAvailability();
   publishState();
@@ -899,11 +912,7 @@ async function run(c, request, fromCli) {
 }
 $('form').onsubmit = async e => {
   e.preventDefault();
-  if (standbyIdle) {
-    try { await stopIdle(); }
-    catch (err) { info.textContent = String(err); return; }
-  }
-  if (sharing || !$('#confirm-forget').hidden) return;
+  if (controlBlocked() || !$('#confirm-forget').hidden) return;
   const address = ip.value.trim();
   if (!address) {
     info.textContent = '请选择设备或填写 IP';
@@ -913,6 +922,10 @@ $('form').onsubmit = async e => {
   const parts = address.split('.');
   if (parts.length !== 4 || !parts.every(n => /^(0|[1-9]\d{0,2})$/.test(n) && Number(n) < 256)) {
     info.textContent = '请输入有效的 IPv4 地址';
+    return;
+  }
+  if (controlsHere({ip:address})) {
+    info.textContent = mutualControlMessage;
     return;
   }
   updateEnrollment();
@@ -933,6 +946,11 @@ $('form').onsubmit = async e => {
   startClient(request);
 };
 function startClient(request, fromCli = false) {
+  if (request.mode === 'watch' ? sharing : controlBlocked()) return null;
+  if (request.mode !== 'watch' && controlsHere(request)) {
+    info.textContent = mutualControlMessage;
+    return null;
+  }
   const existing = request.mode !== 'watch' && findControl(request);
   if (existing && fromCli) return null;
   $('#confirm-forget').hidden = true;

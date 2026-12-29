@@ -22,7 +22,7 @@ async function stopHost({pause = false, idleOnly = false, suspend = false, tempo
   try {
     // Keep processing events until the backend accepts the request. A failed
     // write must not erase an approval or a new peer.
-    await invoke('disconnect', {idleOnly, suspend, pause,...(forSettings?{forSettings,editId}:{})});
+    await invoke('disconnect', {scope:'host',idleOnly, suspend, pause,...(forSettings?{forSettings,editId}:{})});
   } catch (error) {
     if (current === hostSession) {
       current.stopPending = false;
@@ -163,7 +163,7 @@ async function localInfo() {
     share.hidden = !hostPaused;
     share.disabled = false;
     hostMessage.textContent = hostPaused ? '已暂停被控' :
-      connecting ? '请先结束当前远控会话' : !addresses.value ? '未找到可用的 IPv4 地址' :
+      watching() ? '请先结束当前观看会话' : !addresses.value ? '未找到可用的 IPv4 地址' :
       local.addresses.length > 1 ? '可在上方查看和复制本机地址，监听范围由下方网卡设置决定' : '临时协助需你确认，长期访问按下方设置生效。';
     return true;
   } catch {
@@ -182,11 +182,18 @@ function lockControls(locked) {
   }
   refresh.disabled = locked || scanning;
 }
+function updateDisconnectLabels() {
+  const mixed = connecting && !!hostSession?.peers.size;
+  disconnect.textContent = mixed ? '断开远控' : '断开';
+  if (hostSession?.peers.size && !hostSession.stopping && approval.hidden) {
+    endShare.textContent = mixed ? '结束被控' : hostSession.peers.size > 1 ? '断开全部' : '断开连接';
+  }
+}
 function hostStatus(label, message) {
   localStatus.textContent = label;
   localStatus.classList.toggle('waiting', ['正在启动','待确认'].includes(label));
   hostMessage.textContent = message;
-  info.textContent = $('#host').hidden ? message : '';
+  if (!connecting) info.textContent = $('#host').hidden ? message : '';
 }
 endShare.onclick = () => stopHost({pause:standbyIdle, suspend:!standbyIdle}).catch(e => { info.textContent = String(e); });
 async function setHostPaused(paused,local={}) {
@@ -228,7 +235,7 @@ share.onclick = () => setHostPaused(false).catch(e => { info.textContent = Strin
 
 async function beginHost(standby=false, watch=null, request=null) {
   if (hostPaused || sharing || (!standby && !watch && !request)) return;
-  if (!addresses.value || connecting) return;
+  if (!addresses.value || (watch ? connecting : watching())) return;
   sharing = true;
   standbyIdle=false;
   clipboardEnabled.disabled = !clipboardEnabled.checked;
@@ -281,16 +288,18 @@ async function beginHost(standby=false, watch=null, request=null) {
     peers.set(id, {row, duration, address,auth,relay});
   }
   function showPeers() {
+    const blocked = controlBlocked();
+    lockControls(blocked);
+    if (!blocked) void scan();
+    updateDisconnectLabels();
     $('#peers').hidden = !peers.size;
     $('#instructions').hidden = !!peers.size;
     if (!peers.size || !approval.hidden) return;
-    const multiple = peers.size > 1;
     const pending = [...peers.values()].some(p => !p.connected);
-    endShare.textContent = multiple ? '断开全部' : '断开连接';
     title.textContent = '共享桌面';
     value.textContent = peers.size + ' 台设备';
     hostStatus(pending ? '正在连接' : watch?'仅观看 · 屏幕 '+watch.screen.id:'正在被控', pending ? '正在协商视频连接…' : watch?'对方只能观看所选屏幕，不能操作键鼠':'对方可操作本机所有显示器');
-    if (!pending) info.textContent = '关闭主窗口后仍会保持连接';
+    if (!pending && !connecting) info.textContent = '关闭主窗口后仍会保持连接';
   }
   function onStatus(line) {
     if (done) return;
@@ -323,6 +332,7 @@ async function beginHost(standby=false, watch=null, request=null) {
       window.hostAccess.recovered();
       queueMicrotask(()=>window.hostAccess.updateAvailability());
       standbyIdle=true;lockControls(false);approval.hidden=true;
+      updateDisconnectLabels();
       hostSession.pending=null;title.textContent='长期访问';value.textContent='等待连接';
       endShare.textContent='暂停访问';
       hostStatus('等待连接','已授权的设备可以直接连接');
@@ -332,6 +342,9 @@ async function beginHost(standby=false, watch=null, request=null) {
       if ($('#relay').open) $('#relay').close();
       if ($('#relay-qr').open) $('#relay-qr').close();
       window.hostAccess?.clearSecrets();
+      password.value = '';
+      remember.checked = false;
+      updateEntry();
       if(!$('#host').hidden)$('main').scrollTop=0;
       window.devicesPage?.dismissControl();
       standbyIdle=false;lockControls(true);
@@ -419,6 +432,7 @@ async function beginHost(standby=false, watch=null, request=null) {
     void window.hostAccess?.reload();
     clipboardEnabled.disabled = false;
     hostSession = null;
+    updateDisconnectLabels();
     publishState();
     localStatus.classList.add('offline');
     $('#in').classList.remove('active');

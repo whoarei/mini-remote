@@ -1,4 +1,4 @@
-# mini-remote 0.38.0 使用指南
+# mini-remote 0.39.0 使用指南
 
 [返回项目首页](../README.md) · [文档中心](README.md) · [设计说明书](design/README.md)
 
@@ -25,10 +25,10 @@
 
 从 [GitHub Releases](https://github.com/whoarei/mini-remote/releases/latest) 下载对应平台的安装包。0.5.0 及更早版本需要手动升级一次。
 
-- **Android**　从同一 GitHub Release 下载 `mini-remote-android-0.38.0.apk`，安装前核对包名与签名。旧调试版用户先阅读[迁移说明](../android/README.md#旧调试版迁移)。
-- **Windows 安装版**　双击 `mini-remote_0.38.0_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`。首次安装应用无需管理员权限，更新已有远控服务需要管理员授权。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
-- **Windows 便携版**　解压 `mini-remote_0.38.0_windows-x64.zip` 到可写目录，保留同目录的 `mrctl.exe`、`datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
-- **Deepin**　退出旧托盘程序。在安装包所在目录执行 `sudo apt install ./mini-remote_0.38.0_arm64.deb` 后，从菜单打开「mini-remote 远程控制」。安装包依赖 WebKitGTK 4.1、Ayatana AppIndicator、libsqlite3-0、libpulse0、libopus0、GStreamer、H.264 解析和解码组件，离线环境请提前准备相应软件包。被控仍需原有 RK3588 驱动和 video 组权限。此 DEB 仅适用于支持的 ARM64 设备。
+- **Android**　从同一 GitHub Release 下载 `mini-remote-android-0.39.0.apk`，安装前核对包名与签名。旧调试版用户先阅读[迁移说明](../android/README.md#旧调试版迁移)。
+- **Windows 安装版**　双击 `mini-remote_0.39.0_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`。首次安装应用无需管理员权限，更新已有远控服务需要管理员授权。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
+- **Windows 便携版**　解压 `mini-remote_0.39.0_windows-x64.zip` 到可写目录，保留同目录的 `mrctl.exe`、`datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
+- **Deepin**　退出旧托盘程序。在安装包所在目录执行 `sudo apt install ./mini-remote_0.39.0_arm64.deb` 后，从菜单打开「mini-remote 远程控制」。安装包依赖 WebKitGTK 4.1、Ayatana AppIndicator、libsqlite3-0、libpulse0、libopus0、GStreamer、H.264 解析和解码组件，离线环境请提前准备相应软件包。被控仍需原有 RK3588 驱动和 video 组权限。此 DEB 仅适用于支持的 ARM64 设备。
 
 两种 Windows 包均需要 WebView2、Visual C++ x64 运行库、系统 Media Foundation H.264 编码器及支持 D3D11 视频处理的驱动。安装包不附带这些系统组件。
 
@@ -195,13 +195,17 @@ Windows 使用 WASAPI 回环采集。Deepin 需要当前登录用户的 PulseAud
 
 同一客户端对同一台电脑一次只能建立一条远控连接。重复点击会切回原窗口，正在连接或重连时会显示当前进度。断开完成后可以再次连接。其他客户端仍可独立加入，屏幕分享的「仅观看」权限保持不变。
 
-已连接时，回到主窗口「连接」页继续选择另一台电脑，每条会话均会打开独立窗口。窗口标题和主窗口底栏会显示会话编号。使用底栏选择器指定要断开的会话，或直接关闭相应的远控窗口。Deepin 还可点击「查看」切换到对应窗口。所有远控窗口结束后，Deepin 才会按原有策略恢复常驻监听。
+已连接时，回到主窗口「连接」页继续选择另一台电脑，每条会话均会打开独立窗口。窗口标题和主窗口底栏会显示会话编号。使用底栏选择器指定要断开的会话，或直接关闭相应的远控窗口。Deepin 还可点击「查看」切换到对应窗口。
 
 脚本通过 `mrctl client sessions` 和 `-s` 选择目标，详见[多设备命令行示例](cli.md#同时远控多台电脑)。
 
 ## 切换角色
 
-切换标签不会中断会话。同一主窗口一次只运行一个方向。Windows 在被控时不能主动连接。Deepin 发起连接前需先结束被控会话，常驻监听会在远控期间暂停，结束后按原授权、锁屏及网络状态恢复。切出「连接」页会清空未提交的长期密码。
+Windows 和 Deepin 可以同时被控和远控其他设备。例如 A 正在控制 B，B 可以从「连接」页控制 C，仍需通过 C 的验证。B 不能同时反向控制 A。要交换方向，先断开 A 对 B 的连接。暂停输入或释放控制权仍会保留连接。
+
+**注意画面和操作权限。** 如果 C 的远控窗口显示在 B 的共享桌面上，A 也能看到窗口内容，持有控制权时还可以操作该窗口。请确认参与者都有相应权限。
+
+两个方向同时连接时，底栏的「结束被控」会断开所有控制本机的人，「断开远控」只结束当前选中的远控窗口。普通远控不会暂停已启用的常驻监听。只读屏幕分享仍有方向限制。切换标签不会中断会话，切出「连接」页会清空未提交的长期密码。
 
 Windows 普通桌面被控使用 GDI 采集和 Media Foundation 软件编码，不能操作登录屏幕、UAC 安全桌面或提升权限的应用。登录前请使用[无人值守服务](#windows-无人值守)。Linux 控制端使用 GStreamer 解码。画面卡顿时可先选择「流畅」。请勿将端口映射至公网。
 
@@ -260,7 +264,7 @@ Windows 和 Deepin 都可按 **Ctrl+3** 进入「本机」。也可在「设置 
 | 使用帮助 | 用系统关联的应用打开随程序提供的离线手册 |
 | 取消连接 | 取消尚未接入的本次控制或屏幕分享 |
 | 断开连接 | 仅一条远控会话时，结束这条连接 |
-| 断开全部 | 有多条远控会话时断开全部远控窗口。本机被控时断开所有控制端 |
+| 断开全部 | 结束所有远控窗口并断开所有控制本机的人 |
 | 开机自启动 | 勾选后，当前用户下次登录 Windows 时程序自动驻留托盘。取消勾选即可关闭 |
 | 退出 mini-remote | 完全退出程序。正在连接时需确认。按升级助手提示退出。卸载前请先退出 |
 

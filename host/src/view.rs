@@ -132,6 +132,7 @@ fn connect() -> Result<()> {
     } else {
         connect_direct(&r, password)?
     };
+    let _direction = mini_core::control::direction::viewer(&link, remote)?;
     let identity = link.identity();
     let peer =
         Peer::connect(link, false, local, remote).context("未建立连接，请检查本机授权及网络")?;

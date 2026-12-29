@@ -247,6 +247,14 @@ pub fn desktop_ready(ip: Ipv4Addr, id: &str) -> bool {
         && query(ip, CONTROL, Instant::now() + TIMEOUT).is_ok_and(|d| bound_desktop(&d, id))
 }
 
+/// A manually entered address may have no discovery row. Use the advertised
+/// capability to request a proof, never as the identity itself.
+pub fn supports_identity(ip: Ipv4Addr) -> bool {
+    is_device_ipv4(ip)
+        && !crate::desktop::local().addresses.contains(&ip)
+        && query(ip, CONTROL, Instant::now() + TIMEOUT).is_ok_and(|d| d.identity)
+}
+
 fn bound_desktop(d: &Device, id: &str) -> bool {
     d.id.as_deref() == Some(id) && d.trusted && d.trust_status
 }

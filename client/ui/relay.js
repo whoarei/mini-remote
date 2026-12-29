@@ -23,7 +23,7 @@
     submit.textContent = parsed?.saved && !secret.value ? '免码连接' : '连接';
   }
   $('#open-relay').onclick = () => {
-    if (sharing && !standbyIdle) return;
+    if (controlBlocked()) return;
     $('#toast').hidden = true;
     password.value = '';
     updateEntry();
@@ -63,9 +63,8 @@
     starting = true;
     changed();
     try {
-      if (standbyIdle) await stopIdle();
       if (ticket !== revision || !dialog.open) return;
-      if (sharing) throw Error('请先结束被控或分享会话');
+      if (controlBlocked()) throw Error('请先处理当前请求或结束屏幕分享');
       if (!secret.value && !parsed.saved) return secret.focus();
       const request = {ip:parsed.ip, relay:code.value.trim(), id:parsed.id, expected:parsed.expected,
         identity:true, name:'中继 · ' + parsed.expected.slice(4,12),

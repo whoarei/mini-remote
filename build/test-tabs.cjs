@@ -166,12 +166,12 @@ async function run() {
               return args.name || 'Studio-PC';
             }
             if (cmd === 'share') {
-              window.finish = () => args.status.onmessage('HOST_ENDED');
+              window.finishHost = () => { window.finishHost = null; args.status.onmessage('HOST_ENDED'); };
               window.eventFromWorker = args.status.onmessage;
               return;
             }
             if (cmd === 'approve_share') {
-              if (args.request === 1 && !args.allow) return window.finish();
+              if (args.request === 1 && !args.allow) return window.finishHost();
               if (args.request === 2) {
                 if (!args.allow) return window.eventFromWorker('REJECTED 2');
                 window.eventFromWorker('ADMITTED 192.168.1.37 2 password');
@@ -210,14 +210,14 @@ async function run() {
               return window.eventFromWorker('LEFT ' + args.id);
             }
             if (cmd === 'disconnect') {
-              if (args?.forUpdate) {
+              if (args?.scope==='update') {
                 if (!window.authorizedVersion) throw Error('disconnect before authorization');
                 window.updateStops=(window.updateStops||0)+1;
               }
               if (window.failStop) throw '正在启动或更新';
               if (args?.clientId) return window.workers.get(args.clientId)();
-              if (!window.workers.size) return window.finish('closed');
-              for (const done of window.workers.values()) done();
+              if (args.scope==='update'||args.scope==='viewers') for (const done of window.workers.values()) done();
+              if ((args.scope==='update'||args.scope==='host') && window.finishHost) window.finishHost();
               return;
             }
             if (cmd === 'forget') return rows.splice(rows.findIndex(d => d.id === args.id), 1);
@@ -715,8 +715,8 @@ async function run() {
     await click('#install-update');
     assert.deepEqual(await page.evaluate(() => window.installs),[]);
     await page.evaluate(() => {
-      const finish = window.finish;
-      window.finish = () => { window.completeStop = finish; };
+      const finish = window.finishHost;
+      window.finishHost = () => { window.completeStop = finish; };
     });
     await click('#install-update');
     assert.deepEqual(await page.evaluate(() => window.installs),[]);
@@ -851,9 +851,32 @@ async function run() {
     await page.evaluate(()=>window.eventFromWorker('STATS 1 2 29 1700 80 h264'));
     assert.equal((await cli('host.stats'))[0].stats.fps,29);
     assert.equal((await cli('host.status')).sessions,1);
+    // A -> B -> C. A reverse attempt must leave both the original controller
+    // and every unrelated viewer intact, including from the CLI.
+    await click('#out');
+    assert(await get('#connect').isEnabled());
+    await get('#ip').press('Escape');
+    const beforeReverse = await page.evaluate(()=>window.requests.length);
+    await get('#ip').fill(session.ip);
+    await click('#connect');
+    assert.match(await get('#info').textContent(),/互相控制/);
+    assert.equal((await cli('client.connect',{ip:session.ip,mode:'password',secret:'fake-password'})).error,'busy');
+    assert.equal(await page.evaluate(()=>window.requests.length),beforeReverse);
+    await get('#ip').fill('192.168.1.52');
+    await get('#password').fill('fake-password');
+    await click('#connect');
+    assert.equal((await cli('client.status')).state,'connected');
+    assert.equal((await cli('host.sessions'))[0].id,session.id);
+    assert.equal(await get('#end-share').textContent(),'结束被控');
+    assert.equal(await get('#disconnect').textContent(),'断开远控');
+    assert.equal((await cli('client.connect',{ip:'192.168.1.53',mode:'password',secret:'fake-password'})).accepted,true);
+    assert.equal((await cli('client.sessions')).length,2);
+    assert.equal((await cli('client.disconnect_all')).accepted,true);
+    assert.deepEqual(await cli('client.sessions'),[]);
+    assert.equal((await cli('host.sessions'))[0].id,session.id);
     assert.equal((await cli('host.disconnect',{id:'s0'})).error,'not_found');
     assert.equal((await cli('host.disconnect',{id:session.id})).accepted,true);
-    await page.evaluate(()=>window.finish());
+    await page.evaluate(()=>window.finishHost());
     await page.evaluate(()=>{window.delayConnect=true});
     assert.equal((await cli('client.connect',{ip:'192.168.1.52',mode:'password',secret:'test-password-0'})).accepted,true);
     assert.equal((await cli('client.status')).state,'connecting');
@@ -907,13 +930,23 @@ async function run() {
     for (const ip of ['192.168.1.52','192.168.1.53']) await cli('client.connect',{ip,mode:'password',secret:'test-password-0'});
     assert.equal((await cli('client.disconnect_all')).accepted,true);
     assert.deepEqual(await cli('client.sessions'),[]);
-    // A trusted lookup must not leave a hole for the periodic standby restart.
+    // Standby stays attached during outbound sessions. Ending the new
+    // inbound connection must not stop the existing viewer.
     await startHost();
     await page.evaluate(()=>{window.labTrusted=true;window.eventFromWorker('READY')});
     assert.equal((await cli('client.connect',{ip:'192.168.1.92',mode:'trusted'})).error,'not_found');
     assert.equal((await cli('host.status')).state,'standby');
     const trusted=await cli('client.connect',{ip:'192.168.1.91',mode:'trusted'});
     assert.equal(trusted.accepted,true);
+    assert.equal((await cli('host.status')).state,'standby');
+    await page.evaluate(()=>{
+      window.eventFromWorker('ADMITTED 192.168.1.36 1 password');
+      window.eventFromWorker('CONNECTED 1');
+    });
+    assert.equal((await cli('host.status')).state,'hosting');
+    assert.equal((await cli('host.disconnect_all')).accepted,true);
+    assert.equal((await cli('host.status')).state,'idle');
+    assert.equal((await cli('client.status')).id,trusted.session);
     assert.equal((await route(trusted.session,'client.disconnect')).accepted,true);
     await page.evaluate(()=>{window.labTrusted=false});
     await page.setViewportSize({width:430,height:440});

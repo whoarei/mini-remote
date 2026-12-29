@@ -2,6 +2,9 @@
 //! authenticated connection, never a bearer token or permission to connect.
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(windows, target_os = "linux"))]
+pub mod direction;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {

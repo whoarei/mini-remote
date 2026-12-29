@@ -140,6 +140,7 @@ enum Activity {
     Starting,
     Hosting,
     Viewing(usize),
+    HostingAndViewing,
 }
 
 #[derive(PartialEq, Eq)]
@@ -154,6 +155,7 @@ struct ViewSession {
     pipe: Option<std::process::ChildStdin>,
     pid: Option<u32>,
     target: Option<ControlTarget>,
+    watch: bool,
     cancelled: Arc<AtomicBool>,
 }
 impl ViewSession {
@@ -186,17 +188,28 @@ impl Sessions {
     fn idle(&self) -> bool {
         self.host.is_none() && self.viewers.is_empty()
     }
-    fn activity(&self) -> Option<Activity> {
+
+    fn can_host(&self, watch: bool) -> bool {
+        self.host.is_none()
+            && (self.viewers.is_empty() || (!watch && !self.viewers.values().any(|v| v.watch)))
+    }
+
+    fn can_connect(&self, watch: bool) -> bool {
         self.host
             .as_ref()
-            .map(|h| h.activity)
-            .or_else(|| (!self.viewers.is_empty()).then_some(Activity::Viewing(self.viewers.len())))
+            .is_none_or(|host| !watch && host.allows_control())
     }
-    fn stop_all(&mut self, disconnect: bool) -> Result<(), String> {
-        let mut failed = false;
-        if let Some(host) = &mut self.host {
-            failed = host.stop(disconnect).is_err();
+
+    fn activity(&self) -> Option<Activity> {
+        match (self.host.as_ref().map(|h| h.activity), self.viewers.len()) {
+            (host, 0) => host,
+            (None | Some(Activity::Listening), count) => Some(Activity::Viewing(count)),
+            _ => Some(Activity::HostingAndViewing),
         }
+    }
+
+    fn stop_viewers(&mut self) -> Result<(), String> {
+        let mut failed = false;
         for v in self.viewers.values_mut() {
             failed |= v.stop().is_err();
         }
@@ -205,6 +218,33 @@ impl Sessions {
         } else {
             Ok(())
         }
+    }
+
+    fn stop_both(
+        &mut self,
+        stop: impl FnOnce(&mut host_session::Session) -> std::io::Result<()>,
+    ) -> Result<(), String> {
+        let host = self.host.as_mut().map_or(Ok(()), stop);
+        self.stop_viewers()?;
+        host.map_err(|_| "无法通知被控进程".into())
+    }
+
+    fn stop_all(&mut self, disconnect: bool) -> Result<(), String> {
+        self.stop_both(|h| h.stop(disconnect))
+    }
+
+    fn stop_from_tray(&mut self) -> Result<(), String> {
+        if let Some(host) = &mut self.host {
+            if host.activity == Activity::Listening && !self.viewers.is_empty() {
+                return self.stop_viewers();
+            }
+            if host.listening() {
+                host.stop(false).map_err(|_| "无法通知被控进程")?;
+                host.pause_on_exit = true;
+                return Ok(());
+            }
+        }
+        self.stop_all(true)
     }
 }
 
@@ -228,6 +268,14 @@ impl Drop for ClearSession {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DisconnectScope {
+    Host,
+    Viewers,
+    Update,
+}
+
 #[tauri::command]
 fn disconnect(
     client_id: Option<String>,
@@ -236,12 +284,19 @@ fn disconnect(
     pause: Option<bool>,
     edit_id: Option<u64>,
     for_settings: Option<bool>,
-    for_update: Option<bool>,
+    scope: Option<DisconnectScope>,
 ) -> Result<(), String> {
     let mut session = SESSION.try_lock().map_err(|_| "正在启动或更新")?;
     if let Some(id) = client_id {
         let viewer = session.viewers.get_mut(&id).ok_or("远控会话已结束")?;
         return viewer.stop().map_err(|_| "无法通知远控窗口".into());
+    }
+    match scope.ok_or("请选择要断开的会话")? {
+        DisconnectScope::Viewers => return session.stop_viewers(),
+        DisconnectScope::Update => {
+            return session.stop_both(host_session::Session::stop_for_update)
+        }
+        DisconnectScope::Host => {}
     }
     if pause == Some(true) || for_settings == Some(true) {
         crate::policy_edit::check(edit_id)?;
@@ -249,20 +304,11 @@ fn disconnect(
     if idle_only == Some(true) && !session.host.as_ref().is_some_and(|h| h.listening()) {
         return Err("已有新的连接或审批请求，请先确认会话状态".into());
     }
-    if session.idle() {
-        return Err("会话尚未启动或已结束".into());
-    }
-    if for_update == Some(true) {
-        if let Some(host) = &mut session.host {
-            return host
-                .stop_for_update()
-                .map_err(|_| "无法通知被控进程".to_owned());
-        }
-    }
-    session.stop_all(suspend.unwrap_or(false))?;
-    if let Some(host) = session.host.as_mut() {
-        host.pause_on_exit |= pause.unwrap_or(false);
-    }
+    // The host tab, access settings and CLI host commands only own inbound sessions.
+    let host = session.host.as_mut().ok_or("被控会话已结束")?;
+    host.stop(suspend.unwrap_or(false))
+        .map_err(|_| "无法通知被控进程")?;
+    host.pause_on_exit |= pause.unwrap_or(false);
     Ok(())
 }
 
@@ -336,8 +382,9 @@ async fn connect(
         if !desktop_available() {
             return Err("请先解锁本机".into());
         }
-        if sessions.host.is_some() || EXITING.load(Ordering::SeqCst) {
-            return Err("请先结束被控会话或等待退出".into());
+        let watch = request.mode == "watch";
+        if !sessions.can_connect(watch) || EXITING.load(Ordering::SeqCst) {
+            return Err("请先处理当前请求或结束屏幕分享".into());
         }
         if client_id.is_empty() || sessions.viewers.contains_key(&client_id) {
             return Err("会话编号无效或重复".into());
@@ -346,6 +393,7 @@ async fn connect(
             client_id.clone(),
             ViewSession {
                 cancelled: cancelled.clone(),
+                watch,
                 ..Default::default()
             },
         );
@@ -385,6 +433,20 @@ fn view_loop(
             };
             if let Some(existing) = SESSION.lock().unwrap().claim_target(id, target)? {
                 return Ok(format!("existing {existing}"));
+            }
+            let expected = (!request.expected.is_empty()).then_some(request.expected.as_str());
+            mini_core::control::direction::Direction::Outgoing.check(
+                ip,
+                request.relay.is_some(),
+                expected,
+            )?;
+            if request.relay.is_none()
+                && !identity
+                && expected.is_none()
+                && request.mode != "request"
+                && request.retry_ms == 0
+            {
+                request.identity = mini_core::signaling::direct::supports_identity(ip);
             }
             if request.retry_ms > 0 {
                 request.ip = ip.to_string();
@@ -809,6 +871,48 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_can_start_in_either_order_but_watch_stays_separate() {
+        let mut sessions = Sessions {
+            host: Some(host_session::Session::new(Activity::Hosting)),
+            viewers: BTreeMap::new(),
+        };
+        assert!(sessions.can_connect(false));
+        assert!(!sessions.can_connect(true));
+        assert!(!sessions.can_host(false));
+        sessions.host = Some(host_session::Session::new(Activity::Sharing));
+        assert!(!sessions.can_connect(false));
+        sessions.host = None;
+        sessions.viewers.insert("c1".into(), ViewSession::default());
+        assert!(sessions.can_host(false));
+        assert!(!sessions.can_host(true));
+        sessions.viewers.get_mut("c1").unwrap().watch = true;
+        assert!(!sessions.can_host(false));
+    }
+
+    #[test]
+    fn tray_preserves_idle_access_and_updates_close_both_directions() {
+        let mut sessions = Sessions {
+            host: Some(host_session::Session::new(Activity::Listening)),
+            viewers: BTreeMap::from([("c1".into(), ViewSession::default())]),
+        };
+        assert!(matches!(sessions.activity(), Some(Activity::Viewing(1))));
+        sessions.stop_from_tray().unwrap();
+        assert!(!sessions.host.as_ref().unwrap().stopped());
+        assert!(sessions.viewers["c1"].cancelled.load(Ordering::SeqCst));
+        sessions.viewers.insert("c1".into(), ViewSession::default());
+        sessions.host.as_mut().unwrap().activity = Activity::Hosting;
+        assert!(matches!(
+            sessions.activity(),
+            Some(Activity::HostingAndViewing)
+        ));
+        sessions
+            .stop_both(host_session::Session::stop_for_update)
+            .unwrap();
+        assert!(sessions.host.as_ref().unwrap().stopped());
+        assert!(sessions.viewers["c1"].cancelled.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn discovered_targets_and_retries_reserve_one_address_per_controller() -> Result<()> {

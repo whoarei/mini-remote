@@ -302,8 +302,8 @@ window.devicesPage=(()=>{
   select(r);input.focus();
  }
  async function control(r){
-  if(standbyIdle)await stopIdle();
-  if(sharing)return error('请先停止本机屏幕会话');
+  if(controlBlocked())return error('请先处理当前请求或结束屏幕分享');
+  if(controlsHere(r))return error(mutualControlMessage);
   activate($('#out'));
   if(showControl(findControl({ip:r.ip,id:r.id,expected:r.peer||r.expected})))return;
   selected=nearby.find(d=>d.ip===r.ip&&!d.offline);
@@ -404,8 +404,9 @@ window.devicesPage=(()=>{
  // conversation messages or let a remote controller approve another peer.
  const prompt=$('#control-request');
  let incoming=null;
- function available(){
-  return !connecting && !hostPaused && !accessBusy && !sharePending && !checking &&
+ function available(request){
+  const busy=request ? watching() || findControl({ip:request.ip,expected:request.peer}) : connecting;
+  return !busy && !hostPaused && !accessBusy && !sharePending && !checking &&
    !hostSession?.stopPending && !hostSession?.peers.size && !hostSession?.pending &&
    (!sharing || standbyIdle);
  }
@@ -422,7 +423,7 @@ window.devicesPage=(()=>{
   prompt.close();
   publishState();
   try{
-   if(!available() || performance.now()>=e.until)return;
+   if(!available(e) || performance.now()>=e.until)return;
    if(standbyIdle)await stopIdle();
    else if(sharing){
     const task=sessionTask;
@@ -430,7 +431,7 @@ window.devicesPage=(()=>{
     await task.catch(()=>{});
    }
    await localInfo();
-   if(incoming!==e || sharing || !available() || performance.now()>=e.until)return;
+   if(incoming!==e || sharing || !available(e) || performance.now()>=e.until)return;
    addresses.value=e.local;
    if(!addresses.value)throw Error('本机网卡已变化，请重新请求');
    activate($('#in'));
@@ -443,12 +444,12 @@ window.devicesPage=(()=>{
   }finally{decline(e)}
  }
  async function controlRequest(e){
-  if(incoming || !available() || document.querySelector('dialog[open]'))return cmd('close',e);
+  if(incoming || !available(e) || document.querySelector('dialog[open]'))return cmd('close',e);
   incoming=e;
   e.until=performance.now()+45000;
   e.timer=setTimeout(()=>decline(e),45000);
   try{await invoke('show_control_request')}catch{return decline(e)}
-  if(incoming!==e || !available() || document.querySelector('dialog[open]'))return decline(e);
+  if(incoming!==e || !available(e) || document.querySelector('dialog[open]'))return decline(e);
   $('#control-source').textContent=e.ip+' · '+(e.verified?'身份已核验':'身份未核验')+' · '+e.peer.slice(0,16);
   $('#control-deny').onclick=()=>decline(e);
   $('#control-allow').onclick=()=>accept(e).catch(error);

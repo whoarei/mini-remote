@@ -16,6 +16,10 @@ def profile(other):
     return dict(os.environ,XDG_CONFIG_HOME=str(root/'other-cfg'),XDG_DATA_HOME=str(root/'other-store'))
 def launch(other,*args,env=None):
     prefix=['nsenter','-t',os.environ['OTHER_NS'],'-n'] if other else []
+    if other and '--access' in args:
+        # X11 abstract sockets are local to the network namespace.
+        prefix += ['xvfb-run','-a','-s','-screen 0 640x480x24',
+                   'sh','-c','exec "$@" 2>>"$HOME/chain.log"','host']
     p=subprocess.Popen(prefix+[os.environ['LAB_BIN'],*args],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,env=env or profile(other))
     children.append(p)
     return p
@@ -48,6 +52,85 @@ def packet(p):
     if head[:1]==b'E':
         raise AssertionError(data.decode())
     return head[:1],data
+
+def control_chain():
+    # A and C use separate device profiles in the second network namespace.
+    # Start actual workers without a launcher, so UI checks cannot hide a loop.
+    a_ip, b_ip, c_ip = '192.168.88.2', '192.168.88.1', '192.168.88.3'
+    other = ['nsenter','-t',os.environ['OTHER_NS'],'-n','ip','addr']
+    def helper(env, mode, value=None):
+        return json.loads(subprocess.check_output([os.environ['LAB_BIN'],mode],env=env,
+                          input=json.dumps(value).encode()+b'\n'))
+    profiles = {}
+    for ip in (a_ip, b_ip, c_ip):
+        profiles[ip] = dict(os.environ, XDG_CONFIG_HOME=str(root/ip/'config'),
+                            XDG_DATA_HOME=str(root/ip/'data'))
+        assert helper(profiles[ip],'--storage',{'op':'initialize'})
+    secret = 'chain-lab-sample'
+    def listen(ip):
+        env = profiles[ip]
+        host = launch(ip != b_ip, ip, '--access', env=env)
+        send(host, keys=helper(env,'--keys'), password=helper(env,'--password',secret))
+        assert line(host)=='READY'
+        return host
+    def view(ip):
+        viewer = launch(ip == b_ip, '--view', env=profiles[a_ip if ip == b_ip else b_ip])
+        send(viewer, ip=ip, mode='password', secret=secret, identity=True)
+        return viewer
+    def connected(host, viewer):
+        assert line(host).startswith('ADMITTED ') and line(host)=='CONNECTED 1'
+        assert packet(viewer)[0]==b'I'
+    def check_control(viewer):
+        send(viewer,t='view',id=1,quality='high')
+        epoch = None
+        owner = selected = acknowledged = False
+        for _ in range(80):
+            tag, data = packet(viewer)
+            if tag == b'J':
+                msg = json.loads(data)
+                if msg['t'] == 'input_state':
+                    owner = msg['status']['mode']=='owner'
+                elif msg['t'] == 'ready':
+                    epoch = msg['epoch']
+                elif msg['t'] == 'selected':
+                    selected = acknowledged and msg['epoch']==epoch
+            elif tag == b'V' and not acknowledged:
+                assert epoch is not None and len(data)>64
+                send(viewer,t='ack',epoch=epoch)
+                acknowledged = True
+            if selected and owner:
+                return
+        raise AssertionError('viewer has no input control or selected display')
+    def stop(host, viewer):
+        send(viewer,t='stop')
+        viewer.communicate(timeout=6)
+        assert viewer.returncode==0 and host.wait(timeout=6)==0
+    subprocess.run([*other,'add',c_ip+'/24','dev','mr2'],check=True)
+    try:
+        b = listen(b_ip)
+        a = listen(a_ip)
+        c = listen(c_ip)
+        ab = view(b_ip)
+        connected(b, ab)
+        bc = view(c_ip)
+        connected(c, bc)
+        denied = view(a_ip)
+        assert denied.wait(timeout=6)!=0 and denied.stdout.read(1)==b'E'
+        assert '互相控制' in denied.stdout.read()[4:].decode()
+        assert not select.select([a.stdout],[],[],.1)[0], 'reverse connection admitted'
+        check_control(ab)
+        check_control(bc)
+        stop(c,bc)
+        assert ab.poll() is None and b.poll() is None
+        stop(b,ab)
+        # The direct password endpoint rate-limits even authenticated attempts.
+        time.sleep(1.05)
+        ba = view(a_ip)
+        connected(a,ba)
+        stop(a,ba)
+        print('A -> B -> C video and input ownership, reverse refusal, independent disconnect and reversal after close passed')
+    finally:
+        subprocess.run([*other,'del',c_ip+'/24','dev','mr2'],check=True)
 
 def ip_only(hub):
     # Neither a password nor an existing grant exists on the host.
@@ -255,6 +338,7 @@ try:
     ida=store('identity')['id']
     idb=store('identity',True)['id']
     assert ida!=idb
+    control_chain()
     assert store('history_policy')==dict(chat=True,transfer=False,connection=False,days=0)
     a=launch(False,'--conversation')
     b=launch(True,'--conversation')

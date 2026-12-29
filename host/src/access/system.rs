@@ -319,7 +319,7 @@ impl Authentication {
                 &self.retries,
                 (socket, remote, first, self.relayed),
             )?;
-            let controller = Controller::new(remote, &link, key);
+            let controller = Controller::new(remote, &link, key)?;
             return Ok(Verified {
                 link,
                 controller,
@@ -335,7 +335,7 @@ impl Authentication {
             let link =
                 mini_core::chat::request::accept(socket, &request.ticket, &request.expected)?;
             ensure!(ui.active() && Instant::now() < request.until);
-            let mut controller = Controller::new(remote, &link, "request".into());
+            let mut controller = Controller::new(remote, &link, "request".into())?;
             controller.ui = Some(ui);
             return Ok(Verified {
                 link,
@@ -356,6 +356,7 @@ impl Authentication {
             false,
             protocol,
         )?;
+        let mut controller = Controller::new(remote, &link, key.clone())?;
         let mut grant = None;
         if key == "bind_password" {
             let peer = link.identity().map(|p| p.0);
@@ -392,7 +393,7 @@ impl Authentication {
         let machine = tag != PASSWORD_ENROLL
             && machine_method(&self.machine, &policy, &key)
             && source.permitted().is_ok_and(|allowed| allowed.allows(&key));
-        let mut controller = Controller::new(remote, &link, key);
+        controller.method = key;
         controller.ui = Some(ui);
         Ok(Verified {
             link,
@@ -1052,6 +1053,7 @@ mod tests {
             id: 9001,
             local_ip: ip,
             controller: Controller {
+                _direction: None,
                 relayed: false,
                 trace: None,
                 ui: None,

@@ -1,8 +1,16 @@
-# mini-remote 0.38.0
+# mini-remote 0.39.0
 
 [文档中心](docs/README.md) · **[软件设计说明书](docs/design/README.md)** · [使用指南](docs/usage.md) · [源码导读](docs/development/README.md) · [待办清单](TODO.md)
 
 Windows、Deepin 和 Android 可以直连或通过[自建中继](docs/relay.md)控制 Windows、Deepin 电脑。每台被控电脑最多同时接入 16 名协助者，大家共享画面，一次由一人远程操作。现场用户优先，详见[鼠标激活与接管](docs/design/10-input.md)。
+
+## 0.39.0 被控时也能控制其他设备
+
+- **连接其他电脑**　A 正在控制 B 时，B 可以在「连接」页选择 C，按 C 的要求验证后连接。Windows 和 Deepin 都支持，已开启的常驻监听继续工作。
+- **禁止互控**　A 和 B 不能同时互相控制。要换方向，先断开原连接。暂停输入或释放控制权仍会保留连接。
+- **分别断开**　底栏「结束被控」断开控制本机的人，「断开远控」只关闭选中的远控会话。托盘「断开全部」同时结束两个方向。
+
+**A 可以看到 B 桌面上的 C 窗口，持有控制权时也能操作它。** 请确认参与者都有相应权限。参见[使用指南](docs/usage.md#切换角色)和[升级说明](docs/updates.md#升级到-0390)。
 
 ## 0.38.0 鼠标防误触与多人接管
 
@@ -259,9 +267,9 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.38.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.38.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
-| Android 10+ | 下载 `mini-remote-android-0.38.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
+| Windows x64 | 运行 `mini-remote_0.39.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.39.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Android 10+ | 下载 `mini-remote-android-0.39.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
 
 **Windows 0.13.0 及更高版本支持在线升级。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 
