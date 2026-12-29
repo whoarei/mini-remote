@@ -111,14 +111,14 @@ impl Room {
             self.change(if action == Action::Yield { 0 } else { user }, now);
         }
     }
-    fn accepts(&self, user: u64, lease: Option<u32>, negotiated: bool) -> bool {
+    fn accepts(&self, user: u64, lease: Option<u32>) -> bool {
         user != 0
             && self.owner == user
             && !self.manual
             && !self.local
             && !self.policy
             && self.draining.is_none()
-            && lease == negotiated.then_some(self.version)
+            && lease == Some(self.version)
     }
 }
 
@@ -137,7 +137,6 @@ fn current() -> MutexGuard<'static, Room> {
 
 pub(super) struct Member {
     user: u64,
-    negotiated: bool,
     sent: Option<Status>,
     #[cfg(unix)]
     _monitor: crate::physical::Monitor,
@@ -156,20 +155,19 @@ impl Permit {
 }
 
 // The Windows service may have queued a request for the interactive agent
-// before a transfer. Check the service's own version even for a legacy peer.
+// before a transfer. Check the service's own version again.
 #[cfg(windows)]
 pub(crate) fn pending_text_allowed(user: u64, version: u32) -> bool {
-    current().accepts(user, Some(version), true)
+    current().accepts(user, Some(version))
 }
 
 impl Member {
-    pub fn join(user: u64, peer: &Peer) -> Self {
+    pub fn join(user: u64) -> Self {
         #[cfg(unix)]
         let monitor = crate::physical::Monitor::start();
         current().join(user, Instant::now());
         Self {
             user,
-            negotiated: peer.input_control,
             sent: None,
             #[cfg(unix)]
             _monitor: monitor,
@@ -177,15 +175,12 @@ impl Member {
     }
     pub fn permit(&self, lease: Option<u32>) -> Option<Permit> {
         let room = current();
-        room.accepts(self.user, lease, self.negotiated)
-            .then_some(Permit(room))
+        room.accepts(self.user, lease).then_some(Permit(room))
     }
     pub fn request(&mut self, version: u32, action: Action) {
-        if self.negotiated {
-            current().request(self.user, version, action, Instant::now());
-            // Even a denied click gets a fresh authoritative response.
-            self.sent = None;
-        }
+        current().request(self.user, version, action, Instant::now());
+        // Even a denied click gets a fresh authoritative response.
+        self.sent = None;
     }
     pub fn release(&self, d: &mut Desktop) {
         let mut room = ROOM.lock().unwrap();
@@ -213,9 +208,7 @@ impl Member {
                     status.version, status.owner, status.mode as i32
                 );
             }
-            if self.negotiated {
-                peer.send(&Msg::InputState { status })?;
-            }
+            peer.send(&Msg::InputState { status })?;
             self.sent = Some(status);
         }
         Ok(status)
@@ -240,20 +233,19 @@ mod tests {
         r.join(2, t);
         r.join(3, t);
         let v = r.version;
-        assert!(r.accepts(1, Some(v), true));
-        assert!(!r.accepts(2, Some(v), true));
-        assert!(!r.accepts(1, None, true));
-        assert!(r.accepts(1, None, false));
+        assert!(r.accepts(1, Some(v)));
+        assert!(!r.accepts(2, Some(v)));
+        assert!(!r.accepts(1, None));
         r.request(2, v, Action::Claim, t + IDLE - Duration::from_millis(1));
         assert_eq!(r.owner, 1);
         assert_eq!(r.status(2, t + IDLE).mode, Mode::Idle);
         r.request(2, v, Action::Claim, t + IDLE);
         r.request(3, v, Action::Take, t + IDLE);
         assert_eq!(r.owner, 2);
-        assert!(!r.accepts(1, Some(v), true));
+        assert!(!r.accepts(1, Some(v)));
         r.request(1, r.version, Action::Take, t + IDLE);
         assert_eq!(r.owner, 1);
-        assert!(!r.accepts(1, Some(v), true));
+        assert!(!r.accepts(1, Some(v)));
         r.request(1, r.version, Action::Yield, t + IDLE);
         assert_eq!(r.status(2, t + IDLE).mode, Mode::Free);
         r.request(3, r.version, Action::Claim, t + IDLE);
@@ -283,11 +275,11 @@ mod tests {
         r.released(7);
         r.request(9, r.version, Action::Claim, t);
         let v = r.version;
-        assert!(r.accepts(9, Some(v), true));
+        assert!(r.accepts(9, Some(v)));
         r.priority(false, false, true, t);
-        assert!(!r.accepts(9, Some(v), true));
+        assert!(!r.accepts(9, Some(v)));
         r.priority(false, false, false, t);
-        assert!(!r.accepts(9, Some(v), true));
-        assert!(r.accepts(9, Some(r.version), true));
+        assert!(!r.accepts(9, Some(v)));
+        assert!(r.accepts(9, Some(r.version)));
     }
 }

@@ -253,7 +253,7 @@ pub(super) fn admit(
     let (origin, time, trace): (Origin, Timeline, Option<String>) = serde_json::from_slice(&bytes)?;
     origin.validate(policy)?;
     ensure!(ips.contains(&origin.local));
-    ensure!(time.epoch > 0 && time.epoch < u32::MAX);
+    ensure!(time.input_control && time.epoch > 0 && time.epoch < u32::MAX);
     let controller = Controller::from_peer(
         origin.remote,
         origin.relay.is_some(),

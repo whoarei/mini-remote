@@ -201,6 +201,29 @@ try:
     # Respect the existing same-address login interval even on a fast local machine.
     start = time.monotonic()
     wait(lambda: time.monotonic() - start > 1.1)
+    if os.getenv('LAB_OLD_BIN'):
+        # Use a real pre-0.38 protocol worker alongside the current controller.
+        owner = v.control.copy()
+        with patch.object(m['remote_view'], 'HOST', Path(os.environ['LAB_OLD_BIN'])):
+            old = join(password, 'old-controller')
+        try:
+            # Android keeps its loading overlay until this virtual screen is selected.
+            wait(lambda: old.enabled or old.closed)
+            assert not old.closed and old.received
+            assert (old.frame.get_width(), old.frame.get_height()) == (960, 540)
+            events = Path(os.environ['EVENTS'])
+            before = events.read_text().count('button 2,')
+            for down in (True, False):
+                old.send('mouse', epoch=old.epoch, id=old.target, seq=1 + int(not down),
+                         x=1234, y=1234, button=2, down=down)
+            shown = time.monotonic()
+            wait(lambda: old.closed, 11)
+            assert time.monotonic() - shown >= 4
+            assert events.read_text().count('button 2,') == before
+            assert v.enabled and v.control == owner
+            print('Old controller saw only the upgrade notice. Current owner unchanged.', flush=True)
+        finally:
+            old.close()
     second = join(password, 'second-controller')
     if os.environ.get('LAB_CLI'):
         # Mount the independent viewer in the routing fixture to exercise

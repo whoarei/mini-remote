@@ -86,8 +86,10 @@ unshare -Urn sh -ec 'ip link set lo up
 ```sh
 cargo test --locked -p mini-host --lib control::tests
 xvfb-run -a env MINI_XVFB_TEST=1 cargo test --locked -p mini-host --lib physical::tests::xtest_does_not_reclaim -- --ignored
-LAB_CONTROL=1 LAB_LOCAL_EDIT=1 LAB_CURSOR=1 unshare -Urn sh build/test-dual.sh
+GDK_BACKEND=x11 LAB_CONTROL=1 LAB_LOCAL_EDIT=1 LAB_CURSOR=1 unshare -Urn sh build/test-dual.sh
 ```
+
+可选设置 `LAB_OLD_BIN` 为同架构 0.37.3 的 `mini-host` 绝对路径。测试会在第一人操作期间用旧版查看器进程接入，检查只显示 960 × 540 的升级提示、点击未到达桌面、窗口自动关闭，原操作者的控制权版本不变。
 
 两名使用同一 IP 的控制者分别取得画面。验证旁观者能截图但不能直接点击，按住 Shift 时不能抢占，松手 5 秒后左击只接管，主动接管后旧版本按键被拒绝。再检查暂停、本机保护期、恢复后重新申请及操作者断开。登录接续使用 `LAB_TAURI=1 LAB_HANDOFF=1`，验证新桌面只分配一份控制权。布局变化使用 `LAB_TAURI=1 LAB_LAYOUT=1`，该用例的 `LAB_FRAME` 需要换成 **1920 × 1080**。
 

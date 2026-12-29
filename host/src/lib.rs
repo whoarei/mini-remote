@@ -170,6 +170,9 @@ fn session(
     let identity = link.identity();
     let peer = Peer::connect_while(link, true, ip, remote, running)?;
     control.signaling.lock().unwrap().take();
+    if screen.is_none() && !peer.input_control {
+        return upgrade_notice(&peer, running);
+    }
     let d = open_desktop()?;
     ensure!(running(), "signaling stopped");
     check_layout(&list, &d.list, "handshake")?;
@@ -222,6 +225,62 @@ fn session(
     result
 }
 
+// Pre-0.38 viewers have no protocol error dialog and reject unknown messages.
+// Only the notice exists on this connection. Never join the desktop or start capture.
+fn upgrade_notice(peer: &Peer, running: impl Fn() -> bool) -> Result<()> {
+    log("client_upgrade_required", json!({}));
+    let (w, h) = (960, 540);
+    peer.send(&Msg::Displays {
+        list: vec![mini_core::Display {
+            id: 1,
+            primary: true,
+            x: 0,
+            y: 0,
+            w,
+            h,
+        }],
+        dual: false,
+    })?;
+    peer.send(&Msg::Ready {
+        epoch: 1,
+        id: 1,
+        first: 0,
+        w,
+        h,
+        quality: mini_core::Quality::Smooth,
+        hevc: false,
+        video: None,
+    })?;
+    // Android covers the video until the first decoded frame is acknowledged.
+    // Confirm the synthetic display only. All input is discarded by poll_idle.
+    let mut confirmed = false;
+    let mut confirm = |epoch| {
+        if epoch == 1 && !confirmed {
+            peer.send(&Msg::Selected { epoch, id: 1 })?;
+            confirmed = true;
+        }
+        Ok(())
+    };
+    let mut ping = Instant::now();
+    const HZ: u32 = 5;
+    for tick in 0..8 * HZ {
+        if !running() || !poll_idle(peer, &mut ping, &mut confirm)? {
+            return Ok(());
+        }
+        // Repeat during decoder startup, then once a second for packet loss.
+        if tick < HZ || tick % HZ == 0 {
+            peer.video(
+                include_bytes!("client-upgrade.h264"),
+                tick * (90_000 / HZ),
+                false,
+            )?;
+        }
+        thread::sleep(Duration::from_millis(1000 / u64::from(HZ)));
+    }
+    send_stop(peer, Msg::Stop);
+    Ok(())
+}
+
 // Both the control epoch and RTP clock survive a desktop replacement.
 #[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Timeline {
@@ -254,6 +313,14 @@ impl Timeline {
 }
 
 fn wait_desktop(peer: &Peer, ping: &mut Instant) -> Result<bool> {
+    poll_idle(peer, ping, |_| Ok(()))
+}
+
+fn poll_idle(
+    peer: &Peer,
+    ping: &mut Instant,
+    mut on_ack: impl FnMut(u32) -> Result<()>,
+) -> Result<bool> {
     peer.pump()?;
     ensure!(ping.elapsed() < Duration::from_secs(5), "heartbeat timeout");
     for _ in 0..32 {
@@ -262,6 +329,7 @@ fn wait_desktop(peer: &Peer, ping: &mut Instant) -> Result<bool> {
                 *ping = Instant::now();
                 peer.send(&Msg::Pong { ms })?;
             }
+            Some(Msg::Ack { epoch }) => on_ack(epoch)?,
             Some(Msg::Stop) => return Ok(false),
             None => break,
             _ => {}
@@ -280,7 +348,7 @@ fn stream(
     timeline: &mut Timeline,
 ) -> Result<()> {
     let mut live = layout::Session {
-        member: screen.is_none().then(|| control::Member::join(user, peer)),
+        member: screen.is_none().then(|| control::Member::join(user)),
         timeline,
         ping: Instant::now(),
         deadline: None,
@@ -491,7 +559,7 @@ fn stream_layout(
                     epoch: e,
                     version,
                     action,
-                } if peer.input_control => {
+                } => {
                     if let Some(m) = member.as_mut() {
                         if e == epoch && can_input && enabled && !format_pending {
                             m.request(version, action);
@@ -844,10 +912,14 @@ fn stream_layout(
     } else {
         Msg::Stop
     };
+    send_stop(peer, end);
+    Ok(End::Closed)
+}
+
+fn send_stop(peer: &Peer, end: Msg) {
     if peer.send(&end).is_ok() {
         thread::sleep(Duration::from_millis(50));
     }
-    Ok(End::Closed)
 }
 #[cfg(unix)]
 #[no_mangle]

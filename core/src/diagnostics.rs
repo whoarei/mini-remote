@@ -57,6 +57,9 @@ fn describe(event: &str, kind: Option<&str>, role: &str) -> Option<&'static str>
         ("auth_failed", _) => "远程访问验证未通过，请核对凭据",
         ("approval_timeout", _) => "本机确认超时，请重新申请",
         ("grant_failed", _) => "未能保存信任，请检查配置目录权限",
+        ("client_upgrade_required", _) => {
+            "控制端版本过低，请将控制端升级到 0.38.0 或更高版本后重连"
+        }
         ("input_rejected", _) => "系统拒绝了键鼠输入，请在被控端检查当前窗口权限",
         ("session_failed" | "failure", Some("timeout")) => "连接超时，请检查两端网络",
         ("session_failed" | "failure", Some("permission_denied")) => "权限不足，请检查本机访问设置",
