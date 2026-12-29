@@ -51,10 +51,10 @@
     <text x="179" y="541" font-size="19" font-weight="700" text-anchor="middle" fill="#526a83">保留公告，跳过探测</text>
     <text x="179" y="567" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">兼容不支持探测的版本</text>
     <rect x="373" y="501" width="294" height="90" rx="12" fill="#edf4ff" stroke="#bbd3fa" stroke-width="1.5"/>
-    <text x="520" y="541" font-size="19" font-weight="700" text-anchor="middle" fill="#2257c7">先查 47322，再查 47321</text>
+    <text x="520" y="541" font-size="19" font-weight="700" text-anchor="middle" fill="#2257c7">并行查询 47322 和 47321</text>
     <text x="520" y="567" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">两项分别记录响应情况</text>
     <rect x="714" y="501" width="294" height="90" rx="12" fill="#f3efff" stroke="#d2c4f8" stroke-width="1.5"/>
-    <text x="861" y="541" font-size="19" font-weight="700" text-anchor="middle" fill="#6646ad">先查 47322</text>
+    <text x="861" y="541" font-size="19" font-weight="700" text-anchor="middle" fill="#6646ad">查询 47322</text>
     <text x="861" y="567" font-size="17" font-weight="500" text-anchor="middle" fill="#455e76">已保存的地址也查 47321</text>
   </g>
   <g id="result">
@@ -66,5 +66,5 @@
   </g>
     <rect x="32" y="701" width="976" height="48" rx="10" fill="#f3f6fa" stroke="none" stroke-width="1.5"/>
     <rect x="32" y="711" width="4" height="28" rx="2" fill="#526a83" stroke="none" stroke-width="1.5"/>
-    <text x="52" y="732" font-size="17" font-weight="600" text-anchor="start" fill="#526a83">每个端口最多等待 600 毫秒，整轮 TCP 查询预算 1.8 秒。未检测的字段省略，不能按超时处理。</text>
+    <text x="52" y="732" font-size="17" font-weight="600" text-anchor="start" fill="#526a83">整轮 TCP 查询预算 1.8 秒。显式地址每端口最多等待 1.2 秒，其他地址 600 毫秒。未检测的字段省略。</text>
 </svg>

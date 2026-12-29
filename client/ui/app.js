@@ -13,6 +13,32 @@ appWindow.isDecorated?.().then(native => { $('#minimize').hidden = native; }).ca
 const password = $('#password'), remember = $('#remember'), cancel = $('#cancel');
 const modes = ['password', 'trusted'];
 const key = d => d.id || d.ip;
+// Keep each IP's capabilities and drafts separate. Only group discovery
+// results by control ID, never by name or by an established conversation.
+function deviceGroups(rows) {
+  const groups = new Map();
+  for (const d of rows) {
+    const group = d.id && !d.sid && !d.manual && !d.offline ? d.id : d;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(d);
+  }
+  return [...groups.values()];
+}
+function addressButtons(group, current, onPick) {
+  const box = document.createElement('div');
+  box.className = 'device-ips';
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', (current.name || '设备') + '的 IP 地址');
+  for (const endpoint of group) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.value = button.textContent = endpoint.ip;
+    button.setAttribute('aria-pressed', String(endpoint === current));
+    button.onclick = () => onPick(endpoint);
+    box.append(button);
+  }
+  return box;
+}
 // New listeners can answer a binding check even with no enabled grants.
 // Only legacy listeners need the aggregate capability flag.
 const canTryTrusted = d => !!(d?.saved && (d.trust_status || d.trusted));
@@ -24,9 +50,9 @@ function deviceHistory() {
     const now = performance.now(), result = rows.slice();
     if (now - stamp < 15000) previous.forEach((d, i) => {
       if (rows.some(n => !n.offline && (n.ip === d.ip || (d.id && n.id === d.id)))) return;
-      const saved = d.saved ? result.find(n => n.offline && n.id === d.id) : null;
+      const saved = d.saved ? rows.find(n => n.offline && n.id === d.id) : null;
       if (d.saved && !saved && !failed) return;
-      if (saved) result.splice(result.indexOf(saved),1);
+      if (saved && result.includes(saved)) result.splice(result.indexOf(saved),1);
       result.splice(i,0,{...d,checking:true});
     });
     previous = rows.filter(d => !d.offline).map(d => ({...d}));
@@ -582,9 +608,24 @@ menu.onclick = () => menu.hidePopover();
 // Session events can change a row even when discovery returns the same snapshot.
 const deviceRows = new Map();
 const controlLabels = {connecting:'正在连接', connected:'正在控制', reconnecting:'正在重连', stopping:'正在断开'};
+function groupControl(group) {
+  for (const endpoint of group) {
+    const control = findControl(endpoint);
+    if (control) return control;
+  }
+}
+function explainAddressChange(control) {
+  // Make sure the footer's disconnect action targets this device.
+  renderClients(control.id);
+  info.textContent = '请先断开这台设备的当前连接，再用所选 IP 连接';
+}
 function updateDeviceStates() {
-  for (const [row, device] of deviceRows) {
-    const control = !device.offline && findControl(device);
+  for (const [row, {device, group}] of deviceRows) {
+    const control = !device.offline && groupControl(group);
+    for (const button of row.querySelectorAll('.device-ips button')) {
+      button.setAttribute('aria-pressed', String(button.value === device.ip));
+      button.classList.toggle('in-use', !!control && !control.relay && control.ip === button.value);
+    }
     const trusted = canTryTrusted(device);
     const paused = trusted && device.trust_paused && !device.offline;
     const service = device.idle ? device.chat_reachable : device.control_reachable;
@@ -614,7 +655,8 @@ function render(devices) {
   menu.hidePopover();
   const fragment = document.createDocumentFragment();
   if (selected) {
-    const match = devices.find(d => !!d.idle === !!selected.idle && key(d) === key(selected));
+    const matches = devices.filter(d => !!d.idle === !!selected.idle && key(d) === key(selected));
+    const match = matches.find(d => d.ip === selected.ip) || matches[0];
     if (!match) {
       const idle = devices.some(d => d.idle && d.ip === selected.ip);
       selected = undefined;
@@ -624,7 +666,10 @@ function render(devices) {
       choose('password');
       info.textContent = idle ? '设备在线，可重新选择并请求本次控制' : '设备已离开，请重新选择';
     } else {
-      if (ip.value === selected.ip) ip.value = match.ip;
+      if (ip.value === selected.ip && selected.ip !== match.ip) {
+        ip.value = match.ip;
+        if (!connecting) info.textContent = '原 IP 本轮未发现，连接前请核对新地址';
+      }
       if (selected.ip !== match.ip ||
           selected.enroll_v2 !== match.enroll_v2 || selected.password !== match.password ||
           selected.saved !== match.saved || canTryTrusted(selected) !== canTryTrusted(match) ||
@@ -644,21 +689,23 @@ function render(devices) {
     }
   }
   deviceRows.clear();
-  for (const device of devices) {
+  const groups = deviceGroups(devices);
+  for (const group of groups) {
+    let device = group.includes(selected) ? selected : group[0];
     const row = $('#device').content.firstElementChild.cloneNode(true);
-    deviceRows.set(row, device);
-    const trusted = canTryTrusted(device);
-    const paused = trusted && device.trust_paused && !device.offline;
     row.dataset.key = key(device);
-    row.classList.toggle('saved', trusted && !paused);
     row.classList.toggle('offline', Boolean(device.offline));
     const select = row.querySelector('.select'), quick = row.querySelector('.quick');
     select.setAttribute('aria-pressed', String(Boolean(selected && key(selected) === key(device))));
-    showName(row, device);
-    if (['windows','linux'].includes(device.os)) {
-      row.querySelector('use').setAttribute('href', '#' + device.os + '-icon');
-      row.querySelector('svg').classList.add(device.os);
+    function showEndpoint() {
+      deviceRows.set(row, {device, group});
+      showName(row, device);
+      const os = ['windows','linux'].includes(device.os) ? device.os : 'desktop';
+      row.querySelector('use').setAttribute('href', '#' + os + '-icon');
+      row.querySelector('svg').setAttribute('class', os);
+      row.classList.toggle('saved', canTryTrusted(device) && (!device.trust_paused || device.offline));
     }
+    showEndpoint();
     row.oncontextmenu = e => {
       e.preventDefault();
       openMenu(device, row, e.clientX, e.clientY);
@@ -667,24 +714,41 @@ function render(devices) {
       const box = e.currentTarget.getBoundingClientRect();
       openMenu(device, row, box.left, box.bottom);
     };
-    row.querySelector('.detail').textContent = device.ip + (device.offline ? ' · 上次地址' : '');
+    if (group.length > 1) {
+      row.classList.add('multi');
+      row.querySelector('.detail').hidden = true;
+      row.append(addressButtons(group, device, endpoint => {
+        if (controlBlocked()) return;
+        device = endpoint;
+        showEndpoint();
+        updateDeviceStates();
+        select.click();
+        const control = groupControl(group);
+        if (control && (control.relay || control.ip !== device.ip)) {
+          explainAddressChange(control);
+        }
+      }));
+    } else {
+      row.querySelector('.detail').textContent = device.ip + (device.offline ? ' · 上次地址' : '');
+    }
     row.classList.toggle('idle', !!device.idle);
     select.onclick = () => {
       if (controlBlocked()) return;
-      if (!selected || key(selected) !== key(device)) {
+      if (!selected || key(selected) !== key(device) || selected.ip !== device.ip) {
         password.value = '';
         remember.checked = false;
       }
       if(controlAddress!==device.ip)controlTarget=controlAddress="";
       selected = device;
       ip.value = device.ip;
+      const trusted = canTryTrusted(device);
       choose(trusted ? 'trusted' : 'password');
-      if (paused) info.textContent = '免码访问已暂停，请对方恢复后重试，也可使用长期密码';
+      if (trusted && device.trust_paused && !device.offline) info.textContent = '免码访问已暂停，请对方恢复后重试，也可使用长期密码';
       if (!trusted && !device.password) info.textContent = '仅填 IP 请求本次控制，需对方同意';
     };
     quick.onclick = () => {
       if (controlBlocked()) return;
-      if (!device.offline && showControl(findControl(device))) return;
+      if (!device.offline && showControl(groupControl(group))) return;
       select.click();
       if (device.offline) {
         ip.focus();
@@ -693,18 +757,18 @@ function render(devices) {
         password.value = '';
         updateEntry();
         $('form').requestSubmit();
-      } else if (trusted) $('form').requestSubmit();
+      } else if (canTryTrusted(device)) $('form').requestSubmit();
     };
     select.ondblclick = () => {
-      if (device.offline || controlBlocked() || showControl(findControl(device))) return;
-      if (trusted) $('form').requestSubmit();
+      if (device.offline || controlBlocked() || showControl(groupControl(group))) return;
+      if (canTryTrusted(device)) $('form').requestSubmit();
     };
     fragment.append(row);
   }
   updateDeviceStates();
   list.replaceChildren(fragment);
   showOffline();
-  $('#count').textContent = String(devices.length);
+  $('#count').textContent = String(groups.length);
   empty.hidden = devices.length > 0;
   empty.textContent = '未发现设备。两台电脑不在同一网段时，点「跨网段添加」。';
 }
@@ -927,6 +991,11 @@ $('form').onsubmit = async e => {
   if (controlsHere({ip:address})) {
     info.textContent = mutualControlMessage;
     return;
+  }
+  if (selected?.ip === address) {
+    const row = [...deviceRows.values()].find(item => item.device === selected);
+    const control = row && row.group.length > 1 && groupControl(row.group);
+    if (control && (control.relay || control.ip !== address)) return explainAddressChange(control);
   }
   updateEnrollment();
   const ask = requestByIp();

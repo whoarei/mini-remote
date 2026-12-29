@@ -163,6 +163,71 @@ async function run() {
     await select(5);
     await page.fill('#password','test-secret');
     await submit('password');
+    // Two interfaces of one bound computer share a row, not endpoint flags.
+    const lan='172.16.0.42', vpn='100.64.0.42';
+    await page.evaluate(({lan,vpn})=>{
+      const pc={...window.rows[0],id:'dual',saved:true,trust_status:true,identity:true,expected:'peer'};
+      window.rows=[
+        {...pc,ip:lan,control_reachable:true},
+        {...pc,ip:vpn,control_reachable:false},
+        {name:pc.name,ip:'192.168.1.13',id:'other',password:true}
+      ];
+    },{lan,vpn});
+    // Flush the previous fixture's single-scan grace period.
+    await page.click('#refresh');
+    await page.click('#refresh');
+    assert.equal(await page.textContent('#count'),'2');
+    const endpoints=first.locator('.device-ips button');
+    assert.deepEqual(await endpoints.allTextContents(),[lan,vpn]);
+    assert.equal(await endpoints.first().getAttribute('aria-pressed'),'true');
+    assert.deepEqual((await cliDevices())[0].ips,[lan,vpn]);
+    await endpoints.last().click();
+    assert.equal(await first.locator('.state').textContent(),'远控未响应');
+    await page.evaluate(()=>{window.rows[1].control_reachable=true});
+    await page.click('#refresh');
+    assert.equal(await page.inputValue('#ip'),vpn);
+    assert.equal(await endpoints.last().getAttribute('aria-pressed'),'true');
+    assert.equal(await first.locator('.state').textContent(),'已绑定');
+    await first.locator('.quick').click();
+    assert.deepEqual(await page.evaluate(()=>[last.ip,last.mode,last.id,last.expected]),[vpn,'trusted','dual','peer']);
+    await endpoints.first().click();
+    assert.match(await page.textContent('#info'),/先断开/);
+    assert.equal(await first.locator('.in-use').textContent(),vpn);
+    await page.click('#connect');
+    assert.equal(await page.evaluate(()=>clients.size),1);
+    await page.click('#disconnect');
+    await page.waitForSelector('#disconnect',{state:'hidden'});
+    await submit('trusted');
+    assert.equal(await page.evaluate(()=>last.ip),lan);
+    await page.click('#use-password');
+    await page.fill('#password','test-secret');
+    await remember.check();
+    await endpoints.last().click();
+    assert.equal(await page.inputValue('#password'),'');
+    assert(!await remember.isChecked());
+    const accepted=await page.evaluate(ip=>cliCommand({cmd:'client.connect',mode:'trusted',ip}),vpn);
+    assert.equal(accepted.accepted,true);
+    assert.deepEqual(await page.evaluate(()=>[last.ip,last.id,last.expected]),[vpn,'dual','peer']);
+    await page.click('#disconnect');
+    await page.waitForSelector('#disconnect',{state:'hidden'});
+    await page.setViewportSize({width:950,height:600});
+    await page.click('#chats');
+    await page.fill('#chat-search',vpn);
+    await page.click('#chat-list .chat-peer');
+    assert.match(await page.textContent('#chat-title'),/100\.64\.0\.42/);
+    await page.fill('#draft','keep on vpn');
+    await page.click('#chat-list .device-ips button:first-child');
+    assert.equal(await page.inputValue('#draft'),'');
+    await page.click('#chat-list .device-ips button:last-child');
+    assert.equal(await page.inputValue('#draft'),'keep on vpn');
+    await page.click('#ask-control');
+    await page.click('#refresh');
+    assert.equal(await page.inputValue('#ip'),vpn);
+    assert.equal(await endpoints.last().getAttribute('aria-pressed'),'true');
+    await page.evaluate(()=>{window.rows.splice(1,1)});
+    await page.click('#refresh');
+    assert.equal(await endpoints.count(),0);
+    assert.equal(await page.inputValue('#ip'),lan);
     assert(!/test-secret/.test(await page.evaluate(()=>JSON.stringify(window.feed))));
     assert.deepEqual(errors,[]);
     console.log('Enrollment UI, one-time approval, compatibility and redaction passed');

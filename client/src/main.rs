@@ -105,7 +105,7 @@ async fn direct_status() -> Result<Vec<mini_core::signaling::direct::Status>, St
 async fn list_devices() -> Result<Vec<access::Row>, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let start = Instant::now();
-        let result = desktop::nearby();
+        let result = desktop::nearby_endpoints(&[]);
         log(
             "discovery",
             json!({"elapsed_ms":start.elapsed().as_millis(),
@@ -536,10 +536,16 @@ fn view_loop(
         if request.relay.is_some() {
             // Never probe the relay as a desktop or switch to a LAN route.
             std::thread::sleep(Duration::from_millis(900));
-        } else if let Ok(devices) = desktop::nearby() {
-            if let Some(found) = devices.iter().find(|d| {
-                (d.trust_status || d.trusted) && d.id.as_deref() == Some(request.id.as_str())
-            }) {
+        } else if let Ok(devices) = desktop::nearby_endpoints(&[]) {
+            // Keep an explicitly chosen route while its service still answers.
+            let previous = request.ip.parse().ok();
+            if let Some(found) = devices
+                .iter()
+                .filter(|d| {
+                    (d.trust_status || d.trusted) && d.id.as_deref() == Some(request.id.as_str())
+                })
+                .min_by_key(|d| d.control_reachable != Some(true) || Some(d.ip) != previous)
+            {
                 request.ip = found.ip.to_string();
             }
         } else {

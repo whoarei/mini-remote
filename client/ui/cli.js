@@ -36,9 +36,10 @@ async function cliCommand(q) {
     case 'status': return {version:await window.__TAURI__.app.getVersion(), platform,
       device:(await invoke('local_desktop')).name, management:cliEnabled.checked, client:summary, clients:rows, host};
     case 'client.sessions': return rows;
-    case 'devices': return (await invoke('list_devices')).map(d => {
+    case 'devices': return deviceGroups(await invoke('list_devices')).map(group => {
+      const d=group[0];
       const {ip,name,os,idle,password,trust_paused,saved,offline}=d;
-      return {ip,name,os,idle,password,saved,offline,trust_paused,
+      return {ip,...(group.length>1?{ips:group.map(item=>item.ip)}:{}),name,os,idle,password,saved,offline,trust_paused,
         chat_reachable:d.chat_reachable,control_reachable:d.control_reachable,
         trusted:canTryTrusted(d) && !trust_paused};
     });
@@ -133,17 +134,17 @@ async function cliCommand(q) {
       const duplicate = fail('busy','已有该设备的远控会话，请用 client sessions 查看');
       if (controlsHere({ip})) return fail('busy',mutualControlMessage);
       if (findControl({ip})) return duplicate;
-      let id = '',identity;
+      let id = '',identity,expected;
       if (mode === 'trusted') {
         const matches = (await invoke('list_devices')).filter(d => canTryTrusted(d) && !d.offline && d.ip===ip);
         if (matches.length !== 1) return fail('not_found','找不到唯一的已绑定在线设备');
-        id = matches[0].id;identity=matches[0].identity;
+        ({id,identity,expected}=matches[0]);
       }
       // Discovery may finish after a controller has joined or left.
       if (!cliEnabled.checked || checking || updateDialog.open || audioDialog.open ||
           controlBlocked() || findControl({ip})) return busy;
       if (controlsHere({ip})) return fail('busy',mutualControlMessage);
-      const session=startClient({mode,ip,identity,secret:mode==='trusted' ? '' : secret,id,name:''},true);
+      const session=startClient({mode,ip,identity,expected,secret:mode==='trusted' ? '' : secret,id,name:''},true);
       if (!session) return duplicate;
       activate($('#out'));
       return {accepted:true,session};

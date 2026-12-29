@@ -38,6 +38,7 @@ mrctl host access status --json
 
 | 字段 | 如何判断 |
 | --- | --- |
+| `ip`、`ips` | `ip` 为默认地址，其余状态字段对应此地址。同一主机公钥有多个地址时，`ips` 列出本轮发现的所有地址，默认地址排在第一位。可用 `mrctl client connect <IPv4> --trusted` 指定已绑定设备的任一支持免码的在线地址 |
 | `chat_reachable` | TCP 47322 的公开状态查询是否收到有效响应，关联设备会话与仅凭 IP 发起的请求 |
 | `control_reachable` | TCP 47321 的公开状态查询是否收到有效响应，关联被控入口 |
 | `saved` | 本机保存了出站免码绑定。只添加直连 IP 不会建立绑定 |

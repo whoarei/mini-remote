@@ -57,6 +57,19 @@ pub fn nearby() -> Result<Vec<Device>> {
 /// A filled-in LAN address can still answer when Wi-Fi filters multicast.
 /// This never stores a direct peer or grants access to it.
 pub fn nearby_with_hints(hints: &[Ipv4Addr]) -> Result<Vec<Device>> {
+    Ok(primary_devices(nearby_endpoints(hints)?))
+}
+
+fn primary_devices(mut devices: Vec<Device>) -> Vec<Device> {
+    let mut seen = std::collections::BTreeSet::new();
+    devices.retain(|d| d.id.as_ref().is_none_or(|id| seen.insert(id.clone())));
+    devices.sort_by_key(|d| d.ip);
+    devices
+}
+
+/// Desktop pickers need all addresses, including their individual capabilities.
+/// The first result for a given control ID is the default for new connections.
+pub fn nearby_endpoints(hints: &[Ipv4Addr]) -> Result<Vec<Device>> {
     let mut devices = direct::peers(Duration::from_millis(1800), hints)?;
     #[cfg(unix)]
     for device in &mut devices {
@@ -66,32 +79,27 @@ pub fn nearby_with_hints(hints: &[Ipv4Addr]) -> Result<Vec<Device>> {
         }
     }
     let _ = crate::identity::hints(&mut devices);
-    // Probe every candidate first. A multi-homed host may only be reachable
-    // through one of the addresses advertised for the same control identity.
-    deduplicate(&mut devices);
+    rank_endpoints(&mut devices);
     Ok(devices)
 }
 
-fn deduplicate(devices: &mut Vec<Device>) {
-    let mut best = std::collections::BTreeMap::new();
-    for d in devices.iter() {
-        if let Some(id) = d.id.as_ref() {
-            let score = (
-                d.control_reachable != Some(false),
-                d.control_reachable == Some(true),
-                d.chat_reachable == Some(true),
-                d.expected.is_some(),
-            );
-            let candidate = best.entry(id.clone()).or_insert((score, d.ip));
-            if score > candidate.0 {
-                *candidate = (score, d.ip);
-            }
-        }
-    }
+fn rank_endpoints(devices: &mut Vec<Device>) {
+    // Private IPv4 is only a tie-breaker. Never infer reachability or trust
+    // from the subnet, and never combine capabilities from different IPs.
+    devices.sort_by_key(|d| {
+        (
+            d.control_reachable == Some(false),
+            d.control_reachable != Some(true),
+            d.chat_reachable != Some(true),
+            d.expected.is_none(),
+            !d.ip.is_private(),
+            d.ip,
+        )
+    });
     let mut seen = std::collections::BTreeSet::new();
     devices.retain(|d| {
         d.id.as_ref()
-            .is_none_or(|id| best[id].1 == d.ip && seen.insert(id.clone()))
+            .is_none_or(|id| seen.insert((id.clone(), d.ip)))
     });
 }
 
@@ -123,7 +131,24 @@ fn multi_adapter_discovery_prefers_reachable_control_without_merging_by_name() {
         device(None, 4, true),
         device(None, 5, true),
     ];
-    deduplicate(&mut rows);
-    assert_eq!(rows.len(), 4);
+    rows.push(rows[1].clone());
+    rank_endpoints(&mut rows);
+    assert_eq!(rows.len(), 5);
     assert_eq!(rows[0].ip, Ipv4Addr::new(10, 0, 0, 2));
+    assert_eq!(rows[4].control_reachable, Some(false));
+    let primary = primary_devices(rows);
+    assert_eq!(primary.len(), 4);
+    assert_eq!(primary[0].ip, Ipv4Addr::new(10, 0, 0, 2));
+
+    let mut lan = device(Some("a"), 1, true);
+    lan.ip = Ipv4Addr::new(172, 16, 0, 42);
+    let mut vpn = device(Some("a"), 2, true);
+    vpn.ip = Ipv4Addr::new(100, 64, 0, 42);
+    let mut addresses = vec![vpn.clone(), lan.clone()];
+    rank_endpoints(&mut addresses);
+    assert_eq!(addresses, [lan.clone(), vpn.clone()]);
+    lan.control_reachable = Some(false);
+    let mut addresses = vec![lan.clone(), vpn.clone()];
+    rank_endpoints(&mut addresses);
+    assert_eq!(addresses, [vpn, lan]);
 }

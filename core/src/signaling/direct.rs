@@ -260,7 +260,6 @@ fn bound_desktop(d: &Device, id: &str) -> bool {
 }
 
 fn query(ip: Ipv4Addr, port: u16, end: Instant) -> Result<Device> {
-    let end = end.min(Instant::now() + TIMEOUT);
     let mut socket = TcpStream::connect_timeout(
         &(ip, port).into(),
         end.saturating_duration_since(Instant::now()),
@@ -299,35 +298,6 @@ fn decode(ip: Ipv4Addr, port: u16, bytes: &[u8]) -> Result<Device> {
     Ok(device)
 }
 
-fn check(ip: Ipv4Addr, mut rows: Vec<Device>, explicit: bool, end: Instant) -> Vec<Device> {
-    // A service-only host has no chat responder. Only poll an explicit
-    // address or a modern control announcement.
-    if !rows.is_empty() && !rows.iter().all(|d| d.probe) {
-        return rows;
-    }
-    let chat = query(ip, CHAT, end).ok();
-    let active = rows.iter().any(|d| !d.idle);
-    if (active || explicit) && Instant::now() < end {
-        if let Ok(mut d) = query(ip, CONTROL, end) {
-            d.control_reachable = Some(true);
-            d.chat_reachable = Some(chat.is_some());
-            return vec![d];
-        }
-        for row in &mut rows {
-            if !row.idle {
-                row.control_reachable = Some(false);
-            }
-        }
-    }
-    if rows.is_empty() {
-        rows.extend(chat.clone());
-    }
-    for row in &mut rows {
-        row.chat_reachable = Some(chat.is_some());
-    }
-    rows
-}
-
 fn candidates(
     mut saved: BTreeSet<Ipv4Addr>,
     local: &[Ipv4Addr],
@@ -364,6 +334,14 @@ pub(crate) fn peers(timeout: Duration, hints: &[Ipv4Addr]) -> Result<Vec<Device>
 }
 
 fn verify(devices: Vec<Device>, direct: &BTreeSet<Ipv4Addr>) -> Vec<Device> {
+    verify_with(devices, direct, query)
+}
+
+fn verify_with(
+    devices: Vec<Device>,
+    direct: &BTreeSet<Ipv4Addr>,
+    probe: impl Fn(Ipv4Addr, u16, Instant) -> Result<Device> + Sync,
+) -> Vec<Device> {
     let mut groups = BTreeMap::<_, Vec<Device>>::new();
     for d in devices {
         groups.entry(d.ip).or_default().push(d);
@@ -371,31 +349,62 @@ fn verify(devices: Vec<Device>, direct: &BTreeSet<Ipv4Addr>) -> Vec<Device> {
     for ip in direct {
         groups.entry(*ip).or_default();
     }
-    // Budget the entire pass, not N timeouts. Unchecked records remain
-    // unknown, not failed. Prioritize explicitly configured addresses.
-    let mut jobs: Vec<_> = groups.into_iter().collect();
-    jobs.sort_by_key(|(ip, _)| direct.contains(ip));
+    // Query ports independently in the same bounded pool. A slow chat
+    // responder must not consume the control probe's time on a VPN.
+    let mut jobs = Vec::new();
+    for (&ip, rows) in &groups {
+        if rows.iter().any(|d| !d.probe) {
+            continue;
+        }
+        jobs.push((ip, CHAT));
+        if direct.contains(&ip) || rows.iter().any(|d| !d.idle) {
+            jobs.push((ip, CONTROL));
+        }
+    }
+    jobs.sort_by_key(|(ip, port)| (direct.contains(ip), *port == CONTROL));
     let workers = jobs.len().min(16);
     let jobs = Mutex::new(jobs);
-    let result = Mutex::new(Vec::new());
+    let replies = Mutex::new(BTreeMap::new());
     let end = Instant::now() + TIMEOUT * 3;
     thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let Some((ip, rows)) = jobs.lock().unwrap().pop() else {
-                    break;
-                };
-                let rows = if Instant::now() < end {
-                    check(ip, rows, direct.contains(&ip), end)
-                } else {
-                    rows
-                };
-                result.lock().unwrap().extend(rows);
+            scope.spawn(|| {
+                while Instant::now() < end {
+                    let Some((ip, port)) = jobs.lock().unwrap().pop() else {
+                        break;
+                    };
+                    let timeout = if direct.contains(&ip) {
+                        TIMEOUT * 2
+                    } else {
+                        TIMEOUT
+                    };
+                    let reply = probe(ip, port, end.min(Instant::now() + timeout));
+                    replies.lock().unwrap().insert((ip, port), reply);
+                }
             });
         }
     });
-    let mut result = result.into_inner().unwrap();
-    result.sort_by_key(|d| d.ip);
+    let mut replies = replies.into_inner().unwrap();
+    let mut result = Vec::new();
+    for (ip, mut rows) in groups {
+        // A missing job is unknown. Only an attempted query can report failure.
+        let chat = replies.remove(&(ip, CHAT));
+        let control = replies.remove(&(ip, CONTROL));
+        let chat_reachable = chat.as_ref().map(Result::is_ok);
+        let control_reachable = control.as_ref().map(Result::is_ok);
+        if let Some(Ok(d)) = control {
+            rows = vec![d];
+        } else if rows.is_empty() {
+            rows.extend(chat.and_then(Result::ok));
+        }
+        for row in &mut rows {
+            row.chat_reachable = chat_reachable;
+            if !row.idle {
+                row.control_reachable = control_reachable;
+            }
+        }
+        result.extend(rows);
+    }
     result
 }
 
@@ -403,6 +412,45 @@ fn verify(devices: Vec<Device>, direct: &BTreeSet<Ipv4Addr>) -> Vec<Device> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn direct_and_multicast_probes_keep_each_ports_result_separate() -> Result<()> {
+        let lan = Ipv4Addr::new(172, 16, 0, 42);
+        let vpn = Ipv4Addr::new(100, 64, 0, 42);
+        let idle = Ipv4Addr::new(10, 0, 0, 1);
+        let legacy = Ipv4Addr::new(10, 0, 0, 2);
+        let access = Announcement::access(&"ab".repeat(32), true, true, true);
+        let control = |ip| decode(ip, CONTROL, &serde_json::to_vec(&access.0)?);
+        let chat = |ip| decode(ip, CHAT, br#"{"probe":"1","v":"3"}"#);
+        let mut old = control(legacy)?;
+        old.probe = false;
+        let rows = verify_with(
+            vec![control(lan)?, chat(idle)?, old],
+            &BTreeSet::from([vpn]),
+            |ip, port, end| {
+                assert_ne!(ip, legacy);
+                if ip == vpn {
+                    assert!(end > Instant::now() + TIMEOUT);
+                    ensure!(port == CONTROL);
+                    control(ip)
+                } else {
+                    assert!(ip != idle || port == CHAT);
+                    ensure!(port == CHAT);
+                    chat(ip)
+                }
+            },
+        );
+        assert_eq!(rows.len(), 4);
+        let state = |ip| {
+            let d = rows.iter().find(|d| d.ip == ip).unwrap();
+            (d.control_reachable, d.chat_reachable)
+        };
+        assert_eq!(state(vpn), (Some(true), Some(false)));
+        assert_eq!(state(lan), (Some(false), Some(true)));
+        assert_eq!(state(idle), (None, Some(true)));
+        assert_eq!(state(legacy), (None, None));
+        Ok(())
+    }
 
     #[test]
     fn discovery_hint_is_transient_and_lan_only() {

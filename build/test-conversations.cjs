@@ -16,6 +16,10 @@ async function run(){
    window.__MINI_LINUX__=location.search.startsWith('?linux');
    const ip='192.168.2.9',local='192.168.2.10';
    const rows=[{ip,name:'Office-PC',os:'windows',idle:true},{ip:'192.168.2.11',name:'RK3588-01',os:'linux',password:true,enroll_v2:true}];
+   if(location.search==='?multi-ip'){
+    const pc={name:'Office-PC',id:'a'.repeat(64),os:'windows',identity:true,password:true};
+    rows.splice(0,2,{...pc,ip},{...pc,ip:'100.64.0.42'});
+   }
    window.renamePeer=name=>{rows[0].name=name};
    const scheduleScan=window.setTimeout;
    window.setTimeout=(f,ms,...args)=>ms===5000&&f.name==='show'?(window.tickDevices=f):scheduleScan(f,ms,...args);
@@ -191,6 +195,20 @@ async function run(){
    if(process.env.MINI_UI_PREVIEW)await page.screenshot({animations:'disabled',path:path.join(process.env.MINI_UI_PREVIEW,name+'.png')});
   };
   const url=pathToFileURL(path.resolve(__dirname,'../client/ui/index.html')).href;
+  await page.goto(url+'?multi-ip');
+  await click('#chats');
+  await click('#chat-list .device-ips button:last-child');
+  await click('#add-file');
+  await click('#chat-send');
+  assert.equal((await last()).op,'connect');
+  assert.equal((await last()).ip,'100.64.0.42');
+  // Switching the selected address cannot move a pending offer to a different session.
+  await click('#chat-list .device-ips button:first-child');
+  assert.equal(await get('#staged').textContent(),'');
+  await event({t:'ready',ip:'100.64.0.42',local:'100.64.0.43',out:true,peer:'mr1-'+'b'.repeat(64),binding:'a'.repeat(64)});
+  assert.deepEqual(await last(),{op:'file',sid:'s1',path:'C:\\设计\\项目 1.png'});
+  assert.match(await get('#chat-title').innerText(),/192\.168\.2\.9/);
+  console.log('File offers stay on the chosen device address');
   await page.goto(url+'?relay');
   await click('#in');
   await get('#service-manage').waitFor();

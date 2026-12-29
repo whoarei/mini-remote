@@ -58,16 +58,25 @@ window.devicesPage=(()=>{
   const q=$('#chat-search').value.toLowerCase();
   list.replaceChildren();
   const all=[...rooms.values(),...nearby.filter(d=>![...rooms.values()].some(r=>r.ip===d.ip&&!r.closed))];
-  for(const r of all){
+  for(const group of deviceGroups(all)){
+   const preferred=group.includes(active)?active:group[0];
+   const r=preferred.ip.includes(q)?preferred:group.find(item=>item.ip.includes(q))||preferred;
    const d=profiles.get(r.peer||r.expected||r.id);
    const label=(d?.favorite?'★ ':'')+(d?.alias||r.name||r.ip);
    if(!(label+' '+(d?.group||'')+' '+r.name+' '+r.ip).toLowerCase().includes(q))continue;
    const b=document.createElement('button'),last=r.items?.at(-1);
    b.className='chat-peer'+(active===r?' current':'');
    const warning=!r.sid&&availability(r);
-   const hint=r.closed?'会话已结束':r.busy?'发送中…':r.ready?(last?.text||(last?.image?'[图片]':last?.name)||'已连接'):warning||r.ip;
+   const hint=r.closed?'会话已结束':r.busy?'发送中…':r.ready?(last?.text||(last?.image?'[图片]':last?.name)||'已连接'):warning||(group.length>1?'':r.ip);
    b.innerHTML=`<i class="${warning||r.closed?'offline':''}">${svg('pc')}</i><span><b>${safe(label)}</b><small>${safe(hint)}</small></span>${r.unread?'<em>●</em>':''}`;
-   b.onclick=()=>select(r);list.append(b);
+   b.onclick=()=>select(r);
+   if(group.length===1)list.append(b);
+   else {
+    const card=document.createElement('div');
+    card.className='chat-multi'+(active===r?' current':'');
+    card.append(b,addressButtons(group,r,select));
+    list.append(card);
+   }
   }
   if(!list.children.length)list.textContent=loading?'正在查找…':q?'没有匹配的设备':'未发现设备。点 ＋ 输入 IP 或粘贴邀请。';
   $('#chats').classList.toggle('active',[...rooms.values()].some(r=>r.unread));
@@ -307,6 +316,7 @@ window.devicesPage=(()=>{
   activate($('#out'));
   if(showControl(findControl({ip:r.ip,id:r.id,expected:r.peer||r.expected})))return;
   selected=nearby.find(d=>d.ip===r.ip&&!d.offline);
+  lastSnapshot=undefined;
   controlTarget=r.peer||r.expected||'';
   controlAddress=r.ip;
   ip.value=r.ip;password.value='';remember.checked=false;
