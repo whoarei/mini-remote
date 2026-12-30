@@ -30,6 +30,9 @@ async function run(){
      window.setTimeout=(f,ms,...args)=>ms===15000?(window.retryListen=f):schedule(f,ms,...args);
     }
    let config={ip:local,password:false,confirm:true,enabled:false,devices:[]};
+   if(['?linux-gdm','?linux-wayland'].includes(location.search)){
+     config={...config,password:true,enabled:true,greeter:false,x11:location.search==='?linux-gdm'};
+   }
    if(location.search==='?relay'){
      window.broker='ready';
      config={...config,password:true,restricted:true};
@@ -83,7 +86,8 @@ async function run(){
       if(cmd==='login_setting')return true;
       if(cmd==='access_status')return {...config,interfaces:[[local,'eth0']]};
       if(cmd==='diagnostics')return window.report;
-      if(cmd==='audio_settings')return [{devices:[{id:'a',name:'HDMI-1'},{id:'b',name:'HDMI-2'}],
+      if(cmd==='audio_settings')return [{codecs:config.greeter===false?['h264']:['h264','h265'],
+        devices:[{id:'a',name:'HDMI-1'},{id:'b',name:'HDMI-2'}],
         config:{enabled:true,allowed:['a','b'],mapping:{1:'a',2:'b'}}},[{id:1,primary:true},{id:2,primary:false}]];
       if(cmd.startsWith('windows_service'))window.unexpected=cmd;
      }
@@ -324,6 +328,20 @@ async function run(){
   assert.deepEqual(errors,[]);
   await page.evaluate(()=>localStorage.clear());
   console.log('Deepin shared pages, login service, password, host and lock transition passed');
+  assert.deepEqual(await page.evaluate(async()=> (await cliCommand({cmd:'host.capabilities'})).codecs),['h264','h265']);
+  for(const scenario of ['linux-gdm','linux-wayland']){
+    await page.goto(url+'?'+scenario);
+    await click('#in');
+    await get('#service-manage').waitFor();
+    assert.match(await get('#service-risk').textContent(),/登录前和注销后无法连接/);
+    assert.doesNotMatch(await get('#service-options h3').first().textContent(),/登录前/);
+    assert.deepEqual(await page.evaluate(async()=> (await cliCommand({cmd:'host.capabilities'})).codecs),['h264']);
+    if(scenario==='linux-wayland'){
+      assert(await get('#service-manage').isDisabled());
+      assert.match(await get('#service-status').textContent(),/X11/);
+    }else assert(await get('#service-manage').isEnabled());
+  }
+  console.log('Linux X11 software codecs, GDM access scope and Wayland restrictions passed');
   for(const scenario of ['nics','linux-nics','unresolved']){
     await page.goto(url+'?'+scenario);
     await click('#in');

@@ -102,14 +102,19 @@ async fn direct_status() -> Result<Vec<mini_core::signaling::direct::Status>, St
 }
 
 #[tauri::command]
-async fn list_devices() -> Result<Vec<access::Row>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+async fn list_devices(trusted_ip: Option<std::net::Ipv4Addr>) -> Result<Vec<access::Row>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
         let start = Instant::now();
-        let result = desktop::nearby_endpoints(&[]);
+        let direct = trusted_ip.and_then(mini_core::signaling::direct::trusted_login_hint);
+        let targeted = direct.is_some();
+        let result = match direct {
+            Some(endpoint) => Ok(vec![endpoint]),
+            None => desktop::nearby_endpoints(&[]),
+        };
         log(
             "discovery",
             json!({"elapsed_ms":start.elapsed().as_millis(),
-            "count":result.as_ref().ok().map(Vec::len),"ok":result.is_ok()}),
+            "count":result.as_ref().ok().map(Vec::len),"ok":result.is_ok(),"targeted":targeted}),
         );
         let failed = result.is_err();
         let rows = access::rows(result.unwrap_or_default());

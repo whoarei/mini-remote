@@ -2,7 +2,9 @@
 
 [文档中心](docs/README.md) · **[软件设计说明书](docs/design/README.md)** · [使用指南](docs/usage.md) · [源码导读](docs/development/README.md) · [待办清单](TODO.md)
 
-Windows、Deepin 和 Android 可以直连或通过[自建中继](docs/relay.md)控制 Windows、Deepin 电脑。每台被控电脑最多同时接入 16 名协助者，大家共享画面，一次由一人远程操作。现场用户优先，详见[鼠标激活与接管](docs/design/10-input.md)。
+Windows、Linux 和 Android 可以直连或通过[自建中继](docs/relay.md)控制 Windows、Linux X11 电脑。每台被控电脑最多同时接入 16 名协助者，大家共享画面，一次由一人远程操作。现场用户优先，详见[鼠标激活与接管](docs/design/10-input.md)。
+
+**开发版 · 通用 Linux X11**　Debian 12 / 13、Ubuntu 22.04 / 24.04 的 amd64 和 arm64 使用各自的 DEB。普通桌面通过 GStreamer 软件编码 H.264，RK3588 保留硬件采集。被控需要本机登录 X11，登录前访问仅适用于已配置的 LightDM。详见[架构、构建与验证范围](docs/linux-x11.md)。已发布的 0.40.0 安装包不包含这次扩展。
 
 ## 0.40.0 多 IP 选择与 RK3588 无屏远控
 
@@ -276,6 +278,7 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 | 平台 | 安装方式 |
 | --- | --- |
 | Windows x64 | 运行 `mini-remote_0.40.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Debian / Ubuntu X11（开发版） | 运行 `dpkg --print-architecture`，选择匹配的 `_amd64.deb` 或 `_arm64.deb`，按[使用指南](docs/usage.md#安装)安装 |
 | Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.40.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
 | Android 10+ | 下载 `mini-remote-android-0.40.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
 

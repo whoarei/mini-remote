@@ -7,3 +7,4 @@ host/install-update text eol=lf
 *.socket text eol=lf
 Dockerfile text eol=lf
 build/deb/* text eol=lf
+build/linux/lab/* text eol=lf

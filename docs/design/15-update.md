@@ -4,11 +4,11 @@
 
 ## 同一提交如何生成发布包
 
-[发布工作流](../../.github/workflows/release.yml)先读取 [Cargo 工作区版本](../../Cargo.toml)，对照 [Tauri 配置](../../client/tauri.conf.json)、DEB 版本和请求的标签。[版本同步工具](../../build/version.py)将产品版本写入 Tauri 和 DEB 配置。Android Gradle 直接读取 Cargo.toml。三端使用同一提交，Windows x64、Deepin ARM64、Android 分别在独立任务中构建。
+[发布工作流](../../.github/workflows/release.yml)先读取 [Cargo 工作区版本](../../Cargo.toml)，对照 [Tauri 配置](../../client/tauri.conf.json)、DEB 版本和请求的标签。[版本同步工具](../../build/version.py)将产品版本写入 Tauri 和 DEB 配置。Android Gradle 直接读取 Cargo.toml。Windows x64、Linux amd64、Linux arm64 和 Android 使用同一提交，在独立任务中构建。
 
-![版本检查后并行构建三个平台，发布前核对帮助文件、标签指向和是否已有同名 Release](../diagrams/release.svg)
+![版本检查后并行构建各平台，发布前核对帮助文件、标签指向和是否已有同名 Release](../diagrams/release.svg)
 
-普通分支构建和拉取请求生成验收产物。版本标签推送或手动运行才会进入发布任务。三端检查通过后，在隔离任务中通过 [apksigner 签名脚本](../../build/android_release.py)对双 ABI APK 签名。只有这个步骤收到正式密钥。常规构建用一次性测试证书验证签名路径和错误证书拒绝逻辑。首次发布后固定公开证书指纹。工作流比对两端离线手册，为安装版 EXE、便携版 ZIP、DEB、APK、证书指纹、手册及三个独立中继包生成 `SHA256SUMS`，检查标签指向和已有 Release。先上传草稿，逐个核对十项文件的名称、字节数和 GitHub 返回的 SHA-256，再将草稿发布为最新正式版。已有发布不会被覆盖。构建细节见[打包与实机回归](../linux-arm64-build.md)。
+普通分支构建和拉取请求生成验收产物。版本标签推送或手动运行才会进入发布任务。三端检查通过后，在隔离任务中通过 [apksigner 签名脚本](../../build/android_release.py)对双 ABI APK 签名。只有这个步骤收到正式密钥。常规构建用一次性测试证书验证签名路径和错误证书拒绝逻辑。首次发布后固定公开证书指纹。工作流比对两端离线手册，为安装版 EXE、便携版 ZIP、两种架构的 DEB、APK、证书指纹、手册及三个独立中继包生成 `SHA256SUMS`，检查标签指向和已有 Release。先上传草稿，逐个核对十一项文件的名称、字节数和 GitHub 返回的 SHA-256，再将草稿发布为最新正式版。已有发布不会被覆盖。构建细节见[通用 Linux 打包](../linux-x11.md)和[板级回归](../linux-arm64-build.md)。
 
 ## 从检查到允许安装
 
@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | [Windows 安装版](../../client/src/update.rs) | 当前程序位置匹配注册安装位置。限制下载 64 MiB，助手复核安装包和版本 | 原地更新服务。若启动或登记失败，尝试还原服务、已备份文件和版本记录 |
 | [Windows 便携版](../../client/src/update.ps1) | ZIP 最多 64 MiB，校验清单、路径和逐文件摘要。仅移除有合法旧清单且内容未改的废弃组件 | 替换前备份，替换或重启失败尝试逆序恢复。启动确认成功后发生的运行故障不触发恢复 |
-| [Deepin ARM64](../../host/updates.py) | [提权助手](../../host/install-update)从标准输入暂存最多 128 MiB，复核摘要、包名、架构及升级方向 | 取消授权保留连接。独立 systemd 任务检查安装状态、服务和监听，失败尝试重装已验证的旧包 |
+| [Linux amd64、arm64](../../host/updates.py) | [提权助手](../../host/install-update)从标准输入接收两个各不超过 128 MiB 的包，分别复核摘要、包名、架构及升级方向 | 取消授权保留连接。独立 systemd 任务检查安装状态、采集组件和服务监听，失败尝试重装已验证的旧包 |
 
 摘要可发现下载损坏和包被替换的情况，发布元数据与包均依赖同一发布渠道。排查升级问题时先记录当前版本、目标版本和包类型，再确认失败发生在下载、校验还是替换阶段。参见[更新约定与恢复细节](../updates.md)及[验收记录](../operations.md)。
 

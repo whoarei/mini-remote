@@ -16,6 +16,8 @@
 
 ## 安装与使用
 
+- [Linux X11](linux-x11.md)说明 Debian、Ubuntu 与 Deepin 的选包、登录条件、架构和双机验收。
+
 - [使用指南](usage.md)介绍安装、跨网段添加、控制、声音和访问策略。
 - [离线手册](help/01-start.md)按操作场景说明界面。[命令行手册](cli.md)说明本机自动化和会话选择。
 - [构建与发布](linux-arm64-build.md)和[离线手册构建](../build/help/README.md)记录开发环境与构建步骤。

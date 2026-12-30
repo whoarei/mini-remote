@@ -30,6 +30,10 @@ def seat():
       <interface name="org.freedesktop.login1.Session">
         <property name="Id" type="s" access="read"/>
         <property name="Active" type="b" access="read"/>
+        <property name="Type" type="s" access="read"/>
+        <property name="Remote" type="b" access="read"/>
+        <property name="User" type="(uo)" access="read"/>
+        <property name="Seat" type="(so)" access="read"/>
         <property name="LockedHint" type="b" access="read"/>
       </interface></node>''')
     def get_session(*args):
@@ -37,6 +41,9 @@ def seat():
 
     def prop(*args):
         return {'Id':GLib.Variant('s','lab-seat'), 'Active':GLib.Variant('b',True),
+                'Type':GLib.Variant('s','x11'), 'Remote':GLib.Variant('b',False),
+                'User':GLib.Variant('(uo)', (os.getuid(), '/user')),
+                'Seat':GLib.Variant('(so)', ('seat0', '/seat')),
                 'LockedHint':GLib.Variant('b',False)}[args[-1]]
 
     bus.register_object(manager, xml.interfaces[0], get_session, None, None)

@@ -1,7 +1,6 @@
 [Unit]
-Description=mini-remote remote access broker (LightDM and X11)
+Description=mini-remote remote access broker (X11)
 After=systemd-logind.service network.target mini-remote.socket
-Requires=mini-remote.socket
 ConditionPathExists=/etc/mini-remote/login.json
 
 [Service]

@@ -213,6 +213,7 @@ window.hostAccess=(()=>{
     },confirmation,restart);
   }
   function render(local){
+    const prelogin=!linuxDesktop||accessPolicy.greeter!==false;
     box.innerHTML=`<div class="desktop-access">
       <div class="network-policy" role="group" aria-labelledby="network-heading">
         <h3 id="network-heading">监听网卡</h3>
@@ -248,7 +249,7 @@ window.hostAccess=(()=>{
       <div class="row service-heading"><h2>远控服务</h2><button id="service-pause" hidden>暂停访问</button></div>
       <small id="service-status" role="status">正在检查服务…</small>
       <div id="service-options" hidden>
-        <h3>登录前、锁屏及退出托盘后允许的访问方式</h3>
+        <h3>${prelogin?'登录前、锁屏及退出托盘后':'登录后锁屏及退出托盘后'}允许的访问方式</h3>
         <label><input type="checkbox" id="service-password">允许使用已保存的长期密码</label>
         <small id="service-password-hint"></small>
         <div id="service-grants"></div>
@@ -269,7 +270,7 @@ window.hostAccess=(()=>{
           </div>
         </div>
       </div>
-      <small id="service-risk">请仅为可信人员勾选登录前、锁屏及后台访问方式。每人都能操作同一桌面，登录或解锁仍需系统验证。</small>
+      <small id="service-risk">${prelogin?'请仅为可信人员勾选登录前、锁屏及后台访问方式。每人都能操作同一桌面，登录或解锁仍需系统验证。':'本机只支持已登录的 X11 桌面。登录前和注销后无法连接，解锁仍需系统验证。'}</small>
       <div class="row service-actions"><button id="service-manage" disabled>安装服务</button><button id="service-remove" hidden>卸载服务</button></div>
     </div>`;
     const saved=accessPolicy;
@@ -475,12 +476,13 @@ window.hostAccess=(()=>{
       $('#relay-rules').textContent=restrict.checked?'中继无法核对控制端来源 IP。启用中继前需取消上方的来源限制。':
         relay.checked?'经中继连接时，本机显示中继地址。启用期间无法按控制端 IP 限制来源。':'两端无法直连或网络不支持双向 UDP 时，可通过中继远控。';
       const selected=chosen().length||machinePassword.checked;
-      manage.disabled=!available||!validIp||hostPaused||(!saved.password&&!saved.devices.some(d=>saved.trust_enabled&&!d.suspended))||dirty()||saved.readable===false||
+      manage.disabled=saved.x11===false||!available||!validIp||hostPaused||(!saved.password&&!saved.devices.some(d=>saved.trust_enabled&&!d.suspended))||dirty()||saved.readable===false||
         (relay.checked&&(restrict.checked||!relayAddress));
       passwordHint.textContent=!saved.password?'请先在上方启用并保存长期密码。':
         saved.machine_password==='stale'?'原密码已失效。勾选后更新服务配置，才能使用新密码。':
         '勾选后，知道密码的人无需绑定即可控制整机。';
-      if(!available){
+      if(saved.x11===false)hint.textContent='被控和屏幕分享需要本机登录 X11 桌面。请在登录时选择 Xorg 会话。';
+      else if(!available){
         const missingIp=saved.machine_ip&&local.addresses.length&&!local.addresses.includes(saved.machine_ip);
         hint.textContent=state==='incomplete'?'远控服务安装不完整。请用原管理账户清理剩余服务，再点「安装服务」。':
           state==='outdated'?'服务与当前程序版本不同。'+
@@ -518,7 +520,7 @@ window.hostAccess=(()=>{
       const message=deleting?(state==='incomplete'?'清理剩余的远控服务。桌面绑定和密码会保留，清理后需重新安装服务。':
         '卸载远控服务并停止长期访问。桌面绑定和密码会保留。'):
         (state==='residual'?'将检查旧目录，安装成功后清理旧版服务文件。':'')+
-        (methods?'允许通过'+methods+'在登录前、锁屏和退出托盘后控制本机。':'仅在桌面解锁且托盘运行时接受长期访问。')+
+        (methods?'允许通过'+methods+(prelogin?'在登录前、锁屏和退出托盘后控制本机。':'在已登录的 X11 桌面锁屏或退出托盘后控制本机。'):'仅在桌面解锁且托盘运行时接受长期访问。')+
         (initial.mode==='all'?'将监听所有 IPv4 网卡，包括新接入的网络。':'监听网卡为 '+initial.ids.map(id=>rows.get(id)?.name||id).join('、')+'。')+
         (install?'将安装开机服务。':'将替换整机授权并重启访问服务，已有连接会断开。')+
         (relay.checked?'本机会主动连接自建中继 '+relayAddress+'，持有连接码的设备可发起远控认证。':saved.relay?'将停止通过中继接入。':'')+
@@ -546,7 +548,7 @@ window.hostAccess=(()=>{
     if(!host.hidden&&!document.hidden&&!box.childElementCount)void reload();
   });
   function canMaintain(){
-    return (!linuxDesktop||['OPEN','LOCKED'].includes(desktopState))&&
+    return (!linuxDesktop||(accessPolicy.x11!==false&&['OPEN','LOCKED'].includes(desktopState)))&&
       !accessBusy&&!sharing&&!watching()&&!hostPaused&&accessPolicy.enabled&&
       !document.querySelector('dialog[open]')&&!checking;
   }

@@ -2,7 +2,7 @@
 
 ## 选择安装包 {#install}
 
-Windows 与 Deepin 共用一套主窗口，左侧导航和「本机」页的桌面访问操作相同。每台电脑只装一个对应平台的软件包，即可发起或接受控制。联网时可从 [mini-remote 官方发布页](https://github.com/whoarei/mini-remote/releases) 获取安装包。离线使用时，提前将对应版本的安装包和 SHA256SUMS 一起带入局域网，先核对文件校验值。
+Windows 与 Linux 共用一套主窗口，左侧导航和「本机」页的桌面访问操作相同。每台电脑只装一个对应平台的软件包，即可发起或接受控制。联网时可从 [mini-remote 官方发布页](https://github.com/whoarei/mini-remote/releases) 获取已发行的安装包。离线使用时，提前将对应版本的安装包和 SHA256SUMS 一起带入局域网，先核对文件校验值。
 
 ### Windows · x64
 
@@ -11,13 +11,15 @@ Windows 与 Deepin 共用一套主窗口，左侧导航和「本机」页的桌�
 
 两种版本都需要 WebView2、Visual C++ x64 运行库、系统 Media Foundation H.264 编码器和支持 D3D11 视频处理的驱动。
 
-### Deepin · 25 ARM64，RK3588，X11
+### Linux · Debian、Ubuntu 和 Deepin
 
-退出旧版，在下载目录打开终端执行下方命令。主窗口需要 WebKitGTK 4.1，托盘使用 Ayatana AppIndicator。请让 APT 同时安装软件包声明的依赖。离线安装前需备齐这些依赖。安装完成后从应用菜单打开 mini-remote。被控时登录用户需属于 `video` 组，修改组成员后请重新登录。该包仅适用于上述设备环境。
+运行 `dpkg --print-architecture`，按显示的 `amd64` 或 `arm64` 选择安装包。退出旧版，在下载目录打开终端执行下方命令。请让 APT 同时安装 WebKitGTK 4.1、GStreamer 等依赖。安装完成后从应用菜单打开 mini-remote。
 
 ```sh
-sudo apt install ./mini-remote_{{VERSION}}_arm64.deb
+sudo apt install "./mini-remote_{{VERSION}}_$(dpkg --print-architecture).deb"
 ```
+
+**被控和屏幕分享需要 X11。** 在桌面终端执行 `echo "$XDG_SESSION_TYPE"`，应显示 `x11`。使用 Wayland 时，请保存工作并注销，在登录界面选择 Xorg 或 X11 桌面。普通电脑使用 CPU 编码 H.264。Deepin RK3588 使用硬件采集时，用户需属于 `video` 组。GDM 只支持登录后访问。LightDM 登录前访问还需要管理员授权。
 
 ## 外观、命令行与托盘 {#tray}
 
@@ -107,6 +109,6 @@ sudo apt install ./mini-remote_{{VERSION}}_arm64.deb
 - 便携版按 ZIP 内清单更新，保留 `licenses/mini-remote-files.txt`。清单中的程序文件会被替换。旧组件仅在新版不再提供且与旧清单一致时才被移除。遇到同名个人文件冲突时，先备份并移走冲突文件，或换新目录完整解压。停用便携版前先关闭自启动，退出并移走个人文件。
 - 0.13.0 可以在线升级，这次仍用 ZIP。0.11.2 及更早版本请先手动升级一次。
 
-### Deepin · 更新与移除
+### Linux · 更新与移除
 
 从 0.30.0 或更早版本首次升级，请在现场或通过备用连接操作，旧更新器可能先断开再请求授权。此后在线更新还会下载当前版本的恢复包，由系统任务完成安装和服务检查。0.11.0 或更早版本建议先手动安装一次。新版在线更新记录保存在 `~/.local/state/mini-remote/upgrade.jsonl`。需要卸载时，退出程序后通过系统包管理器移除 `mini-remote`。

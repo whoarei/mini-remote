@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+i=$1
+shift
+opts=(-i /vm/access -o IdentitiesOnly=yes -o UserKnownHostsFile=/tmp/known-$i -o StrictHostKeyChecking=accept-new -o ConnectTimeout=4 -o BatchMode=yes -o LogLevel=ERROR)
+opts+=(-o ControlMaster=auto -o ControlPersist=90 -o ControlPath=/tmp/mini-admin-$i)
+if [[ $1 == send ]]; then
+    shift
+    scp -O -P "222$i" "${opts[@]}" "$1" "lab@127.0.0.1:/tmp/$2"
+elif [[ $1 == receive ]]; then
+    shift
+    scp -O -P "222$i" "${opts[@]}" "lab@127.0.0.1:$1" "/vm/$2"
+else
+    ssh -p "222$i" "${opts[@]}" lab@127.0.0.1 "$@"
+fi

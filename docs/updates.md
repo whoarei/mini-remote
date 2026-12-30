@@ -145,7 +145,7 @@ Windows 和 Deepin 的主窗口左上角均显示当前版本。默认在每个�
 | 版本比较 | 只接受正式版 `v主版本.次版本.修订号`，按三个整数比较，同版、旧版均不安装 |
 | Windows 安装版 | `mini-remote_X.Y.Z_windows-x64-setup.exe`，供手动安装、修复与在线更新，最大 64 MiB |
 | Windows 便携版 | `mini-remote_X.Y.Z_windows-x64.zip`，最大 64 MiB |
-| Deepin | `mini-remote_X.Y.Z_arm64.deb`，最大 128 MiB |
+| Linux | `mini-remote_X.Y.Z_amd64.deb` 或 `mini-remote_X.Y.Z_arm64.deb`，按本机架构选择，单包最大 128 MiB |
 | Android | `mini-remote-android-X.Y.Z.apk`，正式签名，支持 arm64-v8a 和 x86_64 |
 | 独立中继 | `mini-relay_X.Y.Z_windows-x64.zip`、`mini-relay_X.Y.Z_linux-x64.tar.gz`、`mini-relay_X.Y.Z_linux-arm64.tar.gz`，只需在中继服务器上单独部署 |
 | 使用手册 | `mini-remote-help.html` 同时作为独立附件提供，随程序包更新，无需单独下载 |
@@ -192,7 +192,7 @@ Windows 和 Deepin 的主窗口左上角均显示当前版本。默认在每个�
 Windows 0.13.0 通过旧版 ZIP 更新器升级至 0.13.1。清单位于旧版接受的许可证文本目录，安装版和便携版均能收到此次更新。安装版此次仍保留原卸载程序，后续更新改由 Setup 重建。Windows 0.11.2 及更早版本的白名单不接受 `mrctl.exe`，首次需要手动覆盖安装或完整解压新版 ZIP。
 
 ### Deepin
-**Deepin ARM64**　[更新模块](../host/updates.py)从正式发布获取目标版和当前版的 DEB，校验长度、摘要、包名、版本和架构。通过 pkexec 授权后，[安装助手](../host/install-update)在独立的 systemd 任务中通过管道接收两个包，复核内容和安装基线，模拟 APT 安装。收到提交指令才运行 APT，禁止移除其他包。完成后检查 dpkg 状态、VERSION、采集套接字及原已启用的登录服务与监听端口。失败时尝试重新安装已验证的旧包，不覆盖其他并发升级的版本。原托盘等待结果，成功后重启，失败时保留原进程。
+**Linux amd64、arm64**　[更新模块](../host/updates.py)从正式发布获取目标版和当前版的 DEB，校验长度、摘要、包名、版本和架构。通过 pkexec 授权后，[安装助手](../host/install-update)在独立的 systemd 任务中通过管道接收两个包，复核内容和安装基线，模拟 APT 安装。收到提交指令才运行 APT，禁止移除其他包。完成后检查 dpkg 状态、VERSION、采集组件及原已启用的远控服务与监听端口。通用桌面核对用户态采集文件，启用 RK 硬件采集的机器核对采集套接字。失败时尝试重新安装已验证的旧包，不覆盖其他并发升级的版本。原托盘等待结果，成功后重启，失败时保留原进程。
 
 从 0.11.0 或更早版本升级仍会执行旧更新器。建议首次手动安装 0.14.0，退出旧托盘后执行 `sudo apt install ./mini-remote_0.14.0_arm64.deb`，再打开程序。若旧程序已下载但未安装，可在 `~/.cache/mini-remote/updates/` 中查找安装包并核对 SHA-256。
 

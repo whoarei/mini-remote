@@ -6,3 +6,8 @@
 .cache/ci/*
 !.cache/ci/mpp.tar.gz
 !.cache/ci/rga.tar.gz
+!build
+build/*
+!build/linux
+build/linux/*
+!build/linux/sdk.sh

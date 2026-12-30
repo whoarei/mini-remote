@@ -1,5 +1,7 @@
 # mini-remote 构建与发布
 
+**新部署请先看[通用 Linux 构建](linux-x11.md#构建)**。开发版的发布任务以 Ubuntu 22.04 为基线，分别产出 amd64 和 arm64 包。下文的旧交叉工具链继续用于已有的 RK3588 板级 SDK 验证。
+
 [源码导读](development/README.md) · [发布与升级设计](design/15-update.md) · [测试索引](testing/README.md)
 
 Windows 和 Deepin 共用 client/ui 及 client/src 的 Tauri 2 主窗口。Windows x64 用 MSVC 构建，使用 WebView2。Deepin ARM64 用 Linux 交叉工具链构建，运行时依赖 WebKitGTK 4.1、Ayatana AppIndicator、GTK 3 和 Python GI。原生查看器还需要 GStreamer 的 base、good、bad 和 libav 插件，以及用于高分屏显示的 python3-gi-cairo。Docker 在 Debian 12 容器中交叉编译 libdatachannel、DRM/RGA/MPP 采集服务，链接 Rust 静态库后将 Tauri 可执行文件和平台组件一起装进 DEB。目标机无需编译工具。
@@ -14,7 +16,7 @@ Windows 和 Deepin 共用 client/ui 及 client/src 的 Tauri 2 主窗口。Windo
 
 ![发布流水线并行构建 Windows 和 Deepin，经版本与产物校验后只在标签或手动触发时发布](diagrams/release.svg)
 
-[CI & Release](https://github.com/whoarei/mini-remote/actions/workflows/release.yml) 在 PR 和主分支推送时测试并构建 Windows x64 安装程序、便携 ZIP、Deepin ARM64 DEB 与 Android 双 ABI APK。发布前修改 `Cargo.toml`，执行 `python build/version.py --write` 更新桌面配置，同步 `Cargo.lock` 与安装文档并提交。发布正式版有两种方式。
+[CI & Release](https://github.com/whoarei/mini-remote/actions/workflows/release.yml) 在 PR 和主分支推送时测试并构建 Windows x64 安装程序、便携 ZIP、Linux amd64 和 arm64 DEB 与 Android 双 ABI APK。发布前修改 `Cargo.toml`，执行 `python build/version.py --write` 更新桌面配置，同步 `Cargo.lock` 与安装文档并提交。发布正式版有两种方式。
 
 - **标签发布**　推送对应提交和标签，例如 `git tag -a v0.40.0 -m "mini-remote 0.40.0"` 后执行 `git push origin v0.40.0`。
 - **手动发布**　在 Actions → CI & Release → Run workflow 选择 master 分支。标签留空时使用工作区版本，也可输入匹配的 `vX.Y.Z`。构建成功后自动补建标签。已有标签须指向同一提交，已发布版本不会被覆盖。

@@ -341,7 +341,7 @@ versionButton.onclick = checkUpdate.onclick = async () => {
       return;
     }
     const confirmInstall = connecting || sharing;
-    const method = kind==='deb'?'将下载并校验 ARM64 安装包和当前版本恢复包，安装需管理员授权。':kind==='setup' ? '安装版将下载并校验安装程序，静默覆盖安装。' :
+    const method = kind==='deb'?'将下载并校验适合本机架构的 DEB 安装包和当前版本恢复包，安装需管理员授权。':kind==='setup' ? '安装版将下载并校验安装程序，静默覆盖安装。' :
       '便携版将下载 ZIP，按文件清单更新当前目录。';
     updateMessage.textContent = `当前版本 ${current}，发现新版本 ${latest}。\n${method}完成后自动重启 mini-remote。\n如需管理员授权，会在断开前请求。` +
       (differentService ? '\n远控服务与当前程序版本不同。校验通过后将一并升级，保留原有授权。' : '') +

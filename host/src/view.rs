@@ -73,7 +73,7 @@ fn binding(socket: TcpStream, r: &Request) -> Result<Signal> {
     } else {
         Keys::new()?
     };
-    let name = mini_core::device_name::enrollment(r.utf8_name, "Deepin");
+    let name = mini_core::device_name::enrollment(r.utf8_name, "Linux");
     let (mut link, id) = if reapply {
         keys.reapply(socket, &r.id, &r.secret, &name, r.target())
     } else {

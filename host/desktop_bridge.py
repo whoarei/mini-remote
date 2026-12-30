@@ -1,4 +1,4 @@
-"""Deepin platform adapters for the Tauri launcher, over private stdio pipes.
+"""Linux platform adapters for the Tauri launcher, over private stdio pipes.
 
 No application pages or network listeners here. Only the native viewer,
 session indicator, desktop notifications and fixed system integrations.
@@ -33,8 +33,30 @@ def prop(proxy, name):
             return value.unpack()
 
 
+def warm_media():
+    """Populate the per-user plugin registry before the first frame deadline."""
+    cache = Path(GLib.get_user_cache_dir())/'gstreamer-1.0'
+    if not os.getuid() or any(cache.glob('registry.*.bin')):
+        return
+
+    def scan():
+        # Isolate plugin discovery from the lock monitor. Do not create a
+        # pipeline or open the display, microphone, or any capture device.
+        try:
+            subprocess.run([sys.executable, '-I', '-c',
+                            'import gi; gi.require_version("Gst","1.0"); '
+                            'from gi.repository import Gst; Gst.init(None)'],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           timeout=20, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass  # The actual viewer/encoder will still try normally.
+    threading.Thread(target=scan, daemon=True).start()
+
+
 def monitor():
     """Pin the logind session, and also observe Deepin's independent lock."""
+    from service_router import greeter_account
+    greeter = greeter_account() is not None
     flags = Gio.DBusProxyFlags.GET_INVALIDATED_PROPERTIES
     service, iface = 'org.freedesktop.login1', 'org.freedesktop.login1.Session'
     loop = GLib.MainLoop()
@@ -70,7 +92,12 @@ def monitor():
             state = 'LOCKED'
         else:
             state = 'LOCKING' if pending else 'OPEN'
-        output(dict(state=state, session=sid))
+        # Xwayland may provide DISPLAY, but does not own the user's desktop.
+        # Viewing and chat do not require the local X11 capture capability.
+        x11 = (prop(session, 'Type') == 'x11' and prop(session, 'Remote') is False
+               and (prop(session, 'Seat') or ('',))[0] == 'seat0'
+               and (prop(session, 'User') or (None,))[0] == os.getuid())
+        output(dict(state=state, session=sid, x11=x11, greeter=greeter))
 
     def signal(proxy, sender, name, args):
         nonlocal pending
@@ -96,6 +123,8 @@ def monitor():
             proxy.connect('notify::g-name-owner', notify)
     GLib.io_add_watch(sys.stdin, GLib.IO_HUP | GLib.IO_ERR, lambda *_: loop.quit())
     notify()
+    if managed and prop(session, 'Type') == 'x11' and prop(session, 'Active'):
+        warm_media()
     loop.run()
 
 
@@ -149,16 +178,24 @@ def viewer(request):
     loop = GLib.MainLoop()
     app.cli_enabled = Flag(True)
     app.locked = False
-    app.remote_hint = Label(lambda _: print('ACCESS_ONCE'))
-    app.session_info = Label(lambda _: print('STATS', app.viewer.fps, app.viewer.rtt))
-    app.refresh_viewers = lambda: print('CONNECTED', app.viewer.ip)
+    # A screenshot can be many MiB. An unbuffered pipe write releases the
+    # GIL and can interleave with the GTK stats timer, corrupting both lines.
+    write_lock = threading.Lock()
+
+    def emit(*parts):
+        with write_lock:
+            print(*parts, flush=True)
+
+    app.remote_hint = Label(lambda _: emit('ACCESS_ONCE'))
+    app.session_info = Label(lambda _: emit('STATS', app.viewer.fps, app.viewer.rtt))
+    app.refresh_viewers = lambda: emit('CONNECTED', app.viewer.ip)
     app.refresh_binding_state = lambda: None
     app.result = 0
 
     def done(v, message):
         if not v.connected or message not in (None, '远程会话已结束'):
             app.result = 1
-            print((message or '无法连接').replace('\n', ' '))
+            emit((message or '无法连接').replace('\n', ' '))
         loop.quit()
 
     app.viewer_done = done
@@ -179,7 +216,7 @@ def viewer(request):
             q = json.loads(payload)
 
             def respond(value):
-                print('CLI', token, json.dumps(value, separators=(',', ':')))
+                emit('CLI', token, json.dumps(value, separators=(',', ':')))
 
             try:
                 reply = viewer_command(v, q)
@@ -336,7 +373,8 @@ def rpc(op, value):
         return True
     if op == '--audio-settings':
         info = json.loads(subprocess.check_output([HOST,op], timeout=8))
-        return [dict(config=info['config'],devices=info['devices']),info['displays']]
+        return [dict(config=info['config'], devices=info['devices'], codecs=info.get('codecs', ['h264'])),
+                info['displays']]
     if op == '--audio-save':
         subprocess.run([HOST,op], input=json.dumps(value).encode(), check=True, timeout=8)
         return True

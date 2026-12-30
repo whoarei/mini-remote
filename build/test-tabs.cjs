@@ -138,6 +138,7 @@ async function run() {
             }
             if (cmd === 'list_devices') {
               window.scans++;
+              if(args?.trustedIp)window.trustedTarget=args.trustedIp;
               if(window.labTrusted)return [{ip:'192.168.1.91',saved:true,trusted:true,id:'lab-id'}];
               if(window.scanFailed)throw '模拟查找失败';
               if(window.missing)return [{...rows[0],offline:true},...rows.slice(1)];
@@ -968,8 +969,10 @@ async function run() {
     await startHost();
     await page.evaluate(()=>{window.labTrusted=true;window.eventFromWorker('READY')});
     assert.equal((await cli('client.connect',{ip:'192.168.1.92',mode:'trusted'})).error,'not_found');
+    assert.equal(await page.evaluate(()=>window.trustedTarget),'192.168.1.92');
     assert.equal((await cli('host.status')).state,'standby');
     const trusted=await cli('client.connect',{ip:'192.168.1.91',mode:'trusted'});
+    assert.equal(await page.evaluate(()=>window.trustedTarget),'192.168.1.91');
     assert.equal(trusted.accepted,true);
     assert.equal((await cli('host.status')).state,'standby');
     await page.evaluate(()=>{

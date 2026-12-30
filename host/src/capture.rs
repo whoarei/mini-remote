@@ -1,12 +1,15 @@
 use anyhow::{ensure, Result};
 use mini_core::{Display, Quality, VideoOptions, MAX_VIDEO};
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::Shutdown,
-    os::unix::net::UnixStream,
+    os::unix::{io::OwnedFd, net::UnixStream},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{sync_channel, Receiver, TryRecvError},
-        OnceLock,
+        Arc, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -26,9 +29,15 @@ pub fn set_login_session(id: String) -> Result<()> {
     Ok(())
 }
 
+struct X11Worker {
+    locked: bool,
+    timed_out: AtomicBool,
+}
+
 pub struct Video {
     frames: Receiver<(Instant, Vec<u8>)>,
     delivery: Delivery,
+    x11: Option<Arc<X11Worker>>,
     pub ready: mini_core::rtc::wake::FrameReady,
     socket: UnixStream,
     pub w: u32,
@@ -45,8 +54,78 @@ pub trait VideoBackend {
         options: VideoOptions,
     ) -> Result<Video>;
 }
-pub struct Rockchip;
-impl VideoBackend for Rockchip {
+/// Only the local installation may select the privileged RK capture socket.
+/// A denied request must never be retried on a different desktop or backend.
+enum Source {
+    Socket(PathBuf),
+    X11,
+}
+
+impl Source {
+    fn local() -> Self {
+        if let Some(path) = std::env::var_os("MINI_CAPTURE_SOCKET") {
+            return Self::Socket(path.into());
+        }
+        let path = PathBuf::from("/run/mini-remote/capture.sock");
+        if cfg!(target_arch = "aarch64") && path.exists() {
+            Self::Socket(path)
+        } else {
+            Self::X11
+        }
+    }
+
+    fn open(self) -> Result<(UnixStream, Option<Worker>)> {
+        match self {
+            Self::Socket(path) => Ok((UnixStream::connect(path)?, None)),
+            Self::X11 => {
+                // Never pass the network socket, credentials or X authority to
+                // a system service. The child inherits this user's X11 session.
+                let helper = std::env::current_exe()?.with_file_name("x11_capture.py");
+                let (local, remote) = UnixStream::pair()?;
+                let child = Command::new("/usr/bin/python3")
+                    .arg("-I")
+                    .arg(helper)
+                    .stdin(Stdio::from(OwnedFd::from(remote)))
+                    .stdout(Stdio::null())
+                    .spawn()?;
+                Ok((local, Some(Worker(child))))
+            }
+        }
+    }
+}
+
+// Drop on the reader thread after EOF, a stalled encoder, or the last
+// subscriber closing the socket. Also reap a child on a failed handshake.
+struct Worker(Child);
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn read_frame(pipe: &mut UnixStream) -> io::Result<Vec<u8>> {
+    let mut len = [0; 4];
+    pipe.read_exact(&mut len)?;
+    let n = u32::from_le_bytes(len) as usize;
+    if n == 0 || n > MAX_VIDEO {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut frame = vec![0; n];
+    pipe.read_exact(&mut frame)?;
+    Ok(frame)
+}
+
+pub struct Backend;
+impl Backend {
+    pub fn supports_hevc(self) -> bool {
+        matches!(Source::local(), Source::Socket(_))
+    }
+}
+
+impl VideoBackend for Backend {
     fn start(
         &self,
         list: &[Display],
@@ -63,15 +142,24 @@ impl VideoBackend for Rockchip {
             d.x >= 0 && d.y >= 0 && w >= 64 && h >= 64,
             "layout unsupported"
         );
-        let path = std::env::var("MINI_CAPTURE_SOCKET")
-            .unwrap_or_else(|_| "/run/mini-remote/capture.sock".into());
-        let mut socket = UnixStream::connect(path)?;
-        socket.set_write_timeout(Some(Duration::from_millis(150)))?;
-        socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let source = Source::local();
+        let software = matches!(source, Source::X11);
+        ensure!(!software || !hevc, "X11 software capture requires H.264");
         let desktop = super::access::desktop_state();
         let locked_session = LOGIN_SESSION
             .get()
             .filter(|_| desktop.locked && !desktop.transitioning);
+        ensure!(
+            !software || !desktop.locked || locked_session.is_some(),
+            "X11 session is not authorized for capture"
+        );
+        let (mut socket, worker) = source.open()?;
+        socket.set_write_timeout(Some(Duration::from_millis(150)))?;
+        // ximagesrc may be stalled while holding a server grab. The session
+        // thread can then be blocked on an unrelated X query. Reap the child
+        // independently, before the four-second session video deadline.
+        let timeout = if software { 2500 } else { 3000 };
+        socket.set_read_timeout(Some(Duration::from_millis(timeout)))?;
         // Bit 0 selects the codec. Bit 1 adds a length-prefixed login session
         // for a lock-screen stream; ordinary capture keeps its existing layout.
         let flags = u32::from(hevc) | (u32::from(locked_session.is_some()) << 1);
@@ -96,22 +184,55 @@ impl VideoBackend for Rockchip {
         let (tx, frames) = sync_channel(2);
         let ready = mini_core::rtc::wake::FrameReady::create();
         let notify = ready.clone();
-        std::thread::spawn(move || {
-            let mut len = [0; 4];
-            while pipe.read_exact(&mut len).is_ok() {
-                let n = u32::from_le_bytes(len) as usize;
-                if n == 0 || n > MAX_VIDEO {
-                    break;
-                }
-                let mut buf = vec![0; n];
-                if pipe.read_exact(&mut buf).is_err() || tx.send((Instant::now(), buf)).is_err() {
-                    break;
-                }
-                notify.signal();
-            }
+        let x11 = software.then(|| {
+            Arc::new(X11Worker {
+                locked: locked_session.is_some(),
+                timed_out: AtomicBool::new(false),
+            })
         });
+        let watch = x11.clone();
+        std::thread::spawn(move || {
+            loop {
+                match read_frame(&mut pipe) {
+                    Ok(frame) => {
+                        if tx.send((Instant::now(), frame)).is_err() {
+                            return;
+                        }
+                        notify.signal();
+                    }
+                    Err(error) => {
+                        // EOF is normal when changing views. Record timeouts
+                        // separately from a layout or authorization change.
+                        let reason = match error.kind() {
+                            io::ErrorKind::UnexpectedEof => break,
+                            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+                                if let Some(state) = &watch {
+                                    state.timed_out.store(true, Ordering::Release);
+                                }
+                                "timeout"
+                            }
+                            io::ErrorKind::InvalidData => "frame_size",
+                            _ => "io",
+                        };
+                        mini_core::telemetry::log(
+                            "capture_read_failed",
+                            serde_json::json!({"view":id,"software":software,"reason":reason}),
+                        );
+                        break;
+                    }
+                }
+            }
+            drop(worker);
+            drop(tx);
+            notify.signal();
+        });
+        mini_core::telemetry::log(
+            "capture_source",
+            serde_json::json!({"view":id,"backend":if software {"x11"} else {"socket"}}),
+        );
         Ok(Video {
             delivery: Delivery::new(id),
+            x11,
             ready,
             frames,
             socket,
@@ -158,6 +279,22 @@ impl Delivery {
 }
 
 impl Video {
+    pub fn is_x11(&self) -> bool {
+        self.x11.is_some()
+    }
+
+    pub fn x11_timed_out(&self) -> bool {
+        self.x11
+            .as_ref()
+            .is_some_and(|state| state.timed_out.load(Ordering::Acquire))
+    }
+
+    pub fn needs_new_scope(&self, locked: bool) -> bool {
+        self.x11
+            .as_ref()
+            .is_some_and(|state| state.locked != locked)
+    }
+
     pub fn try_frame(&mut self) -> Result<Vec<u8>, TryRecvError> {
         let (since, frame) = self.frames.try_recv()?;
         self.delivery.record(since.elapsed());
@@ -165,6 +302,10 @@ impl Video {
     }
 
     pub fn request_keyframe(&mut self) -> Result<()> {
+        // The next poll handles the timeout and disposes of this channel.
+        if self.x11_timed_out() {
+            return Ok(());
+        }
         self.socket.write_all(&[0])?;
         Ok(())
     }
@@ -181,5 +322,29 @@ impl Video {
 impl Drop for Video {
     fn drop(&mut self) {
         let _ = self.socket.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_protocol_rejects_truncated_or_oversized_frames() -> Result<()> {
+        for (len, kind) in [
+            (0, io::ErrorKind::InvalidData),
+            (MAX_VIDEO + 1, io::ErrorKind::InvalidData),
+            (8, io::ErrorKind::UnexpectedEof),
+        ] {
+            let (mut stream, mut worker) = UnixStream::pair()?;
+            worker.write_all(&(len as u32).to_le_bytes())?;
+            worker.write_all(&[1, 2, 3])?;
+            drop(worker);
+            assert_eq!(read_frame(&mut stream).unwrap_err().kind(), kind);
+        }
+        let (mut stream, mut worker) = UnixStream::pair()?;
+        worker.write_all(&[3, 0, 0, 0, 1, 2, 3])?;
+        assert_eq!(read_frame(&mut stream)?, [1, 2, 3]);
+        Ok(())
     }
 }

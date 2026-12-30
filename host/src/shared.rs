@@ -16,6 +16,13 @@ type Views = BTreeMap<u32, Weak<Mutex<Stream>>>;
 static VIEWS: Mutex<Views> = Mutex::new(BTreeMap::new());
 const HISTORY: usize = 6;
 
+fn encoder_supports_hevc() -> bool {
+    #[cfg(unix)]
+    return Backend.supports_hevc();
+    #[cfg(windows)]
+    false
+}
+
 // A console encoder is keyed by view ID. Wait for all users of the previous
 // geometry to release it, including peers relying on the 500 ms layout poll.
 pub(super) fn layout_drained(displays: &[Display]) -> bool {
@@ -48,6 +55,8 @@ struct Stream {
     frames: VecDeque<(Arc<Vec<u8>>, bool)>,
     sequence: u64,
     last_frame: Instant,
+    #[cfg(unix)]
+    last_x11_restart: Option<Instant>,
     tick: Instant,
     rate: Rate,
     bitrate: Bitrate,
@@ -206,6 +215,8 @@ impl Stream {
             frames: VecDeque::new(),
             sequence: 0,
             last_frame: now,
+            #[cfg(unix)]
+            last_x11_restart: None,
             tick: now,
             rate: Rate::default(),
             bitrate: Bitrate::default(),
@@ -268,9 +279,9 @@ impl Stream {
     fn can_upgrade(&self) -> bool {
         self.active != self.common_options()
             || (!self.hevc
-                && cfg!(unix)
                 && !self.failed_hevc
-                && self.viewers.values().all(|v| v.hevc))
+                && self.viewers.values().all(|v| v.hevc)
+                && encoder_supports_hevc())
     }
     fn can_fallback(&self) -> bool {
         self.hevc || self.active.fps60 || self.active.native
@@ -282,7 +293,8 @@ impl Stream {
         self.generation += 1;
         self.bitrate = Bitrate::default();
         self.last_refresh = None;
-        self.hevc = cfg!(unix) && !self.failed_hevc && self.viewers.values().all(|v| v.hevc);
+        self.hevc =
+            !self.failed_hevc && self.viewers.values().all(|v| v.hevc) && encoder_supports_hevc();
         self.active = self.common_options();
         self.quality = self.resolved_quality(self.active);
         self.rate = Rate {
@@ -309,6 +321,9 @@ impl Stream {
             return self.fallback("start");
         }
         self.video = Some(result?);
+        // A fresh encoder gets its own first-frame budget. A slow final frame
+        // from the retired stream must not cause an immediate second fallback.
+        self.last_frame = Instant::now();
         log(
             "encoder_start",
             json!({"view":self.id,"users":self.viewers.len(),"hevc":self.hevc,"quality":self.quality,"fps":self.rate.fps}),
@@ -336,6 +351,31 @@ impl Stream {
         }
         self.restart()
     }
+    #[cfg(unix)]
+    fn can_restart_x11(&self, now: Instant) -> bool {
+        // A worker must first have delivered a valid keyframe. Share a
+        // single recovery budget across all subscribers and all restarts.
+        !self.frames.is_empty()
+            && self
+                .last_x11_restart
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(60))
+    }
+    #[cfg(unix)]
+    fn x11_timeout(&mut self) -> Result<()> {
+        // Only a local read deadline is recoverable. The new worker checks
+        // the current login and starts a new Ready/Ack cycle with no history.
+        let now = Instant::now();
+        ensure!(
+            self.can_restart_x11(now) && !super::access::desktop_state().transitioning,
+            "X11 capture stalled"
+        );
+        if self.can_fallback() {
+            return self.fallback("X11 timeout");
+        }
+        self.last_x11_restart = Some(now);
+        log("x11_stall_restart", json!({"view":self.id}));
+        self.restart()
+    }
     fn pump(&mut self) -> Result<()> {
         if self
             .upgrade_since
@@ -351,13 +391,23 @@ impl Stream {
             .video
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("encoder unavailable"))?;
+        // X11 closes its private socket on a failed session check. Never
+        // retry that as a codec failure, including on the command channel.
+        #[cfg(unix)]
+        if v.x11_timed_out() {
+            return self.x11_timeout();
+        }
+        #[cfg(unix)]
+        let retry_io = recoverable && !v.is_x11();
+        #[cfg(windows)]
+        let retry_io = recoverable;
         if self.tick.elapsed() >= Duration::from_secs(1) {
             self.tick = Instant::now();
             let previous = self.bitrate.percent;
             let percent = self.bitrate.step(&self.viewers);
             if previous != percent {
                 if let Err(e) = v.set_bitrate(percent) {
-                    if recoverable {
+                    if retry_io {
                         return self.fallback("bitrate");
                     }
                     return Err(e);
@@ -371,7 +421,7 @@ impl Stream {
             let next = self.rate.step(&self.viewers, self.active.fps(self.quality));
             if next != self.rate.fps {
                 if let Err(e) = v.set_fps(next) {
-                    if recoverable {
+                    if retry_io {
                         return self.fallback("rate");
                     }
                     return Err(e);
@@ -396,7 +446,9 @@ impl Stream {
                 }
             }
             Err(TryRecvError::Empty) => (),
-            Err(_) if recoverable => return self.fallback("encoder"),
+            #[cfg(unix)]
+            Err(_) if v.x11_timed_out() => return self.x11_timeout(),
+            Err(_) if retry_io => return self.fallback("encoder"),
             Err(_) => bail!("capture disconnected"),
         }
         if recoverable && self.last_frame.elapsed() > Duration::from_secs(2) {
@@ -534,6 +586,21 @@ impl Subscription {
         }
         Ok(())
     }
+    /// Only members still authorized by the desktop transition may call
+    /// this. Reopen the user worker once per shared view with the new scope.
+    #[cfg(unix)]
+    pub fn desktop_changed(&self, locked: bool) -> Result<()> {
+        let mut stream = self.stream.lock().unwrap();
+        if stream
+            .video
+            .as_ref()
+            .is_some_and(|v| v.needs_new_scope(locked))
+        {
+            stream.restart()?;
+        }
+        Ok(())
+    }
+
     pub fn poll(&mut self) -> Result<Update> {
         let mut s = self.stream.lock().unwrap();
         s.pump()?;
@@ -588,6 +655,21 @@ impl Drop for Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn x11_stall_recovery_is_bounded_and_requires_prior_video() {
+        let mut stream = Stream::new(1, &[], Quality::High);
+        let now = Instant::now();
+        assert!(!stream.can_restart_x11(now));
+        stream.frames.push_back((Arc::new(vec![1]), true));
+        assert!(stream.can_restart_x11(now));
+        stream.last_x11_restart = Some(now);
+        assert!(!stream.can_restart_x11(now + Duration::from_secs(59)));
+        assert!(stream.can_restart_x11(now + Duration::from_secs(60)));
+        stream.frames.clear();
+        assert!(!stream.can_restart_x11(now + Duration::from_secs(61)));
+    }
+
     #[test]
     fn single_screen_options_need_every_viewer_and_allow_fallback() {
         let d = Display {

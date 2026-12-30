@@ -47,10 +47,10 @@ async function cliCommand(q) {
     case 'host.displays':
     case 'host.audio.devices':
     case 'host.capabilities': {
-      const [{devices,config}, displays]=await invoke('audio_settings');
+      const [{devices,config,codecs}, displays]=await invoke('audio_settings');
       if (cmd==='host.displays') return displays;
       if (cmd==='host.audio.devices') return devices.map(({id,name})=>({id,name}));
-      return {displays:displays.length,codecs:linuxDesktop?['h264','h265']:['h264'],max_sessions:16,
+      return {displays:displays.length,codecs:codecs||['h264'],max_sessions:16,
         audio_enabled:config.enabled,audio_devices:devices.length};
     }
     case 'client.status': return client;
@@ -136,7 +136,7 @@ async function cliCommand(q) {
       if (findControl({ip})) return duplicate;
       let id = '',identity,expected;
       if (mode === 'trusted') {
-        const matches = (await invoke('list_devices')).filter(d => canTryTrusted(d) && !d.offline && d.ip===ip);
+        const matches = (await invoke('list_devices',{trustedIp:ip})).filter(d => canTryTrusted(d) && !d.offline && d.ip===ip);
         if (matches.length !== 1) return fail('not_found','找不到唯一的已绑定在线设备');
         ({id,identity,expected}=matches[0]);
       }

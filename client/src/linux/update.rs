@@ -87,7 +87,17 @@ fn authorize(version: String) -> Result<()> {
             "更新包无效"
         );
         cmd.args([v, hash, &size.to_string()]);
-        let f = std::fs::File::open(staged.dir.path().join(format!("mini-remote_{v}_arm64.deb")))?;
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "amd64",
+            "aarch64" => "arm64",
+            _ => anyhow::bail!("当前架构没有可用的安装包"),
+        };
+        let f = std::fs::File::open(
+            staged
+                .dir
+                .path()
+                .join(format!("mini-remote_{v}_{arch}.deb")),
+        )?;
         ensure!(f.metadata()?.len() == size, "安装包已变化");
         files.push((f, size));
     }

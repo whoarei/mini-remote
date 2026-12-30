@@ -1,4 +1,4 @@
-"""Offline tests for ARM64 release discovery and download. Run with Python 3."""
+"""Offline tests for both native Linux update paths, also on non-Linux builders."""
 import hashlib
 import io
 import json
@@ -16,12 +16,18 @@ import updates
 
 
 class ReleaseTests(unittest.TestCase):
+    arch = 'arm64'
+
     def setUp(self):
+        self.other = 'amd64' if self.arch == 'arm64' else 'arm64'
+        patcher = patch.object(updates, 'ARCH', self.arch)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.body = b'example deb'
-        self.asset = dict(name='mini-remote_0.10.0_arm64.deb', size=len(self.body),
+        self.asset = dict(name=f'mini-remote_0.10.0_{self.arch}.deb', size=len(self.body),
                           digest='sha256:' + hashlib.sha256(self.body).hexdigest())
         self.metadata = dict(tag_name='v0.10.0', draft=False, prerelease=False, assets=[self.asset])
-        self.fields = 'Package: mini-remote\nArchitecture: arm64\nVersion: 0.10.0\n'
+        self.fields = f'Package: mini-remote\nArchitecture: {self.arch}\nVersion: 0.10.0\n'
         self.cancel = threading.Event()
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -48,13 +54,22 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 updates.GitHubRedirect().redirect_request(None, None, 302, '', {}, url)
 
+    def test_select_native_architecture_only(self):
+        other = dict(self.asset, name=self.asset['name'].replace(self.arch, self.other), size=123)
+        self.assertEqual(self.check(assets=[other, self.asset]).size, len(self.body))
+        for assets in ([other], [self.asset, self.asset]):
+            with self.assertRaises(ValueError):
+                self.check(assets=assets)
+        with patch.object(updates, 'ARCH', None), self.assertRaises(ValueError):
+            self.check()
+
     def download(self, body, fields):
         release = self.check()
         with patch.object(updates, 'fetch', return_value=io.BytesIO(body)) as fetch, \
              patch.object(updates.subprocess, 'check_output', return_value=fields):
             path = updates.download(release, self.directory, self.cancel)
             fetch.assert_called_once_with(
-                'https://github.com/whoarei/mini-remote/releases/download/v0.10.0/mini-remote_0.10.0_arm64.deb')
+                f'https://github.com/whoarei/mini-remote/releases/download/v0.10.0/mini-remote_0.10.0_{self.arch}.deb')
             return path
 
     def test_download(self):
@@ -66,7 +81,7 @@ class ReleaseTests(unittest.TestCase):
         for body in (self.body[:-1], self.body + b'!', b'!' + self.body[1:]):
             with self.assertRaises(ValueError):
                 self.download(body, self.fields)
-        for field in ('arm64', '0.10.0', 'mini-remote'):
+        for field in (self.arch, '0.10.0', 'mini-remote'):
             with self.assertRaises(ValueError):
                 self.download(self.body, self.fields.replace(field, 'wrong'))
         self.cancel.set()
@@ -85,7 +100,9 @@ class ReleaseTests(unittest.TestCase):
                 self.assertTrue(fetch.call_args.args[0].endswith('/tags/v' + current))
 
     def helper(self):
-        return runpy.run_path(str(Path(updates.__file__).with_name('install-update')))['transaction'].__globals__
+        cpu = 'aarch64' if self.arch == 'arm64' else 'x86_64'
+        with patch('platform.machine', return_value=cpu):
+            return runpy.run_path(str(Path(updates.__file__).with_name('install-update')))['transaction'].__globals__
 
     def test_staging_rejects_truncation_substitutions_and_wrong_architecture(self):
         stage = self.helper()['stage']
@@ -93,7 +110,7 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(subprocess, 'check_output', return_value=self.fields) as fields:
             for i, body in enumerate([b'wrong', b'X' * len(self.body), self.body, self.body]):
                 if i == 2:
-                    fields.return_value = self.fields.replace('arm64', 'amd64')
+                    fields.return_value = self.fields.replace(self.arch, self.other)
                 if i == 3:
                     fields.return_value = self.fields
                     stage(self.directory/'good', release.version, release.sha256, release.size, io.BytesIO(body))
@@ -146,10 +163,29 @@ class ReleaseTests(unittest.TestCase):
         h = self.helper()
         (self.directory/'VERSION').write_text('0.10.0', encoding='ascii')
         with patch.dict(h, {'APP': self.directory}), patch.object(subprocess, 'check_output') as status:
-            for value in ('install ok unpacked 0.10.0 arm64', 'install ok installed 0.9.0 arm64',
-                          'install ok installed 0.10.0 arm64'):
+            expected = f'install ok installed 0.10.0 {self.arch}'
+            for value in (f'install ok unpacked 0.10.0 {self.arch}', f'install ok installed 0.9.0 {self.arch}',
+                          f'install ok installed 0.10.0 {self.other}', expected):
                 status.return_value = value
-                self.assertEqual(h['installed']('0.10.0'), value == 'install ok installed 0.10.0 arm64')
+                self.assertEqual(h['installed']('0.10.0'), value == expected)
+
+    def test_software_capture_needs_no_privileged_socket(self):
+        from unittest.mock import Mock
+        h = self.helper()
+        with patch.dict(h, {'APP': self.directory, 'installed': Mock(return_value=True),
+                            'active': Mock(return_value=False)}), patch.object(h['time'], 'sleep'):
+            self.assertFalse(h['healthy']('0.10.0', False))
+            (self.directory/'x11_capture.py').touch()
+            self.assertTrue(h['healthy']('0.10.0', False))
+            self.assertFalse(h['healthy']('0.10.0', True))
+            if self.arch == 'arm64':
+                h['active'].return_value = True
+                with patch.object(Path, 'is_socket', return_value=False):
+                    self.assertFalse(h['healthy']('0.10.0', False))
+
+
+class Amd64ReleaseTests(ReleaseTests):
+    arch = 'amd64'
 
 
 if __name__ == '__main__':

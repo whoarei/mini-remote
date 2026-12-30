@@ -1,0 +1,29 @@
+ARG BASE=debian:bookworm-slim
+FROM ${BASE}
+ENV DEBIAN_FRONTEND=noninteractive
+ARG DESKTOP=xfce
+ARG UBUNTU_MIRROR
+RUN set -eux; \
+    . /etc/os-release; \
+    if [ "$ID" = ubuntu ]; then kernel=linux-image-virtual; \
+      if [ -n "${UBUNTU_MIRROR:-}" ]; then \
+        for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources; do \
+          [ ! -f "$file" ] || sed -i "s|http://archive.ubuntu.com/ubuntu|$UBUNTU_MIRROR|g; s|http://security.ubuntu.com/ubuntu|$UBUNTU_MIRROR|g" "$file"; \
+        done; \
+      fi; \
+    else kernel=linux-image-amd64; fi; \
+    if [ "$DESKTOP" = xfce ]; then desktop="xfce4 xfce4-terminal lightdm lightdm-gtk-greeter xserver-xorg-input-libinput policykit-1-gnome xfce4-screensaver"; else desktop="gdm3 ubuntu-session gnome-shell gnome-settings-daemon gnome-terminal gnome-session-bin gnome-session-canberra"; fi; \
+    apt-get -o Acquire::Retries=3 update -qq; \
+    if ! apt-cache show xfce4-screensaver | grep -q '^Package:'; then desktop="$(echo "$desktop" | sed 's/xfce4-screensaver/light-locker/')"; fi; \
+    if ! apt-cache show policykit-1-gnome | grep -q '^Package:'; then desktop="$(echo "$desktop" | sed 's/policykit-1-gnome/mate-polkit/')"; fi; \
+    if apt-cache show pkexec | grep -q '^Package:'; then policy='polkitd pkexec'; else policy=policykit-1; fi; \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends $kernel $desktop initramfs-tools systemd-sysv \
+      udev openssh-server dbus-user-session dbus-x11 libpam-systemd e2fsprogs tzdata locales \
+      xserver-xorg xserver-xorg-video-all xserver-xorg-input-all xinit xauth x11-utils x11-xserver-utils xdotool xterm \
+      xfonts-base iproute2 iputils-ping netbase ca-certificates python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
+      libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libsqlite3-0 libssl3 libdrm2 libsystemd0 libxdo3 \
+      xdg-utils libpulse0 libopus0 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-tools \
+      gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
+      librsvg2-common fonts-wqy-zenhei adwaita-icon-theme procps less sudo $policy \
+      pulseaudio-utils libgl1-mesa-dri mesa-utils accountsservice; \
+    apt-get clean; rm -rf /var/lib/apt/lists/*

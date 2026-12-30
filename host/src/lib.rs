@@ -30,7 +30,7 @@ fn unattended() -> bool {
 use anyhow::Context;
 use anyhow::{ensure, Result};
 #[cfg(unix)]
-use capture::{Rockchip as Backend, Video, VideoBackend};
+use capture::{Backend, Video, VideoBackend};
 #[cfg(unix)]
 use desktop::Desktop;
 use mini_core::{
@@ -77,7 +77,8 @@ fn run() -> Result<()> {
             let displays = Desktop::open().map(|d| d.list.clone()).unwrap_or_default();
             println!(
                 "{}",
-                json!({"config":settings.config,"devices":settings.devices,"displays":displays})
+                json!({"config":settings.config,"devices":settings.devices,"displays":displays,
+                    "codecs":if Backend.supports_hevc() { &["h264", "h265"][..] } else { &["h264"][..] }})
             );
             return Ok(());
         }
@@ -480,6 +481,12 @@ fn stream_layout(
         }
         if current != desktop || input::editing() || *input::PAUSED.lock().unwrap() {
             release(member, d);
+            #[cfg(unix)]
+            if current != desktop && !current.transitioning {
+                if let Some(subscription) = &video {
+                    subscription.desktop_changed(current.locked)?;
+                }
+            }
             desktop = current;
         }
         if let Some(m) = member.as_mut() {

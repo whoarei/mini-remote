@@ -1,10 +1,10 @@
-# 14　Windows 与 Deepin 平台适配
+# 14　Windows 与 Linux 平台适配
 
-两端共用消息、访问策略和会话逻辑，操作系统决定如何找到当前桌面、读取像素和执行按键。以切屏为例，双方都交换 `View`、`Ready` 和 `Ack`，但 Windows 创建原生视频窗口，Deepin 通过 GTK 和 GStreamer 呈现画面。
+两端共用消息、访问策略和会话逻辑，操作系统决定如何找到当前桌面、读取像素和执行按键。以切屏为例，双方都交换 `View`、`Ready` 和 `Ack`。Windows 创建原生视频窗口，Linux 通过 GTK 和 GStreamer 呈现画面。详见[Linux X11 的采集、权限和测试](../linux-x11.md)。
 
 ## 平台代码入口
 
-| 职责 | Windows x64 | Deepin ARM64 / X11 |
+| 职责 | Windows x64 | Linux amd64、arm64 / X11 |
 | --- | --- | --- |
 | 主窗口 | [同一套 Tauri 主程序](../../client/src/main.rs)与[界面](../../client/ui)，使用 WebView2 | 相同主程序和界面，使用 WebKitGTK 4.1 |
 | 被控进程管理 | [共享会话管理](../../client/src/host_session.rs)启动本机工作进程 | 相同会话管理通过[系统适配器](../../host/desktop_bridge.py)启动 mini-host |
@@ -15,11 +15,17 @@
 
 两端从 [index.html](../../client/ui/index.html) 加载同一套导航、主题、键盘操作和[远程访问设置](../../client/ui/access.js)。保存桌面设置后可只安装桌面访问服务，也可以将密码或指定可信设备授权给登录前、锁屏和退出托盘后的访问。每次扩大后台范围均需管理员确认。
 
-Deepin 从 /usr/lib/mini-remote/mini-remote 启动。旧自启项的 mini-remote.py 仅转交启动参数。托盘、单实例、命令行套接字、长期访问策略和设备会话由 Tauri 主进程管理。系统适配器通过私有管道传递 logind 和 DDE 锁屏状态、调用文件选择器、处理剪贴板和系统更新。查看器、被控提示条和采集服务独立运行，视频帧不经过 WebView。
+Linux 从 `/usr/lib/mini-remote/mini-remote` 启动。旧自启项的 mini-remote.py 仅转交启动参数。托盘、单实例、命令行套接字、长期访问策略和设备会话由 Tauri 主进程管理。系统适配器通过私有管道传递 logind 和可选的 DDE 锁屏状态、调用文件选择器、处理剪贴板和系统更新。查看器、被控提示条和采集服务独立运行，视频帧不经过 WebView。
 
 升级沿用 access.json 的网卡名、密码注册记录、授权和暂停状态。首次启动会读取旧版主窗口位置、页面、缩放、主题和配色，已有 WebView 偏好优先。关闭主窗口隐藏到托盘，退出程序才会结束后台工作。
 
-普通桌面优先使用当前用户的权限。Windows 原生窗口用 Media Foundation 和 D3D11 处理视频。Deepin 查看器在启动时查找可用解码元素，再决定可以声明哪些能力。当前 Deepin 被控路径依赖 RK3588 的 DRM、RGA 与 MPP，不能从支持 Linux 查看推断其他显卡也能被控。
+普通桌面优先使用当前用户的权限。Windows 原生窗口用 Media Foundation 和 D3D11 处理视频。Linux 查看器在启动时探测解码能力。被控端单独选择编码能力。通用 X11 桌面使用[用户态采集](../../host/x11_capture.py)和 H.264 软件编码。具备驱动和运行库的 RK3588 走[独立硬件采集进程](../../native/rk_capture.cpp)，支持 H.264 和 H.265。
+
+### Linux 的登录范围
+
+桌面桥接进程从 logind 读取会话类型、座席和账户。DDE 独立锁屏信号可用时一并监听。只有活动的本地 X11 用户桌面可开启被控和只读分享。切换会话或失去本机桌面后停止旧工作进程。
+
+登录管理器为 LightDM 时，沿用下文所述的登录代理。没有兼容的登录管理器时，配置助手使用 systemd 动态用户运行路由进程。它只取得管理用户的 UID 和网卡选择，不能取得登录画面、口令注册记录或身份私钥。[桌面会话检查](../../host/linux_system.py)和本地套接字的 UID 检查共同决定是否可转交连接。注销后不再转交，直到管理用户重新登录 X11。
 
 ## 一个端口与两种授权范围
 

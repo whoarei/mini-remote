@@ -104,7 +104,7 @@ def run():
                     continue
             try:
                 target = None
-                if (state.get('state') in ('OPEN','LOCKED') and state.get('session')
+                if (state.get('x11') and state.get('state') in ('OPEN','LOCKED') and state.get('session')
                         and (RUNTIME/'desktop.sock').is_socket() and (members or not tray_running())):
                     meta = json.loads((STATE/'policy.json').read_bytes())
                     if meta['owner'] == user:

@@ -21,6 +21,10 @@
 
 [持续集成工作流](../../.github/workflows/release.yml)列出了构建前后的检查顺序与依赖。[运行与验收](../operations.md)另列实际测试环境、操作步骤和已知限制。记录实测结果时注明两端构建、角色、桌面状态及观测日志，便于区分协议不兼容和平台问题。
 
+## 通用 Linux X11
+
+[测试范围与执行步骤](../linux-x11.md#测试)覆盖 amd64、arm64 的干净安装、[X11 实时采集](../../build/linux/test-x11.py)和[两台完整虚拟机](../../build/linux/lab/run.sh)。测试中的桌面、账号和输入均限于隔离环境。验收时分开记录模拟环境、完整桌面与板级实机的结果。
+
 ## 自建中继
 
 运行 `cargo test --locked -p mini-relay -p mini-core` 和 `./build/verify.ps1`。桌面界面用 `./build/verify-interactions.ps1 -WindowsOnly` 检查。Linux 联调需与下文相同的本机架构 mini-host、带 GTK 和 H.264 解码器的 GStreamer、Xvfb、xev、iproute2、dbus-run-session 和一帧 640 × 480 的 H.264 IDR。所有目录和凭据均使用临时测试数据。

@@ -61,7 +61,8 @@ function chapter(id, source) {
     if (heading) {
       if (platformOpen) html+='</div>';
       const [, level, label, anchor] = heading;
-      const platform = label.match(/^(Windows|Deepin) · /)?.[1].toLowerCase();
+      // Keep the existing filter ID for offline bookmarks and board screenshots.
+      const platform = label.startsWith('Linux · ') ? 'deepin' : label.match(/^(Windows|Deepin) · /)?.[1].toLowerCase();
       platformOpen = Boolean(platform);
       if(platform) html+=`<div data-os="${platform}">`;
       const tag = 'h'+(level.length+1);
@@ -92,7 +93,7 @@ for(const [i,s] of sections.entries()){
 }
 const spec = {
   title:'mini-remote 使用手册', project:'mini-remote', documentId:'mini-remote-help',
-  subtitle:'操作帮助　/　v'+version, version, eyebrow:'Windows x64　 /　 Deepin 25 ARM64　 ·　 v'+version,
+  subtitle:'操作帮助　/　v'+version, version, eyebrow:'Windows x64　 /　 Linux X11 amd64、arm64　 ·　 v'+version,
   introHtml:`<p class="lead">在能互相访问的可信网络中，两台电脑都能发起或接受远控。选择你现在要做的事。</p>
     <div class="shortcuts"><a href="#discover"><b>我要控制另一台电脑</b><span>连接 · 查找设备并连接 →</span></a><a href="#receive-control"><b>我要请别人帮忙</b><span>本机 · 复制 IP 并确认请求 →</span></a></div>
     <div class="popular"><a href="#conversations">设备会话与文件</a><a href="#direct">跨网段添加设备</a><a href="#stop">结束控制</a><a href="#share">共享剪贴板</a><a href="#allow-sound">开启声音</a><a href="#missing">连接排查</a><a href="#cli-setup">使用 mrctl</a></div>`,

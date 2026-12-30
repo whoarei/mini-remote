@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 if [ "$1" = purge ]; then
+    rm -f /etc/systemd/system/mini-remote-login.service.d/50-mini-remote-desktop.conf
+    rmdir /etc/systemd/system/mini-remote-login.service.d 2>/dev/null || :
     rm -f /etc/mini-remote/login.json /var/lib/mini-remote-access/policy.json /var/lib/mini-remote-access/allowed.json
     rmdir --ignore-fail-on-non-empty /etc/mini-remote 2>/dev/null || :
 fi

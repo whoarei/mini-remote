@@ -31,11 +31,13 @@ def refused(fn, *args):
 def policy():
     for address in ('100.64.10.20', '203.0.113.7', '169.254.1.1'):
         invalid = ['127.0.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255']
-        data = [dict(ifname='vpn0', addr_info=[dict(local=ip) for ip in invalid + [address]]),
-                dict(ifname='other', addr_info=[dict(local=ip) for ip in invalid])]
-        with patch.object(service.subprocess, 'check_output', return_value=json.dumps(data)):
+        data = [('vpn0', ip) for ip in invalid + [address]] + [('other', ip) for ip in invalid]
+        with patch('linux_system.ipv4_interfaces', return_value=data):
             assert service.address('vpn0') == address
             assert service.address('other') is None
+            data.append(('other', address))
+            assert service.address('vpn0') is None
+            assert service.addresses(dict(mode='all')) == [address]
     bus = Mock()
     user = ('c8', 120, 'lightdm', 'seat0', '/org/freedesktop/login1/session/c8')
     sessions = [user]
@@ -58,9 +60,8 @@ def policy():
         with patch.dict(props):
             del props[k]
             assert not service.greeter(bus, 120)
-    with patch.object(subprocess, 'check_output', return_value=json.dumps([
-            dict(ifname='other', addr_info=[dict(local='10.0.0.1', prefixlen=24)]),
-            dict(ifname='test0', addr_info=[dict(local='192.168.88.1', prefixlen=24)])]).encode()):
+    with patch('linux_system.ipv4_interfaces',
+               return_value=[('other','10.0.0.1'), ('test0','192.168.88.1')]):
         assert not service.address('missing')
         assert service.address('test0') == '192.168.88.1'
 
@@ -131,6 +132,32 @@ def configuration():
         assert not service.CONFIG.exists()
         ctl.assert_called_with('disable', '--now')
     print('Opt-in, admin input validation, private credential, removal and failure cleanup passed')
+
+
+def desktop_only():
+    """A GDM machine needs neither a LightDM user nor a second credential vault."""
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(router, 'STATE', Path(tmp)/'state'), \
+            patch.object(router, 'DROP_IN', Path(tmp)/'drop-in/desktop.conf'), \
+            patch.object(router, 'greeter_account', return_value=None), \
+            patch.object(router.pwd, 'getpwuid', return_value=SimpleNamespace(pw_uid=501, pw_gid=502)), \
+            patch.object(router.os, 'fchown') as owner, patch.object(subprocess, 'run') as run:
+        api = SimpleNamespace(CONFIG=Path(tmp)/'etc/login.json', HOST='fixture',
+                              addresses=lambda _: ['192.168.88.1'], systemctl=Mock())
+        profile = dict(permissions=dict(devices={}), keys={'private':'local-only'},
+                       identity={'seed':'fixture'}, password=dict(record='test-only'))
+        router.provision(api, dict(action='provision', listen={'mode':'all'}, profile=profile), 501)
+        assert json.loads(api.CONFIG.read_text()) == dict(owner=501, listen={'mode':'all'}, desktop_only=True)
+        assert 'DynamicUser=yes' in router.DROP_IN.read_text()
+        assert 'SupplementaryGroups=\n' in router.DROP_IN.read_text()
+        assert json.loads((router.STATE/'policy.json').read_text())['desktop_only']
+        assert (router.STATE/'allowed.json').stat().st_mode & 0o777 == 0o600
+        assert owner.call_args.args[1:] == (501, 502)
+        assert run.call_args_list[0].kwargs['user'] == 501
+        assert run.call_args_list[0].kwargs['extra_groups'] == []
+        router.desktop_broker(False)
+        assert not router.DROP_IN.exists()
+    print('Desktop-only broker gets no login secrets, video group or greeter authority')
 
 
 def worker():
@@ -246,6 +273,7 @@ def shared_profile():
 policy()
 handoff()
 configuration()
+desktop_only()
 shared_profile()
 if '--worker' in sys.argv:
     worker()

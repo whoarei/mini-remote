@@ -33,9 +33,12 @@ assert dialog.config() == dict(enabled=True, allowed=['hdmi.1', 'hdmi.2'],
 dialog.destroy()
 
 commands = []
+menus = []
 viewer = SimpleNamespace(closed=False, area=Gtk.Entry(), release=lambda *_: None,
+                         local_menu=menus.append,
                          send=lambda t, **kw: commands.append((t, kw)))
 menu = AudioMenu(viewer)
+assert menus == [menu.popover]
 window.add(menu.button)
 window.show_all()
 assert not menu.button.get_sensitive()

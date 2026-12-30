@@ -1,8 +1,9 @@
-"""Checks and user-confirmed installation of the official mini-remote ARM64 release."""
+"""Checks and user-confirmed installation of the matching native DEB."""
 from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import platform
 import user_store
 import re
 import subprocess
@@ -15,6 +16,14 @@ from urllib.request import build_opener, HTTPRedirectHandler, Request
 REPOSITORY = 'whoarei/mini-remote'
 LATEST = f'https://api.github.com/repos/{REPOSITORY}/releases/latest'
 MAX_SIZE = 128 * 1024 * 1024
+ARCH = {'aarch64': 'arm64', 'x86_64': 'amd64'}.get(platform.machine())
+
+
+def filename(version):
+    if ARCH is None:
+        raise ValueError('Unsupported DEB architecture')
+    version_number(version)
+    return f'mini-remote_{version}_{ARCH}.deb'
 
 
 def running_version():
@@ -70,7 +79,7 @@ class Release:
 
     @property
     def filename(self):
-        return f'mini-remote_{self.version}_arm64.deb'
+        return filename(self.version)
 
 
 def check(rollback=False):
@@ -86,7 +95,7 @@ def check(rollback=False):
             raise ValueError('Incorrect recovery release')
     elif version_number(version) <= version_number(CURRENT):
         return None
-    asset, = [a for a in data['assets'] if a['name'] == f'mini-remote_{version}_arm64.deb']
+    asset, = [a for a in data['assets'] if a['name'] == filename(version)]
     size = asset['size']
     digest = re.fullmatch(r'sha256:([a-f0-9]{64})', asset['digest'])
     if not digest or type(size) is not int or not 0 < size <= MAX_SIZE:
@@ -123,6 +132,6 @@ def download(release, directory, cancelled):
             ['/usr/bin/dpkg-deb', '-f', path, 'Package', 'Version', 'Architecture'],
             timeout=10, text=True, stderr=subprocess.DEVNULL)
         if set(fields.splitlines()) != {'Package: mini-remote', f'Version: {release.version}',
-                                       'Architecture: arm64'}:
+                                       f'Architecture: {ARCH}'}:
             raise ValueError('Unexpected package')
         return path.replace(directory / release.filename)

@@ -11,12 +11,48 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 from gi.repository import Gio, GLib
 
 STATE = Path('/var/lib/mini-remote-access')
 RUNTIME = Path('/run/mini-remote-login')
+DROP_IN = Path('/etc/systemd/system/mini-remote-login.service.d/50-mini-remote-desktop.conf')
+
+
+def greeter_account():
+    """Never assume another display manager can lend its greeter to LightDM."""
+    manager = Path('/etc/X11/default-display-manager')
+    try:
+        if manager.is_file():
+            lightdm = Path(manager.read_text().strip()).name == 'lightdm'
+        else:
+            lightdm = Path('/etc/systemd/system/display-manager.service').resolve().name == 'lightdm.service'
+        return pwd.getpwnam('lightdm') if lightdm else None
+    except (KeyError, OSError, ValueError):
+        return None
+
+
+def desktop_broker(enabled):
+    # An account-less broker receives only the owner's UID and adapter names.
+    # Install a fixed systemd override exclusively during administrator setup.
+    if enabled:
+        DROP_IN.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', dir=DROP_IN.parent, delete=False) as f:
+            try:
+                f.write('[Service]\nUser=mini-remote-router\nDynamicUser=yes\nSupplementaryGroups=\n')
+                f.flush()
+                os.fchmod(f.fileno(), 0o644)
+                os.fsync(f.fileno())
+                os.replace(f.name, DROP_IN)
+            finally:
+                Path(f.name).unlink(missing_ok=True)
+    elif DROP_IN.exists():
+        DROP_IN.unlink()
+    else:
+        return
+    subprocess.run(['/usr/bin/systemctl', 'daemon-reload'], check=True, timeout=15)
 
 
 def write_record(path, data, mode, owner=None):
@@ -65,8 +101,8 @@ def provision(api, request, owner):
     if not owner or set(request) not in ({'action', 'listen', 'profile'}, {'action', 'interface', 'profile'}):
         raise ValueError()
     account = pwd.getpwuid(owner)
-    greeter_account = pwd.getpwnam('lightdm')
-    if not account.pw_uid or owner == greeter_account.pw_uid:
+    greeter = greeter_account()
+    if not account.pw_uid or (greeter and (not greeter.pw_uid or owner == greeter.pw_uid)):
         raise ValueError()
     listen, profile = network(request), request['profile']
     if not api.addresses(listen):
@@ -87,10 +123,17 @@ def provision(api, request, owner):
     api.CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     api.systemctl('stop')
     try:
-        write_record(api.CONFIG, dict(owner=owner, listen=listen, profile=profile), 0o600)
+        status['desktop_only'] = greeter is None
+        config = dict(owner=owner, listen=listen)
+        if greeter:
+            config['profile'] = profile
+        else:
+            config['desktop_only'] = True
+        desktop_broker(greeter is None)
+        write_record(api.CONFIG, config, 0o600)
         write_record(STATE/'policy.json', status, 0o640, (0,account.pw_gid))
         write_record(STATE/'allowed.json', dict(devices=selected, password=version),
-                     0o640, (owner, greeter_account.pw_gid))
+                     0o640 if greeter else 0o600, (owner, greeter.pw_gid if greeter else account.pw_gid))
         api.systemctl('enable')
         api.systemctl('restart')
     except Exception:
@@ -115,12 +158,12 @@ def narrow(config):
     return profile if allowed or profile['password'] else None
 
 
-def active_user(api, bus, owner):
+def active_user(api, bus, owner, greeter_uid=None):
     sessions = bus.call_sync(api.LOGIN, '/org/freedesktop/login1', api.LOGIN+'.Manager',
                              'ListSessions', None, None, Gio.DBusCallFlags.NO_AUTO_START, 300, None).unpack()[0]
     # Do not bridge across a fast user switch, even if the configured
     # owner subsequently becomes active during the handoff deadline.
-    other = any(seat == 'seat0' and uid not in (owner, pwd.getpwnam('lightdm').pw_uid)
+    other = any(seat == 'seat0' and uid not in (owner, greeter_uid)
                 for _, uid, _, seat, _ in sessions)
     for sid, uid, _, seat, path in sessions:
         if uid != owner or seat != 'seat0':
@@ -251,7 +294,9 @@ def refresh_listeners(listeners, addresses, port=47321):
             sock.close()  # Retry this adapter without losing the other sockets.
 
 
-def supervise(api, bus, account, config):
+def supervise(api, bus, account, config, desktop=None):
+    if account is None and desktop is None:
+        raise ValueError('missing desktop seat')
     path = RUNTIME/'desktop.sock'
     path.unlink(missing_ok=True)
     server = socket.socket(socket.AF_UNIX)
@@ -276,19 +321,31 @@ def supervise(api, bus, account, config):
                         write_record(RUNTIME/'listeners.json', bound, 0o644)
                         advertised = bound
                     refresh = now + 1
-                seat = api.greeter(bus, account.pw_uid)
                 uid = config['owner']
-                session = None if seat else active_user(api, bus, uid)
+                session = desktop.active(uid) if desktop else None
+                seat = None
+                # An active seat owned by the configured X11 user excludes
+                # an active greeter. Avoid two bus round-trips on every poll.
+                # During a handoff retain the full user-switch checks.
+                if account and (not session or handoff or child):
+                    seat = api.greeter(bus, account.pw_uid)
+                    session = None if seat else active_user(api, bus, uid, account.pw_uid)
                 policy = narrow(config) if seat else None
                 # Keep one authenticated route when a different NIC changes.
                 wanted = (seat,session,listen,policy) if listeners and (session or (seat and policy)) else None
-            except (GLib.Error, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            except (GLib.Error, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+                if target:
+                    print('mini-remote: route withdrawn, local check failed:',
+                          type(error).__name__, file=sys.stderr, flush=True)
                 wanted = None
                 session = False
                 refresh_listeners(listeners, [])
                 advertised = None
                 refresh = time.monotonic()+1
             if wanted != target or (child and child.poll() is not None):
+                if target and channel:
+                    print('mini-remote: route changed, active desktop or listeners changed',
+                          file=sys.stderr, flush=True)
                 if child and route and target and listeners and listen == target[2] and not seat and session is not False:
                     try:
                         # Do not signal EOF before the old worker reads HANDOFF.

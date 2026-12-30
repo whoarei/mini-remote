@@ -247,6 +247,23 @@ pub fn desktop_ready(ip: Ipv4Addr, id: &str) -> bool {
         && query(ip, CONTROL, Instant::now() + TIMEOUT).is_ok_and(|d| bound_desktop(&d, id))
 }
 
+/// A single address was explicitly selected for a trusted login. Only a
+/// reachable control endpoint with an existing local binding can skip the
+/// multicast scan. The viewer still reopens the binding and authenticates.
+pub fn trusted_login_hint(ip: Ipv4Addr) -> Option<Device> {
+    if !is_device_ipv4(ip) || !allowed(ip) || crate::desktop::local().addresses.contains(&ip) {
+        return None;
+    }
+    let mut device = query(ip, CONTROL, Instant::now() + TIMEOUT).ok()?;
+    let binding = crate::storage::binding::Binding::load(device.id.as_deref()?).ok()?;
+    if binding.paused || !bound_desktop(&device, &binding.id) {
+        return None;
+    }
+    crate::identity::hints(std::slice::from_mut(&mut device)).ok()?;
+    device.control_reachable = Some(true);
+    Some(device)
+}
+
 /// A manually entered address may have no discovery row. Use the advertised
 /// capability to request a proof, never as the identity itself.
 pub fn supports_identity(ip: Ipv4Addr) -> bool {

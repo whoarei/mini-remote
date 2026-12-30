@@ -201,8 +201,6 @@ class Viewer:
         self.menus = []
         self.input = queue.Queue(128)
         self.output = queue.Queue(8)
-        self.dispatch_lock = threading.Lock()
-        self.dispatch_pending = False
         self.window = Gtk.ApplicationWindow(application=app, title='mini-remote · 正在连接')
         self.window_state = WindowState(self.window, 'viewer', (960, 620))
         self.window.connect('delete-event', lambda *_: self.close())
@@ -319,6 +317,7 @@ class Viewer:
         box.pack_start(frame, True, True, 0)
         self.worker = subprocess.Popen([HOST,'--view'],stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE)
+        self.dispatcher = video_output.FrameDispatch(self.tick)
         self.input.put(request)
         threading.Thread(target=self.write, daemon=True).start()
         threading.Thread(target=self.read, daemon=True).start()
@@ -362,7 +361,7 @@ class Viewer:
                     if len(data) != n:
                         break
                     self.output.put((tag, data), timeout=2)
-                    self.wake()
+                    self.dispatcher.wake()
         except (OSError, queue.Full):
             pass
         GLib.idle_add(self.finished)
@@ -514,6 +513,7 @@ class Viewer:
         if self.closed:
             return True
         self.closed = True
+        self.dispatcher.destroy()
         if self.clipboard_timer:
             GLib.source_remove(self.clipboard_timer)
         if self.text_pending:
@@ -899,7 +899,8 @@ class Viewer:
                 'enable-last-sample=false max-buffers=1 drop=true')
             self.source = self.pipeline.get_by_name('source')
             self.sink = self.pipeline.get_by_name('sink')
-            self.renderer = video_output.Renderer(self.gst, (self.w, self.h), self.display.viewport(), self.wake)
+            self.renderer = video_output.Renderer(self.gst, (self.w, self.h), self.display.viewport(),
+                                                  self.dispatcher.wake)
             self.sink.connect('new-sample', self.renderer.submit)
             self.pipeline.set_state(self.gst.State.PLAYING)
         elif kind == 'selected' and self.received and m['epoch'] >= self.epoch:
@@ -1053,20 +1054,6 @@ class Viewer:
         else:
             self.image.set_from_pixbuf(self.picture)
         self.move_cursor()
-
-    def wake(self):
-        # Both the pipe reader and renderer notify GTK. Permit just one
-        # outstanding callback, independent of video packet rate.
-        with self.dispatch_lock:
-            if not self.closed and not self.dispatch_pending:
-                self.dispatch_pending = True
-                GLib.idle_add(self.dispatch)
-
-    def dispatch(self):
-        with self.dispatch_lock:
-            self.dispatch_pending = False
-        self.tick()
-        return False
 
     def display_frame(self):
         result = self.renderer.take()

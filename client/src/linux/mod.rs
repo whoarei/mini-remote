@@ -60,6 +60,10 @@ pub async fn rpc(op: &'static str, input: Value) -> Result<Value, String> {
 pub struct DesktopState {
     pub(crate) state: String,
     pub(crate) session: Option<String>,
+    #[serde(default)]
+    pub(crate) x11: bool,
+    #[serde(default)]
+    pub(crate) greeter: bool,
 }
 static DESKTOP: Mutex<Option<DesktopState>> = Mutex::new(None);
 static MONITOR: Mutex<Option<std::process::ChildStdin>> = Mutex::new(None);
@@ -76,6 +80,7 @@ pub fn chat_available() -> bool {
 
 pub fn prepare_host(policy: &mut Value, standby: bool) -> Result<()> {
     let state = desktop_state();
+    ensure!(state.x11, "被控和屏幕分享需要本机登录 X11 桌面");
     ensure!(
         state.state == "OPEN" || (standby && state.state == "LOCKED"),
         "等待本机解锁或确认活动桌面"
@@ -101,7 +106,7 @@ fn transition(app: &tauri::AppHandle, next: DesktopState) {
     }
     let switched = guard
         .as_ref()
-        .is_some_and(|old| old.session != next.session);
+        .is_some_and(|old| old.session != next.session || (old.x11 && !next.x11));
     *guard = Some(next.clone());
     drop(guard);
     if !chat_available() || switched {
@@ -174,6 +179,9 @@ pub async fn remote_service_manage(
     let request = match (action.as_str(), state) {
         ("remove", "ready" | "stopped" | "legacy") => json!({"action":"disable"}),
         ("install", "absent") | ("update", "ready" | "stopped" | "legacy") => {
+            if !desktop_state().x11 {
+                return Err("请先登录本机 X11 桌面，再配置远控服务".into());
+            }
             host_access::profile(&devices, password, restricted, relay.as_deref())
                 .map_err(|e| e.to_string())?
         }

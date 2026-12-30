@@ -1,4 +1,4 @@
-//! Preserve Deepin's per-user access.json. Interface names survive DHCP changes.
+//! Preserve the Linux per-user access.json. Interface names survive DHCP changes.
 use crate::{policy_edit::Change, SESSION};
 use anyhow::{ensure, Context, Result};
 use mini_core::{
@@ -190,7 +190,9 @@ impl Store {
         let devices = self.rules.devices.iter().map(|(key,name)| {
             json!({"id":fingerprint(key),"name":name,"suspended":self.rules.blocked.contains(key),"machine":meta["devices"].as_array().is_some_and(|a|a.contains(&json!(fingerprint(key))))})
         }).collect::<Vec<_>>();
+        let desktop = super::desktop_state();
         json!({"devices":devices,"service":service_status(),"restricted":meta["restricted"],"relay":relay, "listen":listen,"adapters":rows,"listen_ips":ips,"machine_listen":network_of(&meta),
+            "greeter":desktop.greeter, "x11":desktop.x11,
             "bound_ips":mini_core::network::routed_addresses(),
             "machine_password":if password {"current"} else if meta["password"].is_null() {"off"} else {"stale"},"ip":ips.first(),
             "trust_enabled":self.rules.trust,"paused":self.rules.paused,"password":self.password.is_some(),

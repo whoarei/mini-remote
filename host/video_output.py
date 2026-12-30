@@ -217,6 +217,34 @@ class Converter:
                                              width, height, stride)
 
 
+class FrameDispatch(GLib.Source):
+    """Coalesce decoder and pipe notifications on one GTK main-loop source."""
+
+    def __init__(self, tick, context=None):
+        super().__init__()
+        self.set_priority(GLib.PRIORITY_DEFAULT_IDLE)
+        self.set_callback(tick)
+        self.attach(context)
+
+    # GLib checks the ready time itself. No poll, timer or new per-frame
+    # idle callback is needed. Older PyGObject builds retain native memory
+    # for every callback registered via idle_add().
+    def prepare(self):
+        return False, -1
+
+    def check(self):
+        return False
+
+    def wake(self):
+        self.set_ready_time(0)
+
+    def dispatch(self, callback, args):
+        # Disarm before draining. A notification during tick must survive
+        # and cause another pass, including from a worker on another thread.
+        self.set_ready_time(-1)
+        return callback()
+
+
 class Renderer:
     """Bound both mailboxes to one picture. Never discard encoded references."""
 

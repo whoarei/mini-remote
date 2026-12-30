@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Opt-in LightDM service. Only the small configuration entry runs as root."""
+"""Opt-in X11 broker, with a login worker only for LightDM."""
 import ipaddress
 import json
 import os
@@ -91,15 +91,13 @@ def greeter(bus, uid):
 
 def addresses(listen):
     """Exclude an ambiguous local IP if any of its adapters is unselected."""
-    data = subprocess.check_output(['/usr/sbin/ip', '-j', '-4', 'addr', 'show', 'up'],
-                                   timeout=.4)
+    from linux_system import ipv4_interfaces
     allowed, excluded = set(), set()
-    for dev in json.loads(data):
-        selected = listen['mode'] == 'all' or dev['ifname'] in listen['ids']
-        for entry in dev['addr_info']:
-            ip = ipaddress.IPv4Address(entry['local'])
-            if not (ip.is_unspecified or ip.is_loopback or ip.is_multicast or int(ip) == 0xffffffff):
-                (allowed if selected else excluded).add(ip)
+    for name, address in ipv4_interfaces():
+        selected = listen['mode'] == 'all' or name in listen['ids']
+        ip = ipaddress.IPv4Address(address)
+        if not (ip.is_unspecified or ip.is_loopback or ip.is_multicast or int(ip) == 0xffffffff):
+            (allowed if selected else excluded).add(ip)
     return [str(ip) for ip in sorted(allowed - excluded)]
 
 
@@ -198,22 +196,33 @@ def main():
             service_router.provision(api, request, owner)
         elif request == {'action':'disable'}:
             configure(request)
+            service_router.desktop_broker(False)
             for name in ('allowed.json','policy.json'):
                 (service_router.STATE/name).unlink(missing_ok=True)
         else:
             raise ValueError()
     elif sys.argv[1:] == ['run'] and os.geteuid() != 0:
+        from linux_system import DesktopSeat
+        config = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY']) / 'login').read_bytes())
+        if config.get('desktop_only') is True:
+            # DynamicUser UIDs need not be visible through NSS. Verify that
+            # systemd assigned this non-root process the private runtime dir.
+            if (set(config) != {'owner', 'listen', 'desktop_only'}
+                    or os.geteuid() == config['owner']
+                    or service_router.RUNTIME.stat().st_uid != os.geteuid()):
+                return 1
+            service_router.supervise(api, None, None, config, DesktopSeat())
+            return 0
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
         account = pwd.getpwnam('lightdm')
         if account.pw_uid != os.geteuid():
             return 1
-        config = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY']) / 'login').read_bytes())
         # A system service has no desktop user's preferred name. Give its
         # mDNS entry an explicit label, confined to the unit's runtime dir.
-        subprocess.run([HOST, '--save-device-name'], input=json.dumps('Deepin 登录界面').encode() + b'\n',
+        subprocess.run([HOST, '--save-device-name'], input=json.dumps('Linux 登录界面').encode() + b'\n',
                        stdout=subprocess.DEVNULL, check=True, timeout=5)
-        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
         if "profile" in config:
-            service_router.supervise(api, bus, account, config)
+            service_router.supervise(api, bus, account, config, DesktopSeat())
         else:
             supervise(bus, account, config)
     else:
