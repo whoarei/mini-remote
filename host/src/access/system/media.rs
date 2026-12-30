@@ -92,10 +92,13 @@ impl Media {
     pub fn clipboard(&self) -> bool {
         self.ui.active() && self.ui.clipboard.load(std::sync::atomic::Ordering::Acquire)
     }
-    pub fn file(&mut self, peer: &Peer, packet: Packet) -> Result<()> {
+    pub fn file(&mut self, peer: &Peer, packet: Packet, point: Option<(i32, i32)>) -> Result<()> {
         let scope = packet.scope;
-        if let Wire::Offer { mode, .. } = packet.event {
-            if mode == Mode::Copy || self.file.is_some() || !self.clipboard() {
+        if matches!(packet.event, Wire::Offer { .. } | Wire::RequestDrag {}) {
+            if matches!(packet.event, Wire::Offer { mode, .. } if mode.download())
+                || self.file.is_some()
+                || !self.clipboard()
+            {
                 return peer.send(&Msg::Files {
                     packet: scope.cancel(true),
                 });
@@ -110,7 +113,7 @@ impl Media {
         if self
             .ui
             .events
-            .try_send(Notice::Files(self.user, packet))
+            .try_send(Notice::Files(self.user, packet, point))
             .is_err()
         {
             self.file = None;
@@ -134,10 +137,10 @@ impl Media {
         if let Some(scope) = self.file {
             if !self.clipboard() || !allowed(scope) {
                 self.file = None;
-                let _ = self
-                    .ui
-                    .events
-                    .try_send(Notice::Files(self.user, scope.cancel(false)));
+                let _ =
+                    self.ui
+                        .events
+                        .try_send(Notice::Files(self.user, scope.cancel(false), None));
                 peer.send(&Msg::Files {
                     packet: scope.cancel(false),
                 })?;
@@ -153,10 +156,10 @@ impl Media {
         for packet in queued {
             let scope = packet.scope;
             if !allowed(scope) || !self.clipboard() {
-                let _ = self
-                    .ui
-                    .events
-                    .try_send(Notice::Files(self.user, scope.cancel(false)));
+                let _ =
+                    self.ui
+                        .events
+                        .try_send(Notice::Files(self.user, scope.cancel(false), None));
                 continue;
             }
             if self.next.as_ref().is_some_and(|p| {
@@ -329,7 +332,7 @@ impl Drop for Media {
             let _ = self
                 .ui
                 .events
-                .try_send(Notice::Files(self.user, scope.cancel(false)));
+                .try_send(Notice::Files(self.user, scope.cancel(false), None));
         }
         self.ui.media.lock().unwrap().remove(&self.user);
     }

@@ -181,7 +181,7 @@ impl ViewerState {
         });
         Ok(())
     }
-    pub fn set_clipboard(&mut self, local: bool, remote: Option<bool>) {
+    pub fn set_clipboard(&mut self, local: bool, remote: Option<bool>, file_drops: bool) {
         // Old peers can still service explicit menu actions. Only the new
         // negotiated protocol can distinguish a fresh copy from old text.
         let mode = match (local, remote) {
@@ -194,7 +194,7 @@ impl ViewerState {
             if mode == 0 && self.pending.is_some_and(|p| p.cli.is_none()) {
                 self.invalidate_input();
             }
-            unsafe { viewer_clipboard_mode(mode) }
+            unsafe { viewer_clipboard_mode(if mode == 2 && file_drops { 3 } else { mode }) }
         }
     }
     pub fn clipboard(&mut self, peer: &Peer, target: TextTarget, action: i32) {
@@ -219,7 +219,7 @@ impl ViewerState {
         }
         if op == TextOp::Paste {
             if let Some(paths) = mini_host::clipboard_files() {
-                return self.upload(peer, target, false, paths);
+                return self.upload(peer, target, mini_core::files::Mode::Paste, paths);
             }
         }
         if let Err((_, message)) = self.start_text(peer, target, op, None, None) {

@@ -31,6 +31,9 @@ impl<F: FnMut(Event) -> Result<(), Failure>> Input<F> {
     pub(super) fn held(&self) -> bool {
         !self.held.is_empty()
     }
+    pub(super) fn left_held(&self) -> bool {
+        self.held.has_button(1)
+    }
     pub(super) fn new(send: F) -> Self {
         Self {
             send,

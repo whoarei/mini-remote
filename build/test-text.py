@@ -190,6 +190,22 @@ def host():
     win.destroy()
 
 
+def folder_window(x, y, width, height, received):
+    """A real Xdnd endpoint on the private Xvfb display."""
+    import desktop_files
+    folder = gtk.Window()
+    folder.set_wmclass('nautilus', 'org.gnome.Nautilus')
+    folder.set_accept_focus(False)
+    folder.move(x, y)
+    folder.set_default_size(width, height)
+    folder.drag_dest_set(gtk.DestDefaults.ALL, [], m['Gdk'].DragAction.COPY)
+    folder.drag_dest_add_uri_targets()
+    folder.connect('drag-data-received', lambda w, ctx, x, y, data, i, t:
+                   received.append((x, y, desktop_files.paths_for(data.get_uris()))))
+    folder.show_all()
+    return folder
+
+
 def file_host(entry, win):
     # Xvfb has no window manager to publish _NET_ACTIVE_WINDOW.
     from unittest.mock import patch
@@ -214,7 +230,22 @@ def file_host(entry, win):
         wait(lambda: len(pasted) == 2)
         assert Path(pasted[0]).read_bytes() == (root/'本机测试.bin').read_bytes()
         assert Path(pasted[1]).read_bytes() == b''
+        dropped = []
+        folder = folder_window(120, 110, 400, 260, dropped)
+        wait(lambda: folder.get_mapped())
         (root/'files-pasted').touch()
+        wait(lambda: dropped)
+        x, y, incoming = dropped[0]
+        assert abs(x-200) <= 2 and abs(y-130) <= 2, (x, y)
+        assert Path(incoming[0]).read_bytes() == (root/'本机测试.bin').read_bytes()
+        folder.drag_source_set(m['Gdk'].ModifierType.BUTTON1_MASK, [], m['Gdk'].DragAction.COPY)
+        folder.drag_source_add_uri_targets()
+        folder.connect('drag-data-get', lambda w, ctx, data, i, t: data.set_uris([source.as_uri()]))
+        folder.connect('drag-begin', lambda *_: (root/'drag-begun').touch())
+        (root/'drag-ready').touch()
+        wait(lambda: (root/'drag-done').exists())
+        assert len(dropped) == 1 and source.is_file()
+        folder.destroy()
         wait(lambda: (root/'files-done').exists())
         clip.set_text('解锁后可取回的文字', -1)
         entry.disconnect(c)
@@ -226,7 +257,7 @@ def file_viewer(viewer, shortcut):
     from types import SimpleNamespace
     (root/'files-start').touch()
     wait(lambda: (root/'files-ready').exists())
-    assert viewer.files.supported
+    assert viewer.files.supported and viewer.files.positioned
     source = root/'本机测试.bin'
     source.write_bytes(os.urandom(384017))
     empty = root/'empty.txt'
@@ -242,14 +273,33 @@ def file_viewer(viewer, shortcut):
                          SimpleNamespace(get_uris=lambda: [source.as_uri()]), 0, 0)
     wait(lambda: viewer.files.running)
     wait(lambda: not viewer.files.running)
-    assert viewer.files.bar.get_fraction() == 1 and '接收目录' in viewer.files.detail.get_text()
+    assert viewer.files.bar.get_fraction() == 1 and '拖放位置' in viewer.files.detail.get_text(), viewer.files.detail.get_text()
     received = root/'Documents'/'mini-remote'/'received'
     assert (received/'本机测试 (1).bin').read_bytes() == source.read_bytes()
+    wait(lambda: (root/'drag-ready').exists())
+    viewer.window.move(0, 0)
+    dropped = []
+    folder = folder_window(1050, 790, 170, 140, dropped)
+    wait(lambda: folder.get_mapped())
+    gdk = m['Gdk']
+    def mouse(kind, x, y, **kwargs):
+        viewer.mouse(viewer.area, SimpleNamespace(type=kind, button=1, x=x, y=y, **kwargs))
+    mouse(gdk.EventType.BUTTON_PRESS, left+w*.38, top+h*.4)
+    mouse(gdk.EventType.MOTION_NOTIFY, left+w*.55, top+h*.53)
+    wait(lambda: (root/'drag-begun').exists())
+    mouse(gdk.EventType.BUTTON_RELEASE, left+w+180, top+h+80, x_root=1110, y_root=840)
+    wait(lambda: dropped)
+    x, y, paths = dropped[0]
+    assert (x,y) == (60,50) and Path(paths[0]).read_bytes() == (root/'远端 测试.dat').read_bytes()
+    assert desktop_files.paths_for(clip.wait_for_uris()) == [str(source), str(empty)]
+    folder.destroy()
+    (root/'drag-done').touch()
+    print('Positioned Xdnd and reverse file drag passed without changing the clipboard', flush=True)
     shortcut('c', 54)
     wait(lambda: viewer.files.running)
     wait(lambda: not viewer.files.running)
     paths = desktop_files.paths_for(clip.wait_for_uris())
-    assert len(paths) == 1 and Path(paths[0]).name == '远端 测试.dat'
+    assert len(paths) == 1 and Path(paths[0]).name == '远端 测试 (1).dat'
     assert Path(paths[0]).read_bytes() == (root/'远端 测试.dat').read_bytes()
     shortcut('c', 54)
     wait(lambda: viewer.files.running)

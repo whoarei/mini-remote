@@ -94,7 +94,11 @@ pub(super) enum Notice {
         value: String,
         files: Option<mini_core::files::Scope>,
     },
-    Files(u64, mini_core::files::Packet),
+    Files(
+        u64,
+        mini_core::files::Packet,
+        #[serde(default, skip_serializing_if = "Option::is_none")] Option<(i32, i32)>,
+    ),
     Audio {
         user: u64,
         display: u32,
@@ -477,7 +481,7 @@ impl Bridge {
                     continue;
                 }
             }
-            if let Notice::Files(user, packet) = &event {
+            if let Notice::Files(user, packet, _) = &event {
                 if !matches!(packet.event, mini_core::files::Wire::Cancel { .. })
                     && (!link.ui.clipboard.load(Ordering::Acquire)
                         || !crate::control::pending_text_allowed(*user, packet.scope.lease))

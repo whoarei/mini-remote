@@ -81,18 +81,131 @@ def active_window():
     return Gdk.Screen.get_default().get_active_window()
 
 
-def host_clip(app, clip, token, op, paths, permitted):
+def file_manager(window):
+    # GTK's property_get cannot allocate the X11 result in PyGObject.
+    # Read only WM_CLASS on the Xdnd destination, never window titles.
+    import ctypes as c
+    from gi.repository import GdkX11
+    if not isinstance(window, GdkX11.X11Window):
+        return False
+    x11 = c.CDLL('libX11.so.6')
+    gdk = c.CDLL('libgdk-3.so.0')
+    gdk.gdk_x11_get_default_xdisplay.restype = c.c_void_p
+    hint = (c.c_void_p * 2)()
+    x11.XGetClassHint.argtypes = [c.c_void_p, c.c_ulong, c.POINTER(c.c_void_p)]
+    x11.XFree.argtypes = [c.c_void_p]
+    display = window.get_display()
+    display.error_trap_push()
+    try:
+        if not x11.XGetClassHint(gdk.gdk_x11_get_default_xdisplay(), window.get_xid(), hint):
+            return False
+        names = {c.string_at(ptr).lower() for ptr in hint if ptr}
+        return bool(names & {b'dde-file-manager', b'dde-desktop', b'dde-shell', b'dfm-desktop',
+                             b'nautilus', b'org.gnome.nautilus', b'thunar', b'xfdesktop',
+                             b'pcmanfm', b'pcmanfm-qt', b'nemo', b'nemo-desktop',
+                             b'caja', b'dolphin', b'desktop-icons-ng', b'com.deepin.filemanager'})
+    finally:
+        for ptr in hint:
+            if ptr:
+                x11.XFree(ptr)
+        display.error_trap_pop_ignored()
+
+
+class DropTarget:
+    """Pin an Xdnd window on release. Offer verified files with COPY only."""
+    def __init__(self, x, y, physical=False):
+        self.widget = Gtk.Invisible()
+        window = self.widget.get_window()
+        scale = window.get_scale_factor() if physical else 1
+        self.pos = (int(x / scale), int(y / scale))
+        self.atom = Gdk.Atom.intern('text/uri-list', False)
+        self.context = Gdk.drag_begin(window, [self.atom])
+        self.dest, self.protocol = self.find(self.context)
+        self.sent = self.finished = False
+        self.provided = False
+
+    def find(self, context=None):
+        # GDK caches the last destination in a context and can return None
+        # before drag_motion. Recheck with a fresh context, not the cached one.
+        if context is None:
+            context = Gdk.drag_begin(self.widget.get_window(), [self.atom])
+        return Gdk.drag_find_window_for_screen(context, self.widget.get_window(),
+                                               self.widget.get_screen(), *self.pos)
+
+    def close(self):
+        if self.widget:
+            self.widget.destroy()
+            self.widget = None
+        return False
+
+    def deliver(self, paths, permitted, reply):
+        def finish(ok):
+            if not self.finished:
+                self.finished = True
+                reply(ok)
+                GLib.timeout_add(1500 if ok else 1, self.close)
+            return False
+
+        if (not permitted() or not self.dest or self.protocol != Gdk.DragProtocol.XDND
+                or not file_manager(self.dest) or self.find()[0] != self.dest):
+            return finish(False)
+        uris = [Gio.File.new_for_path(p).get_uri() for p in paths]
+        selection = Gdk.Atom.intern('XdndSelection', False)
+
+        def provide(_, data, info, timestamp):
+            if permitted() and data.get_target() == self.atom:
+                # Some managers inspect the URI list before accepting COPY.
+                self.provided = data.set_uris(uris)
+                if self.sent:
+                    finish(self.provided)
+
+        self.widget.connect('selection-get', provide)
+        Gtk.selection_add_target(self.widget, selection, self.atom, 0)
+        if not Gtk.selection_owner_set(self.widget, selection, Gdk.CURRENT_TIME):
+            return finish(False)
+        action = Gdk.DragAction.COPY
+        Gdk.drag_motion(self.context, self.dest, self.protocol, *self.pos, action, action, Gdk.CURRENT_TIME)
+        deadline = time.monotonic() + 1.25
+
+        def advance():
+            if self.finished:
+                return False
+            if not permitted() or time.monotonic() >= deadline:
+                Gdk.drag_abort(self.context, Gdk.CURRENT_TIME)
+                return finish(False)
+            if not self.sent and self.context.get_selected_action() == action:
+                if self.find()[0] != self.dest:
+                    return finish(False)
+                self.sent = True
+                Gdk.drag_drop(self.context, Gdk.CURRENT_TIME)
+                if self.provided:
+                    return finish(True)
+            return True
+
+        GLib.timeout_add(24, advance)
+
+
+def host_clip(app, clip, token, op, paths, permitted, reply):
     if not hasattr(app, 'file_watches'):
         app.file_watches = {}
     if op == 'file_watch' and permitted():
         if len(app.file_watches) >= 16:
             return False
+        if paths is not None:
+            app.file_watches[token] = DropTarget(*paths, physical=True)
+            return True
         state = [active_window(), None, True]
         state[1] = watch(clip, lambda: state.__setitem__(2, False))
         app.file_watches[token] = state
         return True
     state = app.file_watches.pop(token, None)
     if not state:
+        return False
+    if isinstance(state, DropTarget):
+        if op == 'file_paste':
+            state.deliver(paths, permitted, reply)
+            return None
+        state.close()
         return False
     clip.disconnect(state[1])
     return (op == 'file_paste' and permitted() and state[2] and state[0] is not None
@@ -102,7 +215,8 @@ def host_clip(app, clip, token, op, paths, permitted):
 class FileCard:
     def __init__(self, viewer, frame):
         self.v = viewer
-        self.supported = self.running = False
+        self.supported = self.running = self.positioned = False
+        self.destination = None
         self.timer = self.copy_handler = self.copy_token = None
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7,
                            halign=Gtk.Align.END, valign=Gtk.Align.END, margin=16, no_show_all=True)
@@ -161,9 +275,16 @@ class FileCard:
             return
         left, top, width, height = self.v.layout
         if left <= x < left + width and top <= y < top + height:
-            self.send(paths_for(data.get_uris()), True)
+            x, y = int(x-left), int(y-top)
+            screen = self.v.view
+            if not screen:
+                width //= 2
+                screen = 1 + int(x >= width)
+                x -= (screen-1)*width
+            point = (screen, min(65535, x*65535//max(1, width-1)), y*65535//max(1, height-1))
+            self.send(paths_for(data.get_uris()), True, point)
 
-    def send(self, paths, drop=False):
+    def send(self, paths, drop=False, point=None):
         if self.running:
             return False
         if not self.valid() or not 1 <= len(paths) <= 16:
@@ -172,8 +293,33 @@ class FileCard:
             return False
         v = self.v
         scope = dict(id=v.target, epoch=v.epoch, lease=v.control['version'], token=time.monotonic_ns())
-        v.send('file_send', scope=scope, drop=drop, paths=paths)
+        v.send('file_send', scope=scope, drop=drop, paths=paths, position=point)
         return True
+
+    def drag_out(self, event):
+        v = self.v
+        if (not self.positioned or not self.valid() or self.running or v.text_pending
+                or v.mouse_gate.buttons != {1} or not v.mouse_gate.drag_origin
+                or event.button != 1):
+            return False
+        bounds = v.window.get_window().get_frame_extents()
+        x, y = int(event.x_root), int(event.y_root)
+        if bounds.x <= x < bounds.x + bounds.width and bounds.y <= y < bounds.y + bounds.height:
+            return False
+        ox, oy = v.mouse_gate.drag_origin
+        if abs(event.x-ox) < 5 and abs(event.y-oy) < 5:
+            return False
+        v.reset_input()
+        self.clear_target()
+        self.destination = DropTarget(x, y)
+        v.send('file_drag', scope=dict(id=v.target, epoch=v.epoch, lease=v.control['version'],
+                                      token=time.monotonic_ns()))
+        return True
+
+    def clear_target(self):
+        if self.destination:
+            self.destination.close()
+            self.destination = None
 
     def cancel(self, *_):
         if self.running:
@@ -196,6 +342,7 @@ class FileCard:
         self.copy_handler = watch(clip, self.clear_copy)
 
     def close(self):
+        self.clear_target()
         self.clear_copy()
         if self.timer:
             GLib.source_remove(self.timer)
@@ -217,12 +364,21 @@ class FileCard:
         if not self.running:
             if panel['failed'] or panel['percent'] == 100:
                 style.add_class('failed' if panel['failed'] else 'done')
-            if panel.get('paths'):
+            if panel.get('paths') and panel['mode'] == 'drag_out':
+                dest, self.destination = self.destination, None
+                panel['detail'] = '文件已保存到本机接收目录'
+                if dest:
+                    def delivered(ok):
+                        if ok and not self.v.closed and not self.running:
+                            self.detail.set_text('已向本机文件管理器发送拖放请求')
+                    dest.deliver(panel['paths'], self.valid, delivered)
+            elif panel.get('paths'):
                 valid = self.valid() and self.copy_token == panel['scope']['token']
                 self.clear_copy()
                 if not valid or not set_paths(panel['paths']):
                     panel['detail'] = '文件已保存到本机接收目录，剪贴板未更改'
             self.clear_copy()
+            self.clear_target()
             self.timer = GLib.timeout_add(4400, self.hide)
         self.title.set_text(panel['title'])
         self.detail.set_text(panel['detail'])

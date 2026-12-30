@@ -1,4 +1,4 @@
-# mini-remote 0.42.0 使用指南
+# mini-remote 0.42.1 使用指南
 
 [返回项目首页](../README.md) · [文档中心](README.md) · [设计说明书](design/README.md)
 
@@ -13,7 +13,7 @@
 | Debian 12 / 13、Ubuntu 22.04 / 24.04 | 仅 IP 请求、长期密码、已绑定设备 | 本机 X11 桌面，支持本次审批、可信设备、长期密码 |
 | Android 10+ | 仅 IP 请求、长期密码、已绑定设备 | 不支持被控 |
 
-**在远控窗口传文件**　双方使用支持文件传输的桌面版并开启「共享剪贴板」时，可以把文件拖到远控画面，也可以双向复制粘贴。远端按 `Ctrl+C` 取回文件后，等浮窗显示接收完成，再到本机按 `Ctrl+V`。[接收目录与操作说明](help/05-clipboard.md)
+**在远控窗口传文件**　双方将桌面版升级到 0.42.1 并开启「共享剪贴板」后，可以把文件直接拖到远端桌面或文件夹，也可以拖出远控窗口复制回本机。远端按 `Ctrl+C` 取回文件后，等浮窗显示接收完成，再到本机按 `Ctrl+V`。[接收目录与操作说明](help/05-clipboard.md)
 
 ## 目录
 
@@ -28,12 +28,12 @@
 
 从 [GitHub Releases](https://github.com/whoarei/mini-remote/releases/latest) 下载对应平台的安装包。0.5.0 及更早版本需要手动升级一次。
 
-- **Android**　从同一 GitHub Release 下载 `mini-remote-android-0.42.0.apk`，安装前核对包名与签名。旧调试版用户先阅读[迁移说明](../android/README.md#旧调试版迁移)。
-- **Windows 安装版**　双击 `mini-remote_0.42.0_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`。首次安装应用无需管理员权限，更新已有远控服务需要管理员授权。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
-- **Windows 便携版**　解压 `mini-remote_0.42.0_windows-x64.zip` 到可写目录，保留同目录的 `mrctl.exe`、`datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
-- **Linux X11**　运行 `dpkg --print-architecture`，下载[对应架构的 DEB](linux-x11.md)，退出旧托盘程序。在安装包目录执行 `sudo apt install "./mini-remote_0.42.0_$(dpkg --print-architecture).deb"`，从菜单打开「mini-remote 远程控制」。同版本替换测试包时加 `--reinstall`。APT 将安装 WebKitGTK 4.1、GTK、GStreamer 等依赖，离线环境请提前备齐。
+- **Android**　从同一 GitHub Release 下载 `mini-remote-android-0.42.1.apk`，安装前核对包名与签名。旧调试版用户先阅读[迁移说明](../android/README.md#旧调试版迁移)。
+- **Windows 安装版**　双击 `mini-remote_0.42.1_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`。首次安装应用无需管理员权限，更新已有远控服务需要管理员授权。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
+- **Windows 便携版**　解压 `mini-remote_0.42.1_windows-x64.zip` 到可写目录，保留同目录的 `mrctl.exe`、`datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
+- **Linux X11**　运行 `dpkg --print-architecture`，下载[对应架构的 DEB](linux-x11.md)，退出旧托盘程序。在安装包目录执行 `sudo apt install "./mini-remote_0.42.1_$(dpkg --print-architecture).deb"`，从菜单打开「mini-remote 远程控制」。同版本替换测试包时加 `--reinstall`。APT 将安装 WebKitGTK 4.1、GTK、GStreamer 等依赖，离线环境请提前备齐。
 - **被控条件**　在本机桌面终端运行 `echo "$XDG_SESSION_TYPE"`，应显示 `x11`。如果是 Wayland，请保存工作并注销，在登录界面选择 Xorg 或 X11。普通桌面使用 H.264 软件编码，无需加入 `video` 组。GDM 环境只能访问已登录的桌面。登录前接入需要兼容的 LightDM X11 登录界面和管理员明确授权。
-- **Deepin 25 ARM64**　RK3588 的硬件采集仍需板载驱动、MPP、RGA 和用户的 `video` 组权限。请使用 `mini-remote_0.42.0_arm64.deb`。ARM64 安装包会在安装时检测硬件。
+- **Deepin 25 ARM64**　RK3588 的硬件采集仍需板载驱动、MPP、RGA 和用户的 `video` 组权限。请使用 `mini-remote_0.42.1_arm64.deb`。ARM64 安装包会在安装时检测硬件。
 
 两种 Windows 包均需要 WebView2、Visual C++ x64 运行库、系统 Media Foundation H.264 编码器及支持 D3D11 视频处理的驱动。安装包不附带这些系统组件。
 

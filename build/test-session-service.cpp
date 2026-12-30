@@ -225,6 +225,7 @@ static bool win_inject(int, unsigned short, bool, int, int) {
 static bool win_available();
 #define win_monitors(out, n) 1
 #define win_cursor(x, y) false
+#define win_shell_point(x, y) false
 namespace frameTest {
 bool enabled = false;
 DWORD owner = 0;

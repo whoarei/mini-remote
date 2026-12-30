@@ -364,6 +364,9 @@ impl Desktop {
     pub fn input_held(&self) -> bool {
         !self.held.is_empty()
     }
+    pub fn left_held(&self) -> bool {
+        self.held.has_button(1)
+    }
     pub fn release(&mut self) {
         // LightDM can leave the same X server running for the new account.
         // Drop local ownership without sending releases into that desktop.

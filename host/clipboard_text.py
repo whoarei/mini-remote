@@ -10,6 +10,18 @@ import desktop_files
 requests = itertools.count(1)
 
 
+def selection_barrier():
+    # Older XFixes notifications can still be queued when the next copy
+    # starts. Use the X server clock, not the local monotonic clock.
+    from gi.repository import GdkX11
+    widget = Gtk.Invisible()
+    try:
+        widget.add_events(Gdk.EventMask.PROPERTY_CHANGE_MASK)
+        return GdkX11.x11_get_server_time(widget.get_window())
+    finally:
+        widget.destroy()
+
+
 def valid(text):
     return (isinstance(text, str) and 0 < len(text.encode('utf-8')) <= 1536
             and all(c in '\r\n\t' or ord(c) >= 32 and not 127 <= ord(c) <= 159 for c in text))
@@ -38,17 +50,30 @@ def host_request(app, child, line):
                 pass
 
     if op in ('file_watch', 'file_paste', 'file_end'):
-        accepted = desktop_files.host_clip(app, clipboard(), token, op, text, permitted)
-        if op == 'file_paste':
+        accepted = desktop_files.host_clip(app, clipboard(), token, op, text, permitted, reply)
+        if op == 'file_paste' and accepted is not None:
             reply(bool(accepted))
     elif not permitted():
         reply(False)
+    elif op == 'file_grab':
+        origin = desktop_files.DropTarget(*text, physical=True)
+        manager = origin.dest and desktop_files.file_manager(origin.dest)
+        origin.close()
+        if not manager:
+            reply(False)
+            return
+        selection = Gtk.Clipboard.get(Gdk.Atom.intern('XdndSelection', False))
+        def dragged(_, uris, *args):
+            paths = desktop_files.paths_for(uris)
+            reply(permitted() and 1 <= len(paths) <= 16, paths)
+        selection.request_uris(dragged)
     elif op == 'pull':
         clipboard().request_text(lambda _, value, *args: reply(permitted() and valid(value), value))
     elif op in ('copy', 'copy_files'):
         # Arm before asking the input worker to press Ctrl+C. A terminal
         # interrupt or an empty selection must never return old clipboard data.
         clip = clipboard()
+        before = selection_barrier()
 
         def timeout():
             clip.disconnect(handler)
@@ -56,7 +81,8 @@ def host_request(app, child, line):
             return False
 
         def changed(owner, event):
-            if event.reason != Gdk.OwnerChange.NEW_OWNER:
+            if (event.reason != Gdk.OwnerChange.NEW_OWNER or
+                    not 0 < (event.time - before) % (1 << 32) < (1 << 31)):
                 return
             owner.disconnect(handler)
             GLib.source_remove(timer)
@@ -72,9 +98,19 @@ def host_request(app, child, line):
             else:
                 selected(None)
 
-        handler = clip.connect('owner-change', changed)
-        timer = GLib.timeout_add(900, timeout)
-        reply(True)
+        handler = timer = None
+        def arm():
+            nonlocal handler, timer
+            if not permitted():
+                reply(False)
+                return False
+            handler = clip.connect('owner-change', changed)
+            timer = GLib.timeout_add(900, timeout)
+            reply(True)
+            return False
+
+        # Ensure even a same-machine, same-millisecond copy is distinguishable.
+        GLib.timeout_add(2, arm)
     elif op in ('input', 'push', 'paste') and valid(text):
         clipboard().set_text(text, -1)
         reply(True)

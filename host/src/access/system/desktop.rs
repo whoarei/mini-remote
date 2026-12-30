@@ -75,11 +75,11 @@ impl Worker {
                 self.pipe
                     .write(&Command::Action(format!("{result} {serial}")))?;
             }
-            Notice::Files(user, packet) => {
+            Notice::Files(user, packet, point) => {
                 if self.clipboard && active() && !crate::input::editing() {
                     ensure!(self.files.contains_key(&user) || self.files.len() < MAX_PEERS);
                     let host = self.files.entry(user).or_default();
-                    if let Some(reply) = host.receive(packet, user) {
+                    if let Some(reply) = host.receive(packet, user, point) {
                         self.pipe.write(&Command::Files(user, reply))?;
                     }
                 } else {

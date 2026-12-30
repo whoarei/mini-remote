@@ -183,6 +183,11 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
         return count > 0 && count <= 16 ? count * 20 : -1;
     }
     case Cursor: {
+        if (r[1] == 2) {
+            int shell = !_wcsicmp(selected.c_str(), L"Default") && win_shell_point(r[2], r[3]);
+            memcpy(out, &shell, sizeof(shell));
+            return sizeof(shell);
+        }
         if (r[1] == 1) {
             unsigned long long previous;
             memcpy(&previous, &r[2], sizeof(previous));

@@ -7,6 +7,7 @@ use mini_core::{
     Msg,
 };
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 #[derive(serde::Serialize)]
 pub struct Panel {
@@ -45,7 +46,11 @@ impl Panel {
         panel.running = false;
         panel.failed = failed;
         panel.detail = if failed {
-            "请检查文件、目录权限和可用空间"
+            if matches!(mode, Mode::DragOut | Mode::DropAt { .. }) {
+                "请检查源文件，或拖到桌面、文件夹空白处"
+            } else {
+                "请检查文件、目录权限和可用空间"
+            }
         } else {
             "未完成的文件不会保留"
         }
@@ -57,6 +62,14 @@ impl Panel {
 #[derive(Default)]
 pub struct Viewer {
     job: Option<Transfer>,
+    drag: Option<Drag>,
+}
+
+struct Drag {
+    scope: Scope,
+    started: Instant,
+    #[cfg(windows)]
+    folder: std::sync::mpsc::Receiver<Result<PathBuf>>,
 }
 
 impl Drop for Viewer {
@@ -69,11 +82,37 @@ impl Drop for Viewer {
 
 impl Viewer {
     pub fn scope(&self) -> Option<Scope> {
-        self.job.as_ref().map(|j| j.scope)
+        self.job
+            .as_ref()
+            .map(|j| j.scope)
+            .or_else(|| self.drag.as_ref().map(|d| d.scope))
     }
 
-    pub fn upload(&mut self, scope: Scope, drop: bool, paths: Vec<PathBuf>) -> Panel {
-        let mode = if drop { Mode::Drop } else { Mode::Paste };
+    pub fn drag_out(&mut self, peer: &Peer, scope: Scope, _point: (i32, i32)) -> Result<Panel> {
+        anyhow::ensure!(peer.file_drops && self.scope().is_none());
+        #[cfg(windows)]
+        let folder = {
+            // Resolve now, not after the transfer or a tab switch. This
+            // directory is local only and never supplied by the remote host.
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::files::drop_folder(_point));
+            });
+            rx
+        };
+        self.drag = Some(Drag {
+            scope,
+            started: Instant::now(),
+            #[cfg(windows)]
+            folder,
+        });
+        peer.send(&Msg::Files {
+            packet: scope.packet(Wire::RequestDrag {}),
+        })?;
+        Ok(Panel::new(scope, Mode::DragOut, "正在识别拖出的文件"))
+    }
+
+    pub fn upload(&mut self, scope: Scope, mode: Mode, paths: Vec<PathBuf>) -> Panel {
         let mut panel = Panel::new(scope, mode, "正在准备发送");
         match Transfer::send(scope, mode, paths) {
             Ok(job) => self.job = Some(job),
@@ -86,6 +125,12 @@ impl Viewer {
     }
 
     pub fn stop(&mut self, peer: &Peer, failed: bool) -> Result<Option<Panel>> {
+        if let Some(d) = self.drag.take() {
+            peer.send(&Msg::Files {
+                packet: d.scope.cancel(failed),
+            })?;
+            return Ok(Some(Panel::stopped(d.scope, Mode::DragOut, failed)));
+        }
         let Some(job) = self.job.take() else {
             return Ok(None);
         };
@@ -103,8 +148,39 @@ impl Viewer {
         allow_copy: bool,
     ) -> Result<Option<Panel>> {
         let scope = packet.scope;
+        if self.drag.as_ref().is_some_and(|d| d.scope == scope) {
+            if let Wire::Cancel { failed } = packet.event {
+                self.drag = None;
+                return Ok(Some(Panel::stopped(scope, Mode::DragOut, failed)));
+            }
+            if !matches!(
+                packet.event,
+                Wire::Offer {
+                    mode: Mode::DragOut,
+                    ..
+                }
+            ) || !peer.file_drops
+            {
+                return self.stop(peer, true);
+            }
+            let _drag = self.drag.take().unwrap();
+            #[cfg(windows)]
+            let job = Transfer::accept_in(packet, move || {
+                _drag.folder.recv_timeout(Duration::from_secs(5))?
+            });
+            #[cfg(unix)]
+            let job = Transfer::accept(packet);
+            self.job = job.ok();
+            if self.job.is_none() {
+                peer.send(&Msg::Files {
+                    packet: scope.cancel(true),
+                })?;
+                return Ok(Some(Panel::stopped(scope, Mode::DragOut, true)));
+            }
+            return Ok(None);
+        }
         if let Wire::Offer { mode, .. } = packet.event {
-            if mode == Mode::Copy && allow_copy && self.job.is_none() {
+            if mode == Mode::Copy && allow_copy && self.scope().is_none() {
                 match Transfer::accept(packet) {
                     Ok(job) => {
                         self.job = Some(job);
@@ -137,6 +213,13 @@ impl Viewer {
     }
 
     pub fn poll(&mut self, peer: &Peer) -> Result<Option<Panel>> {
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.started.elapsed() > Duration::from_secs(6))
+        {
+            return self.stop(peer, true);
+        }
         let Some(job) = &mut self.job else {
             return Ok(None);
         };
@@ -147,11 +230,7 @@ impl Viewer {
                 None => break,
                 Some(Update::Send(packet)) => peer.send(&Msg::Files { packet })?,
                 Some(Update::Progress(p)) => {
-                    let direction = if mode == Mode::Copy {
-                        "接收"
-                    } else {
-                        "发送"
-                    };
+                    let direction = if mode.download() { "接收" } else { "发送" };
                     panel.title = format!("{direction}  {}/{}   {}", p.index, p.count, p.name);
                     panel.percent = p.percent();
                     panel.detail = p.detail();
@@ -162,7 +241,12 @@ impl Viewer {
                         packet: scope.packet(Wire::Done { pasted: false }),
                     })?;
                     panel.title = format!("已接收 {} 个文件", paths.len());
-                    panel.detail = "可在本机文件夹按 Ctrl+V 粘贴".into();
+                    panel.detail = if mode == Mode::DragOut {
+                        "已复制到本机拖放位置"
+                    } else {
+                        "可在本机文件夹按 Ctrl+V 粘贴"
+                    }
+                    .into();
                     panel.paths = paths;
                     panel.running = false;
                     break;
@@ -171,6 +255,8 @@ impl Viewer {
                     panel.title = "文件已发送".into();
                     panel.detail = if pasted && mode == Mode::Paste {
                         "已在远端发送粘贴快捷键"
+                    } else if pasted && matches!(mode, Mode::DropAt { .. }) {
+                        "已复制到远端拖放位置"
                     } else {
                         "文件已保存到远端接收目录"
                     }

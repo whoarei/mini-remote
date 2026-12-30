@@ -50,6 +50,7 @@ class MouseGate:
     def __init__(self):
         self.active = self.claiming = False
         self.buttons = set()
+        self.drag_origin = None
         self.last = None
         self.parked = None
 
@@ -562,6 +563,8 @@ class Viewer:
 
     def key(self, widget, event, down):
         scan = scan_code(event.hardware_keycode)
+        if down and event.keyval == Gdk.KEY_Escape:
+            self.mouse_gate.drag_origin = None
         if scan in self.clipboard_keys:
             if not down:
                 self.clipboard_keys.discard(scan)
@@ -644,7 +647,8 @@ class Viewer:
                 0 <= event.x < self.area.get_allocated_width() and
                 0 <= event.y < self.area.get_allocated_height()):
             if event.type == Gdk.EventType.BUTTON_RELEASE and self.mouse_gate.buttons:
-                self.release()
+                if not self.files.drag_out(event):
+                    self.release()
             self.leave_image()
             return True
         if not self.view:
@@ -686,10 +690,12 @@ class Viewer:
         elif button <= 3:
             if down:
                 gate.buttons.add(button)
+                gate.drag_origin = (event.x, event.y) if gate.buttons == {1} else None
                 gate.active = True
                 gate.parked = None
             elif button in gate.buttons:
                 gate.buttons.remove(button)
+                gate.drag_origin = None
             else:
                 return True
         elif not gate.active or not self.window.is_active():
@@ -807,6 +813,7 @@ class Viewer:
         elif kind == 'text_capability':
             self.text_supported = m['supported']
             self.files.supported = m.get('files', False)
+            self.files.positioned = m.get('file_drops', False)
             self.video_modes = m.get('video_modes',False)
             self.picture_controls = m.get('picture_controls',False)
             if not m.get('input_control') and not self.watch:

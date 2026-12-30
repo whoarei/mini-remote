@@ -36,6 +36,7 @@ extern "C" {
     fn win_layout_generation() -> u32;
     fn win_monitors(out: *mut [i32; 5], count: i32) -> i32;
     fn win_cursor(x: *mut i32, y: *mut i32) -> bool;
+    fn win_shell_point(x: i32, y: i32) -> bool;
     fn win_cursor_shape(out: *mut u8, previous: u64) -> i32;
     fn win_inject(kind: i32, code: u16, down: bool, x: i32, y: i32) -> bool;
     fn win_video_start(rect: *const i32, fps: u32, mbps: u32, single: bool) -> bool;
@@ -326,6 +327,19 @@ impl Desktop {
     }
     pub fn input_held(&self) -> bool {
         self.input.held()
+    }
+    pub fn left_held(&self) -> bool {
+        self.input.left_held()
+    }
+    pub fn file_surface(&self, (x, y): (i32, i32)) -> bool {
+        if super::unattended() {
+            // Old agents return an eight-byte cursor position. Never treat
+            // that as permission to collect an Explorer selection.
+            let mut bytes = [0; 8];
+            call(&[2, 2, x, y], &mut bytes) == 4 && bytes[..4] == 1i32.to_le_bytes()
+        } else {
+            unsafe { win_shell_point(x, y) }
+        }
     }
     pub fn release(&mut self) {
         let _ = self.input.release();

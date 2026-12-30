@@ -22,7 +22,7 @@ try {
     cl.exe /nologo /std:c++20 /O2 /utf-8 /EHsc /W4 /WX /Fo.cache/test-capture-gpu.obj /Fe.cache/test-capture-gpu.exe build/test-capture-gpu.cpp
     & .\.cache\test-capture-gpu.exe
     if ($LASTEXITCODE -ne 0) { throw 'Windows GPU color tests failed' }
-    foreach ($name in 'test-scaling','test-viewer','test-viewer-rgb','test-session-bar','test-text') {
+    foreach ($name in 'test-scaling','test-viewer','test-viewer-rgb','test-session-bar','test-text','test-drop-selection') {
         cl.exe /nologo /std:c++20 /O2 /utf-8 /EHsc "/Fo.cache/$name.obj" "/Fe.cache/$name.exe" "build/$name.cpp" d3d11.lib d3dcompiler.lib user32.lib gdi32.lib gdiplus.lib advapi32.lib shell32.lib dxgi.lib mfplat.lib mf.lib mfuuid.lib wmcodecdspuuid.lib ole32.lib
         & ".\.cache\$name.exe"
         if ($LASTEXITCODE -ne 0) { throw "$name failed ($LASTEXITCODE)" }

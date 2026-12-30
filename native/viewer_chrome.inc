@@ -60,6 +60,9 @@ bool localKeys[256]{};
 int ctrlScan = 0;
 bool ctrlSent = false, ctrlLocal = false;
 bool clipboardAvailable = true, clipboardKeys = false;
+bool fileDrags = false;
+POINT leftPress{};
+bool dragCandidate = false;
 std::wstring clipboardNotice;
 ULONGLONG clipboardUntil = 0;
 // Values 1..7 match mini_core::control::Mode. 0 and 8 are local-only.
@@ -72,6 +75,7 @@ bool ownsInput() { return inputMode == Owner || inputMode == Legacy; }
 bool canClaim() { return inputMode == Free || inputMode == Idle; }
 bool canChangeOwner() { return canClaim() || inputMode == Busy || inputMode == Owner; }
 void resetInput() {
+    dragCandidate = false;
     mouseGate = {};
     ctrlScan = wheelCarry = 0;
     ctrlSent = ctrlLocal = false;

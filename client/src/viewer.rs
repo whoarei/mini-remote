@@ -363,7 +363,11 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             .context(Lost { switching })?;
             ping = Instant::now();
         }
-        automation.set_clipboard(LOCAL_CLIPBOARD.load(Ordering::Acquire), remote_clipboard);
+        automation.set_clipboard(
+            LOCAL_CLIPBOARD.load(Ordering::Acquire),
+            remote_clipboard,
+            peer.file_drops,
+        );
         automation.expire();
         while let Some(msg) = peer.receive()? {
             match msg {
@@ -438,8 +442,11 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 }
                 Msg::ClipboardState { enabled } if peer.clipboard_keys => {
                     remote_clipboard = Some(enabled);
-                    automation
-                        .set_clipboard(LOCAL_CLIPBOARD.load(Ordering::Acquire), remote_clipboard);
+                    automation.set_clipboard(
+                        LOCAL_CLIPBOARD.load(Ordering::Acquire),
+                        remote_clipboard,
+                        peer.file_drops,
+                    );
                 }
                 Msg::Files { packet } if peer.files => {
                     let ready = control.owns()
@@ -835,7 +842,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 continue;
             }
             let [kind, a, b, c, d, version] = event;
-            if matches!(kind, 1 | 2 | 13 | 17 | 18) && version as u32 != control.version {
+            if matches!(kind, 1 | 2 | 13 | 17 | 18 | 20) && version as u32 != control.version {
                 continue;
             }
             if matches!(kind, 3 | 4 | 14) || (kind == 1 && c > 0 && d != 0) || (kind == 2 && b != 0)
@@ -844,7 +851,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             }
             match kind {
                 19 => automation.poll_files(&peer, None)?,
-                17 | 18
+                17 | 18 | 20
                     if enabled
                         && control.owns()
                         && (kind == 18 || a < 2 || key_focus)
@@ -862,11 +869,14 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         lease: control.lease(),
                     };
                     if kind == 18 {
-                        automation.file_drop(&peer, target, a);
+                        automation.file_drop(&peer, target, a, current, c as u16, d as u16);
+                    } else if kind == 20 {
+                        automation.drag_out(&peer, target, (c, d))?;
                     } else {
                         automation.clipboard(&peer, target, a);
                     }
                 }
+                20 => peer.send(&Msg::Release)?,
                 15 | 16
                     if peer.virtual_display
                         && enabled

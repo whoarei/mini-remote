@@ -100,6 +100,9 @@ static void checkTakeover(POINT mouse, POINT screen) {
     GlobalUnlock(data);
     proc(window, WM_DROPFILES, WPARAM(data), 0);
     assert(viewer_poll(&e) == 1 && e.type == 18 && e.b == selected && e.version == 10);
+    int mappedX, mappedY;
+    assert(dropPoint(mouse, mappedX, mappedY) && e.c == mappedX && e.d == mappedY);
+    assert(!dropPoint({1,1}, mappedX, mappedY));
     wchar_t files[200]{};
     assert(viewer_drop(e.a, files, 200) == std::size(list) && memcmp(files, list, sizeof(list)) == 0);
     assert(!viewer_drop(e.a, files, 200));
@@ -111,6 +114,28 @@ static void checkTakeover(POINT mouse, POINT screen) {
     filesProc(filePanel, WM_LBUTTONDOWN, 0, MAKELPARAM(card.right - px(28), px(21)));
     assert(viewer_poll(&e) == 1 && e.type == 19 && !viewer_poll(&e));
     dismissFiles();
+    // Releasing a captured left drag outside the viewer preserves the
+    // physical drop point. Neither legacy peers nor ordinary clicks do this.
+    POINT released{-48, 106};
+    auto offscreen = MAKELPARAM(released.x, released.y);
+    ClientToScreen(window, &released);
+    for (unsigned mode : {2, 3}) {
+        proc(window, ClipboardMode, mode, 0);
+        proc(window, WM_LBUTTONDOWN, 0, pt);
+        assert(viewer_poll(&e) == 1 && e.type == 1 && e.c == 1 && e.d);
+        proc(window, WM_LBUTTONUP, 0, offscreen);
+        assert(viewer_poll(&e) == 1 && !mouseGate.buttons && !dragCandidate);
+        if (mode == 3)
+            assert(e.type == 20 && e.c == released.x && e.d == released.y && e.version == 10);
+        else
+            assert(e.type == 4);
+        assert(!viewer_poll(&e));
+    }
+    proc(window, WM_LBUTTONDOWN, 0, pt);
+    proc(window, WM_LBUTTONUP, 0, pt);
+    assert(viewer_poll(&e) == 1 && e.type == 1 && e.d);
+    assert(viewer_poll(&e) == 1 && e.type == 1 && !e.d);
+    assert(!viewer_poll(&e));
     for (int paste : {0, 1}) {
         shortcut(paste ? 'V' : 'C', 46 + paste);
         assert(viewer_poll(&e) == 1 && e.type == 17 && e.a == paste + 2 && e.b == selected && e.version == 10);

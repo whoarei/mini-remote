@@ -32,7 +32,15 @@ fn show(panel: Panel) {
     }
 }
 impl ViewerState {
-    pub fn file_drop(&mut self, peer: &Peer, target: TextTarget, ticket: i32) {
+    pub fn file_drop(
+        &mut self,
+        peer: &Peer,
+        target: TextTarget,
+        ticket: i32,
+        view: u32,
+        x: u16,
+        y: u16,
+    ) {
         let mut buf = vec![0u16; 65536];
         let n = unsafe { viewer_drop(ticket, buf.as_mut_ptr(), buf.len()) };
         let paths = buf[..n]
@@ -40,13 +48,46 @@ impl ViewerState {
             .take_while(|p| !p.is_empty())
             .map(|p| String::from_utf16(p).map(PathBuf::from))
             .collect::<Result<Vec<_>, _>>();
-        self.upload(peer, target, true, paths.unwrap_or_default());
+        let mode = if peer.file_drops {
+            let (screen, x) = if view == 0 {
+                (
+                    1 + u32::from(x >= 32768),
+                    (u32::from(x % 32768) * 65535 / 32767) as u16,
+                )
+            } else {
+                (view, x)
+            };
+            Mode::DropAt { screen, x, y }
+        } else {
+            Mode::Drop
+        };
+        self.upload(peer, target, mode, paths.unwrap_or_default());
+    }
+    pub fn drag_out(&mut self, peer: &Peer, target: TextTarget, point: (i32, i32)) -> Result<()> {
+        if !peer.file_drops
+            || self.clipboard_mode != 2
+            || self.pending.is_some()
+            || self.files.scope().is_some()
+        {
+            peer.send(&Msg::Release)?;
+            notice("无法拖出文件，请确认共享已开启且没有其他传输");
+            return Ok(());
+        }
+        self.next_text += 1;
+        let scope = Scope {
+            epoch: target.epoch,
+            id: target.id,
+            lease: target.lease.unwrap_or_default(),
+            token: self.next_text,
+        };
+        show(self.files.drag_out(peer, scope, point)?);
+        Ok(())
     }
     pub(super) fn upload(
         &mut self,
         peer: &Peer,
         target: TextTarget,
-        drop: bool,
+        mode: Mode,
         paths: Vec<PathBuf>,
     ) {
         if !peer.files || self.clipboard_mode != 2 {
@@ -62,7 +103,7 @@ impl ViewerState {
             lease: target.lease.unwrap_or_default(),
             token: self.next_text,
         };
-        show(self.files.upload(scope, drop, paths));
+        show(self.files.upload(scope, mode, paths));
     }
     pub fn file_message(&mut self, peer: &Peer, packet: Packet, ready: bool) -> Result<()> {
         let scope = packet.scope;
@@ -119,7 +160,8 @@ impl ViewerState {
             self.files.stop(peer, false)?
         };
         if let Some(mut panel) = panel {
-            if !panel.paths.is_empty()
+            if panel.mode == Mode::Copy
+                && !panel.paths.is_empty()
                 && !self
                     .file_sequence
                     .take()

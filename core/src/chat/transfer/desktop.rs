@@ -72,8 +72,16 @@ impl Scope {
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Drop,
+    // Coordinates within one physical screen, never a sender-selected path.
+    DropAt { screen: u32, x: u16, y: u16 },
+    DragOut,
     Paste,
     Copy,
+}
+impl Mode {
+    pub fn download(self) -> bool {
+        matches!(self, Self::Copy | Self::DragOut)
+    }
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,6 +93,9 @@ pub struct Packet {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Wire {
+    // No path or source coordinates: only the host knows where this
+    // controller actually pressed the left button.
+    RequestDrag {},
     Offer {
         mode: Mode,
         items: Vec<(String, u64)>,
@@ -251,11 +262,22 @@ impl Transfer {
         Self::start(scope, mode, move |worker| worker.send(mode, paths))
     }
 
+    pub fn drag_source(
+        scope: Scope,
+        selection: impl FnOnce() -> Result<Vec<PathBuf>> + Send + 'static,
+    ) -> Result<Self> {
+        Self::start(scope, Mode::DragOut, move |worker| {
+            let paths = selection()?;
+            ensure!((1..=MAX_FILES).contains(&paths.len()));
+            worker.send(Mode::DragOut, paths)
+        })
+    }
+
     pub fn accept(packet: Packet) -> Result<Self> {
         Self::accept_in(packet, || receive_folder(true))
     }
 
-    fn accept_in(
+    pub fn accept_in(
         packet: Packet,
         directory: impl FnOnce() -> Result<PathBuf> + Send + 'static,
     ) -> Result<Self> {

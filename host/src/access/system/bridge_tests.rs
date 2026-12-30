@@ -57,6 +57,32 @@ fn attach(service: &mut Service, password: Option<PasswordFile>) -> Result<Arc<U
 }
 
 #[test]
+fn desktop_drop_point_is_local_and_legacy_packets_keep_their_shape() -> Result<()> {
+    let scope = mini_core::files::Scope {
+        epoch: 2,
+        id: 1,
+        lease: 3,
+        token: 4,
+    };
+    let old = serde_json::json!({"Files":[7,scope.cancel(false)]});
+    let notice: Notice = serde_json::from_value(old.clone())?;
+    assert!(matches!(notice, Notice::Files(7, _, None)));
+    assert_eq!(serde_json::to_value(notice)?, old);
+    let point = Notice::Files(
+        7,
+        scope.packet(mini_core::files::Wire::RequestDrag {}),
+        Some((-720, 330)),
+    );
+    let wire = serde_json::to_value(point)?;
+    assert!(wire["Files"][1].get("point").is_none());
+    assert!(matches!(
+        serde_json::from_value(wire)?,
+        Notice::Files(7, _, Some((-720, 330)))
+    ));
+    Ok(())
+}
+
+#[test]
 fn one_time_desktop_approval_accepts_routed_ipv4_peers() -> Result<()> {
     let m = machine()?;
     let expected = format!("mr1-{}", "ab".repeat(32));

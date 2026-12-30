@@ -387,22 +387,64 @@ impl Transfer {
 }
 
 #[cfg(unix)]
+pub(crate) struct FileGrab {
+    token: u64,
+    rx: Receiver<Response>,
+    start: Instant,
+}
+#[cfg(unix)]
+impl FileGrab {
+    pub fn new(user: u64, origin: (i32, i32)) -> Self {
+        let (token, rx) = register();
+        println!(
+            "CLIP {token} {user} {}",
+            serde_json::json!(["file_grab", origin])
+        );
+        Self {
+            token,
+            rx,
+            start: Instant::now(),
+        }
+    }
+    pub fn poll(&self) -> Option<Vec<std::path::PathBuf>> {
+        match self.rx.try_recv() {
+            Ok((true, Copied::Files(paths))) => Some(paths),
+            Err(mpsc::TryRecvError::Empty) if self.start.elapsed() < Duration::from_millis(900) => {
+                None
+            }
+            _ => Some(vec![]),
+        }
+    }
+}
+#[cfg(unix)]
+impl Drop for FileGrab {
+    fn drop(&mut self) {
+        REPLIES.lock().unwrap().remove(&self.token);
+    }
+}
+
+#[cfg(unix)]
 pub(crate) struct FilePaste {
     token: u64,
     user: u64,
     rx: Receiver<Response>,
     started: Option<Instant>,
+    drop_at: bool,
 }
 #[cfg(unix)]
 impl FilePaste {
-    pub fn arm(user: u64) -> Self {
+    pub fn arm(user: u64, point: Option<(i32, i32)>) -> Self {
         let (token, rx) = register();
-        println!("CLIP {token} {user} [\"file_watch\",null]");
+        println!(
+            "CLIP {token} {user} {}",
+            serde_json::json!(["file_watch", point])
+        );
         Self {
             token,
             user,
             rx,
             started: None,
+            drop_at: point.is_some(),
         }
     }
     pub fn start(&mut self, paths: Vec<std::path::PathBuf>) {
@@ -422,6 +464,7 @@ impl FilePaste {
             return Some(false);
         }
         match self.rx.try_recv() {
+            Ok((true, _)) if self.drop_at => Some(true),
             Ok((true, _)) => {
                 for (scan, down) in [(29, true), (47, true), (47, false), (29, false)] {
                     if d.key(scan, down).is_err() {

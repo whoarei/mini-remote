@@ -38,6 +38,7 @@ const CURSOR_ATTRIBUTE: &str = "a=x-mini-cursor-shape:1";
 const VIRTUAL_ATTRIBUTE: &str = "a=x-mini-virtual:1";
 const CLIPBOARD_KEYS: &str = "a=x-mini-clipboard-keys:1";
 const DESKTOP_FILES: &str = "a=x-mini-desktop-files:1";
+const FILE_DROPS: &str = "a=x-mini-file-drop:1";
 const DESKTOP_PLATFORM: bool = cfg!(any(target_os = "linux", target_os = "windows"));
 
 fn supports_virtual(sdp: &str, modern: bool, handoff: bool, input_control: bool) -> bool {
@@ -157,6 +158,7 @@ pub struct Peer {
     pub text: bool,
     pub clipboard_keys: bool,
     pub files: bool,
+    pub file_drops: bool,
     pub audio: bool,
     pub handoff: bool,
     pub input_control: bool,
@@ -204,6 +206,7 @@ impl Peer {
             text: false,
             clipboard_keys: false,
             files: false,
+            file_drops: false,
             audio: false,
             handoff: false,
             input_control: false,
@@ -249,6 +252,7 @@ impl Peer {
                 if s.modern && DESKTOP_PLATFORM {
                     sdp.insert_str(at + 2, &format!("{VIRTUAL_ATTRIBUTE}\r\n"));
                     sdp.insert_str(at + 2, &format!("{DESKTOP_FILES}\r\n"));
+                    sdp.insert_str(at + 2, &format!("{FILE_DROPS}\r\n"));
                 }
                 sdp.insert_str(at + 2, "a=x-mini-text:1\r\n");
                 sdp.insert_str(at + 2, &format!("{CLIPBOARD_KEYS}\r\n"));
@@ -279,6 +283,7 @@ impl Peer {
                 !s.view_only && sdp.lines().any(|line| line == "a=x-mini-input-control:1");
             p.clipboard_keys = supports_clipboard_keys(&sdp, p.text, p.input_control);
             p.files = supports_files(&sdp, s.modern, p.clipboard_keys);
+            p.file_drops = p.files && sdp.lines().any(|line| line == FILE_DROPS);
             p.virtual_display = supports_virtual(&sdp, s.modern, p.handoff, p.input_control);
             p.audio = !s.view_only && host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
             let text = CString::new(sdp)?;

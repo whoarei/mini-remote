@@ -387,7 +387,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     }
     if (m == ClipboardMode) {
         clipboardAvailable = wp != 0;
-        clipboardKeys = wp == 2;
+        clipboardKeys = wp >= 2;
+        fileDrags = wp == 3;
         InvalidateRect(dock, nullptr, FALSE);
         return 0;
     }
@@ -665,11 +666,20 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         emit({4});
     }
     if (m == WM_CAPTURECHANGED && mouseGate.buttons) {
+        dragCandidate = false;
         mouseGate = {};
         emit({4});
     }
     if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)) {
         bool down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+        if (wp == VK_ESCAPE && down && dragCandidate) {
+            dragCandidate = false;
+            emit({2, 1, 1});
+            emit({2, 1, 0});
+            resetInput();
+            emit({4});
+            return 0;
+        }
         if (virtualPanel.key(wp, down)) {
             if (wp == VK_ESCAPE && down)
                 positionDock();
@@ -749,6 +759,18 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         OffsetRect(&bounds, 0, top());
         if (m == WM_MOUSEMOVE)
             leave(hwnd);
+        if ((m == WM_MOUSEMOVE || m == WM_LBUTTONUP) && draggingOutside(p)) {
+            if (m == WM_MOUSEMOVE) {
+                SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));
+            } else {
+                // Keep the actual release point in local physical pixels. The
+                // server cancels its shell drag before releasing the button.
+                ClientToScreen(hwnd, &p);
+                resetInput();
+                emit({20, 0, selected, p.x, p.y});
+            }
+            return 0;
+        }
         if (!PtInRect(&area, p) || !PtInRect(&bounds, p) ||
             (!hidden && GetForegroundWindow() != hwnd)) {
             if (!down && btn && mouseGate.buttons) {
@@ -793,6 +815,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
                 mouseGate.active = true;
                 mouseGate.waitMotion = false;
                 mouseGate.buttons |= bit;
+                dragCandidate = fileDrags && clipboardKeys && btn == 1 && mouseGate.buttons == 2;
+                leftPress = p;
                 SetFocus(hwnd);
                 SetCapture(hwnd);
             } else {
@@ -801,6 +825,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
                 if (!(mouseGate.buttons & bit))
                     return 0;
                 mouseGate.buttons &= ~bit;
+                dragCandidate = false;
                 if (!mouseGate.buttons)
                     ReleaseCapture();
             }

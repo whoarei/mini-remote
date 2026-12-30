@@ -70,15 +70,37 @@ LRESULT CALLBACK filesProc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, m, wp, lp);
 }
 
+// area includes the scrolled-out part of a zoomed image; bounds excludes
+// borders, the title and scroll bars. Use the same mapping as mouse input.
+bool dropPoint(POINT pt, int &x, int &y) {
+    RECT bounds;
+    GetClientRect(viewport, &bounds);
+    OffsetRect(&bounds, 0, top());
+    if (!PtInRect(&bounds, pt) || !PtInRect(&area, pt))
+        return false;
+    x = int((pt.x - area.left) * 65535LL / std::max(1L, area.right - area.left - 1));
+    y = int((pt.y - area.top) * 65535LL / std::max(1L, area.bottom - area.top - 1));
+    return true;
+}
+
+bool draggingOutside(POINT p) {
+    RECT client{};
+    GetClientRect(window, &client);
+    return fileDrags && clipboardKeys && inputMode == Owner && dragCandidate && mouseGate.buttons == 2 &&
+           GetCapture() == window && !PtInRect(&client, p) &&
+           (abs(p.x - leftPress.x) >= px(5) || abs(p.y - leftPress.y) >= px(5));
+}
+
 void dropFiles(HDROP drop) {
     POINT pt{};
-    if (DragQueryPoint(drop, &pt) && pt.y >= top() && PtInRect(&area, pt)) {
+    int x, y;
+    if (DragQueryPoint(drop, &pt) && dropPoint(pt, x, y)) {
         if (allow && inputMode == Owner && clipboardKeys) {
             auto names = fileNames(drop);
             std::lock_guard guard(fileLock);
             pendingDrop = std::move(names);
             dropTicket = dropTicket == INT_MAX ? 1 : dropTicket + 1;
-            emit({18, dropTicket, selected});
+            emit({18, dropTicket, selected, x, y});
         } else {
             clipboardNotice = L"文件拖放需要控制权和双方开启剪贴板共享";
             clipboardUntil = GetTickCount64() + 2600;

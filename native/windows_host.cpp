@@ -30,6 +30,7 @@
 #include "cursor_capture.hpp"
 #include "drop_files.hpp"
 #ifndef MR_DESKTOP_AGENT
+#include "shell_drop.hpp"
 #include "session_client.inc"
 #include "desktop_bridge.inc"
 #endif
@@ -96,7 +97,41 @@ extern "C" bool win_unicode(const wchar_t *text, size_t len) {
     return SendInput(UINT(keys.size()), keys.data(), sizeof(INPUT)) == keys.size();
 }
 extern "C" uint32_t win_clip_sequence() { return GetClipboardSequenceNumber(); }
+// In the console agent only classify the pressed surface. Folder lookup
+// and file I/O remain in the signed-in user's process.
+extern "C" bool win_shell_point(int x, int y) {
+    HWND hit = WindowFromPoint({x, y});
+    HWND root = GetAncestor(hit, GA_ROOT);
+    wchar_t cls[64]{};
+    if (!root || !GetClassNameW(root, cls, 64) ||
+        (wcscmp(cls, L"Progman") && wcscmp(cls, L"WorkerW") &&
+         wcscmp(cls, L"CabinetWClass") && wcscmp(cls, L"ExploreWClass")))
+        return false;
+    for (int i = 0; hit && hit != root && i < 20; ++i, hit = GetParent(hit))
+        if (GetClassNameW(hit, cls, 64) && !wcscmp(cls, L"SHELLDLL_DefView"))
+            return true;
+    return false;
+}
 extern "C" uintptr_t win_file_target() { return uintptr_t(GetForegroundWindow()); }
+#ifndef MR_DESKTOP_AGENT
+extern "C" size_t win_shell_files(int x, int y, bool source, wchar_t *names, size_t cap) {
+    try {
+        if (!win_available())
+            return 0;
+        auto paths = shell_drop::resolve({x, y}, source);
+        size_t used = 0;
+        for (auto &path : paths) {
+            if (path.empty() || used + path.size() + 1 > cap)
+                return 0;
+            std::copy_n(path.c_str(), path.size() + 1, names + used);
+            used += path.size() + 1;
+        }
+        return used;
+    } catch (...) {
+        return 0;
+    }
+}
+#endif
 extern "C" size_t win_file_read(wchar_t *out, size_t cap) {
     if (!win_available() || !OpenClipboard(nullptr))
         return 0;

@@ -18,7 +18,7 @@ Windows 和 Deepin 共用 client/ui 及 client/src 的 Tauri 2 主窗口。Windo
 
 [CI & Release](https://github.com/whoarei/mini-remote/actions/workflows/release.yml) 在 PR 和主分支推送时测试并构建 Windows x64 安装程序、便携 ZIP、Linux amd64 和 arm64 DEB 与 Android 双 ABI APK。发布前修改 `Cargo.toml`，执行 `python build/version.py --write` 更新桌面配置，同步 `Cargo.lock` 与安装文档并提交。发布正式版有两种方式。
 
-- **标签发布**　推送对应提交和标签，例如 `git tag -a v0.42.0 -m "mini-remote 0.42.0"` 后执行 `git push origin v0.42.0`。
+- **标签发布**　推送对应提交和标签，例如 `git tag -a v0.42.1 -m "mini-remote 0.42.1"` 后执行 `git push origin v0.42.1`。
 - **手动发布**　在 Actions → CI & Release → Run workflow 选择 master 分支。标签留空时使用工作区版本，也可输入匹配的 `vX.Y.Z`。构建成功后自动补建标签。已有标签须指向同一提交，已发布版本不会被覆盖。
 
 只有发布任务使用内置 `GITHUB_TOKEN` 的仓库内容写权限。三端检查通过后为 APK 单独签名，发布五个客户端包、三个中继包、`mini-remote-help.html`、`ANDROID-CERT-SHA256.txt` 和 `SHA256SUMS`。详见[签名准备](../android/README.md#正式签名)。新版本的文件命名和更新规则见[发布与在线更新设计](updates.md)。

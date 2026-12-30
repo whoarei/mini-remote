@@ -129,6 +129,18 @@ fn open_desktop() -> Result<Desktop> {
     Desktop::open().inspect_err(|e| mini_core::telemetry::failure("layout_unavailable", e))
 }
 
+impl Desktop {
+    // Cancel the shell's move operation BEFORE the mouse-up. A drag out of
+    // the viewer is always a copy and must not move or delete the original.
+    fn cancel_drag(&mut self) {
+        if self.left_held() {
+            let _ = self.key(1, true);
+            let _ = self.key(1, false);
+            self.release();
+        }
+    }
+}
+
 fn layout_changed(
     expected: &[mini_core::Display],
     actual: &[mini_core::Display],
@@ -474,6 +486,7 @@ fn stream_layout(
     let interactive = &mut live.interactive;
     let mut text = text::Transfer::default();
     let mut files = files::Host::default();
+    let mut drag_origin = None;
     let mut clipboard_state = None;
     let mut desktop = access::desktop_state();
     while active() && !cancelled.load(Ordering::Acquire) {
@@ -610,13 +623,20 @@ fn stream_layout(
             && clipboard_state == Some(true)
             && !desktop.locked
             && !desktop.transitioning;
+        if !d.left_held() || !file_ready {
+            drag_origin = None;
+        }
         if let Some(scope) = files.scope() {
-            let permit = member.as_ref().and_then(|m| m.permit(Some(scope.lease)));
+            let mut permit = member.as_ref().and_then(|m| m.permit(Some(scope.lease)));
+            let held = d.left_held();
             if !file_ready
                 || !text::allowed()
                 || !scope.matches(epoch, selected, Some(scope.lease))
                 || permit.is_none()
             {
+                if files.grabbing() && permit.is_some() {
+                    d.cancel_drag();
+                }
                 files.stop();
                 peer.send(&Msg::Files {
                     packet: scope.cancel(false),
@@ -630,6 +650,11 @@ fn stream_layout(
                         break;
                     };
                     peer.send(&Msg::Files { packet })?;
+                }
+            }
+            if held && !d.left_held() {
+                if let Some(permit) = &mut permit {
+                    permit.record(d);
                 }
             }
         }
@@ -711,29 +736,100 @@ fn stream_layout(
                     }
                 }
                 Msg::Files { packet } if peer.files => {
+                    use mini_core::files::{Mode, Wire};
                     let scope = packet.scope;
-                    let permit = member.as_ref().and_then(|m| m.permit(Some(scope.lease)));
+                    let mut permit = member.as_ref().and_then(|m| m.permit(Some(scope.lease)));
                     if !file_ready
                         || scope.epoch != epoch
                         || scope.id != selected
                         || permit.is_none()
                     {
-                        if matches!(packet.event, mini_core::files::Wire::Offer { .. }) {
+                        if matches!(packet.event, Wire::RequestDrag {})
+                            && peer.file_drops
+                            && permit.is_some()
+                        {
+                            d.release();
+                            if let Some(p) = permit.as_mut() {
+                                p.record(d);
+                            }
+                        }
+                        if matches!(packet.event, Wire::Offer { .. } | Wire::RequestDrag {}) {
                             peer.send(&Msg::Files {
                                 packet: scope.cancel(true),
                             })?;
                         }
                         continue;
                     }
+                    let point = match packet.event {
+                        Wire::RequestDrag {} if peer.file_drops => {
+                            let origin = drag_origin.take().filter(|(e, id, lease, _)| {
+                                d.left_held() && scope.matches(*e, *id, *lease)
+                            });
+                            let Some((_, _, _, point)) = origin else {
+                                d.release();
+                                if let Some(p) = permit.as_mut() {
+                                    p.record(d);
+                                }
+                                peer.send(&Msg::Files {
+                                    packet: scope.cancel(true),
+                                })?;
+                                continue;
+                            };
+                            // X11 needs the live XdndSelection until GTK replies.
+                            #[cfg(windows)]
+                            {
+                                d.cancel_drag();
+                                if let Some(p) = permit.as_mut() {
+                                    p.record(d);
+                                }
+                            }
+                            Some(point)
+                        }
+                        Wire::Offer {
+                            mode: Mode::DropAt { screen, x, y },
+                            ..
+                        } if peer.file_drops => {
+                            let Some(display) = d.list.iter().find(|display| {
+                                display.id == screen && (screen == selected || (view == 0 && dual))
+                            }) else {
+                                peer.send(&Msg::Files {
+                                    packet: scope.cancel(true),
+                                })?;
+                                continue;
+                            };
+                            Some(display.map(x, y))
+                        }
+                        Wire::RequestDrag {}
+                        | Wire::Offer {
+                            mode: Mode::DropAt { .. } | Mode::DragOut,
+                            ..
+                        } => continue,
+                        _ => None,
+                    };
                     #[cfg(windows)]
                     if unattended() {
                         if let Some(media) = interactive.as_mut() {
-                            media.file(peer, packet)?;
+                            media.file(peer, packet, point)?;
                         }
                         continue;
                     }
                     if text::allowed() {
-                        if let Some(packet) = files.receive(packet, user) {
+                        if files.grabbing()
+                            && files.scope() == Some(scope)
+                            && matches!(packet.event, Wire::Cancel { .. })
+                        {
+                            d.cancel_drag();
+                            if let Some(p) = permit.as_mut() {
+                                p.record(d);
+                            }
+                            files.stop();
+                        } else if let Some(packet) = files.receive(packet, user, point) {
+                            if point.is_some() && d.left_held() {
+                                d.cancel_drag();
+                                if let Some(p) = permit.as_mut() {
+                                    p.record(d);
+                                }
+                            }
                             peer.send(&Msg::Files { packet })?;
                         }
                     }
@@ -928,6 +1024,13 @@ fn stream_layout(
                     let paused = input::PAUSED.lock().unwrap();
                     if !*paused && !input::editing() && !desktop.transitioning && active() {
                         if let Some(target) = d.mouse(id, x, y, button, down)? {
+                            if button == 1 {
+                                let candidate =
+                                    down && d.left_held() && peer.file_drops && file_ready;
+                                #[cfg(windows)]
+                                let candidate = candidate && d.file_surface(target);
+                                drag_origin = candidate.then_some((epoch, id, lease, target));
+                            }
                             cursor.injected(Instant::now(), target);
                             shapes.motion(Instant::now());
                         }

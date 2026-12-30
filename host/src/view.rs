@@ -176,12 +176,17 @@ fn connect_direct(r: &Request, password: bool) -> Result<(Signal, Ipv4Addr, Ipv4
 #[derive(serde::Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 enum FileInput {
-    FileSend {
+    #[serde(rename = "file_send")]
+    Send {
         scope: Scope,
         drop: bool,
+        position: Option<(u32, u16, u16)>,
         paths: Vec<std::path::PathBuf>,
     },
-    FileCancel,
+    #[serde(rename = "file_drag")]
+    Drag { scope: Scope },
+    #[serde(rename = "file_cancel")]
+    Cancel,
 }
 enum ViewerInput {
     Remote(Msg),
@@ -202,7 +207,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
     packet(
         b'J',
         &serde_json::to_vec(
-            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes,"picture_controls":peer.picture_controls,"input_control":peer.input_control,"files":peer.files}),
+            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes,"picture_controls":peer.picture_controls,"input_control":peer.input_control,"files":peer.files,"file_drops":peer.file_drops}),
         )?,
     )?;
     let (tx, rx) = sync_channel(64);
@@ -259,18 +264,41 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
         for _ in 0..32 {
             let mut m = match rx.try_recv() {
                 Ok(ViewerInput::Remote(m)) => m,
-                Ok(ViewerInput::Local(FileInput::FileCancel)) => {
+                Ok(ViewerInput::Local(FileInput::Cancel)) => {
                     copy = None;
                     show_file(files.stop(&peer, false)?)?;
                     continue;
                 }
-                Ok(ViewerInput::Local(FileInput::FileSend { scope, drop, paths })) => {
+                Ok(ViewerInput::Local(FileInput::Drag { scope })) => {
+                    if shared
+                        && peer.file_drops
+                        && files.scope().is_none()
+                        && scope.matches(selection.0, selection.1, owner)
+                    {
+                        show_file(Some(files.drag_out(&peer, scope, (0, 0))?))?;
+                    } else {
+                        peer.send(&Msg::Release)?;
+                    }
+                    continue;
+                }
+                Ok(ViewerInput::Local(FileInput::Send {
+                    scope,
+                    drop,
+                    position,
+                    paths,
+                })) => {
+                    use mini_core::files::Mode;
                     if shared
                         && peer.files
                         && files.scope().is_none()
                         && scope.matches(selection.0, selection.1, owner)
                     {
-                        show_file(Some(files.upload(scope, drop, paths)))?;
+                        let mode = match (drop, position, peer.file_drops) {
+                            (true, Some((screen, x, y)), true) => Mode::DropAt { screen, x, y },
+                            (true, ..) => Mode::Drop,
+                            _ => Mode::Paste,
+                        };
+                        show_file(Some(files.upload(scope, mode, paths)))?;
                     }
                     continue;
                 }

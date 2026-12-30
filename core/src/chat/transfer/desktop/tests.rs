@@ -76,6 +76,48 @@ fn window_and_final_digest_across_file_boundaries() -> Result<()> {
 }
 
 #[test]
+fn positioned_transfer_uses_only_receiver_selected_folders() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let file = tmp.path().join("sample.txt");
+    fs::write(&file, b"source bytes")?;
+    for mode in [
+        Mode::DropAt {
+            screen: 2,
+            x: 127,
+            y: 65535,
+        },
+        Mode::DragOut,
+    ] {
+        let destination = tempfile::tempdir()?;
+        let dir = destination.path().to_owned();
+        let source = file.clone();
+        let sender = if mode == Mode::DragOut {
+            Transfer::drag_source(SCOPE, move || Ok(vec![source]))?
+        } else {
+            Transfer::send(SCOPE, mode, vec![source])?
+        };
+        let offer = packet(&sender);
+        assert!(matches!(offer.event, Wire::Offer { mode: actual, .. } if actual == mode));
+        assert!(!serde_json::to_string(&offer)?
+            .contains(tmp.path().file_name().unwrap().to_str().unwrap()));
+        let receiver = Transfer::accept_in(offer, move || Ok(dir))?;
+        assert!(sender.push(packet(&receiver)));
+        assert!(receiver.push(packet(&sender)));
+        let Update::Saved(paths) = next(&receiver) else {
+            panic!("expected a saved file");
+        };
+        assert_eq!(
+            fs::canonicalize(&paths[0])?,
+            fs::canonicalize(destination.path().join("sample.txt"))?
+        );
+        assert_eq!(fs::read(&paths[0])?, b"source bytes");
+        assert_eq!(fs::read(&file)?, b"source bytes");
+    }
+    assert!(serde_json::from_str::<Wire>(r#"{"kind":"request_drag","path":"/other"}"#).is_err());
+    Ok(())
+}
+
+#[test]
 fn invalid_offers_and_stale_scopes() {
     assert!(!SCOPE.matches(8, 2, Some(3)));
     assert!(!SCOPE.matches(7, 1, Some(3)));
