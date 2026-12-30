@@ -3,6 +3,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use mini_core::{
     access::{password_login_for, valid_password},
+    files::Scope,
     rtc::Peer,
     signaling::*,
     Msg, MAX_VIDEO,
@@ -170,11 +171,38 @@ fn connect_direct(r: &Request, password: bool) -> Result<(Signal, Ipv4Addr, Ipv4
         Ok((link, local, remote))
     }
 }
+// UI-only commands must never be accepted from the network or serialized
+// onto the control channel. Only the local GTK process supplies source paths.
+#[derive(serde::Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
+enum FileInput {
+    FileSend {
+        scope: Scope,
+        drop: bool,
+        paths: Vec<std::path::PathBuf>,
+    },
+    FileCancel,
+}
+enum ViewerInput {
+    Remote(Msg),
+    Local(FileInput),
+}
+
+fn show_file(panel: Option<crate::file_viewer::Panel>) -> Result<()> {
+    if let Some(panel) = panel {
+        packet(
+            b'J',
+            &serde_json::to_vec(&serde_json::json!({"t":"file_panel", "panel":panel}))?,
+        )?;
+    }
+    Ok(())
+}
+
 fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
     packet(
         b'J',
         &serde_json::to_vec(
-            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes,"picture_controls":peer.picture_controls,"input_control":peer.input_control}),
+            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes,"picture_controls":peer.picture_controls,"input_control":peer.input_control,"files":peer.files}),
         )?,
     )?;
     let (tx, rx) = sync_channel(64);
@@ -182,8 +210,12 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
     let notify = input.clone();
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
-            let Ok(msg) = serde_json::from_str::<Msg>(&line) else {
-                break;
+            let msg = match serde_json::from_str::<Msg>(&line) {
+                Ok(msg) => ViewerInput::Remote(msg),
+                Err(_) => match serde_json::from_str::<FileInput>(&line) {
+                    Ok(local) => ViewerInput::Local(local),
+                    Err(_) => break,
+                },
             };
             if tx.send(msg).is_err() {
                 break;
@@ -205,6 +237,11 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
     let mut options = mini_core::VideoOptions::default();
     let mut displays = Vec::new();
     let mut audio = mini_core::audio::Player::default();
+    let mut files = crate::file_viewer::Viewer::default();
+    let mut selection = (0, 0);
+    let mut owner = None;
+    let mut shared = false;
+    let mut copy = None::<(Scope, Instant)>;
     loop {
         peer.pump().context("远端连接已关闭")?;
         audio.pump(&peer);
@@ -221,7 +258,22 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
         }
         for _ in 0..32 {
             let mut m = match rx.try_recv() {
-                Ok(m) => m,
+                Ok(ViewerInput::Remote(m)) => m,
+                Ok(ViewerInput::Local(FileInput::FileCancel)) => {
+                    copy = None;
+                    show_file(files.stop(&peer, false)?)?;
+                    continue;
+                }
+                Ok(ViewerInput::Local(FileInput::FileSend { scope, drop, paths })) => {
+                    if shared
+                        && peer.files
+                        && files.scope().is_none()
+                        && scope.matches(selection.0, selection.1, owner)
+                    {
+                        show_file(Some(files.upload(scope, drop, paths)))?;
+                    }
+                    continue;
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => Msg::Stop,
             };
@@ -249,7 +301,26 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     first = None;
                     waiting = true;
                 }
-                Msg::Text { op, .. } if peer.text && (!op.shortcut() || peer.clipboard_keys) => (),
+                Msg::Text {
+                    op,
+                    request,
+                    epoch,
+                    id,
+                    lease,
+                    ..
+                } if peer.text && (!op.shortcut() || peer.clipboard_keys) => {
+                    if op == mini_core::TextOp::Copy && peer.files && shared && lease == owner {
+                        copy = Some((
+                            Scope {
+                                epoch,
+                                id,
+                                token: request,
+                                lease: lease.unwrap_or_default(),
+                            },
+                            Instant::now(),
+                        ));
+                    }
+                }
                 Msg::InputRequest { .. } if peer.input_control => (),
                 Msg::VirtualSet { .. } | Msg::VirtualDecide { .. } if peer.virtual_display => (),
                 Msg::Fallback { .. }
@@ -264,6 +335,20 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
         }
         for _ in 0..32 {
             let Some(m) = peer.receive()? else { break };
+            if let Msg::Files { packet } = m {
+                if peer.files {
+                    let allow = shared
+                        && packet.scope.matches(selection.0, selection.1, owner)
+                        && copy.is_some_and(|(scope, start)| {
+                            scope == packet.scope && start.elapsed() < Duration::from_secs(4)
+                        });
+                    if allow {
+                        copy = None;
+                    }
+                    show_file(files.receive(&peer, packet, allow)?)?;
+                }
+                continue;
+            }
             match &m {
                 Msg::AudioState { .. } => {
                     audio.update(&m);
@@ -294,6 +379,8 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     continue;
                 }
                 Msg::DesktopPending { epoch } if peer.handoff => {
+                    shared = false;
+                    copy = None;
                     cursor_epoch = 0;
                     shapes = Default::default();
                     ensure!(switching.is_none());
@@ -327,6 +414,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     video,
                     ..
                 } => {
+                    selection = (0, 0);
                     ensure!(
                         (peer.video_modes || video.is_none())
                             && options.accepts(*id, *w, *h, *quality, *video),
@@ -336,7 +424,8 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     first = Some(*ts);
                     waiting = true;
                 }
-                Msg::Selected { epoch, .. } => {
+                Msg::Selected { epoch, id } => {
+                    selection = (*epoch, *id);
                     if *epoch > cursor_epoch {
                         cursor_epoch = *epoch;
                         shapes = Default::default();
@@ -357,13 +446,32 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     }
                     continue;
                 }
-                Msg::InputState { status } if peer.input_control && status.version != 0 => (),
+                Msg::InputState { status } if peer.input_control && status.version != 0 => {
+                    owner = status.owns().then_some(status.version);
+                }
                 Msg::VirtualState { .. } if peer.virtual_display => (),
-                Msg::ClipboardState { .. } if peer.clipboard_keys => (),
-                Msg::Cursor { .. } | Msg::TextResult { .. } => (),
+                Msg::ClipboardState { enabled } if peer.clipboard_keys => {
+                    shared = *enabled;
+                    if !shared {
+                        copy = None;
+                    }
+                }
+                Msg::TextResult { request, .. } => {
+                    if copy.is_some_and(|(scope, _)| scope.token == *request) {
+                        copy = None;
+                    }
+                }
+                Msg::Cursor { .. } => (),
                 _ => continue,
             }
             packet(b'J', &serde_json::to_vec(&m)?)?;
+        }
+        if let Some(scope) = files.scope() {
+            if !shared || !scope.matches(selection.0, selection.1, owner) {
+                show_file(files.stop(&peer, false)?)?;
+            } else {
+                show_file(files.poll(&peer)?)?;
+            }
         }
         for _ in 0..4 {
             let Some((n, ts)) = peer.frame(&mut buffer, hevc)? else {

@@ -92,7 +92,9 @@ pub(super) enum Notice {
         serial: u64,
         op: TextOp,
         value: String,
+        files: Option<mini_core::files::Scope>,
     },
+    Files(u64, mini_core::files::Packet),
     Audio {
         user: u64,
         display: u32,
@@ -108,6 +110,7 @@ pub(super) enum Command {
     Action(String),
     Refresh(mini_core::host_policy::DesktopUpdate),
     Text(u64, u64, Option<String>),
+    Files(u64, mini_core::files::Packet),
     Sound(u64, Msg),
     Packet(u64, Vec<u8>),
 }
@@ -471,6 +474,14 @@ impl Bridge {
             {
                 if !crate::control::pending_text_allowed(*user, *version) {
                     link.ui.receive_media(Command::Text(*user, *serial, None))?;
+                    continue;
+                }
+            }
+            if let Notice::Files(user, packet) = &event {
+                if !matches!(packet.event, mini_core::files::Wire::Cancel { .. })
+                    && (!link.ui.clipboard.load(Ordering::Acquire)
+                        || !crate::control::pending_text_allowed(*user, packet.scope.lease))
+                {
                     continue;
                 }
             }

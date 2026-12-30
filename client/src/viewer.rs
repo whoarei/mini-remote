@@ -441,6 +441,16 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     automation
                         .set_clipboard(LOCAL_CLIPBOARD.load(Ordering::Acquire), remote_clipboard);
                 }
+                Msg::Files { packet } if peer.files => {
+                    let ready = control.owns()
+                        && enabled
+                        && !pending
+                        && !recovering
+                        && !switching
+                        && last.elapsed() < Duration::from_secs(1)
+                        && packet.scope.matches(epoch, selected, control.lease());
+                    automation.file_message(&peer, packet, ready)?;
+                }
                 Msg::TextResult {
                     request,
                     status,
@@ -825,7 +835,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 continue;
             }
             let [kind, a, b, c, d, version] = event;
-            if matches!(kind, 1 | 2 | 13 | 17) && version as u32 != control.version {
+            if matches!(kind, 1 | 2 | 13 | 17 | 18) && version as u32 != control.version {
                 continue;
             }
             if matches!(kind, 3 | 4 | 14) || (kind == 1 && c > 0 && d != 0) || (kind == 2 && b != 0)
@@ -833,23 +843,29 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 automation.cancel_clipboard();
             }
             match kind {
-                17 if enabled
-                    && control.owns()
-                    && (a < 2 || key_focus)
-                    && !switching
-                    && !pending
-                    && !recovering
-                    && !need_ack
-                    && change.is_none()
-                    && selected == b as u32
-                    && last.elapsed() < Duration::from_secs(1) =>
+                19 => automation.poll_files(&peer, None)?,
+                17 | 18
+                    if enabled
+                        && control.owns()
+                        && (kind == 18 || a < 2 || key_focus)
+                        && !switching
+                        && !pending
+                        && !recovering
+                        && !need_ack
+                        && change.is_none()
+                        && selected == b as u32
+                        && last.elapsed() < Duration::from_secs(1) =>
                 {
                     let target = TextTarget {
                         epoch,
                         id: selected,
                         lease: control.lease(),
                     };
-                    automation.clipboard(&peer, target, a);
+                    if kind == 18 {
+                        automation.file_drop(&peer, target, a);
+                    } else {
+                        automation.clipboard(&peer, target, a);
+                    }
                 }
                 15 | 16
                     if peer.virtual_display
@@ -1026,6 +1042,21 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             last_switch = Instant::now();
             unsafe { viewer_status(0, 0, rtt, 0, 0) }
         }
+        let file_target = (enabled
+            && !switching
+            && !pending
+            && !recovering
+            && !need_ack
+            && !stalled
+            && control.owns()
+            && LOCAL_CLIPBOARD.load(Ordering::Acquire)
+            && remote_clipboard == Some(true))
+        .then_some(TextTarget {
+            epoch,
+            id: selected,
+            lease: control.lease(),
+        });
+        automation.poll_files(&peer, file_target)?;
         if !unsafe { mini_video_pending(hevc) } {
             peer.wait(2, wake);
         }

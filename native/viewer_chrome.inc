@@ -663,6 +663,7 @@ void layout(const POINT *anchor = nullptr) {
     else
         KillTimer(window, 2);
     placeCanvas(vw, vh);
+    placeFiles();
     positionDock();
     redrawTitle();
     busy = false;

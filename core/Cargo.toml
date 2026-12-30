@@ -37,5 +37,7 @@ opus-head-sys = { version = "=0.3.3", default-features = false }
 [target.'cfg(unix)'.dependencies]
 libloading = "0.9"
 libc = "0.2"
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+dirs = "7"
 [target.'cfg(target_os = "android")'.dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }

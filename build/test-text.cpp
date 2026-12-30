@@ -8,6 +8,7 @@
 #include <string>
 static std::vector<INPUT> captured;
 static HGLOBAL fakeClip;
+static UINT fakeFormat = 0;
 static DWORD fakeSequence = 23;
 static UINT captureKeys(UINT count, INPUT *events, int size) {
     assert(size == sizeof(INPUT));
@@ -22,14 +23,15 @@ static BOOL emptyTestClipboard() {
     return TRUE;
 }
 static HANDLE writeTestClipboard(UINT fmt, HANDLE data) {
-    assert(fmt == CF_UNICODETEXT);
+    assert(fmt == CF_UNICODETEXT || fmt == CF_HDROP);
+    fakeFormat = fmt;
     fakeClip = (HGLOBAL)data;
     ++fakeSequence;
     return data;
 }
 static HANDLE readTestClipboard(UINT fmt) {
-    assert(fmt == CF_UNICODETEXT);
-    return fakeClip;
+    assert(fmt == CF_UNICODETEXT || fmt == CF_HDROP);
+    return fmt == fakeFormat ? fakeClip : nullptr;
 }
 static DWORD testCursorFlags = CURSOR_SUPPRESSED;
 static BOOL readTestCursor(CURSORINFO *info) {
@@ -108,7 +110,19 @@ int main() {
     assert(win_clip_read(out, 1537) == text.size() && text == out);
     assert(!win_unicode(text.c_str(), 1537));
     assert(!win_clip_write(text.c_str(), 1537));
+    const wchar_t files[] = L"C:\\test\\中文 ✓.txt\0C:\\test\\second.bin\0";
+    wchar_t paths[256]{};
+    assert(!win_file_read(paths, 256));
+    assert(!win_file_write(files, std::size(files) - 1, 23, 0));
+    assert(win_clip_read(out, 1537) == text.size());
+    assert(win_file_write(files, std::size(files) - 1, 24, 0));
+    assert(win_file_read(paths, 256) == std::size(files));
+    assert(memcmp(paths, files, sizeof(files)) == 0);
+    assert(!win_clip_read(out, 1537));
+    assert(win_file_read(paths, 1) == SIZE_MAX);
     testUnlocked = false;
+    assert(!win_file_read(paths, 256));
+    assert(!win_file_write(files, std::size(files) - 1, 25, 0));
     assert(!win_clip_shortcut(false) && !win_clip_shortcut(true));
     assert(!win_clip_write(L"blocked", 7));
     assert(win_clip_read(out, 1537) == 0);

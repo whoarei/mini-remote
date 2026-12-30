@@ -1,6 +1,8 @@
 pub mod access;
 pub mod audio;
 pub mod chat;
+#[cfg(any(windows, target_os = "linux"))]
+pub use chat::desktop as files;
 pub mod control;
 pub mod cursor;
 pub mod desktop;
@@ -154,6 +156,10 @@ pub enum Msg {
     },
     ClipboardState {
         enabled: bool,
+    },
+    #[cfg(any(windows, target_os = "linux"))]
+    Files {
+        packet: files::Packet,
     },
     InputRequest {
         epoch: u32,

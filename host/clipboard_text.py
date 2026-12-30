@@ -1,10 +1,11 @@
-"""Explicit short text transfers. Never mirror or log the clipboard."""
+"""Explicit clipboard actions. Never mirror or log the clipboard."""
 from concurrent.futures import Future
 import itertools
 import json
 import time
 from typing import NamedTuple
 from gi.repository import Gdk, GLib, Gtk
+import desktop_files
 
 requests = itertools.count(1)
 
@@ -36,11 +37,15 @@ def host_request(app, child, line):
             except OSError:
                 pass
 
-    if not permitted():
+    if op in ('file_watch', 'file_paste', 'file_end'):
+        accepted = desktop_files.host_clip(app, clipboard(), token, op, text, permitted)
+        if op == 'file_paste':
+            reply(bool(accepted))
+    elif not permitted():
         reply(False)
     elif op == 'pull':
         clipboard().request_text(lambda _, value, *args: reply(permitted() and valid(value), value))
-    elif op == 'copy':
+    elif op in ('copy', 'copy_files'):
         # Arm before asking the input worker to press Ctrl+C. A terminal
         # interrupt or an empty selection must never return old clipboard data.
         clip = clipboard()
@@ -55,10 +60,17 @@ def host_request(app, child, line):
                 return
             owner.disconnect(handler)
             GLib.source_remove(timer)
-            if permitted():
-                owner.request_text(lambda _, value, *args: reply(permitted() and valid(value), value))
+            def selected(paths):
+                if not permitted():
+                    reply(False)
+                elif paths is not None:
+                    reply(1 <= len(paths) <= 16, paths)
+                else:
+                    owner.request_text(lambda _, value, *args: reply(permitted() and valid(value), value))
+            if op == 'copy_files' and permitted():
+                desktop_files.request_paths(owner, selected)
             else:
-                reply(False)
+                selected(None)
 
         handler = clip.connect('owner-change', changed)
         timer = GLib.timeout_add(900, timeout)
@@ -128,13 +140,24 @@ def send(viewer, q, *, interactive=False):
     GLib.timeout_add(4000, finish, viewer, nonce, 'timeout')
     if not pending.current(viewer):
         finish(viewer, nonce, 'stale_frame')
+    elif op == 'paste' and viewer.files.supported:
+        def selected(paths):
+            if viewer.text_pending is not pending:
+                return
+            if paths is None:
+                clipboard().request_text(lambda _, value, *args: submit(value))
+            elif pending.current(viewer) and viewer.files.send(paths):
+                finish(viewer, nonce, 'ok', files=True)
+            else:
+                finish(viewer, nonce, 'stale_frame')
+        desktop_files.request_paths(clipboard(), selected)
     elif op in ('push', 'paste'):
         clipboard().request_text(lambda _, value, *args: submit(value))
     elif op == 'copy':
         # The user can switch back to a local editor before the reply. An
         # intervening local copy takes precedence, even in another window.
         clip = clipboard()
-        handler = clip.connect('owner-change', lambda *_: finish(viewer, nonce, 'stale_frame'))
+        handler = desktop_files.watch(clip, lambda: finish(viewer, nonce, 'stale_frame'))
         future.add_done_callback(lambda _: clip.disconnect(handler))
         submit('')
     else:
@@ -142,7 +165,7 @@ def send(viewer, q, *, interactive=False):
     return future
 
 
-def finish(viewer, nonce, status, value=''):
+def finish(viewer, nonce, status, value='', *, files=False):
     pending = viewer.text_pending
     if not pending or pending.nonce != nonce:
         return False
@@ -150,7 +173,12 @@ def finish(viewer, nonce, status, value=''):
     viewer.text_pending = None
     if status == 'ok' and not pending.current(viewer):
         status = 'stale_frame'
-    if status == 'ok' and op in ('pull', 'copy'):
+    if (op == 'copy' and status in ('stale_frame', 'timeout', 'disabled')
+            and viewer.files.supported and not viewer.closed):
+        viewer.send('file_cancel')
+    if status == 'ok' and files and op == 'copy':
+        viewer.files.arm(nonce)
+    elif status == 'ok' and op in ('pull', 'copy'):
         if valid(value):
             clipboard().set_text(value, -1)
         else:
@@ -163,7 +191,7 @@ def finish(viewer, nonce, status, value=''):
     if status == 'ok':
         future.set_result(dict(accepted=True))
     elif status == 'disabled':
-        future.set_result(dict(error='disabled', message='请在被控端开启共享文本剪贴板'))
+        future.set_result(dict(error='disabled', message='请在被控端开启共享剪贴板'))
     else:
         code = status if status in ('invalid_text', 'timeout', 'stale_frame', 'not_ready', 'busy') else 'failed'
         future.set_result(dict(error=code, message='文本操作未完成，请检查远端和剪贴板'))

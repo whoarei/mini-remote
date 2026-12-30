@@ -1,4 +1,5 @@
 //! Commands run on the viewer thread, serialized with local input and view changes.
+mod files;
 use anyhow::{ensure, Result};
 use base64::prelude::*;
 use mini_core::{rtc::Peer, valid_text, Display, Msg, TextOp};
@@ -39,6 +40,8 @@ struct PendingText {
 }
 
 pub struct ViewerState {
+    files: mini_host::file_viewer::Viewer,
+    file_sequence: Option<u32>,
     pub size: (u32, u32),
     started: u128,
     next_text: u64,
@@ -100,6 +103,8 @@ fn input(q: &Value, ctx: &mut Context<'_>) -> Result<Vec<Msg>> {
 impl ViewerState {
     pub fn new() -> Self {
         Self {
+            files: Default::default(),
+            file_sequence: None,
             size: (0, 0),
             pending: None,
             next_text: 0,
@@ -209,6 +214,14 @@ impl ViewerState {
                 return;
             }
         }
+        if self.files.scope().is_some() {
+            return notice("请等待当前文件传输完成或取消");
+        }
+        if op == TextOp::Paste {
+            if let Some(paths) = mini_host::clipboard_files() {
+                return self.upload(peer, target, false, paths);
+            }
+        }
         if let Err((_, message)) = self.start_text(peer, target, op, None, None) {
             notice(message);
         }
@@ -236,7 +249,7 @@ impl ViewerState {
         } else if active.is_none() || !unchanged {
             json!({"error":"stale_frame","message":"视图已变化"})
         } else if status == "disabled" {
-            json!({"error":"disabled","message":"请在被控端开启共享文本剪贴板"})
+            json!({"error":"disabled","message":"请在被控端开启共享剪贴板"})
         } else if status != "ok" || (p.op.returns_text() && !mini_host::clipboard_write(value)) {
             json!({"error":"failed","message":"文本操作未完成，请检查剪贴板格式和权限"})
         } else {

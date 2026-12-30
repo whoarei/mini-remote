@@ -164,7 +164,7 @@ pub(crate) fn resume(
                     Msg::Text { request, .. } => {
                         crate::text::result(peer, request, "disabled", String::new())?
                     }
-                    Msg::AudioSelect { .. } => (),
+                    Msg::AudioSelect { .. } | Msg::Files { .. } => (),
                     Msg::Stop => {
                         route.control(&msg)?;
                         return Ok(());

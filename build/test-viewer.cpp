@@ -90,6 +90,27 @@ static void checkTakeover(POINT mouse, POINT screen) {
     assert(!menu && preferences.mouseDelay == 0);
     checkNoRemoteInput();
     proc(window, ClipboardMode, 2, 0);
+    const wchar_t list[] = L"C:\\demo\\报告.pdf\0C:\\demo\\2.bin\0";
+    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + sizeof(list));
+    auto drop = static_cast<DROPFILES *>(GlobalLock(data));
+    drop->pFiles = sizeof(DROPFILES);
+    drop->fWide = TRUE;
+    drop->pt = mouse;
+    memcpy(drop + 1, list, sizeof(list));
+    GlobalUnlock(data);
+    proc(window, WM_DROPFILES, WPARAM(data), 0);
+    assert(viewer_poll(&e) == 1 && e.type == 18 && e.b == selected && e.version == 10);
+    wchar_t files[200]{};
+    assert(viewer_drop(e.a, files, 200) == std::size(list) && memcmp(files, list, sizeof(list)) == 0);
+    assert(!viewer_drop(e.a, files, 200));
+    pendingFiles = {L"正在接收", L"速度", 40, true, false};
+    proc(window, UpdateFiles, 0, 0);
+    RECT card;
+    GetClientRect(filePanel, &card);
+    assert(card.right > px(200) && filesShown.percent == 40);
+    filesProc(filePanel, WM_LBUTTONDOWN, 0, MAKELPARAM(card.right - px(28), px(21)));
+    assert(viewer_poll(&e) == 1 && e.type == 19 && !viewer_poll(&e));
+    dismissFiles();
     for (int paste : {0, 1}) {
         shortcut(paste ? 'V' : 'C', 46 + paste);
         assert(viewer_poll(&e) == 1 && e.type == 17 && e.a == paste + 2 && e.b == selected && e.version == 10);

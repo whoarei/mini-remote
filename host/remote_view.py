@@ -14,6 +14,7 @@ from pathlib import Path
 
 HOST = Path(__file__).resolve().with_name("mini-host")
 import clipboard_text
+import desktop_files
 from window_state import WindowState
 import video_output
 from display_menu import DisplayMenu
@@ -314,6 +315,7 @@ class Viewer:
         self.clipboard_timer = None
         frame.add_overlay(self.clipboard_note)
         frame.set_overlay_pass_through(self.clipboard_note, True)
+        self.files = desktop_files.FileCard(self, frame)
         box.pack_start(frame, True, True, 0)
         self.worker = subprocess.Popen([HOST,'--view'],stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE)
@@ -440,12 +442,14 @@ class Viewer:
             self.remote_clipboard = enabled
         if not enabled and self.text_pending and self.text_pending.interactive:
             clipboard_text.finish(self, self.text_pending.nonce, 'disabled')
+        if not enabled:
+            self.files.cancel()
         self.refresh_control()
 
     def transfer_clipboard(self, op):
         self.control_menu.popdown()
         if (self.closed or not self.enabled or self.input_stalled or not self.owns_input()
-                or not self.local_clipboard or self.remote_clipboard is False):
+                or not self.local_clipboard or self.remote_clipboard is False or self.files.running):
             return
         if op == 'paste' and self.text_pending and self.text_pending.op == 'copy':
             self.paste_after_copy = True
@@ -513,6 +517,7 @@ class Viewer:
         if self.closed:
             return True
         self.closed = True
+        self.files.close()
         self.dispatcher.destroy()
         if self.clipboard_timer:
             GLib.source_remove(self.clipboard_timer)
@@ -801,6 +806,7 @@ class Viewer:
             self.app.remote_hint.set_text('对方仅允许本次控制，未绑定')
         elif kind == 'text_capability':
             self.text_supported = m['supported']
+            self.files.supported = m.get('files', False)
             self.video_modes = m.get('video_modes',False)
             self.picture_controls = m.get('picture_controls',False)
             if not m.get('input_control') and not self.watch:
@@ -827,6 +833,12 @@ class Viewer:
             self.picture_menu.virtual_state(m if self.owns_input() else None)
         elif kind == 'clipboard_state' and not self.watch:
             self.set_clipboard(m['enabled'])
+        elif kind == 'file_panel' and not self.watch:
+            panel = m['panel']
+            if panel['mode'] == 'copy' and self.text_pending:
+                token = panel['scope']['token']
+                clipboard_text.finish(self, token, 'ok' if panel['running'] else 'failed', files=True)
+            self.files.show(panel)
         elif kind == 'text_result':
             clipboard_text.finish(self, m['request'], m['status'], m['value'])
         elif kind == 'audio_state':

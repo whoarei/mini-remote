@@ -5,7 +5,6 @@ use std::{
     path::{Path, PathBuf},
     ptr::{null, null_mut},
 };
-use tauri::Manager;
 use windows_sys::Win32::{
     System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
     System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
@@ -100,7 +99,7 @@ async fn choose(
         let mut buffer = vec![0u16; 65536];
         let initial = save
             .as_ref()
-            .and_then(|_| super::receive_folder(window.app_handle().clone(), true).ok())
+            .and_then(|_| super::receive_folder(true).ok())
             .map(|p| wide(&p));
         if let Some(name) = &save {
             if name.len() > 255 || name.contains(['\0', '/', '\\', ':']) {
@@ -189,9 +188,9 @@ pub async fn chat_save_as(
 }
 
 #[tauri::command]
-pub fn reveal_chat_file(app: tauri::AppHandle, path: Option<PathBuf>) -> DialogResult<()> {
+pub fn reveal_chat_file(path: Option<PathBuf>) -> DialogResult<()> {
     let Some(file) = path else {
-        let dir = super::receive_folder(app, true)?;
+        let dir = super::receive_folder(true)?;
         // SAFETY: only the app's own receive directory can be opened this way.
         let dir = wide(&dir);
         let result = unsafe {

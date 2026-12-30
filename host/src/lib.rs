@@ -2,6 +2,10 @@ mod access;
 #[cfg(unix)]
 mod capture;
 mod control;
+pub mod file_viewer;
+mod files;
+#[cfg(windows)]
+pub use files::{clipboard_files, write_files};
 #[cfg(unix)]
 mod desktop;
 mod input;
@@ -469,6 +473,7 @@ fn stream_layout(
     #[cfg(windows)]
     let interactive = &mut live.interactive;
     let mut text = text::Transfer::default();
+    let mut files = files::Host::default();
     let mut clipboard_state = None;
     let mut desktop = access::desktop_state();
     while active() && !cancelled.load(Ordering::Acquire) {
@@ -593,13 +598,44 @@ fn stream_layout(
             text.poll(
                 peer,
                 d,
+                &mut files,
                 epoch,
                 selected,
                 can_input && !desktop.locked && permit.is_some(),
             )?;
         }
+        let file_ready = peer.files
+            && !waiting
+            && can_input
+            && clipboard_state == Some(true)
+            && !desktop.locked
+            && !desktop.transitioning;
+        if let Some(scope) = files.scope() {
+            let permit = member.as_ref().and_then(|m| m.permit(Some(scope.lease)));
+            if !file_ready
+                || !text::allowed()
+                || !scope.matches(epoch, selected, Some(scope.lease))
+                || permit.is_none()
+            {
+                files.stop();
+                peer.send(&Msg::Files {
+                    packet: scope.cancel(false),
+                })?;
+            } else {
+                for _ in 0..6 {
+                    let Some(packet) = files.next(
+                        #[cfg(unix)]
+                        d,
+                    ) else {
+                        break;
+                    };
+                    peer.send(&Msg::Files { packet })?;
+                }
+            }
+        }
         #[cfg(windows)]
         if let Some(media) = interactive.as_mut() {
+            media.pump_files(peer, epoch, selected, file_ready)?;
             media.pump(peer, epoch, selected, can_input)?;
         }
         for _ in 0..32 {
@@ -672,6 +708,34 @@ fn stream_layout(
                             m.request(version, action);
                         }
                         m.poll(peer, d)?;
+                    }
+                }
+                Msg::Files { packet } if peer.files => {
+                    let scope = packet.scope;
+                    let permit = member.as_ref().and_then(|m| m.permit(Some(scope.lease)));
+                    if !file_ready
+                        || scope.epoch != epoch
+                        || scope.id != selected
+                        || permit.is_none()
+                    {
+                        if matches!(packet.event, mini_core::files::Wire::Offer { .. }) {
+                            peer.send(&Msg::Files {
+                                packet: scope.cancel(true),
+                            })?;
+                        }
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    if unattended() {
+                        if let Some(media) = interactive.as_mut() {
+                            media.file(peer, packet)?;
+                        }
+                        continue;
+                    }
+                    if text::allowed() {
+                        if let Some(packet) = files.receive(packet, user) {
+                            peer.send(&Msg::Files { packet })?;
+                        }
                     }
                 }
                 Msg::Text {

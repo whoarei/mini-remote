@@ -1,6 +1,8 @@
 //! Conversation v4. A cumulative window grants permission to send the next
 //! 64 chunks. Only file bytes and the final digest use a binary Noise record.
 //! The receiver never allocates the window: TCP preserves order.
+#[cfg(any(windows, target_os = "linux"))]
+pub mod desktop;
 use super::{photos, storage, string, valid_name, Flow, MAX_SIZE};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -111,6 +113,7 @@ fn rate_excludes_pauses_and_clears_stale_estimates() {
 }
 
 pub(super) struct Job {
+    chunk: usize,
     pub(super) name: String,
     pub(super) size: u64,
     pub(super) source: Option<File>,
@@ -137,6 +140,7 @@ impl Job {
             "文件名无效或超过 16 GiB"
         );
         Ok(Self {
+            chunk: CHUNK,
             name,
             size,
             outgoing,
@@ -182,7 +186,7 @@ impl Job {
     }
 
     fn acknowledge(&mut self, id: &str, offset: u64, emit: &dyn Fn(Value)) -> Result<()> {
-        ensure!(self.outgoing && offset <= self.offset && offset.is_multiple_of(CHUNK as u64));
+        ensure!(self.outgoing && offset <= self.offset && offset.is_multiple_of(self.chunk as u64));
         if let Some(previous) = self.confirmed {
             ensure!(offset > previous && offset < self.size);
         } else {
@@ -208,7 +212,7 @@ impl Job {
     }
 
     fn next(&mut self, id: &str, emit: &dyn Fn(Value)) -> Result<Option<Vec<u8>>> {
-        let n = self.length(CHUNK);
+        let n = self.length(self.chunk);
         if n > 0
             && self.source.is_none()
             && self.buffer.position() == self.buffer.get_ref().len() as u64
@@ -260,7 +264,7 @@ impl Job {
 
     fn write(&mut self, offset: u64, body: &[u8]) -> Result<bool> {
         ensure!(!self.outgoing && self.has_credit() && self.offset == offset);
-        let n = self.length(CHUNK);
+        let n = self.length(self.chunk);
         let last = self.offset + n as u64 == self.size;
         ensure!(body.len() == n + if last { 32 } else { 0 });
         self.record(&body[..n])?;

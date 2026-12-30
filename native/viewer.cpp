@@ -27,6 +27,7 @@
 #include "view_geometry.hpp"
 #include "taskbar.hpp"
 #include "viewer_cursor.hpp"
+#include "drop_files.hpp"
 using Microsoft::WRL::ComPtr;
 namespace {
 void check(HRESULT hr) {
@@ -328,8 +329,10 @@ struct Decoder {
     }
 };
 std::unique_ptr<Decoder> dec;
+void placeFiles();
 #include "viewer_chrome.inc"
 using namespace chrome;
+#include "viewer_files.inc"
 bool pointerInView(POINT p, const RECT &bounds, int screen) {
     if (!allow || !PtInRect(&bounds, p) || !PtInRect(&area, p))
         return false;
@@ -369,6 +372,19 @@ bool applyPointer(bool client = false) {
     return handled;
 }
 LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_DROPFILES) {
+        dropFiles(reinterpret_cast<HDROP>(wp));
+        return 0;
+    }
+    if (m == UpdateFiles) {
+        {
+            std::lock_guard guard(fileLock);
+            filesShown = pendingFiles;
+        }
+        hideFiles = filesShown.active ? 0 : GetTickCount64() + 4400;
+        placeFiles();
+        return 0;
+    }
     if (m == ClipboardMode) {
         clipboardAvailable = wp != 0;
         clipboardKeys = wp == 2;
@@ -481,6 +497,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     if (m == WM_ERASEBKGND)
         return 1;
     if (m == WM_TIMER) {
+        if (hideFiles && GetTickCount64() >= hideFiles)
+            dismissFiles();
         if (wp == 2)
             followEdge();
         else
@@ -824,6 +842,9 @@ int createWindow(int displays, int isDual) {
         wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));
         wc.hbrBackground = nullptr;
         RegisterClassW(&wc);
+        wc.lpfnWndProc = filesProc;
+        wc.lpszClassName = L"MiniFileProgress";
+        RegisterClassW(&wc);
         MONITORINFO monitor{sizeof(monitor)};
         auto target = MonitorFromPoint({preferences.x, preferences.y}, MONITOR_DEFAULTTONULL);
         const bool placed = target && GetMonitorInfoW(target, &monitor);
@@ -854,8 +875,11 @@ int createWindow(int displays, int isDual) {
                                nullptr, nullptr, nullptr);
         dock = CreateWindowW(L"MiniDock", L"远程操作栏", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 1, 1, window,
                              nullptr, wc.hInstance, nullptr);
-        if (!canvas || !viewport || !dock)
+        filePanel = CreateWindowW(L"MiniFileProgress", L"文件传输", WS_CHILD | WS_CLIPSIBLINGS,
+                                  0, 0, 1, 1, window, nullptr, wc.hInstance, nullptr);
+        if (!canvas || !viewport || !dock || !filePanel)
             return -1;
+        DragAcceptFiles(window, TRUE);
         lastTouch = GetTickCount64();
         SetTimer(window, 1, 120, nullptr);
         layout();
@@ -1086,6 +1110,21 @@ extern "C" void viewer_control(int mode, uint32_t version, uint64_t owner) {
 extern "C" bool viewer_foreground() { return window && GetForegroundWindow() == window; }
 extern "C" void viewer_clipboard_mode(unsigned mode) {
     PostMessageW(window, ClipboardMode, mode, 0);
+}
+extern "C" size_t viewer_drop(int ticket, wchar_t *names, size_t cap) {
+    std::lock_guard guard(fileLock);
+    if (ticket != dropTicket || pendingDrop.size() > cap)
+        return 0;
+    const size_t n = pendingDrop.size();
+    std::copy(pendingDrop.begin(), pendingDrop.end(), names);
+    pendingDrop.clear();
+    return n;
+}
+extern "C" void viewer_files(const wchar_t *title, const wchar_t *detail, int percent, bool active,
+                            bool failed) {
+    std::lock_guard guard(fileLock);
+    pendingFiles = {title, detail, percent, active, failed};
+    PostMessageW(window, UpdateFiles, 0, 0);
 }
 extern "C" void viewer_clipboard(const wchar_t *message) {
     std::lock_guard guard(clipboardNoticeLock);

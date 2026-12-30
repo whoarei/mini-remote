@@ -29,6 +29,8 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod transfer;
+#[cfg(any(windows, target_os = "linux"))]
+pub use transfer::desktop;
 use transfer::{Job, Outbound};
 mod verify;
 const CHAT_VERSION: u64 = 4;

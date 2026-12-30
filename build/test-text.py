@@ -159,6 +159,7 @@ def host():
     entry.select_region(0, 0)
     clip.set_text('不能回传的旧内容', -1)
     (root/'empty-selection').touch()
+    file_host(entry, win)
     wait(lambda: (root/'revoke').exists())
     app.clipboard_enabled.set_active(False)
     app.settings.save(dict(app.settings.data, password=None))
@@ -187,6 +188,93 @@ def host():
     (root/'password-unlocked').touch()
     wait(lambda: not app.members)
     win.destroy()
+
+
+def file_host(entry, win):
+    # Xvfb has no window manager to publish _NET_ACTIVE_WINDOW.
+    from unittest.mock import patch
+    import desktop_files
+    source = root/'远端 测试.dat'
+    source.write_bytes(bytes(range(256)) * 1511)
+    pasted = []
+
+    def copy(widget):
+        widget.stop_emission_by_name('copy-clipboard')
+        assert desktop_files.set_paths([str(source)])
+
+    def paste(widget):
+        widget.stop_emission_by_name('paste-clipboard')
+        pasted.extend(desktop_files.paths_for(clip.wait_for_uris()))
+
+    with patch.object(desktop_files, 'active_window', return_value=win.get_window()):
+        wait(lambda: (root/'files-start').exists())
+        c = entry.connect('copy-clipboard', copy)
+        p = entry.connect('paste-clipboard', paste)
+        (root/'files-ready').touch()
+        wait(lambda: len(pasted) == 2)
+        assert Path(pasted[0]).read_bytes() == (root/'本机测试.bin').read_bytes()
+        assert Path(pasted[1]).read_bytes() == b''
+        (root/'files-pasted').touch()
+        wait(lambda: (root/'files-done').exists())
+        clip.set_text('解锁后可取回的文字', -1)
+        entry.disconnect(c)
+        entry.disconnect(p)
+
+
+def file_viewer(viewer, shortcut):
+    import desktop_files
+    from types import SimpleNamespace
+    (root/'files-start').touch()
+    wait(lambda: (root/'files-ready').exists())
+    assert viewer.files.supported
+    source = root/'本机测试.bin'
+    source.write_bytes(os.urandom(384017))
+    empty = root/'empty.txt'
+    empty.touch()
+    assert desktop_files.set_paths([str(source), str(empty)])
+    shortcut('v', 55)
+    wait(lambda: (root/'files-pasted').exists() and not viewer.files.running)
+    assert viewer.files.bar.get_fraction() == 1 and viewer.files.box.get_visible()
+    assert '粘贴' in viewer.files.detail.get_text()
+    wait(lambda: viewer.layout)
+    left, top, w, h = viewer.layout
+    viewer.files.dropped(viewer.area, None, left+w//2, top+h//2,
+                         SimpleNamespace(get_uris=lambda: [source.as_uri()]), 0, 0)
+    wait(lambda: viewer.files.running)
+    wait(lambda: not viewer.files.running)
+    assert viewer.files.bar.get_fraction() == 1 and '接收目录' in viewer.files.detail.get_text()
+    received = root/'Documents'/'mini-remote'/'received'
+    assert (received/'本机测试 (1).bin').read_bytes() == source.read_bytes()
+    shortcut('c', 54)
+    wait(lambda: viewer.files.running)
+    wait(lambda: not viewer.files.running)
+    paths = desktop_files.paths_for(clip.wait_for_uris())
+    assert len(paths) == 1 and Path(paths[0]).name == '远端 测试.dat'
+    assert Path(paths[0]).read_bytes() == (root/'远端 测试.dat').read_bytes()
+    shortcut('c', 54)
+    wait(lambda: viewer.files.running)
+    clip.set_text('保留较新的本机剪贴板', -1)
+    wait(lambda: not viewer.files.running)
+    assert clip.wait_for_text() == '保留较新的本机剪贴板'
+    cancelled = root/'cancel.bin'
+    with cancelled.open('wb') as f:
+        f.truncate(16 << 20)
+    assert viewer.files.send([str(cancelled)], True)
+    wait(lambda: viewer.files.running and 0 < viewer.files.bar.get_fraction() < 1)
+    assert '/s' in viewer.files.detail.get_text()
+    viewer.files.button.clicked()
+    wait(lambda: not viewer.files.running)
+    assert '取消' in viewer.files.title.get_text()
+    wait(lambda: not list(received.glob('.mini-*')))
+    assert not (received/cancelled.name).exists()
+    assert viewer.files.send([str(cancelled)], True)
+    wait(lambda: viewer.files.running and 0 < viewer.files.bar.get_fraction() < 1)
+    viewer.set_clipboard(False, local=True)
+    wait(lambda: not viewer.files.running and not list(received.glob('.mini-*')))
+    assert not (received/cancelled.name).exists()
+    viewer.set_clipboard(True, local=True)
+    (root/'files-done').touch()
+    print('RTC drop, multi-file paste, fresh file copy, newer clipboard and cancellation passed', flush=True)
 
 
 def client():
@@ -257,6 +345,7 @@ def client():
     wait(lambda: not v.text_pending)
     assert clip.wait_for_text() == '远端选区 🌟'
     print('Ctrl+V pasted once, Ctrl+C copied the selection and ignored stale clipboard data', flush=True)
+    file_viewer(v, shortcut)
     app.cli_enabled.set_active(True)
     print('Viewer menu pasted and retrieved Unicode text with CLI disabled', flush=True)
     (root/'revoke').touch()

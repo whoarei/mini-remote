@@ -1,6 +1,7 @@
 //! Desktop-only operations stay scoped to one UI connection and one admitted peer.
 use super::bridge::{Command, Notice, Ui};
 use anyhow::{ensure, Result};
+use mini_core::files::{Mode, Packet, Scope, Wire};
 use mini_core::{host_policy::request_seed, rtc::Peer, valid_text, Msg, TextOp};
 use std::{
     collections::VecDeque,
@@ -16,12 +17,20 @@ pub(super) struct Mailbox {
     text: Option<(u64, SyncSender<Option<String>>)>,
     sound: Option<Msg>,
     packets: VecDeque<Vec<u8>>,
+    files: VecDeque<Packet>,
 }
 
 impl Ui {
     pub(super) fn receive_media(&self, data: Command) -> Result<()> {
         let mut boxes = self.media.lock().unwrap();
         match data {
+            Command::Files(user, packet) => {
+                ensure!(serde_json::to_vec(&packet)?.len() <= 8170);
+                if let Some(b) = boxes.get_mut(&user) {
+                    ensure!(b.files.len() < 32);
+                    b.files.push_back(packet);
+                }
+            }
             Command::Text(user, serial, value) => {
                 if let Some(b) = boxes.get_mut(&user) {
                     if b.text.as_ref().is_some_and(|(id, _)| *id == serial) {
@@ -64,6 +73,7 @@ pub(crate) struct Media {
     ui: Arc<Ui>,
     user: u64,
     next: Option<Pending>,
+    file: Option<Scope>,
     audio: Option<(u32, String, u8)>,
     dirty: bool,
 }
@@ -74,12 +84,105 @@ impl Media {
             ui,
             user,
             next: None,
+            file: None,
             audio: audio.then(|| (0, "follow".into(), 0)),
             dirty: true,
         }
     }
     pub fn clipboard(&self) -> bool {
         self.ui.active() && self.ui.clipboard.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn file(&mut self, peer: &Peer, packet: Packet) -> Result<()> {
+        let scope = packet.scope;
+        if let Wire::Offer { mode, .. } = packet.event {
+            if mode == Mode::Copy || self.file.is_some() || !self.clipboard() {
+                return peer.send(&Msg::Files {
+                    packet: scope.cancel(true),
+                });
+            }
+            self.file = Some(scope);
+        } else if self.file != Some(scope) {
+            return Ok(());
+        }
+        if matches!(packet.event, Wire::Done { .. } | Wire::Cancel { .. }) {
+            self.file = None;
+        }
+        if self
+            .ui
+            .events
+            .try_send(Notice::Files(self.user, packet))
+            .is_err()
+        {
+            self.file = None;
+            peer.send(&Msg::Files {
+                packet: scope.cancel(true),
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn pump_files(&mut self, peer: &Peer, epoch: u32, id: u32, ready: bool) -> Result<()> {
+        if !peer.files {
+            return Ok(());
+        }
+        let allowed = |s: Scope| {
+            ready
+                && s.epoch == epoch
+                && s.id == id
+                && crate::control::pending_text_allowed(self.user, s.lease)
+        };
+        if let Some(scope) = self.file {
+            if !self.clipboard() || !allowed(scope) {
+                self.file = None;
+                let _ = self
+                    .ui
+                    .events
+                    .try_send(Notice::Files(self.user, scope.cancel(false)));
+                peer.send(&Msg::Files {
+                    packet: scope.cancel(false),
+                })?;
+            }
+        }
+        let queued = {
+            let mut boxes = self.ui.media.lock().unwrap();
+            let Some(b) = boxes.get_mut(&self.user) else {
+                return Ok(());
+            };
+            std::mem::take(&mut b.files)
+        };
+        for packet in queued {
+            let scope = packet.scope;
+            if !allowed(scope) || !self.clipboard() {
+                let _ = self
+                    .ui
+                    .events
+                    .try_send(Notice::Files(self.user, scope.cancel(false)));
+                continue;
+            }
+            if self.next.as_ref().is_some_and(|p| {
+                p.op == TextOp::Copy
+                    && p.request == scope.token
+                    && p.version == scope.lease
+                    && self.file.is_none()
+                    && Instant::now() < p.until
+            }) && matches!(
+                packet.event,
+                Wire::Offer {
+                    mode: Mode::Copy,
+                    ..
+                } | Wire::Cancel { .. }
+            ) {
+                self.next = None;
+                self.file = Some(scope);
+            }
+            if self.file == Some(scope) {
+                if matches!(packet.event, Wire::Done { .. } | Wire::Cancel { .. }) {
+                    self.file = None;
+                }
+                peer.send(&Msg::Files { packet })?;
+            }
+        }
+        Ok(())
     }
     pub fn select(&mut self, mode: String, volume: u8) {
         if let Some((_, m, v)) = &mut self.audio {
@@ -125,6 +228,12 @@ impl Media {
                 serial,
                 op,
                 value,
+                files: (peer.files && op == TextOp::Copy && self.file.is_none()).then_some(Scope {
+                    epoch,
+                    id: screen,
+                    lease: version,
+                    token: request,
+                }),
             })
             .is_err()
         {
@@ -216,6 +325,12 @@ impl Media {
 }
 impl Drop for Media {
     fn drop(&mut self) {
+        if let Some(scope) = self.file {
+            let _ = self
+                .ui
+                .events
+                .try_send(Notice::Files(self.user, scope.cancel(false)));
+        }
         self.ui.media.lock().unwrap().remove(&self.user);
     }
 }

@@ -3,9 +3,16 @@
 //! owner cannot stall media, heartbeats or the approval path.
 use super::{input, Desktop};
 use anyhow::Result;
+use mini_core::files::Scope;
 use mini_core::{rtc::Peer, valid_text, Msg, TextOp};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+#[cfg_attr(unix, derive(serde::Deserialize), serde(untagged))]
+pub(crate) enum Copied {
+    Text(String),
+    Files(Vec<std::path::PathBuf>),
+}
 
 static ALLOWED: AtomicBool = AtomicBool::new(false);
 pub fn set_allowed(on: bool) {
@@ -82,15 +89,20 @@ impl FreshCopy {
             deadline: Instant::now() + Duration::from_millis(900),
         })
     }
-    pub fn poll(&self) -> std::task::Poll<Option<String>> {
+    pub fn poll(&self, files: bool) -> std::task::Poll<Option<Copied>> {
         use std::task::Poll;
         if Instant::now() >= self.deadline {
             return Poll::Ready(None);
         }
         let now = clipboard_sequence();
         if now != 0 && now != self.before {
+            if files {
+                if let Some(paths) = crate::clipboard_files() {
+                    return Poll::Ready(Some(Copied::Files(paths)));
+                }
+            }
             if let Some(value) = clipboard_read() {
-                return Poll::Ready(Some(value));
+                return Poll::Ready(Some(Copied::Text(value)));
             }
         }
         Poll::Pending
@@ -107,9 +119,17 @@ use std::{
     },
 };
 #[cfg(unix)]
-type Response = (bool, String);
+type Response = (bool, Copied);
 #[cfg(unix)]
 static REPLIES: Mutex<BTreeMap<u64, SyncSender<Response>>> = Mutex::new(BTreeMap::new());
+#[cfg(unix)]
+fn register() -> (u64, Receiver<Response>) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let token = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::sync_channel(2);
+    REPLIES.lock().unwrap().insert(token, tx);
+    (token, rx)
+}
 #[cfg(unix)]
 pub fn reply(line: &str) {
     let Some((id, data)) = line.split_once(' ') else {
@@ -138,6 +158,16 @@ struct Pending {
     rx: Receiver<Response>,
     #[cfg(unix)]
     armed: bool,
+}
+impl Pending {
+    fn scope(&self) -> Option<Scope> {
+        Some(Scope {
+            epoch: self.epoch,
+            id: self.display,
+            lease: self.lease?,
+            token: self.request,
+        })
+    }
 }
 #[cfg(unix)]
 impl Drop for Pending {
@@ -220,10 +250,7 @@ impl Transfer {
         }
         #[cfg(unix)]
         {
-            static NEXT: AtomicU64 = AtomicU64::new(1);
-            let token = NEXT.fetch_add(1, Ordering::Relaxed);
-            let (tx, rx) = mpsc::sync_channel(2);
-            REPLIES.lock().unwrap().insert(token, tx);
+            let (token, rx) = register();
             self.pending = Some(Pending {
                 lease: _lease,
                 token,
@@ -237,7 +264,11 @@ impl Transfer {
             });
             println!(
                 "CLIP {token} {_user} {}",
-                serde_json::to_string(&(op, value))?
+                if op == TextOp::Copy && peer.files {
+                    r#"["copy_files",""]"#.to_string()
+                } else {
+                    serde_json::to_string(&(op, value))?
+                }
             );
             Ok(())
         }
@@ -248,6 +279,7 @@ impl Transfer {
         &mut self,
         peer: &Peer,
         _: &mut Desktop,
+        files: &mut crate::files::Host,
         epoch: u32,
         id: u32,
         ready: bool,
@@ -256,16 +288,24 @@ impl Transfer {
             return Ok(());
         };
         let value = if ready && allowed() && p.epoch == epoch && p.display == id {
-            match p.copy.poll() {
+            match p.copy.poll(peer.files) {
                 std::task::Poll::Pending => return Ok(()),
                 std::task::Poll::Ready(v) => v,
             }
         } else {
             None
         };
-        let request = self.pending.take().unwrap().request;
+        let p = self.pending.take().unwrap();
+        let request = p.request;
         match value {
-            Some(v) if allowed() => result(peer, request, "ok", v),
+            Some(Copied::Text(v)) if allowed() => result(peer, request, "ok", v),
+            Some(Copied::Files(paths)) if allowed() && peer.files => {
+                if p.scope().is_some_and(|s| files.copy(s, paths)) {
+                    Ok(())
+                } else {
+                    result(peer, request, "failed", String::new())
+                }
+            }
             _ => result(peer, request, "failed", String::new()),
         }
     }
@@ -274,6 +314,7 @@ impl Transfer {
         &mut self,
         peer: &Peer,
         d: &mut Desktop,
+        files: &mut crate::files::Host,
         epoch: u32,
         id: u32,
         ready: bool,
@@ -292,10 +333,10 @@ impl Transfer {
             match p.rx.try_recv() {
                 Ok(r) => r,
                 Err(mpsc::TryRecvError::Empty) => return Ok(()),
-                Err(_) => (false, String::new()),
+                Err(_) => (false, Copied::Text(String::new())),
             }
         } else {
-            (false, String::new())
+            (false, Copied::Text(String::new()))
         };
         // GTK first arms its owner-change handler, then acknowledges readiness.
         // Only inject Ctrl+C after that point so even an immediate copy is seen.
@@ -315,6 +356,20 @@ impl Transfer {
             }
         }
         let p = self.pending.take().unwrap();
+        let data = match data {
+            Copied::Files(paths) => {
+                if ok
+                    && peer.files
+                    && p.op == TextOp::Copy
+                    && p.armed
+                    && p.scope().is_some_and(|s| files.copy(s, paths))
+                {
+                    return Ok(());
+                }
+                return result(peer, p.request, "failed", String::new());
+            }
+            Copied::Text(data) => data,
+        };
         if !ok || (p.op.returns_text() && !valid_text(&data)) {
             return result(peer, p.request, "failed", String::new());
         }
@@ -328,5 +383,63 @@ impl Transfer {
                 String::new()
             },
         )
+    }
+}
+
+#[cfg(unix)]
+pub(crate) struct FilePaste {
+    token: u64,
+    user: u64,
+    rx: Receiver<Response>,
+    started: Option<Instant>,
+}
+#[cfg(unix)]
+impl FilePaste {
+    pub fn arm(user: u64) -> Self {
+        let (token, rx) = register();
+        println!("CLIP {token} {user} [\"file_watch\",null]");
+        Self {
+            token,
+            user,
+            rx,
+            started: None,
+        }
+    }
+    pub fn start(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.started = Some(Instant::now());
+        println!(
+            "CLIP {} {} {}",
+            self.token,
+            self.user,
+            serde_json::json!(["file_paste", paths])
+        );
+    }
+    pub fn pending(&self) -> bool {
+        self.started.is_some()
+    }
+    pub fn poll(&self, d: &mut Desktop) -> Option<bool> {
+        if self.started?.elapsed() >= Duration::from_secs(2) {
+            return Some(false);
+        }
+        match self.rx.try_recv() {
+            Ok((true, _)) => {
+                for (scan, down) in [(29, true), (47, true), (47, false), (29, false)] {
+                    if d.key(scan, down).is_err() {
+                        d.release();
+                        return Some(false);
+                    }
+                }
+                Some(true)
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+            _ => Some(false),
+        }
+    }
+}
+#[cfg(unix)]
+impl Drop for FilePaste {
+    fn drop(&mut self) {
+        REPLIES.lock().unwrap().remove(&self.token);
+        println!("CLIP {} {} [\"file_end\",null]", self.token, self.user);
     }
 }

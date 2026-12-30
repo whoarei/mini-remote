@@ -154,6 +154,7 @@ impl Peer {
             adaptive: false,
             text: false,
             clipboard_keys: false,
+            files: false,
             audio: false,
             // An attached desktop is only created after negotiated handoff.
             // It may repeat the barrier for a layout change on this desktop.

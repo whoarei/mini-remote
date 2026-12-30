@@ -1,0 +1,132 @@
+use super::*;
+use crate::Msg;
+use std::{fs, time::Duration};
+
+const SCOPE: Scope = Scope {
+    epoch: 7,
+    id: 2,
+    lease: 3,
+    token: u64::MAX,
+};
+
+fn next(job: &Transfer) -> Update {
+    job.output.recv_timeout(Duration::from_secs(5)).unwrap()
+}
+fn packet(job: &Transfer) -> Packet {
+    loop {
+        match next(job) {
+            Update::Progress(p) => assert!(p.bytes <= p.size && p.percent() < 100),
+            Update::Send(packet) => {
+                let data = serde_json::to_vec(&Msg::Files { packet }).unwrap();
+                assert!(data.len() <= 8192);
+                let Msg::Files { packet } = serde_json::from_slice(&data).unwrap() else {
+                    panic!()
+                };
+                return packet;
+            }
+            _ => panic!("unexpected transfer result"),
+        }
+    }
+}
+
+#[test]
+fn window_and_final_digest_across_file_boundaries() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("in");
+    fs::create_dir(&dir)?;
+    let bytes = vec![0xab; CHUNK * 10 + 257];
+    let file = tmp.path().join("报告.bin");
+    let empty = tmp.path().join("空.txt");
+    fs::write(&file, &bytes)?;
+    fs::write(&empty, [])?;
+    fs::write(dir.join("报告.bin"), b"keep")?;
+    let sender = Transfer::send(SCOPE, Mode::Paste, vec![file, empty])?;
+    let offer = packet(&sender);
+    let dest = dir.clone();
+    let receiver = Transfer::accept_in(offer, move || Ok(dest))?;
+    assert!(sender.push(packet(&receiver)));
+    for _ in 0..6 {
+        assert!(receiver.push(packet(&sender)));
+    }
+    assert!(sender
+        .output
+        .recv_timeout(Duration::from_millis(20))
+        .is_err());
+    for _ in 0..3 {
+        assert!(sender.push(packet(&receiver)));
+    }
+    for _ in 0..5 {
+        assert!(receiver.push(packet(&sender)));
+    }
+    for _ in 0..3 {
+        assert!(sender.push(packet(&receiver)));
+    }
+    assert!(receiver.push(packet(&sender)));
+    let Update::Saved(paths) = next(&receiver) else {
+        panic!()
+    };
+    assert_eq!(paths.len(), 2);
+    assert_eq!(paths[0].file_name().unwrap(), "报告 (1).bin");
+    assert_eq!(fs::read(&paths[0])?, bytes);
+    assert!(fs::read(&paths[1])?.is_empty());
+    assert_eq!(fs::read(dir.join("报告.bin"))?, b"keep");
+    assert!(sender.push(SCOPE.packet(Wire::Done { pasted: true })));
+    assert!(matches!(next(&sender), Update::Finished { pasted: true }));
+    Ok(())
+}
+
+#[test]
+fn invalid_offers_and_stale_scopes() {
+    assert!(!SCOPE.matches(8, 2, Some(3)));
+    assert!(!SCOPE.matches(7, 1, Some(3)));
+    assert!(!SCOPE.matches(7, 2, None));
+    assert!(!SCOPE.matches(7, 2, Some(4)));
+    for items in [
+        vec![],
+        vec![("x".to_owned(), 0); 17],
+        vec![("../out".to_owned(), 1)],
+        vec![(r"C:\example".to_string(), 1)],
+        vec![("nul.jpg".to_owned(), 1)],
+        vec![("max".to_owned(), crate::chat::MAX_SIZE + 1)],
+    ] {
+        let offer = SCOPE.packet(Wire::Offer {
+            mode: Mode::Drop,
+            items,
+        });
+        assert!(
+            Transfer::accept_in(offer, || panic!("invalid offer accessed filesystem")).is_err()
+        );
+    }
+}
+
+#[test]
+fn damaged_or_cancelled_download_never_commits() -> Result<()> {
+    for cancel in [true, false] {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().to_owned();
+        let offer = SCOPE.packet(Wire::Offer {
+            mode: Mode::Copy,
+            items: vec![("test".into(), 1)],
+        });
+        let receiver = Transfer::accept_in(offer, move || Ok(path))?;
+        let grant = packet(&receiver);
+        assert!(matches!(grant.event, Wire::Grant { offset: 0, .. }));
+        let stale = Scope {
+            epoch: SCOPE.epoch + 1,
+            ..SCOPE
+        };
+        assert!(receiver.push(stale.cancel(false)));
+        if !cancel {
+            let data = BASE64_STANDARD.encode([0; HEADER + 1 + 32]);
+            assert!(receiver.push(SCOPE.packet(Wire::Block { data })));
+            assert!(matches!(next(&receiver), Update::Stopped { failed: true }));
+        }
+        drop(receiver);
+        let start = Instant::now();
+        while fs::read_dir(tmp.path())?.next().is_some() {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    Ok(())
+}

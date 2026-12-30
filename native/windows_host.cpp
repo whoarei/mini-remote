@@ -28,6 +28,7 @@
 #include "video_limits.hpp"
 #include "session_lock.hpp"
 #include "cursor_capture.hpp"
+#include "drop_files.hpp"
 #ifndef MR_DESKTOP_AGENT
 #include "session_client.inc"
 #include "desktop_bridge.inc"
@@ -95,6 +96,23 @@ extern "C" bool win_unicode(const wchar_t *text, size_t len) {
     return SendInput(UINT(keys.size()), keys.data(), sizeof(INPUT)) == keys.size();
 }
 extern "C" uint32_t win_clip_sequence() { return GetClipboardSequenceNumber(); }
+extern "C" uintptr_t win_file_target() { return uintptr_t(GetForegroundWindow()); }
+extern "C" size_t win_file_read(wchar_t *out, size_t cap) {
+    if (!win_available() || !OpenClipboard(nullptr))
+        return 0;
+    size_t len = 0;
+    if (auto drop = static_cast<HDROP>(GetClipboardData(CF_HDROP))) {
+        auto names = fileNames(drop);
+        if (!names.empty() && names.size() <= cap) {
+            std::copy(names.begin(), names.end(), out);
+            len = names.size();
+        } else {
+            len = SIZE_MAX;
+        }
+    }
+    CloseClipboard();
+    return len;
+}
 extern "C" bool win_clip_shortcut(bool paste) {
     if (!win_available() || session_bar::priority(GetTickCount64()))
         return false;
@@ -129,20 +147,26 @@ extern "C" size_t win_clip_read(wchar_t *text, size_t cap) {
     CloseClipboard();
     return n;
 }
-extern "C" bool win_clip_write(const wchar_t *text, size_t len) {
-    if (!win_available() || !len || len > 1536)
-        return false;
-    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, (len + 1) * sizeof(wchar_t));
+static bool writeClipboard(UINT format, const wchar_t *text, size_t len, uint32_t before) {
+    const size_t header = format == CF_HDROP ? sizeof(DROPFILES) : 0;
+    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, header + (len + 1) * sizeof(wchar_t));
     if (!data)
         return false;
     bool ok = false;
     if (auto p = static_cast<wchar_t *>(GlobalLock(data))) {
+        if (header) {
+            auto files = reinterpret_cast<DROPFILES *>(p);
+            files->pFiles = sizeof(DROPFILES);
+            files->fWide = TRUE;
+            p += header / sizeof(wchar_t);
+        }
         std::copy_n(text, len, p);
         GlobalUnlock(data);
         HWND owner = CreateWindowW(L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
         if (owner) {
             if (OpenClipboard(owner)) {
-                ok = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, data);
+                ok = (format != CF_HDROP || before == win_clip_sequence()) &&
+                     EmptyClipboard() && SetClipboardData(format, data);
                 CloseClipboard();
             }
             DestroyWindow(owner);
@@ -151,6 +175,17 @@ extern "C" bool win_clip_write(const wchar_t *text, size_t len) {
     if (!ok)
         GlobalFree(data);
     return ok;
+}
+extern "C" bool win_clip_write(const wchar_t *text, size_t len) {
+    return win_available() && len && len <= 1536 && writeClipboard(CF_UNICODETEXT, text, len, 0);
+}
+extern "C" bool win_file_write(const wchar_t *files, size_t len, uint32_t before, uintptr_t target) {
+    if (!win_available() || !len || len > 65535 || files[len - 1] ||
+        (target && (target != win_file_target() || session_bar::priority(GetTickCount64()))))
+        return false;
+    if (!writeClipboard(CF_HDROP, files, len, before))
+        return false;
+    return !target || (target == win_file_target() && win_clip_shortcut(true));
 }
 extern "C" int win_cursor_shape(BYTE *out, unsigned long long previous) {
     return cursor_capture::sample(out, previous);

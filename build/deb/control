@@ -1,6 +1,6 @@
 Package: mini-remote
 Architecture: amd64 arm64
-Version: 0.41.0
+Version: 0.42.0
 Conflicts: ans-remote (<< 0.1.2)
 Replaces: ans-remote (<< 0.1.2)
 Section: net

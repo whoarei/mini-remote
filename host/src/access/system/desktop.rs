@@ -1,5 +1,7 @@
 //! Interactive side. Never opens a listener or receives network handles.
 use super::{bridge::*, *};
+use crate::text::{Copied, FreshCopy};
+use mini_core::files::Scope;
 use mini_core::{identity, storage::history::ConnectionLog, valid_text, TextOp};
 use std::sync::mpsc::{self, TryRecvError};
 
@@ -13,7 +15,8 @@ struct Worker {
     host: Option<String>,
     owner: String,
     clipboard: bool,
-    copy: Option<(u64, u64, crate::text::FreshCopy)>,
+    copy: Option<(u64, u64, FreshCopy, Option<Scope>)>,
+    files: BTreeMap<u64, crate::files::Host>,
     audio: BTreeMap<u64, Audio>,
     history: BTreeMap<u64, ConnectionLog>,
 }
@@ -53,6 +56,7 @@ impl Worker {
                         self.copy = None;
                     }
                     self.audio.remove(&id);
+                    self.files.remove(&id);
                     self.history.remove(&id);
                 }
                 println!("{line}");
@@ -71,11 +75,23 @@ impl Worker {
                 self.pipe
                     .write(&Command::Action(format!("{result} {serial}")))?;
             }
+            Notice::Files(user, packet) => {
+                if self.clipboard && active() && !crate::input::editing() {
+                    ensure!(self.files.contains_key(&user) || self.files.len() < MAX_PEERS);
+                    let host = self.files.entry(user).or_default();
+                    if let Some(reply) = host.receive(packet, user) {
+                        self.pipe.write(&Command::Files(user, reply))?;
+                    }
+                } else {
+                    self.files.remove(&user);
+                }
+            }
             Notice::Text {
                 user,
                 serial,
                 op,
                 value,
+                files,
                 ..
             } => {
                 if op == TextOp::Copy
@@ -86,7 +102,7 @@ impl Worker {
                     && self.copy.is_none()
                 {
                     if let Some(copy) = crate::text::FreshCopy::start() {
-                        self.copy = Some((user, serial, copy));
+                        self.copy = Some((user, serial, copy, files));
                         return Ok(true);
                     }
                 }
@@ -138,6 +154,7 @@ impl Worker {
                     self.clipboard = arg == "ON";
                     if !self.clipboard {
                         self.copy = None;
+                        self.files.clear();
                     }
                     self.pipe.write(&Command::Action(cmd.to_owned()))?;
                     continue;
@@ -171,12 +188,33 @@ impl Worker {
                     return Ok(());
                 }
             }
-            if let Some((user, serial, copy)) = &self.copy {
-                if let std::task::Poll::Ready(value) = copy.poll() {
-                    self.pipe.write(&Command::Text(*user, *serial, value))?;
+            if let Some((user, serial, copy, scope)) = &self.copy {
+                if let std::task::Poll::Ready(value) = copy.poll(scope.is_some()) {
+                    match (value, scope) {
+                        (Some(Copied::Files(paths)), Some(scope)) => {
+                            if !self.files.entry(*user).or_default().copy(*scope, paths) {
+                                self.pipe.write(&Command::Text(*user, *serial, None))?;
+                            }
+                        }
+                        (Some(Copied::Text(value)), _) => {
+                            self.pipe
+                                .write(&Command::Text(*user, *serial, Some(value)))?
+                        }
+                        _ => self.pipe.write(&Command::Text(*user, *serial, None))?,
+                    }
                     self.copy = None;
                 }
             }
+            if !self.clipboard || !active() || crate::input::editing() {
+                self.files.clear();
+            }
+            for (&user, host) in &mut self.files {
+                for _ in 0..6 {
+                    let Some(packet) = host.next() else { break };
+                    self.pipe.write(&Command::Files(user, packet))?;
+                }
+            }
+            self.files.retain(|_, host| host.scope().is_some());
             for (&user, audio) in &mut self.audio {
                 audio.sender.emit(
                     audio.display,
@@ -186,7 +224,9 @@ impl Worker {
                     },
                 );
             }
-            thread::sleep(Duration::from_millis(if self.audio.is_empty() {
+            thread::sleep(Duration::from_millis(if !self.files.is_empty() {
+                2
+            } else if self.audio.is_empty() {
                 18
             } else {
                 8
@@ -234,6 +274,7 @@ pub fn desktop(ip: Ipv4Addr) -> Result<()> {
         owner,
         clipboard: false,
         copy: None,
+        files: BTreeMap::new(),
         audio: BTreeMap::new(),
         history: BTreeMap::new(),
     }

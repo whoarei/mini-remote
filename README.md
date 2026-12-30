@@ -1,8 +1,16 @@
-# mini-remote 0.41.0
+# mini-remote 0.42.0
 
 [文档中心](docs/README.md) · **[软件设计说明书](docs/design/README.md)** · [使用指南](docs/usage.md) · [源码导读](docs/development/README.md) · [待办清单](TODO.md)
 
 Windows、Linux 和 Android 可以直连或通过[自建中继](docs/relay.md)控制 Windows、Linux X11 电脑。每台被控电脑最多同时接入 16 名协助者，大家共享画面，一次由一人远程操作。现场用户优先，详见[鼠标激活与接管](docs/design/10-input.md)。
+
+## 0.42.0 远控窗口传文件
+
+- **拖入发送**　把本机文件拖入远控画面，文件会保存到远端接收目录。可一次选择 1 至 16 个文件，每个最多 16 GiB。
+- **双向复制粘贴**　在本机复制文件，在远端文件夹按 `Ctrl+V`。从远端取回文件时，选中文件按 `Ctrl+C`，等右下角浮窗提示已接收，再回本机粘贴。
+- **传输进度**　浮窗显示文件名、进度和速度，可随时取消。接收目录中的同名文件会自动编号。[操作步骤和接收目录](docs/help/05-clipboard.md)
+
+请将两端的 Windows 或 Linux 桌面版都升级到 0.42.0。原「共享文本剪贴板」改名为「共享剪贴板」，沿用已有开关，同时控制文字和文件。Windows 如已安装远控服务，请一并更新。[升级说明](docs/updates.md#升级到-0420)
 
 ## 0.41.0 Debian、Ubuntu 远控和跨设备复制粘贴
 
@@ -284,10 +292,10 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.41.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Windows x64 | 运行 `mini-remote_0.42.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
 | Debian / Ubuntu X11 | 运行 `dpkg --print-architecture`，选择匹配的 `_amd64.deb` 或 `_arm64.deb`，按[使用指南](docs/usage.md#安装)安装 |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.41.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
-| Android 10+ | 下载 `mini-remote-android-0.41.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.42.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Android 10+ | 下载 `mini-remote-android-0.42.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
 
 **Windows 0.13.0 及更高版本支持在线升级。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 
@@ -305,7 +313,7 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 
 0.14.0 新增 Unicode 输入、按需双向文本剪贴板、等待画面稳定、JSON 批处理、可选操作记录和实时状态订阅。执行 `mrctl skill` 可查看内置的 AI 操作指南。[批处理与 Skill 示例](docs/cli.md#批处理与操作记录)
 
-**跨设备复制粘贴**　授权远控后，默认可以在一端按 `Ctrl+C` 复制文字，再到另一端按 `Ctrl+V` 粘贴。无需单独授权。可随时在「设置」中关闭「共享文本剪贴板」，重启后保留选择。详见[文字与剪贴板](docs/help/05-clipboard.md)。
+**跨设备复制粘贴**　授权远控后，默认可以在一端按 `Ctrl+C` 复制文字，再到另一端按 `Ctrl+V` 粘贴。无需单独授权。可随时在「设置」中关闭「共享剪贴板」，重启后保留选择。详见[文字与剪贴板](docs/help/05-clipboard.md)。
 
 Windows 和 Deepin 均附带 [mrctl](docs/cli.md)。启动 mini-remote 后，在 Windows 程序目录运行 `.\mrctl.exe status --json`，或在 Deepin 运行 `mrctl status --json`。命令行管理默认开启，可在「设置」中临时关闭。批准操作保留在被控端窗口。
 

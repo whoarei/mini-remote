@@ -18,9 +18,9 @@ pub async fn chat_save_as(name: String) -> Result<Value, String> {
     rpc("--save-as", json!({"name":name})).await
 }
 #[tauri::command]
-pub fn reveal_chat_file(app: tauri::AppHandle, path: Option<PathBuf>) -> Result<(), String> {
+pub fn reveal_chat_file(path: Option<PathBuf>) -> Result<(), String> {
     let dir = match path {
-        None => super::receive_folder(app, true)?,
+        None => super::receive_folder(true)?,
         Some(p) if p.is_absolute() && p.symlink_metadata().is_ok_and(|m| m.is_file()) => {
             p.parent().ok_or("找不到目录")?.to_owned()
         }

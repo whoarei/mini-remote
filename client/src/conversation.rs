@@ -1,7 +1,6 @@
 use mini_core::chat::Hub;
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
-use tauri::Manager;
 #[cfg(windows)]
 pub mod files;
 #[cfg(target_os = "linux")]
@@ -35,24 +34,8 @@ pub fn chat_file_bytes(
 }
 
 #[tauri::command]
-pub fn receive_folder(app: tauri::AppHandle, create: bool) -> Result<PathBuf, String> {
-    let dir = if let Some(Value::String(folder)) = mini_core::storage::value("receive_directory") {
-        let path = PathBuf::from(folder);
-        if !path.is_absolute() || !path.is_dir() {
-            return Err("接收目录不可用，请更改目录或另存为".into());
-        }
-        path
-    } else {
-        app.path()
-            .document_dir()
-            .map_err(|_| "无法获取系统文档目录，请使用另存为")?
-            .join("mini-remote")
-            .join("received")
-    };
-    if create {
-        std::fs::create_dir_all(&dir).map_err(|_| "无法创建默认接收目录，请使用另存为")?;
-    }
-    Ok(dir)
+pub fn receive_folder(create: bool) -> Result<PathBuf, String> {
+    mini_core::files::receive_folder(create).map_err(|e| e.to_string())
 }
 #[tauri::command]
 pub fn chat(
