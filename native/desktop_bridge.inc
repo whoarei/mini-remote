@@ -19,7 +19,7 @@ Handle createBridge(PCWSTR path, const std::wstring &owner, const std::wstring &
     Handle h(CreateNamedPipeW(path, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
                               PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT |
                                   PIPE_REJECT_REMOTE_CLIENTS,
-                              1, 2 * MaxMessage, 2 * MaxMessage, 100, &sa));
+                              1, 24 * MaxMessage, 24 * MaxMessage, 100, &sa));
     if (h.get() == INVALID_HANDLE_VALUE)
         return {};
     return h;

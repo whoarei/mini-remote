@@ -1,5 +1,5 @@
 use super::*;
-use bridge::{Command, Intro, Mode, Notice};
+use bridge::{Command, Intro, Mode, Notice, PipeMessage};
 use std::io::{Read, Write};
 
 const OWNER: &str = "test-owner";
@@ -54,6 +54,53 @@ fn attach(service: &mut Service, password: Option<PasswordFile>) -> Result<Arc<U
     let ui = d.ui.clone();
     service.bridge.link = Some(d);
     Ok(ui)
+}
+
+#[test]
+fn binary_desktop_pipe_preserves_scope_and_rejects_unregistered_payload() -> Result<()> {
+    use mini_core::files::{Scope, Wire, MAX_FRAME};
+    let scope = Scope {
+        epoch: 2,
+        id: 3,
+        lease: 5,
+        token: u64::MAX,
+    };
+    let packet = scope.packet(Wire::Binary {
+        frame: vec![0; MAX_FRAME - 20],
+    });
+    let data = Notice::Files(11, packet, None).encode()?;
+    assert_eq!(data.len(), 9 + MAX_FRAME);
+    assert!(Intro::decode(&data).is_err());
+    assert!(Notice::decode(&data[..8]).is_err());
+    let Notice::Files(11, packet, None) = Notice::decode(&data)? else {
+        panic!()
+    };
+    assert_eq!(packet.scope, scope);
+    assert_eq!(Command::Files(11, packet).encode()?, data);
+    let Command::Files(11, packet) = Command::decode(&data)? else {
+        panic!()
+    };
+    assert_eq!(packet.scope, scope);
+    let ack = scope.packet(Wire::Grant {
+        index: 0,
+        offset: 32768,
+    });
+    let bytes = Command::Files(11, ack).encode()?;
+    assert!(
+        matches!(Notice::decode(&bytes)?, Notice::Files(11,p,None) if p.scope==scope && matches!(p.event,Wire::Grant{index:0,offset:32768}))
+    );
+    Ok(())
+}
+
+#[test]
+fn file_tcp_requires_desktop_capability_after_registration() -> Result<()> {
+    let model = machine()?;
+    let mut link = DesktopLink::new(intro(&model, model.password.clone()), IP, 3, &model, OWNER)?;
+    assert!(!link.ui.tcp_files.load(Ordering::Acquire));
+    assert!(link.command(Command::Action("FILE_TCP 1".into()))?);
+    assert!(link.ui.tcp_files.load(Ordering::Acquire));
+    assert!(matches!(link.events.try_recv()?,Notice::Status(s) if s=="FILE_TCP 1"));
+    Ok(())
 }
 
 #[test]

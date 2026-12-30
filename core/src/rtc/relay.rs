@@ -154,8 +154,10 @@ impl Peer {
             adaptive: false,
             text: false,
             clipboard_keys: false,
-            files: false,
-            file_drops: false,
+            #[cfg(target_os = "linux")]
+            file_tcp: None,
+            #[cfg(target_os = "linux")]
+            last_input: std::cell::Cell::new(None),
             audio: false,
             // An attached desktop is only created after negotiated handoff.
             // It may repeat the barrier for a layout change on this desktop.

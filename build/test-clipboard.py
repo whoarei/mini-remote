@@ -44,6 +44,15 @@ def check(v, clip):
     # No CLI permission is needed for the user's own menu or keyboard actions.
     clip.request_text.side_effect = lambda callback: callback(clip, '本机文字')
     v.event(dict(t='clipboard_state', enabled=True))
+    # Do not send file URIs as clipboard text when TCP files are unavailable.
+    clip.request_uris.side_effect = lambda callback: callback(clip, ['file:///tmp/local-only'])
+    shortcut(Gdk.KEY_v, 55)
+    assert v.input.empty() and '文件通道不可用' in v.clipboard_note.get_text()
+    clip.request_text.assert_not_called()
+    v.event(dict(t='text_capability', supported=True, input_control=True, files=True, file_drops=True))
+    v.event(dict(t='file_unavailable'))
+    assert not v.files.supported and not v.files.positioned
+    clip.request_uris.side_effect = lambda callback: callback(clip, ['https://example.org/'])
     shortcut(Gdk.KEY_v, 55)
     first = take('paste')
     result(first, 'disabled')

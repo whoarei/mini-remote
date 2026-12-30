@@ -287,6 +287,10 @@ class FileCard:
     def send(self, paths, drop=False, point=None):
         if self.running:
             return False
+        if not self.supported:
+            self.show(dict(title='远控文件通道不可用', detail='请更新两端后重新直连',
+                           percent=0, running=False, failed=True))
+            return False
         if not self.valid() or not 1 <= len(paths) <= 16:
             self.show(dict(title='无法发送文件', detail='请检查控制权和剪贴板共享，一次最多 16 个文件',
                            percent=0, running=False, failed=True))

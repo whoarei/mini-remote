@@ -113,7 +113,6 @@ fn rate_excludes_pauses_and_clears_stale_estimates() {
 }
 
 pub(super) struct Job {
-    chunk: usize,
     pub(super) name: String,
     pub(super) size: u64,
     pub(super) source: Option<File>,
@@ -140,7 +139,6 @@ impl Job {
             "文件名无效或超过 16 GiB"
         );
         Ok(Self {
-            chunk: CHUNK,
             name,
             size,
             outgoing,
@@ -169,6 +167,11 @@ impl Job {
     }
 
     pub(super) fn grant(&mut self, id: &str, force: bool) -> Option<Value> {
+        let offset = self.advance_window(force)?;
+        Some(json!({"t":"window","id":id,"offset":offset}))
+    }
+
+    fn advance_window(&mut self, force: bool) -> Option<u64> {
         if self.outgoing || self.paused || (self.destination.is_none() && self.picture.is_none()) {
             return None;
         }
@@ -182,11 +185,11 @@ impl Job {
         }
         self.last_grant = Instant::now();
         self.confirmed = Some(self.offset);
-        Some(json!({"t":"window","id":id,"offset":self.offset}))
+        Some(self.offset)
     }
 
     fn acknowledge(&mut self, id: &str, offset: u64, emit: &dyn Fn(Value)) -> Result<()> {
-        ensure!(self.outgoing && offset <= self.offset && offset.is_multiple_of(self.chunk as u64));
+        ensure!(self.outgoing && offset <= self.offset && offset.is_multiple_of(CHUNK as u64));
         if let Some(previous) = self.confirmed {
             ensure!(offset > previous && offset < self.size);
         } else {
@@ -212,7 +215,8 @@ impl Job {
     }
 
     fn next(&mut self, id: &str, emit: &dyn Fn(Value)) -> Result<Option<Vec<u8>>> {
-        let n = self.length(self.chunk);
+        ensure!(self.writable());
+        let n = self.length(CHUNK);
         if n > 0
             && self.source.is_none()
             && self.buffer.position() == self.buffer.get_ref().len() as u64
@@ -264,7 +268,7 @@ impl Job {
 
     fn write(&mut self, offset: u64, body: &[u8]) -> Result<bool> {
         ensure!(!self.outgoing && self.has_credit() && self.offset == offset);
-        let n = self.length(self.chunk);
+        let n = self.length(CHUNK);
         let last = self.offset + n as u64 == self.size;
         ensure!(body.len() == n + if last { 32 } else { 0 });
         self.record(&body[..n])?;

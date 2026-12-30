@@ -13,6 +13,8 @@ use std::{
 };
 const SERVICE: &str = "_miniremote._tcp.local.";
 pub mod direct;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) mod files;
 pub(crate) mod tunnel;
 pub struct Discovery {
     daemon: ServiceDaemon,

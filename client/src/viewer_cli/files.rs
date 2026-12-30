@@ -48,23 +48,23 @@ impl ViewerState {
             .take_while(|p| !p.is_empty())
             .map(|p| String::from_utf16(p).map(PathBuf::from))
             .collect::<Result<Vec<_>, _>>();
-        let mode = if peer.file_drops {
-            let (screen, x) = if view == 0 {
-                (
-                    1 + u32::from(x >= 32768),
-                    (u32::from(x % 32768) * 65535 / 32767) as u16,
-                )
-            } else {
-                (view, x)
-            };
-            Mode::DropAt { screen, x, y }
+        let (screen, x) = if view == 0 {
+            (
+                1 + u32::from(x >= 32768),
+                (u32::from(x % 32768) * 65535 / 32767) as u16,
+            )
         } else {
-            Mode::Drop
+            (view, x)
         };
-        self.upload(peer, target, mode, paths.unwrap_or_default());
+        self.upload(
+            peer,
+            target,
+            Mode::DropAt { screen, x, y },
+            paths.unwrap_or_default(),
+        );
     }
     pub fn drag_out(&mut self, peer: &Peer, target: TextTarget, point: (i32, i32)) -> Result<()> {
-        if !peer.file_drops
+        if !peer.files()
             || self.clipboard_mode != 2
             || self.pending.is_some()
             || self.files.scope().is_some()
@@ -90,8 +90,11 @@ impl ViewerState {
         mode: Mode,
         paths: Vec<PathBuf>,
     ) {
-        if !peer.files || self.clipboard_mode != 2 {
-            return notice("文件传输需要双方升级并开启剪贴板共享");
+        if !peer.files() {
+            return notice("远控文件通道不可用，请更新两端后重新直连");
+        }
+        if self.clipboard_mode != 2 {
+            return notice("请在两端开启剪贴板共享");
         }
         if self.files.scope().is_some() || self.pending.is_some() {
             return notice("请等待当前传输完成或取消");
@@ -103,7 +106,7 @@ impl ViewerState {
             lease: target.lease.unwrap_or_default(),
             token: self.next_text,
         };
-        show(self.files.upload(scope, mode, paths));
+        show(self.files.upload(peer, scope, mode, paths));
     }
     pub fn file_message(&mut self, peer: &Peer, packet: Packet, ready: bool) -> Result<()> {
         let scope = packet.scope;

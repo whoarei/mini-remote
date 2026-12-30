@@ -366,10 +366,12 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         automation.set_clipboard(
             LOCAL_CLIPBOARD.load(Ordering::Acquire),
             remote_clipboard,
-            peer.file_drops,
+            peer.files(),
         );
         automation.expire();
-        while let Some(msg) = peer.receive()? {
+        // A continuous file download must yield to presentation and local input.
+        for _ in 0..64 {
+            let Some(msg) = peer.receive()? else { break };
             match msg {
                 Msg::DesktopPending { epoch: barrier } if peer.handoff => {
                     ensure!(!switching && barrier > epoch);
@@ -445,10 +447,10 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     automation.set_clipboard(
                         LOCAL_CLIPBOARD.load(Ordering::Acquire),
                         remote_clipboard,
-                        peer.file_drops,
+                        peer.files(),
                     );
                 }
-                Msg::Files { packet } if peer.files => {
+                Msg::Files { packet } if peer.files() => {
                     let ready = control.owns()
                         && enabled
                         && !pending

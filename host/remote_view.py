@@ -810,6 +810,8 @@ class Viewer:
         kind = m['t']
         if kind == 'access_once':
             self.app.remote_hint.set_text('对方仅允许本次控制，未绑定')
+        elif kind == 'file_unavailable':
+            self.files.supported = self.files.positioned = False
         elif kind == 'text_capability':
             self.text_supported = m['supported']
             self.files.supported = m.get('files', False)

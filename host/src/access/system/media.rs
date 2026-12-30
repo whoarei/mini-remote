@@ -25,9 +25,16 @@ impl Ui {
         let mut boxes = self.media.lock().unwrap();
         match data {
             Command::Files(user, packet) => {
-                ensure!(serde_json::to_vec(&packet)?.len() <= 8170);
+                if !matches!(packet.event, Wire::Binary { .. } | Wire::Grant { .. }) {
+                    ensure!(serde_json::to_vec(&packet)?.len() <= 8170);
+                }
                 if let Some(b) = boxes.get_mut(&user) {
-                    ensure!(b.files.len() < 32);
+                    if matches!(packet.event, Wire::Cancel { .. }) {
+                        // A stalled data channel must not strand a local
+                        // cancellation behind its own unsent payloads.
+                        b.files.retain(|p| p.scope != packet.scope);
+                    }
+                    ensure!(b.files.len() < mini_core::files::MAX_IN_FLIGHT + 16);
                     b.files.push_back(packet);
                 }
             }
@@ -125,7 +132,13 @@ impl Media {
     }
 
     pub fn pump_files(&mut self, peer: &Peer, epoch: u32, id: u32, ready: bool) -> Result<()> {
-        if !peer.files {
+        if !peer.files() {
+            if let Some(scope) = self.file.take() {
+                let _ = self
+                    .ui
+                    .events
+                    .try_send(Notice::Files(self.user, scope.cancel(true), None));
+            }
             return Ok(());
         }
         let allowed = |s: Scope| {
@@ -151,7 +164,23 @@ impl Media {
             let Some(b) = boxes.get_mut(&self.user) else {
                 return Ok(());
             };
-            std::mem::take(&mut b.files)
+            // Discard cancelled blocks even when the native file queue is
+            // full. Grants and data share the authenticated TCP connection.
+            b.files.retain(|packet| {
+                !matches!(packet.event, Wire::Binary { .. }) || self.file == Some(packet.scope)
+            });
+            let Some(first) = b.files.front() else {
+                return Ok(());
+            };
+            let n = if matches!(first.event, Wire::Binary { .. }) {
+                peer.file_budget().min(b.files.len())
+            } else {
+                b.files
+                    .iter()
+                    .take_while(|p| !matches!(p.event, Wire::Binary { .. }))
+                    .count()
+            };
+            b.files.drain(..n).collect::<Vec<_>>()
         };
         for packet in queued {
             let scope = packet.scope;
@@ -231,12 +260,14 @@ impl Media {
                 serial,
                 op,
                 value,
-                files: (peer.files && op == TextOp::Copy && self.file.is_none()).then_some(Scope {
-                    epoch,
-                    id: screen,
-                    lease: version,
-                    token: request,
-                }),
+                files: (peer.files() && op == TextOp::Copy && self.file.is_none()).then_some(
+                    Scope {
+                        epoch,
+                        id: screen,
+                        lease: version,
+                        token: request,
+                    },
+                ),
             })
             .is_err()
         {

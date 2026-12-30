@@ -26,6 +26,7 @@ mod introduction;
 pub(crate) mod photos;
 pub mod request;
 mod storage;
+pub(crate) mod tcp;
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -240,13 +241,7 @@ impl Hub {
     }
 }
 fn read_frame(s: &mut TcpStream) -> Result<Vec<u8>> {
-    let mut len = [0; 2];
-    s.read_exact(&mut len)?;
-    let n = u16::from_be_bytes(len) as usize;
-    ensure!(n > 0);
-    let mut bytes = vec![0; n];
-    s.read_exact(&mut bytes)?;
-    Ok(bytes)
+    tcp::read(s, u16::MAX as usize)
 }
 fn send_frame(s: &mut TcpStream, bytes: &[u8]) -> Result<()> {
     s.write_all(&u16::try_from(bytes.len())?.to_be_bytes())?;
@@ -269,12 +264,9 @@ impl Channel {
         self.send_bytes(&serde_json::to_vec(&v)?)
     }
     fn send_bytes(&mut self, data: &[u8]) -> Result<()> {
-        // Coalesce the frame length and ciphertext into a single TCP write.
-        let mut buf = vec![0; data.len() + 18];
-        let n = self.state.write_message(data, &mut buf[2..])?;
-        buf[..2].copy_from_slice(&u16::try_from(n)?.to_be_bytes());
-        self.socket.write_all(&buf[..n + 2])?;
-        Ok(())
+        tcp::write(&mut self.socket, data.len(), |out| {
+            Ok(self.state.write_message(data, out)?)
+        })
     }
     fn decrypt(&mut self, b: &[u8]) -> Result<Vec<u8>> {
         let mut buf = vec![0; b.len()];

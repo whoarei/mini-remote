@@ -14,7 +14,7 @@
 | [鼠标激活和控制权](../design/10-input.md) | [仲裁测试](../../host/src/control.rs) · [Windows 查看器](../../build/test-viewer.cpp) · [双控制端](../../build/test-linux-view.py) · [Android](../../android/app/src/androidTest/java/org/miniremote/ProtocolTest.kt) | 连续移动、接管首击、长按保护、旧输入丢弃与本机优先 |
 | [Windows 键鼠输入](../design/10-input.md) | [输入拒绝测试](../../host/src/windows/input/tests.rs) · [代理管道测试](../../build/test-session-service.cpp) | 定位失败、清理按键、继续传帧、桌面切换 |
 | [视频](../design/08-video.md)与[声音](../design/09-audio.md) | [媒体传输](../../build/test-audio.cpp) · [帧率策略](../../host/src/shared.rs) · [播放缓冲](../../core/src/audio/player.rs) · [声音界面](../../build/test-audio-ui.py) | H.264 和 H.265 分片丢失、乱序与关键帧恢复，慢订阅者、音源切换和授权撤销 |
-| [文件](../design/11-transfer.md)与[存储](../design/12-storage.md) | [文件流测试](../../core/src/chat/tests/stream.rs) · [存储测试](../../core/src/storage/tests.rs) | 窗口推进、异常中止、历史迁移与恢复 |
+| [文件](../design/11-transfer.md)与[存储](../design/12-storage.md) | [双机测速](file-transfer.md) · [聊天文件流](../../core/src/chat/tests/stream.rs) · [远控文件流](../../core/src/chat/transfer/desktop/tests.rs) · [存储测试](../../core/src/storage/tests.rs) | 窗口推进、通道协商、取消、异常中止、历史迁移与恢复 |
 | 双平台主窗口 | [页面交互](../../build/test-conversations.cjs) · [Linux WebKitGTK](../../build/test-tauri-linux.sh) · [原生会话](../../build/test-tauri-viewer.py) | 访问配置、锁屏、长期密码、首帧和退出 |
 | [系统服务](../design/14-platform.md) | [Windows 控制台](../../build/test-session-service.cpp) · [Deepin 登录](../../build/test-login.py) | 密码及设备独立授权、配置更新、用户切换、旧代理退出 |
 | [更新](../design/15-update.md) | [Windows](../../build/test-windows-update.ps1) · [Deepin](../../build/test-update.py) | 错误包、文件冲突、安装失败 |

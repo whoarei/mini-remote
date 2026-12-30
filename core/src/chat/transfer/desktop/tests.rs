@@ -17,6 +17,9 @@ fn packet(job: &Transfer) -> Packet {
         match next(job) {
             Update::Progress(p) => assert!(p.bytes <= p.size && p.percent() < 100),
             Update::Send(packet) => {
+                if let Some(bytes) = packet.binary().unwrap() {
+                    return Packet::from_binary(&bytes).unwrap();
+                }
                 let data = serde_json::to_vec(&Msg::Files { packet }).unwrap();
                 assert!(data.len() <= 8192);
                 let Msg::Files { packet } = serde_json::from_slice(&data).unwrap() else {
@@ -30,11 +33,172 @@ fn packet(job: &Transfer) -> Packet {
 }
 
 #[test]
+fn binary_frames_are_scoped_bounded_and_not_json() -> Result<()> {
+    let block = SCOPE.packet(Wire::Binary {
+        frame: vec![DATA; MAX_FRAME - SCOPE_BYTES],
+    });
+    let raw = block.binary()?.unwrap();
+    assert_eq!(raw.len(), MAX_FRAME);
+    let decoded = Packet::from_binary(&raw)?;
+    assert_eq!(decoded.scope, SCOPE);
+    assert_eq!(decoded.binary()?.unwrap(), raw);
+    assert!(serde_json::to_vec(&block).is_err());
+    assert!(serde_json::from_str::<Wire>(r#"{"kind":"binary","frame":[0]}"#).is_err());
+    assert!(Packet::from_binary(&raw[..SCOPE_BYTES + HEADER - 1]).is_err());
+    let mut bad = raw.clone();
+    bad[8..12].fill(0);
+    assert!(Packet::from_binary(&bad).is_err());
+    let mut bad = raw.clone();
+    bad[SCOPE_BYTES] = 1;
+    assert!(Packet::from_binary(&bad).is_err());
+    let mut bad = raw;
+    bad.push(0);
+    assert!(Packet::from_binary(&bad).is_err());
+    Ok(())
+}
+
+#[test]
+fn tcp_grants_are_bounded_and_never_sent_as_json() -> Result<()> {
+    let grant = SCOPE.packet(Wire::Grant {
+        index: 2,
+        offset: CHUNK as u64,
+    });
+    assert!(serde_json::to_vec(&grant).is_err());
+    let mut data = grant.binary()?.unwrap();
+    assert_eq!(data.len(), SCOPE_BYTES + HEADER);
+    assert!(
+        matches!(Packet::from_binary(&data)?.event, Wire::Grant{index:2,offset} if offset==CHUNK as u64)
+    );
+    data.push(0);
+    assert!(Packet::from_binary(&data).is_err());
+    Ok(())
+}
+
+#[test]
+fn cancel_binary_copy_does_not_commit_a_partial_file() -> Result<()> {
+    let dest = tempfile::tempdir()?;
+    let dir = dest.path().to_owned();
+    let offer = SCOPE.packet(Wire::Offer {
+        mode: Mode::Copy,
+        items: vec![("copy".into(), WINDOW)],
+    });
+    let rx = Transfer::accept_in(offer, move || Ok(dir))?;
+    assert!(matches!(packet(&rx).event, Wire::Grant { offset: 0, .. }));
+    for i in 0..8_u64 {
+        let mut frame = vec![0; HEADER + CHUNK];
+        frame[9..HEADER].copy_from_slice(&(i * CHUNK as u64).to_be_bytes());
+        assert!(rx.push(SCOPE.packet(Wire::Binary { frame })));
+    }
+    assert!(matches!(packet(&rx).event,Wire::Grant{offset,..} if offset==super::super::ACK));
+    rx.shutdown();
+    assert!(fs::read_dir(dest.path())?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn binary_paste_runs_across_windows_and_file_boundaries() -> Result<()> {
+    let src = tempfile::tempdir()?;
+    let dst = tempfile::tempdir()?;
+    let mut paths = vec![];
+    for (name, size) in [
+        ("many", CHUNK * (MAX_IN_FLIGHT * 2 + 1) + 23),
+        ("exact", CHUNK),
+        ("empty", 0),
+    ] {
+        let path = src.path().join(name);
+        fs::write(&path, vec![0x9b; size])?;
+        paths.push(path);
+    }
+    let tx = Transfer::send(SCOPE, Mode::Paste, paths.clone())?;
+    let dir = dst.path().to_owned();
+    let rx = Transfer::accept_in(packet(&tx), move || Ok(dir))?;
+    let mut blocks = 0;
+    let mut peak = 0;
+    let mut saved = None;
+    let mut acknowledged = 0;
+    let begin = Instant::now();
+    while saved.is_none() {
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        match rx.output.try_recv() {
+            Ok(Update::Send(grant)) => {
+                let Wire::Grant { offset, .. } = grant.event else {
+                    panic!()
+                };
+                if offset == 0 {
+                    blocks = 0;
+                }
+                acknowledged = offset;
+                assert!(tx.push(grant));
+            }
+            Ok(Update::Saved(paths)) => saved = Some(paths),
+            Ok(Update::Progress(_)) | Err(TryRecvError::Empty) => {}
+            _ => panic!("receiver failed"),
+        }
+        match tx.output.try_recv() {
+            Ok(Update::Send(block)) => {
+                let bytes = block.binary()?.unwrap();
+                assert!(bytes.len() <= MAX_FRAME);
+                if blocks == 0 {
+                    let mut late = Packet::from_binary(&bytes)?;
+                    late.scope.token -= 1;
+                    assert!(rx.push(late));
+                }
+                assert!(rx.push(Packet::from_binary(&bytes)?));
+                blocks += 1;
+                peak = peak.max(blocks * CHUNK as u64 - acknowledged);
+            }
+            Ok(Update::Progress(_)) | Err(TryRecvError::Empty) => {}
+            _ => panic!("sender failed"),
+        }
+        std::thread::yield_now();
+    }
+    assert!(peak <= WINDOW);
+    let saved = saved.unwrap();
+    assert_eq!(saved.len(), paths.len());
+    for (a, b) in paths.iter().zip(&saved) {
+        assert_eq!(fs::read(a)?, fs::read(b)?);
+    }
+    assert!(tx.push(SCOPE.packet(Wire::Done { pasted: true })));
+    assert!(matches!(next(&tx), Update::Finished { pasted: true }));
+    Ok(())
+}
+
+#[test]
+fn binary_rejects_wrong_lane_offset_and_digest() -> Result<()> {
+    for kind in 0..3 {
+        let dst = tempfile::tempdir()?;
+        let dir = dst.path().to_owned();
+        let offer = SCOPE.packet(Wire::Offer {
+            mode: Mode::Copy,
+            items: vec![("received".into(), 1)],
+        });
+        let rx = Transfer::accept_in(offer, move || Ok(dir))?;
+        assert!(matches!(packet(&rx).event, Wire::Grant { offset: 0, .. }));
+        let mut frame = vec![0; HEADER + 1 + 32];
+        if kind == 1 {
+            frame[HEADER - 1] = 1;
+        }
+        let event = if kind == 0 {
+            Wire::Grant {
+                index: 0,
+                offset: 0,
+            }
+        } else {
+            Wire::Binary { frame }
+        };
+        assert!(rx.push(SCOPE.packet(event)));
+        assert!(matches!(next(&rx), Update::Stopped { failed: true }));
+        assert!(fs::read_dir(dst.path())?.next().is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn window_and_final_digest_across_file_boundaries() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("in");
     fs::create_dir(&dir)?;
-    let bytes = vec![0xab; CHUNK * 10 + 257];
+    let bytes = vec![0xab; WINDOW as usize + 257];
     let file = tmp.path().join("报告.bin");
     let empty = tmp.path().join("空.txt");
     fs::write(&file, &bytes)?;
@@ -45,21 +209,22 @@ fn window_and_final_digest_across_file_boundaries() -> Result<()> {
     let dest = dir.clone();
     let receiver = Transfer::accept_in(offer, move || Ok(dest))?;
     assert!(sender.push(packet(&receiver)));
-    for _ in 0..6 {
+    for _ in 0..MAX_IN_FLIGHT {
         assert!(receiver.push(packet(&sender)));
     }
     assert!(sender
         .output
         .recv_timeout(Duration::from_millis(20))
         .is_err());
-    for _ in 0..3 {
-        assert!(sender.push(packet(&receiver)));
-    }
-    for _ in 0..5 {
-        assert!(receiver.push(packet(&sender)));
-    }
-    for _ in 0..3 {
-        assert!(sender.push(packet(&receiver)));
+    assert!(sender.push(packet(&receiver)));
+    assert!(receiver.push(packet(&sender)));
+    loop {
+        let grant = packet(&receiver);
+        let second = matches!(grant.event, Wire::Grant { index: 1, .. });
+        assert!(sender.push(grant));
+        if second {
+            break;
+        }
     }
     assert!(receiver.push(packet(&sender)));
     let Update::Saved(paths) = next(&receiver) else {
@@ -159,8 +324,8 @@ fn damaged_or_cancelled_download_never_commits() -> Result<()> {
         };
         assert!(receiver.push(stale.cancel(false)));
         if !cancel {
-            let data = BASE64_STANDARD.encode([0; HEADER + 1 + 32]);
-            assert!(receiver.push(SCOPE.packet(Wire::Block { data })));
+            let frame = vec![0; HEADER + 1 + 32];
+            assert!(receiver.push(SCOPE.packet(Wire::Binary { frame })));
             assert!(matches!(next(&receiver), Update::Stopped { failed: true }));
         }
         drop(receiver);

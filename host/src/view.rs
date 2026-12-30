@@ -204,10 +204,11 @@ fn show_file(panel: Option<crate::file_viewer::Panel>) -> Result<()> {
 }
 
 fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
+    let mut file_ready = peer.files();
     packet(
         b'J',
         &serde_json::to_vec(
-            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes,"picture_controls":peer.picture_controls,"input_control":peer.input_control,"files":peer.files,"file_drops":peer.file_drops}),
+            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes,"picture_controls":peer.picture_controls,"input_control":peer.input_control,"files":file_ready,"file_drops":file_ready}),
         )?,
     )?;
     let (tx, rx) = sync_channel(64);
@@ -249,6 +250,10 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
     let mut copy = None::<(Scope, Instant)>;
     loop {
         peer.pump().context("远端连接已关闭")?;
+        if file_ready && !peer.files() {
+            file_ready = false;
+            packet(b'J', br#"{"t":"file_unavailable"}"#)?;
+        }
         audio.pump(&peer);
         ensure!(
             pong.elapsed() < Duration::from_secs(6)
@@ -271,7 +276,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                 }
                 Ok(ViewerInput::Local(FileInput::Drag { scope })) => {
                     if shared
-                        && peer.file_drops
+                        && peer.files()
                         && files.scope().is_none()
                         && scope.matches(selection.0, selection.1, owner)
                     {
@@ -289,16 +294,16 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                 })) => {
                     use mini_core::files::Mode;
                     if shared
-                        && peer.files
+                        && peer.files()
                         && files.scope().is_none()
                         && scope.matches(selection.0, selection.1, owner)
                     {
-                        let mode = match (drop, position, peer.file_drops) {
-                            (true, Some((screen, x, y)), true) => Mode::DropAt { screen, x, y },
+                        let mode = match (drop, position) {
+                            (true, Some((screen, x, y))) => Mode::DropAt { screen, x, y },
                             (true, ..) => Mode::Drop,
                             _ => Mode::Paste,
                         };
-                        show_file(Some(files.upload(scope, mode, paths)))?;
+                        show_file(Some(files.upload(&peer, scope, mode, paths)))?;
                     }
                     continue;
                 }
@@ -337,7 +342,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     lease,
                     ..
                 } if peer.text && (!op.shortcut() || peer.clipboard_keys) => {
-                    if op == mini_core::TextOp::Copy && peer.files && shared && lease == owner {
+                    if op == mini_core::TextOp::Copy && peer.files() && shared && lease == owner {
                         copy = Some((
                             Scope {
                                 epoch,
@@ -364,7 +369,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
         for _ in 0..32 {
             let Some(m) = peer.receive()? else { break };
             if let Msg::Files { packet } = m {
-                if peer.files {
+                if peer.files() {
                     let allow = shared
                         && packet.scope.matches(selection.0, selection.1, owner)
                         && copy.is_some_and(|(scope, start)| {

@@ -17,6 +17,63 @@ extern "C" {
 }
 
 pub(super) const LIMIT: usize = 128 * 1024;
+// A leading zero cannot start a JSON command. The only alternate record
+// is a local peer id followed by the exact scoped RTC binary block.
+pub(super) trait PipeMessage: serde::de::DeserializeOwned + Serialize {
+    fn file(&self) -> Option<(u64, &mini_core::files::Packet)> {
+        None
+    }
+    fn from_file(_: u64, _: mini_core::files::Packet) -> Result<Self> {
+        anyhow::bail!("unexpected file before desktop registration")
+    }
+    fn encode(&self) -> Result<Vec<u8>> {
+        if let Some((id, packet)) = self.file() {
+            if let Some(block) = packet.binary()? {
+                let mut data = Vec::with_capacity(9 + block.len());
+                data.push(0);
+                data.extend_from_slice(&id.to_be_bytes());
+                data.extend(block);
+                return Ok(data);
+            }
+        }
+        Ok(serde_json::to_vec(self)?)
+    }
+    fn decode(data: &[u8]) -> Result<Self> {
+        if data.first() == Some(&0) {
+            ensure!(data.len() > 9);
+            return Self::from_file(
+                u64::from_be_bytes(data[1..9].try_into()?),
+                mini_core::files::Packet::from_binary(&data[9..])?,
+            );
+        }
+        Ok(serde_json::from_slice(data)?)
+    }
+}
+impl PipeMessage for Intro {}
+impl PipeMessage for Notice {
+    fn file(&self) -> Option<(u64, &mini_core::files::Packet)> {
+        if let Self::Files(id, packet, None) = self {
+            Some((*id, packet))
+        } else {
+            None
+        }
+    }
+    fn from_file(id: u64, packet: mini_core::files::Packet) -> Result<Self> {
+        Ok(Self::Files(id, packet, None))
+    }
+}
+impl PipeMessage for Command {
+    fn file(&self) -> Option<(u64, &mini_core::files::Packet)> {
+        if let Self::Files(id, packet) = self {
+            Some((*id, packet))
+        } else {
+            None
+        }
+    }
+    fn from_file(id: u64, packet: mini_core::files::Packet) -> Result<Self> {
+        Ok(Self::Files(id, packet))
+    }
+}
 pub(super) struct Pipe(Vec<u8>);
 impl Default for Pipe {
     fn default() -> Self {
@@ -28,18 +85,18 @@ impl Pipe {
         ensure!(unsafe { win_bridge_attach() }, "远控服务暂不可用");
         Ok(Self::default())
     }
-    pub fn read<T: serde::de::DeserializeOwned>(&mut self) -> Result<Option<T>> {
+    pub fn read<T: PipeMessage>(&mut self) -> Result<Option<T>> {
         let n = unsafe { win_bridge_read(self.0.as_mut_ptr(), LIMIT as u32) };
         ensure!(n >= 0, "desktop pipe closed");
         if n == 0 {
             return Ok(None);
         }
-        let message = serde_json::from_slice(&self.0[..n as usize]);
+        let message = T::decode(&self.0[..n as usize]);
         self.0[..n as usize].fill(0);
         Ok(Some(message?))
     }
-    pub fn write(&self, value: &impl Serialize) -> Result<()> {
-        let data = serde_json::to_vec(value)?;
+    pub fn write(&self, value: &impl PipeMessage) -> Result<()> {
+        let data = value.encode()?;
         ensure!(
             data.len() <= LIMIT && unsafe { win_bridge_write(data.as_ptr(), data.len() as u32) },
             "desktop pipe write failed"
@@ -129,6 +186,7 @@ pub(super) struct Once {
 }
 
 pub(crate) struct Ui {
+    pub(crate) tcp_files: AtomicBool,
     pub(super) session: u32,
     pub(super) clipboard: AtomicBool,
     pub(super) live: AtomicBool,
@@ -239,6 +297,7 @@ impl DesktopLink {
         let (tx, events) = mpsc::sync_channel(128);
         let (responses, rx) = mpsc::sync_channel(32);
         let ui = Arc::new(Ui {
+            tcp_files: AtomicBool::new(false),
             session,
             clipboard: AtomicBool::new(false),
             live: AtomicBool::new(true),
@@ -296,6 +355,10 @@ impl DesktopLink {
             Command::Action(line) => {
                 ensure!(line.len() <= 100);
                 match line.as_str() {
+                    "FILE_TCP 1" => {
+                        self.ui.status("FILE_TCP 1".into());
+                        self.ui.tcp_files.store(true, Ordering::Release);
+                    }
                     "CLIPBOARD ON" | "CLIPBOARD OFF" => {
                         self.ui
                             .clipboard
@@ -360,6 +423,7 @@ impl DesktopLink {
 
 #[derive(Default)]
 pub(super) struct Bridge {
+    pub last_file: Option<Instant>,
     pipe: Option<Pipe>,
     pub link: Option<DesktopLink>,
     waiting: Option<Instant>,
@@ -444,6 +508,9 @@ impl Bridge {
             let Some(cmd) = pipe.read::<Command>()? else {
                 break;
             };
+            if matches!(cmd, Command::Files(..)) {
+                self.last_file = Some(Instant::now());
+            }
             // Stopping to edit settings does not revoke a trusted device.
             if matches!(&cmd, Command::Action(line) if line == "UPDATE_STOP") {
                 for id in link.members.keys() {
@@ -482,6 +549,7 @@ impl Bridge {
                 }
             }
             if let Notice::Files(user, packet, _) = &event {
+                self.last_file = Some(Instant::now());
                 if !matches!(packet.event, mini_core::files::Wire::Cancel { .. })
                     && (!link.ui.clipboard.load(Ordering::Acquire)
                         || !crate::control::pending_text_allowed(*user, packet.scope.lease))

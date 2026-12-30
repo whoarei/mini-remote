@@ -185,7 +185,15 @@ fn session(
             && control.admission == access::desktop_state()
     };
     let identity = link.identity();
-    let peer = Peer::connect_while(link, true, ip, remote, running)?;
+    #[cfg(windows)]
+    let tcp_files = !unattended()
+        || control
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.tcp_files.load(Ordering::Acquire));
+    #[cfg(unix)]
+    let tcp_files = true;
+    let peer = Peer::connect_with_files(link, true, ip, remote, tcp_files, running)?;
     control.signaling.lock().unwrap().take();
     if screen.is_none() && !peer.input_control {
         return upgrade_notice(&peer, running);
@@ -617,7 +625,7 @@ fn stream_layout(
                 can_input && !desktop.locked && permit.is_some(),
             )?;
         }
-        let file_ready = peer.files
+        let file_ready = peer.files()
             && !waiting
             && can_input
             && clipboard_state == Some(true)
@@ -642,7 +650,18 @@ fn stream_layout(
                     packet: scope.cancel(false),
                 })?;
             } else {
-                for _ in 0..6 {
+                let budget = if files.sending() {
+                    peer.file_budget()
+                } else {
+                    8
+                };
+                if budget == 0 && files.timed_out() {
+                    files.stop();
+                    peer.send(&Msg::Files {
+                        packet: scope.cancel(true),
+                    })?;
+                }
+                for _ in 0..budget {
                     let Some(packet) = files.next(
                         #[cfg(unix)]
                         d,
@@ -735,7 +754,7 @@ fn stream_layout(
                         m.poll(peer, d)?;
                     }
                 }
-                Msg::Files { packet } if peer.files => {
+                Msg::Files { packet } if peer.files() => {
                     use mini_core::files::{Mode, Wire};
                     let scope = packet.scope;
                     let mut permit = member.as_ref().and_then(|m| m.permit(Some(scope.lease)));
@@ -744,10 +763,7 @@ fn stream_layout(
                         || scope.id != selected
                         || permit.is_none()
                     {
-                        if matches!(packet.event, Wire::RequestDrag {})
-                            && peer.file_drops
-                            && permit.is_some()
-                        {
+                        if matches!(packet.event, Wire::RequestDrag {}) && permit.is_some() {
                             d.release();
                             if let Some(p) = permit.as_mut() {
                                 p.record(d);
@@ -761,7 +777,7 @@ fn stream_layout(
                         continue;
                     }
                     let point = match packet.event {
-                        Wire::RequestDrag {} if peer.file_drops => {
+                        Wire::RequestDrag {} => {
                             let origin = drag_origin.take().filter(|(e, id, lease, _)| {
                                 d.left_held() && scope.matches(*e, *id, *lease)
                             });
@@ -788,7 +804,7 @@ fn stream_layout(
                         Wire::Offer {
                             mode: Mode::DropAt { screen, x, y },
                             ..
-                        } if peer.file_drops => {
+                        } => {
                             let Some(display) = d.list.iter().find(|display| {
                                 display.id == screen && (screen == selected || (view == 0 && dual))
                             }) else {
@@ -799,9 +815,8 @@ fn stream_layout(
                             };
                             Some(display.map(x, y))
                         }
-                        Wire::RequestDrag {}
-                        | Wire::Offer {
-                            mode: Mode::DropAt { .. } | Mode::DragOut,
+                        Wire::Offer {
+                            mode: Mode::DragOut,
                             ..
                         } => continue,
                         _ => None,
@@ -1025,8 +1040,7 @@ fn stream_layout(
                     if !*paused && !input::editing() && !desktop.transitioning && active() {
                         if let Some(target) = d.mouse(id, x, y, button, down)? {
                             if button == 1 {
-                                let candidate =
-                                    down && d.left_held() && peer.file_drops && file_ready;
+                                let candidate = down && d.left_held() && file_ready;
                                 #[cfg(windows)]
                                 let candidate = candidate && d.file_surface(target);
                                 drag_origin = candidate.then_some((epoch, id, lease, target));

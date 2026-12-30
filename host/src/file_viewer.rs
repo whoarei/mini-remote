@@ -89,7 +89,7 @@ impl Viewer {
     }
 
     pub fn drag_out(&mut self, peer: &Peer, scope: Scope, _point: (i32, i32)) -> Result<Panel> {
-        anyhow::ensure!(peer.file_drops && self.scope().is_none());
+        anyhow::ensure!(peer.files() && self.scope().is_none());
         #[cfg(windows)]
         let folder = {
             // Resolve now, not after the transfer or a tab switch. This
@@ -112,8 +112,11 @@ impl Viewer {
         Ok(Panel::new(scope, Mode::DragOut, "正在识别拖出的文件"))
     }
 
-    pub fn upload(&mut self, scope: Scope, mode: Mode, paths: Vec<PathBuf>) -> Panel {
+    pub fn upload(&mut self, peer: &Peer, scope: Scope, mode: Mode, paths: Vec<PathBuf>) -> Panel {
         let mut panel = Panel::new(scope, mode, "正在准备发送");
+        if !peer.files() {
+            return Panel::stopped(scope, mode, true);
+        }
         match Transfer::send(scope, mode, paths) {
             Ok(job) => self.job = Some(job),
             Err(_) => {
@@ -159,7 +162,7 @@ impl Viewer {
                     mode: Mode::DragOut,
                     ..
                 }
-            ) || !peer.file_drops
+            ) || !peer.files()
             {
                 return self.stop(peer, true);
             }
@@ -213,6 +216,9 @@ impl Viewer {
     }
 
     pub fn poll(&mut self, peer: &Peer) -> Result<Option<Panel>> {
+        if !peer.files() && self.scope().is_some() {
+            return self.stop(peer, true);
+        }
         if self
             .drag
             .as_ref()
@@ -225,7 +231,15 @@ impl Viewer {
         };
         let (scope, mode) = (job.scope, job.mode);
         let mut panel = Panel::new(scope, mode, "");
-        for _ in 0..8 {
+        let budget = if mode.download() {
+            8
+        } else {
+            peer.file_budget()
+        };
+        if budget == 0 && job.timed_out() {
+            return self.stop(peer, true);
+        }
+        for _ in 0..budget {
             match job.poll() {
                 None => break,
                 Some(Update::Send(packet)) => peer.send(&Msg::Files { packet })?,

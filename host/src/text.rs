@@ -264,7 +264,7 @@ impl Transfer {
             });
             println!(
                 "CLIP {token} {_user} {}",
-                if op == TextOp::Copy && peer.files {
+                if op == TextOp::Copy && peer.files() {
                     r#"["copy_files",""]"#.to_string()
                 } else {
                     serde_json::to_string(&(op, value))?
@@ -288,7 +288,7 @@ impl Transfer {
             return Ok(());
         };
         let value = if ready && allowed() && p.epoch == epoch && p.display == id {
-            match p.copy.poll(peer.files) {
+            match p.copy.poll(peer.files()) {
                 std::task::Poll::Pending => return Ok(()),
                 std::task::Poll::Ready(v) => v,
             }
@@ -299,7 +299,7 @@ impl Transfer {
         let request = p.request;
         match value {
             Some(Copied::Text(v)) if allowed() => result(peer, request, "ok", v),
-            Some(Copied::Files(paths)) if allowed() && peer.files => {
+            Some(Copied::Files(paths)) if allowed() && peer.files() => {
                 if p.scope().is_some_and(|s| files.copy(s, paths)) {
                     Ok(())
                 } else {
@@ -359,7 +359,7 @@ impl Transfer {
         let data = match data {
             Copied::Files(paths) => {
                 if ok
-                    && peer.files
+                    && peer.files()
                     && p.op == TextOp::Copy
                     && p.armed
                     && p.scope().is_some_and(|s| files.copy(s, paths))

@@ -76,6 +76,12 @@ pub(crate) struct Host {
 }
 
 impl Host {
+    pub fn sending(&self) -> bool {
+        self.active.as_ref().is_some_and(|job| job.mode.download())
+    }
+    pub fn timed_out(&self) -> bool {
+        self.active.as_ref().is_some_and(Transfer::timed_out)
+    }
     pub fn grabbing(&self) -> bool {
         #[cfg(unix)]
         return self.grab.is_some();

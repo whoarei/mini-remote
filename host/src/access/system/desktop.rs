@@ -15,6 +15,7 @@ struct Worker {
     host: Option<String>,
     owner: String,
     clipboard: bool,
+    tcp_files: bool,
     copy: Option<(u64, u64, FreshCopy, Option<Scope>)>,
     files: BTreeMap<u64, crate::files::Host>,
     audio: BTreeMap<u64, Audio>,
@@ -48,6 +49,9 @@ impl Worker {
     }
     fn receive(&mut self, event: Notice) -> Result<bool> {
         match event {
+            Notice::Status(line) if line == "FILE_TCP 1" => {
+                self.tcp_files = true;
+            }
             Notice::Status(line) => {
                 ensure!(!line.contains(['\r', '\n']));
                 if let Some(id) = line.strip_prefix("LEFT ") {
@@ -76,7 +80,10 @@ impl Worker {
                     .write(&Command::Action(format!("{result} {serial}")))?;
             }
             Notice::Files(user, packet, point) => {
-                if self.clipboard && active() && !crate::input::editing() {
+                if !self.tcp_files {
+                    self.pipe
+                        .write(&Command::Files(user, packet.scope.cancel(true)))?;
+                } else if self.clipboard && active() && !crate::input::editing() {
                     ensure!(self.files.contains_key(&user) || self.files.len() < MAX_PEERS);
                     let host = self.files.entry(user).or_default();
                     if let Some(reply) = host.receive(packet, user, point) {
@@ -102,7 +109,7 @@ impl Worker {
                     && self.copy.is_none()
                 {
                     if let Some(copy) = crate::text::FreshCopy::start() {
-                        self.copy = Some((user, serial, copy, files));
+                        self.copy = Some((user, serial, copy, files.filter(|_| self.tcp_files)));
                         return Ok(true);
                     }
                 }
@@ -209,7 +216,7 @@ impl Worker {
                 self.files.clear();
             }
             for (&user, host) in &mut self.files {
-                for _ in 0..6 {
+                for _ in 0..16 {
                     let Some(packet) = host.next() else { break };
                     self.pipe.write(&Command::Files(user, packet))?;
                 }
@@ -268,11 +275,15 @@ pub fn desktop(ip: Ipv4Addr) -> Result<()> {
         name: local.name,
         mode,
     })?;
+    // The registration schema is strict on old services. Negotiate the
+    // binary pipe separately so text and input keep working across upgrades.
+    pipe.write(&Command::Action("FILE_TCP 1".into()))?;
     Worker {
         pipe,
         host,
         owner,
         clipboard: false,
+        tcp_files: false,
         copy: None,
         files: BTreeMap::new(),
         audio: BTreeMap::new(),

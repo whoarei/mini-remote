@@ -1,10 +1,8 @@
-//! A single batch per interactive desktop. Local paths never cross the wire.
-//! Reuse the chat file codec, digest and no-clobber commit, with a smaller
-//! window to leave room for input and heartbeats on the reliable RTC stream.
-use super::{storage, Job, DATA, HEADER};
+//! A single authorized batch. Only metadata travels on WebRTC control.
+//! TCP and the local Windows pipe use the same scoped binary records.
+use super::{storage, Job, CHUNK, DATA, HEADER, WINDOW};
 use crate::chat::MAX_FILES;
 use anyhow::{ensure, Context, Result};
-use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -17,8 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CHUNK: usize = 5 * 1024;
-const CREDIT: u64 = 6 * CHUNK as u64;
+const SCOPE_BYTES: usize = 3 * 4 + 8;
+const GRANT: u8 = 1;
+pub const MAX_FRAME: usize = SCOPE_BYTES + HEADER + CHUNK + 32;
+pub const MAX_IN_FLIGHT: usize = WINDOW as usize / CHUNK;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The same destination is used by the chat UI and the two desktop workers.
@@ -90,6 +90,61 @@ pub struct Packet {
     pub event: Wire,
 }
 
+impl Packet {
+    /// Scope is part of every binary frame. An old block can arrive after a
+    /// cancellation on the other stream. Never infer its scope from the UI.
+    pub fn binary(&self) -> Result<Option<Vec<u8>>> {
+        let mut bytes = match &self.event {
+            Wire::Binary { frame } => {
+                ensure!(
+                    (HEADER..=MAX_FRAME - SCOPE_BYTES).contains(&frame.len()) && frame[0] == DATA
+                );
+                Vec::with_capacity(SCOPE_BYTES + frame.len())
+            }
+            Wire::Grant { .. } => Vec::with_capacity(SCOPE_BYTES + HEADER),
+            _ => return Ok(None),
+        };
+        bytes.extend_from_slice(&self.scope.epoch.to_be_bytes());
+        bytes.extend_from_slice(&self.scope.id.to_be_bytes());
+        bytes.extend_from_slice(&self.scope.lease.to_be_bytes());
+        bytes.extend_from_slice(&self.scope.token.to_be_bytes());
+        match &self.event {
+            Wire::Binary { frame } => bytes.extend_from_slice(frame),
+            Wire::Grant { index, offset } => {
+                bytes.push(GRANT);
+                bytes.extend_from_slice(&(*index as u64).to_be_bytes());
+                bytes.extend_from_slice(&offset.to_be_bytes());
+            }
+            _ => unreachable!(),
+        }
+        Ok(Some(bytes))
+    }
+
+    pub fn from_binary(bytes: &[u8]) -> Result<Self> {
+        ensure!((SCOPE_BYTES + HEADER..=MAX_FRAME).contains(&bytes.len()));
+        let scope = Scope {
+            epoch: u32::from_be_bytes(bytes[0..4].try_into()?),
+            id: u32::from_be_bytes(bytes[4..8].try_into()?),
+            lease: u32::from_be_bytes(bytes[8..12].try_into()?),
+            token: u64::from_be_bytes(bytes[12..20].try_into()?),
+        };
+        ensure!(scope.lease != 0);
+        let body = &bytes[SCOPE_BYTES..];
+        let index = usize::try_from(u64::from_be_bytes(body[1..9].try_into()?))?;
+        ensure!(index < MAX_FILES);
+        Ok(scope.packet(match body[0] {
+            DATA => Wire::Binary {
+                frame: body.to_vec(),
+            },
+            GRANT if body.len() == HEADER => Wire::Grant {
+                index,
+                offset: u64::from_be_bytes(body[9..HEADER].try_into()?),
+            },
+            _ => anyhow::bail!("invalid file record"),
+        }))
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Wire {
@@ -100,12 +155,15 @@ pub enum Wire {
         mode: Mode,
         items: Vec<(String, u64)>,
     },
+    #[serde(skip)]
     Grant {
         index: usize,
         offset: u64,
     },
-    Block {
-        data: String,
+    // Not a JSON message, including on the Windows desktop pipe.
+    #[serde(skip)]
+    Binary {
+        frame: Vec<u8>,
     },
     Done {
         pasted: bool,
@@ -213,6 +271,9 @@ struct Worker {
 }
 
 impl Transfer {
+    pub fn timed_out(&self) -> bool {
+        self.last.elapsed() >= TIMEOUT
+    }
     /// A viewer process exits immediately after its RTC loop. Give the disk
     /// worker a bounded chance to unlink its temporary file before that exit.
     pub fn shutdown(self) {
@@ -230,10 +291,10 @@ impl Transfer {
         scope: Scope,
         mode: Mode,
         run: impl FnOnce(&Worker) -> Result<Update> + Send + 'static,
-    ) -> Result<Self> {
+    ) -> Result<Transfer> {
         ensure!(scope.lease != 0);
-        let (input, rx) = sync_channel(16);
-        let (tx, output) = sync_channel(16);
+        let (input, rx) = sync_channel(MAX_IN_FLIGHT + 2);
+        let (tx, output) = sync_channel(MAX_IN_FLIGHT + 2);
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker = Worker {
             scope,
@@ -247,7 +308,7 @@ impl Transfer {
                 let update = run(&worker).unwrap_or(Update::Stopped { failed: true });
                 let _ = worker.emit(update);
             })?;
-        Ok(Self {
+        Ok(Transfer {
             scope,
             mode,
             input,
@@ -257,7 +318,7 @@ impl Transfer {
         })
     }
 
-    pub fn send(scope: Scope, mode: Mode, paths: Vec<PathBuf>) -> Result<Self> {
+    pub fn send(scope: Scope, mode: Mode, paths: Vec<PathBuf>) -> Result<Transfer> {
         ensure!((1..=MAX_FILES).contains(&paths.len()));
         Self::start(scope, mode, move |worker| worker.send(mode, paths))
     }
@@ -265,7 +326,7 @@ impl Transfer {
     pub fn drag_source(
         scope: Scope,
         selection: impl FnOnce() -> Result<Vec<PathBuf>> + Send + 'static,
-    ) -> Result<Self> {
+    ) -> Result<Transfer> {
         Self::start(scope, Mode::DragOut, move |worker| {
             let paths = selection()?;
             ensure!((1..=MAX_FILES).contains(&paths.len()));
@@ -273,14 +334,14 @@ impl Transfer {
         })
     }
 
-    pub fn accept(packet: Packet) -> Result<Self> {
+    pub fn accept(packet: Packet) -> Result<Transfer> {
         Self::accept_in(packet, || receive_folder(true))
     }
 
     pub fn accept_in(
         packet: Packet,
         directory: impl FnOnce() -> Result<PathBuf> + Send + 'static,
-    ) -> Result<Self> {
+    ) -> Result<Transfer> {
         let Wire::Offer { mode, items } = packet.event else {
             anyhow::bail!("missing offer")
         };
@@ -306,7 +367,7 @@ impl Transfer {
                 self.last = Instant::now();
                 Some(update)
             }
-            Err(TryRecvError::Empty) if self.last.elapsed() < TIMEOUT => None,
+            Err(TryRecvError::Empty) if !self.timed_out() => None,
             _ => Some(Update::Stopped { failed: true }),
         }
     }
@@ -351,7 +412,6 @@ impl Worker {
             let info = source.metadata()?;
             ensure!(info.is_file());
             let mut job = Job::new(name.to_owned(), info.len(), true)?;
-            job.chunk = CHUNK;
             job.source = Some(source);
             jobs.push(job);
         }
@@ -382,11 +442,9 @@ impl Worker {
             if index != 0 || offset > 0 {
                 reporter.report(self, index, completed, job)?;
             }
-            while !job.sent_final && job.offset < offset + CREDIT {
+            while job.writable() {
                 let block = job.next(&key, &|_| {})?.context("missing block")?;
-                self.write(Wire::Block {
-                    data: BASE64_STANDARD.encode(block),
-                })?;
+                self.write(Wire::Binary { frame: block })?;
             }
         }
     }
@@ -397,24 +455,15 @@ impl Worker {
         let request = serde_json::json!({"dir":dir});
         let mut saved = Vec::new();
         for (index, mut job) in jobs.into_iter().enumerate() {
-            job.chunk = CHUNK;
             job.destination = Some(storage::Destination::new(&request, &job.name)?);
             reporter.report(self, index, completed, &job)?;
             loop {
-                if job
-                    .confirmed
-                    .is_none_or(|base| job.offset - base >= 2 * CHUNK as u64)
-                {
-                    job.confirmed = Some(job.offset);
-                    self.write(Wire::Grant {
-                        index,
-                        offset: job.offset,
-                    })?;
+                if let Some(offset) = job.advance_window(false) {
+                    self.write(Wire::Grant { index, offset })?;
                 }
-                let Wire::Block { data } = self.read()? else {
+                let Wire::Binary { frame } = self.read()? else {
                     anyhow::bail!("invalid file block")
                 };
-                let frame = BASE64_STANDARD.decode(data)?;
                 ensure!(frame.len() >= HEADER && frame[0] == DATA);
                 ensure!(u64::from_be_bytes(frame[1..9].try_into()?) == index as u64);
                 let offset = u64::from_be_bytes(frame[9..HEADER].try_into()?);

@@ -176,18 +176,20 @@ def send(viewer, q, *, interactive=False):
     GLib.timeout_add(4000, finish, viewer, nonce, 'timeout')
     if not pending.current(viewer):
         finish(viewer, nonce, 'stale_frame')
-    elif op == 'paste' and viewer.files.supported:
+    elif op == 'paste':
         def selected(paths):
             if viewer.text_pending is not pending:
                 return
             if paths is None:
                 clipboard().request_text(lambda _, value, *args: submit(value))
+            elif not viewer.files.supported:
+                finish(viewer, nonce, 'file_unavailable')
             elif pending.current(viewer) and viewer.files.send(paths):
                 finish(viewer, nonce, 'ok', files=True)
             else:
                 finish(viewer, nonce, 'stale_frame')
         desktop_files.request_paths(clipboard(), selected)
-    elif op in ('push', 'paste'):
+    elif op == 'push':
         clipboard().request_text(lambda _, value, *args: submit(value))
     elif op == 'copy':
         # The user can switch back to a local editor before the reply. An
@@ -226,6 +228,8 @@ def finish(viewer, nonce, status, value='', *, files=False):
             viewer.send_key(scan, down)
     if status == 'ok':
         future.set_result(dict(accepted=True))
+    elif status == 'file_unavailable':
+        future.set_result(dict(error=status, message='远控文件通道不可用，请更新两端后重新直连'))
     elif status == 'disabled':
         future.set_result(dict(error='disabled', message='请在被控端开启共享剪贴板'))
     else:

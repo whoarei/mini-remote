@@ -268,11 +268,19 @@ pub fn run(
                     });
                 }
             }
-            thread::sleep(Duration::from_millis(if service.bridge.link.is_some() {
-                10
-            } else {
-                35
-            }));
+            thread::sleep(Duration::from_millis(
+                if service
+                    .bridge
+                    .last_file
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(80))
+                {
+                    1
+                } else if service.bridge.link.is_some() {
+                    10
+                } else {
+                    35
+                },
+            ));
         }
         if let Some(pending) = pending {
             let _ = pending.interrupt.shutdown(std::net::Shutdown::Both);

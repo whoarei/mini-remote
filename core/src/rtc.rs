@@ -37,8 +37,7 @@ fn check(n: i32) -> Result<i32> {
 const CURSOR_ATTRIBUTE: &str = "a=x-mini-cursor-shape:1";
 const VIRTUAL_ATTRIBUTE: &str = "a=x-mini-virtual:1";
 const CLIPBOARD_KEYS: &str = "a=x-mini-clipboard-keys:1";
-const DESKTOP_FILES: &str = "a=x-mini-desktop-files:1";
-const FILE_DROPS: &str = "a=x-mini-file-drop:1";
+const FILE_TCP: &str = "a=x-mini-file-tcp:1";
 const DESKTOP_PLATFORM: bool = cfg!(any(target_os = "linux", target_os = "windows"));
 
 fn supports_virtual(sdp: &str, modern: bool, handoff: bool, input_control: bool) -> bool {
@@ -55,8 +54,8 @@ fn supports_cursor(sdp: &str, view_only: bool) -> bool {
 fn supports_clipboard_keys(sdp: &str, text: bool, input_control: bool) -> bool {
     text && input_control && sdp.lines().any(|line| line == CLIPBOARD_KEYS)
 }
-fn supports_files(sdp: &str, modern: bool, clipboard_keys: bool) -> bool {
-    DESKTOP_PLATFORM && modern && clipboard_keys && sdp.lines().any(|line| line == DESKTOP_FILES)
+fn supports_files(sdp: &str, available: bool, clipboard_keys: bool) -> bool {
+    DESKTOP_PLATFORM && available && clipboard_keys && sdp.lines().any(|line| line == FILE_TCP)
 }
 fn clean_sdp(sdp: &str, ip: Ipv4Addr) -> Result<String> {
     let mut out = String::new();
@@ -157,8 +156,10 @@ pub struct Peer {
     adaptive: bool,
     pub text: bool,
     pub clipboard_keys: bool,
-    pub files: bool,
-    pub file_drops: bool,
+    #[cfg(any(windows, target_os = "linux"))]
+    file_tcp: Option<crate::signaling::files::FileTcp>,
+    #[cfg(any(windows, target_os = "linux"))]
+    last_input: std::cell::Cell<Option<Instant>>,
     pub audio: bool,
     pub handoff: bool,
     pub input_control: bool,
@@ -180,10 +181,20 @@ impl Peer {
         Self::connect_while(signal, host, ip, other, || true)
     }
     pub fn connect_while(
+        signal: Signal,
+        host: bool,
+        ip: Ipv4Addr,
+        other: Ipv4Addr,
+        running: impl Fn() -> bool,
+    ) -> Result<Self> {
+        Self::connect_with_files(signal, host, ip, other, true, running)
+    }
+    pub fn connect_with_files(
         mut signal: Signal,
         host: bool,
         ip: Ipv4Addr,
         other: Ipv4Addr,
+        tcp_files: bool,
         running: impl Fn() -> bool,
     ) -> Result<Self> {
         ensure!(running(), "connection cancelled");
@@ -205,8 +216,10 @@ impl Peer {
             view_only: signal.view_only,
             text: false,
             clipboard_keys: false,
-            files: false,
-            file_drops: false,
+            #[cfg(any(windows, target_os = "linux"))]
+            file_tcp: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            last_input: std::cell::Cell::new(None),
             audio: false,
             handoff: false,
             input_control: false,
@@ -230,6 +243,11 @@ impl Peer {
                 rand::random::<u32>() | 1,
             )
         })?;
+        #[cfg(any(windows, target_os = "linux"))]
+        let available = tcp_files && signal.supports_file_tcp();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let available = tcp_files && DESKTOP_PLATFORM;
+        let mut selected = false;
         let local = |s: &mut Signal| -> Result<()> {
             let mut b = vec![0; 65536];
             check(unsafe { mini_local(host as i32, b.as_mut_ptr(), b.len() as i32) })?;
@@ -251,8 +269,9 @@ impl Peer {
                 sdp.insert_str(at + 2, "a=x-mini-input-control:1\r\n");
                 if s.modern && DESKTOP_PLATFORM {
                     sdp.insert_str(at + 2, &format!("{VIRTUAL_ATTRIBUTE}\r\n"));
-                    sdp.insert_str(at + 2, &format!("{DESKTOP_FILES}\r\n"));
-                    sdp.insert_str(at + 2, &format!("{FILE_DROPS}\r\n"));
+                    if available {
+                        sdp.insert_str(at + 2, &format!("{FILE_TCP}\r\n"));
+                    }
                 }
                 sdp.insert_str(at + 2, "a=x-mini-text:1\r\n");
                 sdp.insert_str(at + 2, &format!("{CLIPBOARD_KEYS}\r\n"));
@@ -282,8 +301,7 @@ impl Peer {
             p.input_control =
                 !s.view_only && sdp.lines().any(|line| line == "a=x-mini-input-control:1");
             p.clipboard_keys = supports_clipboard_keys(&sdp, p.text, p.input_control);
-            p.files = supports_files(&sdp, s.modern, p.clipboard_keys);
-            p.file_drops = p.files && sdp.lines().any(|line| line == FILE_DROPS);
+            selected = supports_files(&sdp, available, p.clipboard_keys);
             p.virtual_display = supports_virtual(&sdp, s.modern, p.handoff, p.input_control);
             p.audio = !s.view_only && host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
             let text = CString::new(sdp)?;
@@ -299,12 +317,23 @@ impl Peer {
         }
         if let Some(socket) = bridge {
             p.tunnel = Some(Tunnel::start(signal, socket)?);
+        } else if selected {
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                match crate::signaling::files::FileTcp::start(signal) {
+                    Ok(link) => p.file_tcp = Some(link),
+                    Err(_) => {
+                        selected = false;
+                        log("file_tcp_unavailable", json!({}));
+                    }
+                }
+            }
         } else {
             drop(signal);
         }
         log(
             "sdp_ok",
-            json!({"elapsed_ms":begin.elapsed().as_millis(),"relay":p.tunnel.is_some()}),
+            json!({"elapsed_ms":begin.elapsed().as_millis(),"relay":p.tunnel.is_some(),"file_tcp":selected}),
         );
         // The viewer may wait up to 45 seconds for approval before receiving
         // the offer. Give ICE/DTLS its own budget after the SDP exchange.
@@ -404,13 +433,54 @@ impl Peer {
         let mut ts = 0;
         unsafe { mini_next(4, data.as_mut_ptr(), 1100, &mut ts).max(0) as usize }
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn files(&self) -> bool {
+        self.file_tcp.as_ref().is_some_and(|t| t.active())
+    }
+    /// The RTC loop only hands off bounded batches. TCP writes run elsewhere.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn file_budget(&self) -> usize {
+        let Some(link) = self.file_tcp.as_ref().filter(|c| c.active()) else {
+            return 0;
+        };
+        let slots = link.room().min(16);
+        if self
+            .last_input
+            .get()
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(120))
+        {
+            // Leave room in the physical uplink for input while the user
+            // is active, even though the two transports have separate queues.
+            slots.min(2)
+        } else {
+            slots
+        }
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    fn prioritize_input(&self, m: &Msg) {
+        if self.file_tcp.is_some()
+            && matches!(m, Msg::Mouse { .. } | Msg::Key { .. } | Msg::Release)
+        {
+            self.last_input.set(Some(Instant::now()));
+        }
+    }
     pub fn send(&self, m: &Msg) -> Result<()> {
         #[cfg(any(windows, target_os = "linux"))]
-        if matches!(m, Msg::Files { .. }) {
-            ensure!(
-                self.files && !self.view_only,
-                "file transfer not negotiated"
-            );
+        self.prioritize_input(m);
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Msg::Files { packet } = m {
+            let link = self.file_tcp.as_ref().context("file TCP not negotiated")?;
+            if matches!(packet.event, crate::files::Wire::Cancel { .. }) {
+                link.cancel(packet.scope);
+            } else if !link.active() {
+                // The file controller observes the closed link on the next
+                // tick. A failed file stream must not disconnect the viewer.
+                return Ok(());
+            }
+            if let Some(bytes) = packet.binary()? {
+                link.enqueue(packet.scope, bytes);
+                return Ok(());
+            }
         }
         if !self.cursor_shape && matches!(m, Msg::CursorShape { .. } | Msg::CursorPixels { .. }) {
             return Ok(());
@@ -451,8 +521,24 @@ impl Peer {
                 if self.view_only && self.host {
                     ensure!(crate::watch::allowed(&m), "read-only session")
                 }
+                #[cfg(any(windows, target_os = "linux"))]
+                {
+                    self.prioritize_input(&m);
+                    if let Msg::Files { packet } = &m {
+                        let Some(link) = &self.file_tcp else {
+                            continue;
+                        };
+                        if matches!(packet.event, crate::files::Wire::Cancel { .. }) {
+                            link.cancel(packet.scope);
+                        }
+                    }
+                }
                 return Ok(Some(m));
             }
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(link) = self.file_tcp.as_ref().filter(|c| c.active()) {
+            return Ok(link.receive().map(|packet| Msg::Files { packet }));
         }
         Ok(None)
     }
@@ -484,6 +570,8 @@ impl Drop for Peer {
         if self.relay.is_some() {
             return;
         }
+        #[cfg(any(windows, target_os = "linux"))]
+        drop(self.file_tcp.take());
         drop(self.tunnel.take());
         unsafe { mini_stop() }
         USED.set(false);
@@ -525,11 +613,15 @@ mod tests {
 
     #[test]
     fn files_require_desktop_clipboard_and_matching_version() {
-        assert_eq!(supports_files(DESKTOP_FILES, true, true), DESKTOP_PLATFORM);
-        assert!(!supports_files(DESKTOP_FILES, false, true));
-        assert!(!supports_files(DESKTOP_FILES, true, false));
-        assert!(!supports_files(CLIPBOARD_KEYS, true, true));
-        assert!(!supports_files("a=x-mini-desktop-files:11", true, true));
+        assert_eq!(supports_files(FILE_TCP, true, true), DESKTOP_PLATFORM);
+        assert!(!supports_files(FILE_TCP, false, true));
+        assert!(!supports_files(FILE_TCP, true, false));
+        assert!(!supports_files("a=x-mini-file-tcp:11", true, true));
+        assert!(!supports_files(
+            "a=x-mini-desktop-files:1\r\na=x-mini-file-channel:1",
+            true,
+            true
+        ));
     }
 
     #[test]

@@ -70,7 +70,7 @@
     <path d="M308 266 L732 266" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arr-b)" marker-end="url(#arr-b)"/>
     <text x="520" y="255" font-size="18" font-weight="600" text-anchor="middle" fill="#2257c7">TCP 47322  ·  设备会话与请求</text>
     <path d="M308 366 L732 366" fill="none" stroke="#2257c7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arr-b)" marker-end="url(#arr-b)"/>
-    <text x="520" y="355" font-size="18" font-weight="600" text-anchor="middle" fill="#2257c7">TCP 47321  ·  远控认证与信令</text>
+    <text x="520" y="355" font-size="18" font-weight="600" text-anchor="middle" fill="#2257c7">TCP 47321  ·  认证、信令与文件</text>
     <path d="M308 420 L732 420" fill="none" stroke="#6646ad" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arr-v)" marker-end="url(#arr-v)"/>
     <text x="520" y="409" font-size="18" font-weight="600" text-anchor="middle" fill="#6646ad">TCP 47323  ·  只读观看信令</text>
     <path d="M732 513 L308 513" fill="none" stroke="#08796b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-g)"/>
@@ -80,5 +80,5 @@
   </g>
     <rect x="32" y="611" width="976" height="48" rx="10" fill="#f3f6fa" stroke="none" stroke-width="1.5"/>
     <rect x="32" y="621" width="4" height="28" rx="2" fill="#526a83" stroke="none" stroke-width="1.5"/>
-    <text x="52" y="642" font-size="17" font-weight="600" text-anchor="start" fill="#526a83">远控与只读观看按需分别建连。完成 SDP 交换后关闭信令连接，聊天和文件传输仍可独立继续。</text>
+    <text x="52" y="642" font-size="17" font-weight="600" text-anchor="start" fill="#526a83">直连远控协商文件能力后，TCP 47321 继续传送文件。聊天附件仍通过独立的 TCP 47322 发送。</text>
 </svg>
