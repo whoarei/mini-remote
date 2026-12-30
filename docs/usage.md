@@ -1,4 +1,4 @@
-# mini-remote 0.40.0 使用指南
+# mini-remote 0.41.0 使用指南
 
 [返回项目首页](../README.md) · [文档中心](README.md) · [设计说明书](design/README.md)
 
@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Windows x64 | 仅 IP 请求、长期密码、已绑定设备 | 本次审批、可信设备、长期密码 |
 | Deepin ARM64 | 仅 IP 请求、长期密码、已绑定设备 | 本次审批、可信设备、长期密码 |
-| Debian 12 / 13、Ubuntu 22.04 / 24.04（开发版） | 仅 IP 请求、长期密码、已绑定设备 | 本机 X11 桌面，支持本次审批、可信设备、长期密码 |
+| Debian 12 / 13、Ubuntu 22.04 / 24.04 | 仅 IP 请求、长期密码、已绑定设备 | 本机 X11 桌面，支持本次审批、可信设备、长期密码 |
 | Android 10+ | 仅 IP 请求、长期密码、已绑定设备 | 不支持被控 |
 
 ## 目录
@@ -26,12 +26,12 @@
 
 从 [GitHub Releases](https://github.com/whoarei/mini-remote/releases/latest) 下载对应平台的安装包。0.5.0 及更早版本需要手动升级一次。
 
-- **Android**　从同一 GitHub Release 下载 `mini-remote-android-0.40.0.apk`，安装前核对包名与签名。旧调试版用户先阅读[迁移说明](../android/README.md#旧调试版迁移)。
-- **Windows 安装版**　双击 `mini-remote_0.40.0_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`。首次安装应用无需管理员权限，更新已有远控服务需要管理员授权。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
-- **Windows 便携版**　解压 `mini-remote_0.40.0_windows-x64.zip` 到可写目录，保留同目录的 `mrctl.exe`、`datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
-- **Linux 开发版**　使用[通用 Linux 构建](linux-x11.md)生成的包，退出旧托盘程序。在安装包目录执行 `sudo apt install "./mini-remote_0.40.0_$(dpkg --print-architecture).deb"`，从菜单打开「mini-remote 远程控制」。同版本替换测试包时加 `--reinstall`。APT 将安装 WebKitGTK 4.1、GTK、GStreamer 等依赖，离线环境请提前备齐。通用包尚未随正式版本发布。
+- **Android**　从同一 GitHub Release 下载 `mini-remote-android-0.41.0.apk`，安装前核对包名与签名。旧调试版用户先阅读[迁移说明](../android/README.md#旧调试版迁移)。
+- **Windows 安装版**　双击 `mini-remote_0.41.0_windows-x64-setup.exe`。程序安装到当前用户的 `%LOCALAPPDATA%\Programs\mini-remote`。首次安装应用无需管理员权限，更新已有远控服务需要管理员授权。从开始菜单打开「mini-remote (x64)」，也可在安装完成时勾选创建桌面快捷方式。可通过 Windows「设置 → 应用」卸载，保留已绑定设备和显示偏好。
+- **Windows 便携版**　解压 `mini-remote_0.41.0_windows-x64.zip` 到可写目录，保留同目录的 `mrctl.exe`、`datachannel.dll` 和 `licenses` 文件夹，运行 `mini-remote.exe`。
+- **Linux X11**　运行 `dpkg --print-architecture`，下载[对应架构的 DEB](linux-x11.md)，退出旧托盘程序。在安装包目录执行 `sudo apt install "./mini-remote_0.41.0_$(dpkg --print-architecture).deb"`，从菜单打开「mini-remote 远程控制」。同版本替换测试包时加 `--reinstall`。APT 将安装 WebKitGTK 4.1、GTK、GStreamer 等依赖，离线环境请提前备齐。
 - **被控条件**　在本机桌面终端运行 `echo "$XDG_SESSION_TYPE"`，应显示 `x11`。如果是 Wayland，请保存工作并注销，在登录界面选择 Xorg 或 X11。普通桌面使用 H.264 软件编码，无需加入 `video` 组。GDM 环境只能访问已登录的桌面。登录前接入需要兼容的 LightDM X11 登录界面和管理员明确授权。
-- **Deepin 25 ARM64**　RK3588 的硬件采集仍需板载驱动、MPP、RGA 和用户的 `video` 组权限。现有正式版请使用 `mini-remote_0.40.0_arm64.deb`。通用 ARM64 开发版会在安装时检测硬件。
+- **Deepin 25 ARM64**　RK3588 的硬件采集仍需板载驱动、MPP、RGA 和用户的 `video` 组权限。请使用 `mini-remote_0.41.0_arm64.deb`。ARM64 安装包会在安装时检测硬件。
 
 两种 Windows 包均需要 WebView2、Visual C++ x64 运行库、系统 Media Foundation H.264 编码器及支持 D3D11 视频处理的驱动。安装包不附带这些系统组件。
 
@@ -79,7 +79,7 @@
 
 **改密与撤销**　保存新密码会撤销原密码的后台授权。要在登录前使用新密码，请重新勾选并更新服务。暂停或移除设备只会撤销相应的免码访问。若对方还知道长期密码，请同时改密。要停止常驻远控，请点「暂停访问」或「卸载服务」。
 
-### Debian 和 Ubuntu 被控（开发版）
+### Debian 和 Ubuntu 被控
 
 已登录的本地 X11 桌面可使用 H.264 软件编码。GDM 环境下，即使已配置远控服务，系统登录界面也不能远控。要验证登录前权限，请在兼容的 LightDM X11 环境单独测试。锁定已登录的桌面和注销到登录界面是两个不同场景。具体选包和验证方法见 [Linux X11 实机试装](linux-x11.md#实机试装)。
 
@@ -288,7 +288,7 @@ Windows 和 Deepin 都可按 **Ctrl+3** 进入「本机」。也可在「设置 
 
 ## 调整 RK3588 虚拟显示器
 
-Windows 和 Deepin 控制端连接无屏 RK3588 后，在已解锁的单屏桌面上取得控制权。点「画面设置」，在「远端传输」旁选择「虚拟显示器」。接入实体显示器后这个页签会隐藏。两端都要更新到支持此功能的版本。
+Windows 和 Linux 控制端连接无屏 RK3588 后，在已解锁的单屏桌面上取得控制权。点「画面设置」，在「远端传输」旁选择「虚拟显示器」。接入实体显示器后这个页签会隐藏。两端都要更新到支持此功能的版本。
 
 1. 选择 1280×720、1080p 或 4K，或直接输入自定义宽高。点击锁形按钮可保持比例。宽度为 800–3840，高度为 600–2160，两者都需是偶数。
 2. 选择 30 或 60 Hz。4K 自动选用 30 Hz。点「应用」，等待新画面出现。

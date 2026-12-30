@@ -2,6 +2,16 @@
 
 [设计目录](design/README.md) · [15　构建、发布与在线升级](design/15-update.md)
 
+## 升级到 0.41.0
+
+升级前请完成文件传输，保留备用登录方式。安装时会断开当前连接，Windows 已安装远控服务的电脑请一并更新服务。
+
+- **Debian 和 Ubuntu**　运行 `dpkg --print-architecture` 后选择同架构的 DEB。第一次安装或从通用 Linux 开发包升级，请退出旧托盘后[手动安装](linux-x11.md#实机试装)。早期开发包和同版本正式包可能内容不同，在线恢复不能保证还原到开发包。请保留现有安装包。
+- **桌面登录**　普通被控电脑需要本机 X11 会话。Wayland 用户可以保存工作后注销并选择 Xorg。GDM 不支持登录前远控。使用 LightDM 时仍需明确配置后台访问权限。
+- **文本剪贴板**　新版默认开启共享。当前持有控制权的人可以读取和覆盖远端剪贴板中的文字。任一桌面端可在「设置 → 共享文本剪贴板」关闭。更新双方后可用 `Ctrl+C`、`Ctrl+V` 在设备间复制粘贴，旧版连接仍按远端应用的快捷键处理。只读观看、锁屏和登录前均不共享。
+- **Deepin RK3588**　使用 arm64 包，安装器会根据设备和驱动选择板级服务。要调整[虚拟显示器](usage.md#调整-rk3588-虚拟显示器)，请升级控制端和被控端，在桌面解锁且无实体屏幕时操作。应用新设置后需在 15 秒内确认。
+- **Android**　新版编号为 `41000`。保留原发布签名，旧调试版请先按[迁移说明](../android/README.md#旧调试版迁移)操作。
+
 ## 升级到 0.40.0
 
 **升级前请先完成文件传输，并保留其他登录方式。** 安装更新会中断当前连接。Windows 被控端如已安装远控服务，请一并更新服务。
@@ -140,7 +150,7 @@ Windows 和 Deepin 的主窗口左上角均显示当前版本。默认在每个�
 
 | 项目 | 约定 |
 | --- | --- |
-| 版本来源 | Windows 编译期 Cargo 版本，Deepin 包内 `VERSION` 由 DEB control 生成，Android 由 Gradle 读取 Cargo 版本 |
+| 版本来源 | Windows 编译期 Cargo 版本，Linux 包内 `VERSION` 由 DEB control 生成，Android 由 Gradle 读取 Cargo 版本 |
 | 查询 | HTTPS GET `https://api.github.com/repos/whoarei/mini-remote/releases/latest` |
 | 版本比较 | 只接受正式版 `v主版本.次版本.修订号`，按三个整数比较，同版、旧版均不安装 |
 | Windows 安装版 | `mini-remote_X.Y.Z_windows-x64-setup.exe`，供手动安装、修复与在线更新，最大 64 MiB |
