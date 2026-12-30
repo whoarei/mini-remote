@@ -153,7 +153,10 @@ impl Worker {
             for _ in 0..32 {
                 let line = match rx.try_recv() {
                     Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return Ok(()),
+                    Err(TryRecvError::Disconnected) => {
+                        log("desktop_agent_exit", json!({"reason":"parent_closed"}));
+                        return Ok(());
+                    }
                     Ok(line) => line,
                 };
                 let cmd = line.trim();
@@ -173,6 +176,7 @@ impl Worker {
                 }
                 self.pipe.write(&Command::Action(cmd.to_owned()))?;
                 if matches!(cmd, "STOP" | "DISCONNECT_ALL" | "DETACH" | "UPDATE_STOP") {
+                    log("desktop_agent_exit", json!({"reason":"local_stop"}));
                     // Wait for service-side revocation before reporting a local stop.
                     let start = Instant::now();
                     while start.elapsed() < Duration::from_secs(1)
@@ -191,7 +195,11 @@ impl Worker {
                 let Some(event) = self.pipe.read::<Notice>()? else {
                     break;
                 };
-                if !self.receive(event)? {
+                if !self
+                    .receive(event)
+                    .inspect_err(|_| log("desktop_notice_failed", json!({})))?
+                {
+                    log("desktop_agent_exit", json!({"reason":"service_end"}));
                     return Ok(());
                 }
             }
@@ -239,6 +247,10 @@ impl Worker {
                 8
             }));
         }
+        log(
+            "desktop_agent_exit",
+            json!({"reason":"desktop_unavailable"}),
+        );
         Ok(())
     }
 }
@@ -278,6 +290,7 @@ pub fn desktop(ip: Ipv4Addr) -> Result<()> {
     // The registration schema is strict on old services. Negotiate the
     // binary pipe separately so text and input keep working across upgrades.
     pipe.write(&Command::Action("FILE_TCP 1".into()))?;
+    log("desktop_agent_ready", json!({}));
     Worker {
         pipe,
         host,

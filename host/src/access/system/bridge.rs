@@ -18,7 +18,7 @@ extern "C" {
 
 pub(super) const LIMIT: usize = 128 * 1024;
 // A leading zero cannot start a JSON command. The only alternate record
-// is a local peer id followed by the exact scoped RTC binary block.
+// is a local peer id followed by the exact scoped TCP binary block.
 pub(super) trait PipeMessage: serde::de::DeserializeOwned + Serialize {
     fn file(&self) -> Option<(u64, &mini_core::files::Packet)> {
         None
@@ -75,6 +75,14 @@ impl PipeMessage for Command {
     }
 }
 pub(super) struct Pipe(Vec<u8>);
+fn pipe_failure(stage: &'static str) -> anyhow::Error {
+    let error = std::io::Error::last_os_error();
+    log(
+        "desktop_pipe_failed",
+        json!({"stage":stage,"win32":error.raw_os_error()}),
+    );
+    error.into()
+}
 impl Default for Pipe {
     fn default() -> Self {
         Self(vec![0; LIMIT])
@@ -82,25 +90,32 @@ impl Default for Pipe {
 }
 impl Pipe {
     pub fn connect() -> Result<Self> {
-        ensure!(unsafe { win_bridge_attach() }, "远控服务暂不可用");
+        if !unsafe { win_bridge_attach() } {
+            log("desktop_pipe_failed", json!({"stage":"attach"}));
+            anyhow::bail!("远控服务暂不可用");
+        }
         Ok(Self::default())
     }
     pub fn read<T: PipeMessage>(&mut self) -> Result<Option<T>> {
         let n = unsafe { win_bridge_read(self.0.as_mut_ptr(), LIMIT as u32) };
-        ensure!(n >= 0, "desktop pipe closed");
+        if n < 0 {
+            return Err(pipe_failure("read"));
+        }
         if n == 0 {
             return Ok(None);
         }
         let message = T::decode(&self.0[..n as usize]);
         self.0[..n as usize].fill(0);
-        Ok(Some(message?))
+        Ok(Some(message.inspect_err(|_| {
+            log("desktop_pipe_failed", json!({"stage":"decode"}))
+        })?))
     }
     pub fn write(&self, value: &impl PipeMessage) -> Result<()> {
         let data = value.encode()?;
-        ensure!(
-            data.len() <= LIMIT && unsafe { win_bridge_write(data.as_ptr(), data.len() as u32) },
-            "desktop pipe write failed"
-        );
+        ensure!(data.len() <= LIMIT, "desktop pipe message too large");
+        if !unsafe { win_bridge_write(data.as_ptr(), data.len() as u32) } {
+            return Err(pipe_failure("write"));
+        }
         Ok(())
     }
 }
@@ -444,7 +459,7 @@ impl Bridge {
         Ok(())
     }
 
-    fn connected(&self, ui: &Ui) -> bool {
+    pub(super) fn connected(&self, ui: &Ui) -> bool {
         ui.active() && unsafe { win_bridge_poll() } == ui.session as i32
     }
     pub fn close(&mut self) {
@@ -456,7 +471,17 @@ impl Bridge {
         if self.retry.is_some_and(|t| t > Instant::now()) {
             return;
         }
-        if self.step(bound, policy, owner, sessions).is_err() {
+        let mut phase = "console";
+        if self
+            .step(bound, policy, owner, sessions, &mut phase)
+            .is_err()
+        {
+            if let Some(link) = &self.link {
+                log(
+                    "desktop_link_failed",
+                    json!({"stage":phase,"heartbeat_ms":link.heartbeat.elapsed().as_millis(),"members":link.members.len()}),
+                );
+            }
             self.close();
             self.retry = Some(Instant::now() + Duration::from_millis(80));
         }
@@ -467,14 +492,25 @@ impl Bridge {
         policy: &Policy,
         owner: &str,
         sessions: &[Session],
+        phase: &mut &'static str,
     ) -> Result<()> {
         let pipe = self.pipe.get_or_insert_with(Pipe::default);
         let session = unsafe { win_bridge_poll() };
+        if session == -4 {
+            *phase = "pipe_probe";
+            return Err(pipe_failure("probe"));
+        }
+        if session == -2 {
+            *phase = "client_session";
+        } else if session == -3 {
+            *phase = "console_changed";
+        }
         ensure!(session >= 0);
         if session == 0 {
             return Ok(());
         }
         if self.link.is_none() {
+            *phase = "registration";
             let Some(hello) = pipe.read::<Intro>()? else {
                 ensure!(
                     self.waiting.get_or_insert_with(Instant::now).elapsed()
@@ -494,8 +530,10 @@ impl Bridge {
                 link.present(sessions);
             }
             self.link = Some(link);
+            log("desktop_registered", json!({"members":sessions.len()}));
         }
         let link = self.link.as_mut().unwrap();
+        *phase = "registration_state";
         ensure!(link.ui.active() && link.ui.session == session as u32);
         if let Some(once) = &link.once {
             if link.members.is_empty() && Instant::now() >= once.until {
@@ -504,6 +542,7 @@ impl Bridge {
                 return Ok(());
             }
         }
+        *phase = "command";
         for _ in 0..128 {
             let Some(cmd) = pipe.read::<Command>()? else {
                 break;
@@ -531,7 +570,9 @@ impl Bridge {
                 return Ok(());
             }
         }
+        *phase = "heartbeat";
         ensure!(link.heartbeat.elapsed() < Duration::from_secs(3));
+        *phase = "notice";
         for _ in 0..128 {
             let Ok(event) = link.events.try_recv() else {
                 break;

@@ -598,6 +598,16 @@ fn stream_layout(
             && !input::editing()
             && !format_pending
             && last_frame.elapsed() < Duration::from_secs(1);
+        #[cfg(windows)]
+        if let Some(media) = interactive.as_mut() {
+            if media.sync_clipboard(control, peer)? {
+                drag_origin = None;
+                if clipboard_state == Some(true) {
+                    peer.send(&Msg::ClipboardState { enabled: false })?;
+                    clipboard_state = Some(false);
+                }
+            }
+        }
         if peer.clipboard_keys && !waiting {
             let shared = text::allowed();
             #[cfg(windows)]

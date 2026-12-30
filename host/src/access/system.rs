@@ -51,6 +51,57 @@ impl Handoff {
 }
 
 impl Control {
+    /// Publish only an independently checked replacement. Never substitute
+    /// it for the original registration in admission, retains or handoff.
+    fn refresh_clipboard(
+        &self,
+        key: &str,
+        machine: &Policy,
+        allowed: &MachineAccess,
+        desktop: Option<&DesktopLink>,
+        confirm: impl FnOnce(&Ui) -> bool,
+    ) {
+        let Some(original) = self.ui.as_ref().filter(|ui| !ui.active()) else {
+            return;
+        };
+        let candidate = desktop.filter(|d| {
+            self.login.is_none()
+                && self.lock_allowed.load(Ordering::Acquire)
+                && self.connected.load(Ordering::Acquire)
+                && !self.cancelled.load(Ordering::Acquire)
+                && !self.restarting.load(Ordering::Acquire)
+                && original.clipboard.load(Ordering::Acquire)
+                && allowed.allows(key)
+                && d.ui.session == original.session
+                && d.ui.active()
+                && d.ui.clipboard.load(Ordering::Acquire)
+                && (!original.tcp_files.load(Ordering::Acquire)
+                    || d.ui.tcp_files.load(Ordering::Acquire))
+                && d.policy
+                    .as_ref()
+                    .is_some_and(|p| machine_method(machine, p, key))
+                && d.allows(key)
+        });
+        let Some(d) = candidate else {
+            self.clipboard_ui.lock().unwrap().take();
+            return;
+        };
+        if self
+            .clipboard_ui
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|ui| Arc::ptr_eq(ui, &d.ui))
+        {
+            return;
+        }
+        // The service has checked the pipe client's console and machine
+        // identity. Ask the console agent about the actual input desktop too.
+        if confirm(&d.ui) && d.ui.active() && !self.cancelled.load(Ordering::Acquire) {
+            *self.clipboard_ui.lock().unwrap() = Some(d.ui.clone());
+        }
+    }
+
     fn waiting(&self) -> bool {
         matches!(
             *self.handoff.lock().unwrap(),
@@ -765,6 +816,16 @@ impl Service {
                 && !manual
                 && (windows::available() || s.control.login.is_some())
             {
+                s.control.refresh_clipboard(
+                    key,
+                    &self.machine,
+                    allowed,
+                    self.bridge.link.as_ref(),
+                    |ui| {
+                        windows::interactive_session() == Some(ui.session)
+                            && self.bridge.connected(ui)
+                    },
+                );
                 i += 1;
                 continue;
             }
@@ -1048,6 +1109,7 @@ mod tests {
             login: Some(2),
             handoff: Mutex::new(Handoff::Waiting),
             ui: None,
+            clipboard_ui: Mutex::new(None),
             admission: desktop_state(),
             lock_allowed: AtomicBool::new(true),
             cancelled: AtomicBool::new(false),

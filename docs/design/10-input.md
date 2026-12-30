@@ -105,6 +105,8 @@
 
 [TextOp](../../core/src/lib.rs)还支持直接输入 `Input`、仅写远端剪贴板 `Push` 和读取现有内容 `Pull`。请求携带编号、目标和版本，返回 `TextResult`。有效文本最多 1536 个 UTF-8 字节，控制字符仅接受回车、换行和制表符，给 8 KiB 控制消息的 JSON 转义预留空间。
 
+Windows 用户桌面代理失效时，存量连接停止共享。符合[同一桌面重新登记条件](14-platform.md#同一桌面代理重启后的剪贴板恢复)的连接会再次收到启用的 `ClipboardState`。旧请求以 `disabled` 结束，新代理只处理新请求。恢复范围包括 `Copy`、`Paste`、`Push` 和 `Pull`，不含独立的 `Input`。
+
 - Windows 的 `Input` 经 Unicode 输入接口直接注入。`Push` 和 `Pull` 另外检查本机剪贴板许可。
 - Deepin 通过 [GTK 剪贴板处理](../../host/clipboard_text.py)异步执行。文本输入也需要剪贴板许可，成功取得文本选择区后发送一次粘贴。每条连接只允许一个待处理请求。[完成检查](../../host/src/text.rs)重新核对授权、屏幕和版本，等待上限 2 秒。
 

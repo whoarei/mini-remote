@@ -390,6 +390,157 @@ fn tray_detach_does_not_upgrade_or_revoke_machine_sessions() -> Result<()> {
     Ok(())
 }
 
+fn clipboard_control(ui: Option<Arc<Ui>>) -> Control {
+    Control {
+        login: None,
+        handoff: Mutex::new(Handoff::Streaming),
+        ui,
+        clipboard_ui: Mutex::new(None),
+        admission: desktop_state(),
+        lock_allowed: AtomicBool::new(true),
+        cancelled: AtomicBool::new(false),
+        restarting: AtomicBool::new(false),
+        connected: AtomicBool::new(true),
+        signaling: Mutex::new(None),
+    }
+}
+
+#[test]
+fn clipboard_recovery_requires_both_registrations_and_a_live_machine_grant() -> Result<()> {
+    let m = machine()?;
+    let mut srv = service(m.clone());
+    let original = attach(&mut srv, m.password.clone())?;
+    let control = clipboard_control(Some(original.clone()));
+    let allowed = Gate(true).permitted()?;
+    let refresh = |control: &Control, srv: &Service, allowed: &MachineAccess, console| {
+        control.refresh_clipboard("password", &m, allowed, srv.bridge.link.as_ref(), |_| {
+            console
+        });
+        control.clipboard_ui.lock().unwrap().clone()
+    };
+    original.tcp_files.store(true, Ordering::Release);
+    assert!(refresh(&control, &srv, &allowed, true).is_none());
+    srv.bridge.close();
+    assert!(!original.active());
+    let replacement = attach(&mut srv, m.password.clone())?;
+    replacement.clipboard.store(true, Ordering::Release);
+    assert!(refresh(&control, &srv, &allowed, true).is_none());
+    original.clipboard.store(true, Ordering::Release);
+    assert!(refresh(&control, &srv, &allowed, true).is_none());
+    replacement.tcp_files.store(true, Ordering::Release);
+    assert!(refresh(&control, &srv, &allowed, false).is_none());
+    let background = clipboard_control(None);
+    assert!(refresh(&background, &srv, &allowed, true).is_none());
+    for flag in [&control.lock_allowed, &control.connected] {
+        flag.store(false, Ordering::Release);
+        assert!(refresh(&control, &srv, &allowed, true).is_none());
+        flag.store(true, Ordering::Release);
+    }
+    assert!(Arc::ptr_eq(
+        &refresh(&control, &srv, &allowed, true).unwrap(),
+        &replacement
+    ));
+    assert!(Arc::ptr_eq(control.ui.as_ref().unwrap(), &original));
+    assert!(refresh(&control, &srv, &MachineAccess::default(), true).is_none());
+    replacement.clipboard.store(false, Ordering::Release);
+    assert!(refresh(&control, &srv, &allowed, true).is_none());
+    replacement.clipboard.store(true, Ordering::Release);
+    assert!(refresh(&control, &srv, &allowed, true).is_some());
+    srv.bridge.close();
+    assert!(refresh(&control, &srv, &allowed, true).is_none());
+    let other = DesktopLink::new(intro(&m, m.password.clone()), IP, 7, &m, OWNER)?;
+    other.ui.clipboard.store(true, Ordering::Release);
+    other.ui.tcp_files.store(true, Ordering::Release);
+    srv.bridge.link = Some(other);
+    assert!(refresh(&control, &srv, &allowed, true).is_none());
+    let changed = attach(&mut srv, Some(PasswordFile::register("machine-only")?))?;
+    changed.clipboard.store(true, Ordering::Release);
+    changed.tcp_files.store(true, Ordering::Release);
+    assert!(refresh(&control, &srv, &allowed, true).is_none());
+    let third = attach(&mut srv, m.password.clone())?;
+    third.clipboard.store(true, Ordering::Release);
+    third.tcp_files.store(true, Ordering::Release);
+    assert!(Arc::ptr_eq(
+        &refresh(&control, &srv, &allowed, true).unwrap(),
+        &third
+    ));
+    control.cancelled.store(true, Ordering::Release);
+    assert!(refresh(&control, &srv, &allowed, true).is_none());
+    Ok(())
+}
+
+#[test]
+fn clipboard_recovery_rechecks_the_exact_trusted_device() -> Result<()> {
+    let host = Keys::new()?;
+    let key = Keys::new()?.public;
+    let mut grants = Permissions::default();
+    grants.grant(&key, "PC")?;
+    let m = Policy::machine(host, grants.clone(), None)?;
+    let make = || -> Result<DesktopLink> {
+        let mut h = intro(&m, None);
+        if let Mode::Standby { permissions, .. } = &mut h.mode {
+            *permissions = grants.clone();
+        }
+        let d = DesktopLink::new(h, IP, 3, &m, OWNER)?;
+        d.ui.clipboard.store(true, Ordering::Release);
+        Ok(d)
+    };
+    let first = make()?;
+    let control = clipboard_control(Some(first.ui.clone()));
+    drop(first);
+    let mut new = make()?;
+    let allowed = MachineAccess {
+        devices: [key.clone()].into(),
+        password: false,
+    };
+    control.refresh_clipboard(&key, &m, &allowed, Some(&new), |_| true);
+    assert!(control.clipboard_ui.lock().unwrap().is_some());
+    Arc::make_mut(new.policy.as_mut().unwrap()).allowed.clear();
+    control.refresh_clipboard(&key, &m, &allowed, Some(&new), |_| true);
+    assert!(control.clipboard_ui.lock().unwrap().is_none());
+    Ok(())
+}
+
+#[test]
+fn live_media_follows_restarted_clipboard_only_and_discards_old_mailboxes() -> Result<()> {
+    let m = machine()?;
+    let allowed = Gate(true).permitted()?;
+    let mut srv = service(m.clone());
+    let original = attach(&mut srv, m.password.clone())?;
+    original.clipboard.store(true, Ordering::Release);
+    original.tcp_files.store(true, Ordering::Release);
+    let control = clipboard_control(Some(original.clone()));
+    let mut media = Media::new(original.clone(), 41, true);
+    let mut notices = vec![];
+    assert!(media.clipboard());
+    for _ in 0..3 {
+        let previous = srv.bridge.link.as_ref().unwrap().ui.clone();
+        srv.bridge.close();
+        assert!(!media.clipboard());
+        assert!(previous.media.lock().unwrap().is_empty());
+        control.refresh_clipboard("password", &m, &allowed, None, |_| unreachable!());
+        assert!(!media.switch_clipboard(&control, true, |_| unreachable!())?);
+        let fresh = attach(&mut srv, m.password.clone())?;
+        let d = srv.bridge.link.as_mut().unwrap();
+        d.command(Command::Action("FILE_TCP 1".into()))?;
+        d.command(Command::Action("CLIPBOARD ON".into()))?;
+        control.refresh_clipboard("password", &m, &allowed, Some(d), |_| true);
+        assert!(media.switch_clipboard(&control, true, |m| {
+            notices.push(m);
+            Ok(())
+        })?);
+        assert!(media.clipboard());
+        assert!(fresh.media.lock().unwrap().contains_key(&41));
+        assert!(!media.switch_clipboard(&control, true, |_| unreachable!())?);
+        assert!(control.connected.load(Ordering::Acquire));
+        assert!(Arc::ptr_eq(control.ui.as_ref().unwrap(), &original));
+    }
+    assert!(
+        matches!(notices.as_slice(),[mini_core::Msg::AudioState{devices,..}] if devices.is_empty())
+    );
+    Ok(())
+}
+
 #[test]
 fn enrollment_uses_service_auth_and_can_only_approve_once_without_persistence() -> Result<()> {
     let m = machine()?;

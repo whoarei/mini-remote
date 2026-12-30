@@ -87,6 +87,10 @@ pub(super) struct Control {
     handoff: Mutex<system::Handoff>,
     #[cfg(windows)]
     pub(super) ui: Option<Arc<system::Ui>>,
+    // The admission UI above is immutable. A replacement can only service
+    // clipboard operations under the same machine grant and console.
+    #[cfg(windows)]
+    pub(super) clipboard_ui: Mutex<Option<Arc<system::Ui>>>,
     pub(super) admission: DesktopState,
     pub(super) lock_allowed: AtomicBool,
     pub(super) cancelled: AtomicBool,
@@ -246,6 +250,8 @@ impl Session {
             handoff: Mutex::new(handoff),
             #[cfg(windows)]
             ui: controller.ui.clone(),
+            #[cfg(windows)]
+            clipboard_ui: Mutex::new(None),
             admission,
             lock_allowed: AtomicBool::new(lock_allowed),
             cancelled: AtomicBool::new(false),

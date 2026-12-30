@@ -78,6 +78,7 @@ struct Pending {
 
 pub(crate) struct Media {
     ui: Arc<Ui>,
+    clipboard_only: bool,
     user: u64,
     next: Option<Pending>,
     file: Option<Scope>,
@@ -89,6 +90,7 @@ impl Media {
         ui.media.lock().unwrap().insert(user, Mailbox::default());
         Self {
             ui,
+            clipboard_only: false,
             user,
             next: None,
             file: None,
@@ -96,6 +98,66 @@ impl Media {
             dirty: true,
         }
     }
+    /// Run on the owning peer thread. End operations from the previous
+    /// process before publishing the state of the new one. Its replies,
+    /// audio selections and partial transfers must never cross this boundary.
+    pub fn sync_clipboard(&mut self, control: &super::Control, peer: &Peer) -> Result<bool> {
+        self.switch_clipboard(control, peer.files(), |m| peer.send(&m))
+    }
+
+    pub(super) fn switch_clipboard(
+        &mut self,
+        control: &super::Control,
+        files: bool,
+        mut send: impl FnMut(Msg) -> Result<()>,
+    ) -> Result<bool> {
+        let Some(original) = &control.ui else {
+            return Ok(false);
+        };
+        if original.active() {
+            return Ok(false);
+        }
+        let target = control.clipboard_ui.lock().unwrap().clone();
+        // While detached, the normal pump disables the clipboard and
+        // terminates outstanding work. Do not recreate a dead mailbox.
+        if target.is_none() && !self.ui.active() {
+            return Ok(false);
+        }
+        let ui = target.as_ref().unwrap_or(original);
+        if Arc::ptr_eq(ui, &self.ui) {
+            return Ok(false);
+        }
+        if let Some(scope) = self.file {
+            send(Msg::Files {
+                packet: scope.cancel(false),
+            })?;
+        }
+        if let Some(pending) = self.next.take() {
+            send(Msg::TextResult {
+                request: pending.request,
+                status: "disabled".into(),
+                value: String::new(),
+            })?;
+        }
+        if self.audio.is_some() {
+            send(Msg::AudioState {
+                devices: vec![],
+                current: "桌面已退出".into(),
+                epoch: 0,
+            })?;
+        }
+        let user = self.user;
+        *self = Self::new(ui.clone(), user, false);
+        self.clipboard_only = true;
+        if target.is_some() {
+            mini_core::telemetry::log(
+                "desktop_clipboard_restored",
+                serde_json::json!({"files":files}),
+            );
+        }
+        Ok(true)
+    }
+
     pub fn clipboard(&self) -> bool {
         self.ui.active() && self.ui.clipboard.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -235,7 +297,10 @@ impl Media {
         value: String,
     ) -> Result<()> {
         let reject = |status| crate::text::result(peer, request, status, String::new());
-        if !self.ui.active() || (op.shortcut() && !self.clipboard()) {
+        if !self.ui.active()
+            || (self.clipboard_only && (op == TextOp::Input || !self.clipboard()))
+            || (op.shortcut() && !self.clipboard())
+        {
             return reject("disabled");
         }
         if self.next.is_some() {

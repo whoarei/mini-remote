@@ -17,6 +17,7 @@
 | [文件](../design/11-transfer.md)与[存储](../design/12-storage.md) | [双机测速](file-transfer.md) · [聊天文件流](../../core/src/chat/tests/stream.rs) · [远控文件流](../../core/src/chat/transfer/desktop/tests.rs) · [存储测试](../../core/src/storage/tests.rs) | 窗口推进、通道协商、取消、异常中止、历史迁移与恢复 |
 | 双平台主窗口 | [页面交互](../../build/test-conversations.cjs) · [Linux WebKitGTK](../../build/test-tauri-linux.sh) · [原生会话](../../build/test-tauri-viewer.py) | 访问配置、锁屏、长期密码、首帧和退出 |
 | [系统服务](../design/14-platform.md) | [Windows 控制台](../../build/test-session-service.cpp) · [Deepin 登录](../../build/test-login.py) | 密码及设备独立授权、配置更新、用户切换、旧代理退出 |
+| [Windows 用户桌面代理](../design/14-platform.md#同一桌面代理重启后的剪贴板恢复) | [授权与队列回归](../../host/src/access/system/bridge_tests.rs) · [隔离复测](../../issues/2026-12-31-windows-clipboard-recovery.md) | 代理退出、心跳超时、原会话恢复双向文字和文件、撤权与跨桌面拒绝 |
 | [更新](../design/15-update.md) | [Windows](../../build/test-windows-update.ps1) · [Deepin](../../build/test-update.py) | 错误包、文件冲突、安装失败 |
 
 [持续集成工作流](../../.github/workflows/release.yml)列出了构建前后的检查顺序与依赖。[运行与验收](../operations.md)另列实际测试环境、操作步骤和已知限制。记录实测结果时注明两端构建、角色、桌面状态及观测日志，便于区分协议不兼容和平台问题。

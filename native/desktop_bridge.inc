@@ -80,26 +80,50 @@ extern "C" int win_bridge_poll() {
                 return -1;
         }
         if (!GetNamedPipeClientSessionId(bridge.get(), &bridgeSession) || !bridgeSession)
-            return -1;
+            return -2;
         bridgeAttached = true;
     }
     DWORD available = 0;
-    if (bridgeSession != WTSGetActiveConsoleSessionId() ||
-        !PeekNamedPipe(bridge.get(), nullptr, 0, nullptr, &available, nullptr))
-        return -1;
+    if (bridgeSession != WTSGetActiveConsoleSessionId())
+        return -3;
+    if (!PeekNamedPipe(bridge.get(), nullptr, 0, nullptr, &available, nullptr))
+        return -4;
     return int(bridgeSession);
 }
 extern "C" int win_bridge_read(BYTE *buffer, DWORD capacity) {
     DWORD n = 0;
-    if (!bridge || !PeekNamedPipe(bridge.get(), nullptr, 0, nullptr, nullptr, &n))
+    if (!bridge) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return -1;
+    }
+    if (!PeekNamedPipe(bridge.get(), nullptr, 0, nullptr, nullptr, &n))
         return -1;
     if (!n)
         return 0;
     DWORD got = 0;
-    if (n > MaxMessage || n > capacity || !ReadFile(bridge.get(), buffer, n, &got, nullptr) || got != n)
+    if (n > MaxMessage || n > capacity) {
+        SetLastError(ERROR_BAD_LENGTH);
         return -1;
+    }
+    if (!ReadFile(bridge.get(), buffer, n, &got, nullptr))
+        return -1;
+    if (got != n) {
+        SetLastError(ERROR_PARTIAL_COPY);
+        return -1;
+    }
     return int(n);
 }
 extern "C" bool win_bridge_write(const BYTE *buffer, DWORD size) {
-    return bridge && size && size <= MaxMessage && machine::write(bridge.get(), buffer, size);
+    if (!bridge || !size || size > MaxMessage) {
+        SetLastError(!bridge ? ERROR_INVALID_HANDLE : ERROR_BAD_LENGTH);
+        return false;
+    }
+    DWORD sent = 0;
+    if (!WriteFile(bridge.get(), buffer, size, &sent, nullptr))
+        return false;
+    if (sent != size) {
+        SetLastError(ERROR_PIPE_BUSY);
+        return false;
+    }
+    return true;
 }

@@ -25,11 +25,11 @@
 
 ## 实机试装
 
-首轮建议用一台可在现场操作的电脑，只对专用测试窗口试用。保留原安装包和备用登录方式。关闭旧托盘，在安装包和同版 `SHA256SUMS` 所在目录执行下列命令。先核对架构和摘要，校验通过后安装。命令中的版本号对应 0.43.0。
+首轮建议用一台可在现场操作的电脑，只对专用测试窗口试用。保留原安装包和备用登录方式。关闭旧托盘，在安装包和同版 `SHA256SUMS` 所在目录执行下列命令。先核对架构和摘要，校验通过后安装。命令中的版本号对应 0.43.1。
 
 ```bash
 arch=$(dpkg --print-architecture)
-deb="mini-remote_0.43.0_${arch}.deb"
+deb="mini-remote_0.43.1_${arch}.deb"
 awk -v file="$deb" '$2 == file' SHA256SUMS | sha256sum -c - &&
   sudo apt install --reinstall "./$deb"
 ```
