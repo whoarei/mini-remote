@@ -1,8 +1,14 @@
-# mini-remote 0.43.2
+# mini-remote 0.44.0
 
 [文档中心](docs/README.md) · **[软件设计说明书](docs/design/README.md)** · [使用指南](docs/usage.md) · [源码导读](docs/development/README.md) · [待办清单](TODO.md)
 
 Windows、Linux 和 Android 可以直连或通过[自建中继](docs/relay.md)控制 Windows、Linux X11 电脑。每台被控电脑最多同时接入 16 名协助者，大家共享画面，一次由一人远程操作。现场用户优先，详见[鼠标激活与接管](docs/design/10-input.md)。
+
+## 0.44.0 桌面端管理多块虚拟屏
+
+Windows 和 Linux 控制端可以在「画面设置 → 虚拟显示器」管理最多 3 块虚拟屏。每块屏可选择保留或在最后一个连接结束后自动销毁。创建及调整模式后，当前操作者优先看到目标屏幕。
+
+Windows 被控端需要虚拟显示驱动。可在「本机 → 远控服务」打开下载页，也可在远控中打开或复制下载链接。Linux 支持 X11 软件采集与 RK3588 硬件采集。[使用条件与安装步骤](docs/usage.md#管理虚拟显示器) · [升级说明](docs/updates.md#升级到-0440)
 
 ## 0.43.2 Linux 登录后自动恢复剪贴板和文件拖放
 
@@ -318,10 +324,10 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.43.2_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Windows x64 | 运行 `mini-remote_0.44.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
 | Debian / Ubuntu X11 | 运行 `dpkg --print-architecture`，选择匹配的 `_amd64.deb` 或 `_arm64.deb`，按[使用指南](docs/usage.md#安装)安装 |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.43.2_arm64.deb`。被控时，登录用户需属于 `video` 组 |
-| Android 10+ | 下载 `mini-remote-android-0.43.2.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.44.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Android 10+ | 下载 `mini-remote-android-0.44.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
 
 **Windows 0.13.0 及更高版本支持在线升级。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 

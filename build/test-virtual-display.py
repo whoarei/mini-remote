@@ -73,8 +73,89 @@ def run():
     viewer.send.assert_not_called()
     assert not menu.tabs.buttons['virtual'].get_visible() and menu.tabs.active_id=='video'
     assert not panel.panel.get_visible()
+    def managed(kind, keep=False, slot=1, mask=1):
+        if kind == 'available':
+            slot = mask = 0
+        menu.virtual_state(dict(state, mode=state['mode'] if slot else None,
+                                lifecycle=dict(kind=kind, keep=keep, slot=slot, present=mask,
+                                               can_create=mask!=7, display=slot, paced=True)))
+
+    def expect(action, slot=1):
+        viewer.send.assert_called_once_with('virtual_manage', epoch=viewer.epoch,
+                                             version=viewer.control['version'], slot=slot, action=action)
+        viewer.send.reset_mock()
+
+    viewer.driver_page = 'https://github.com/MolotovCherry/virtual-display-rs/releases/latest'
+    menu.virtual_state(dict(state,mode=None,lifecycle=dict(kind='available',slot=0,can_create=False)))
+    assert panel.driver.get_visible() and not panel.create.get_visible()
+    panel.driver_help.clicked()
+    assert '管理员' in panel.driver_caption.get_text()
+    panel.driver_open.clicked()
+    expect('open_driver',0)
+    panel.driver_result('unavailable')
+    assert '复制链接' in panel.driver_caption.get_text()
+    with patch.object(picture_menu.Gtk.Clipboard, 'get') as clipboard:
+        panel.driver_copy.clicked()
+        clipboard.return_value.set_text.assert_called_once_with(viewer.driver_page, -1)
+    panel.driver_check.clicked()
+    expect('recheck_driver',0)
+    panel.driver_result('missing')
+    assert '未检测到' in panel.driver_caption.get_text()
+    managed('available')
+    assert not panel.driver.get_visible()
+    menu.tabs.buttons['virtual'].clicked()
+    assert panel.create.get_visible() and not panel.editor.get_visible()
+    assert not panel.actions.get_visible() and not panel.reset.get_visible()
+    panel.create.clicked()
+    expect('create', 0)
+    managed('extension', slot=2, mask=7)
+    assert not panel.more.get_sensitive() and panel.slots.active_id == 2
+    panel.slots.buttons[3].clicked()
+    expect('select', 3)
+    managed('extension', slot=3, mask=5)
+    assert not panel.slots.buttons[2].get_sensitive() and panel.more.get_sensitive()
+    panel.more.clicked()
+    expect('create', 0)
+    panel.sizes.buttons['4K'].clicked()
+    panel.submit.clicked()
+    viewer.send.assert_called_once_with('virtual_set', epoch=viewer.epoch, slot=3,
+                                        version=viewer.control['version'], mode=dict(w=3840,h=2160,hz=30))
+    viewer.send.reset_mock()
+    managed('extension')
+    assert panel.actions.get_visible() and not panel.create.get_visible()
+    panel.policy.buttons[True].clicked()
+    expect('keep')
+    assert panel.policy.active_id is False
+    managed('extension', True)
+    assert panel.policy.active_id is True
+    panel.policy.buttons[False].clicked()
+    expect('auto_destroy')
+    panel.remove.clicked()
+    panel.dialog.response(Gtk.ResponseType.CANCEL)
+    viewer.send.assert_not_called()
+    panel.remove.clicked()
+    panel.dialog.response(Gtk.ResponseType.OK)
+    expect('destroy')
+    managed('headless')
+    assert panel.editor.get_visible() and panel.reset.get_visible()
+    panel.remove.clicked()
+    viewer.control['version'] += 1
+    panel.dialog.response(Gtk.ResponseType.OK)
+    viewer.send.assert_not_called()
+    panel.remove.clicked()
+    viewer.epoch += 1
+    panel.dialog.response(Gtk.ResponseType.OK)
+    viewer.send.assert_not_called()
+    managed('headless')
+    panel.remove.clicked()
+    panel.dialog.response(Gtk.ResponseType.OK)
+    expect('destroy_and_disconnect')
+    panel.remove.clicked()
+    menu.virtual_state(None)
+    assert panel.dialog is None
+    viewer.send.assert_not_called()
     window.destroy()
-    print('Virtual display GTK tabs, presets, aspect lock, validation and confirmation passed')
+    print('Virtual display GTK editor, lifecycle, stale actions and confirmation passed')
 
 
 if __name__ == '__main__':

@@ -206,6 +206,7 @@ impl Attached {
         peer.video_modes = self.time.video_modes;
         peer.picture_controls = self.time.picture_controls;
         peer.virtual_display = self.time.virtual_display;
+        peer.virtual_lifecycle = peer.virtual_display && self.time.virtual_lifecycle;
         let desktop = crate::open_desktop()?;
         crate::check_layout(&layout, &desktop.list, "handoff")?;
         ensure!(active() && !live.cancelled.load(Ordering::Acquire));

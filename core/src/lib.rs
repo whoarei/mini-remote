@@ -132,6 +132,72 @@ impl DisplayMode {
     }
 }
 
+/// The host chooses the connector and geometry. A logical extension shares
+/// the physical scanout's timing and has no independent mode to edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualKind {
+    Available,
+    Headless,
+    Extension,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VirtualLifecycle {
+    pub kind: VirtualKind,
+    pub keep: bool,
+    /// Stable host slot 1..=3; zero when presenting the initial Create action.
+    pub slot: u8,
+    pub present: u8,
+    pub can_create: bool,
+    /// Current desktop display number. This may change after a layout barrier.
+    pub display: u8,
+    /// No hardware vblank on an output-less X11 monitor.
+    pub paced: bool,
+}
+
+pub const MAX_VIRTUAL: u8 = 3;
+/// A network peer cannot supply a URL.
+pub const VIRTUAL_DRIVER_PAGE: &str =
+    "https://github.com/MolotovCherry/virtual-display-rs/releases/latest";
+
+impl VirtualLifecycle {
+    pub fn valid(self) -> bool {
+        let limit = (1 << MAX_VIRTUAL) - 1;
+        if self.kind == VirtualKind::Available {
+            return self.present == 0 && self.slot == 0 && self.display == 0 && !self.keep;
+        }
+        (1..=MAX_VIRTUAL).contains(&self.slot)
+            && (1..=16).contains(&self.display)
+            && self.present <= limit
+            && self.present & (1 << (self.slot - 1)) != 0
+            && (!self.can_create || self.present != limit)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualAction {
+    Create,
+    Select,
+    Keep,
+    AutoDestroy,
+    Destroy,
+    DestroyAndDisconnect,
+    OpenDriver,
+    RecheckDriver,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverResult {
+    Requested,
+    Unavailable,
+    Missing,
+    Ready,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Msg {
@@ -140,10 +206,29 @@ pub enum Msg {
         mode: Option<DisplayMode>,
         trial: bool,
         failed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lifecycle: Option<VirtualLifecycle>,
+    },
+    VirtualManage {
+        epoch: u32,
+        version: u32,
+        slot: u8,
+        action: VirtualAction,
+    },
+    // One-shot preference for the new layout, not a change of OS primary.
+    VirtualFocus {
+        epoch: u32,
+        display: u8,
+    },
+    VirtualDriverResult {
+        epoch: u32,
+        result: DriverResult,
     },
     VirtualSet {
         epoch: u32,
         version: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slot: Option<u8>,
         mode: DisplayMode,
     },
     VirtualDecide {
@@ -329,6 +414,7 @@ mod tests {
         assert!(!watch::allowed(&Msg::VirtualSet {
             epoch: 2,
             version: 3,
+            slot: None,
             mode: DisplayMode {
                 w: 1280,
                 h: 720,
@@ -340,17 +426,72 @@ mod tests {
             version: 3,
             keep: true
         }));
+        let mut manage = serde_json::json!({
+            "t": "virtual_manage", "version": 3, "epoch": 2, "slot": 1, "action": "destroy_and_disconnect"
+        });
+        let msg = serde_json::from_value::<Msg>(manage.clone()).unwrap();
+        assert!(!watch::allowed(&msg));
+        assert_eq!(serde_json::to_value(msg).unwrap(), manage);
+        manage["connector"] = "HDMI-1".into();
+        assert!(serde_json::from_value::<Msg>(manage).is_err());
+        let mut open = serde_json::json!({"t":"virtual_manage","epoch":2,"version":3,"slot":0,"action":"open_driver"});
+        assert!(!watch::allowed(
+            &serde_json::from_value(open.clone()).unwrap()
+        ));
+        open["url"] = "https://example.com/".into();
+        assert!(serde_json::from_value::<Msg>(open).is_err());
+        assert_eq!(
+            VIRTUAL_DRIVER_PAGE,
+            "https://github.com/MolotovCherry/virtual-display-rs/releases/latest"
+        );
+        let legacy = serde_json::json!({
+            "t":"virtual_state","epoch":2,"mode":null,"trial":false,"failed":false
+        });
+        let state = serde_json::from_value::<Msg>(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(state).unwrap(), legacy);
         let mut request = serde_json::json!({
             "t": "virtual_set", "version": 3, "epoch": 2,
             "mode": { "w": 1920, "h": 1080, "hz": 60 }
         });
         assert!(matches!(serde_json::from_value::<Msg>(request.clone()),
-            Ok(Msg::VirtualSet { epoch: 2, version: 3, mode }) if mode.valid()));
+            Ok(Msg::VirtualSet { epoch: 2, version: 3, slot: None, mode }) if mode.valid()));
         request["mode"]["dot_clock"] = 123.into();
         assert!(serde_json::from_value::<Msg>(request).is_err());
         assert!(
             serde_json::from_str::<Msg>(r#"{"t":"virtual_decide","epoch":2,"keep":true}"#).is_err()
         );
+    }
+
+    #[test]
+    fn virtual_inventory_has_three_distinct_management_slots() {
+        let status = VirtualLifecycle {
+            kind: VirtualKind::Extension,
+            keep: true,
+            slot: 3,
+            present: 5,
+            display: 4,
+            can_create: true,
+            paced: true,
+        };
+        assert!(status.valid());
+        for slot in [0, 2, 4, 255] {
+            assert!(!VirtualLifecycle { slot, ..status }.valid());
+        }
+        for present in [0, 7, 8, 255] {
+            assert!(!VirtualLifecycle { present, ..status }.valid());
+        }
+        assert!(VirtualLifecycle {
+            present: 7,
+            can_create: false,
+            ..status
+        }
+        .valid());
+        assert!(!watch::allowed(&Msg::VirtualManage {
+            epoch: 1,
+            version: 2,
+            slot: 3,
+            action: VirtualAction::Select
+        }));
     }
 
     #[test]

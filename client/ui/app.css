@@ -148,6 +148,20 @@ h2{font-size:14px}
 #grants>div button:last-child{color:var(--red)}
 #access-policy .service-heading{margin:0 0 6px}
 .machine-access{border-top:1px solid var(--border);padding-top:18px}
+#virtual-driver{margin-top:20px;padding-top:16px;border-top:1px solid var(--border)}
+#access-policy #driver-heading{margin:0}
+#driver-state{color:var(--orange);background:color-mix(in srgb,var(--orange) 9%,var(--paper));border-radius:5px;padding:2px 8px;font-size:12px}
+#driver-state[data-ready=true]{color:var(--green);background:color-mix(in srgb,var(--green) 9%,var(--paper))}
+#driver-caption,#driver-source small{display:block;margin-top:4px}
+#access-policy #driver-source{background:var(--neutral);border-radius:10px;margin:12px 0 6px;padding:12px;gap:10px}
+#driver-source>svg{color:var(--accent);width:24px;height:24px}
+#driver-source>div{flex:1 1 205px}
+#driver-source button{padding:8px 10px;border-radius:7px}
+#driver-source button svg,.driver-tools svg{width:16px;height:16px}
+#driver-copy{background:var(--paper);border:1px solid var(--edge)}
+#virtual-driver .driver-tools{margin:6px -5px 0;justify-content:space-between}
+#driver-guide{color:var(--sub)}
+#driver-info{margin:6px 0 0;padding-inline-start:22px;color:var(--sub);font-size:13px;line-height:1.8}
 #service-password-hint{margin-left:21px}
 #service-grants:not(:empty){border-top:1px solid var(--border);margin-top:10px;padding-top:10px}
 #service-grants:not(:empty)::before{content:"允许以下可信设备免码连接";font-size:13px;color:var(--sub)}

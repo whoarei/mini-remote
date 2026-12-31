@@ -514,6 +514,12 @@ int main() {
         menuSelect(VirtualTab);
         assert(available(Mode1080) && !available(Larger) && !available(FullHD));
         checkPanelBounds();
+        assert(!available(DestroyVirtual));
+        proc(window, UpdateVirtual, MAKEWPARAM(1920, 1080), (LPARAM(4) << 32) | MAKELPARAM(60, 8|32|128|1024));
+        assert(!available(DestroyVirtual) && !available(KeepVirtual));
+        proc(window, UpdateStatus, MAKEWPARAM(1, 30), MAKELPARAM(9, 0));
+        assert(available(DestroyVirtual) && available(KeepVirtual) && available(Mode1080));
+        checkPanelBounds();
         menuSelect(DisplayTab);
         assert(available(Larger) && !available(Mode1080));
         menuSelect(VideoTab);
@@ -623,7 +629,83 @@ int main() {
         virtualPanel.deadline = GetTickCount64() - 1;
         timer();
         decision(12, false);
+        auto lifecycle = [&](int flags, int screens) {
+            chrome::count = screens;
+            proc(window, UpdateVirtual, (flags & 8) ? MAKEWPARAM(1920, 1080) : 0,
+                 (LPARAM(13) << 32) | MAKELPARAM(60, flags));
+            menuSelect(VirtualTab);
+            checkPanelBounds();
+        };
+        auto checkAction = [&](int expected, int slot = 1) {
+            int n = 0;
+            while (viewer_poll(&opt) > 0) {
+                assert(opt.type != 2);
+                if (opt.type == 21) {
+                    assert(opt.a == expected && opt.b == slot && opt.d == 13 && opt.version == 19);
+                    ++n;
+                }
+            }
+            assert(n == (expected ? 1 : 0));
+        };
+        lifecycle(4, 1);
+        assert(!available(CreateVirtual) && !available(Mode1080));
+        assert(available(DriverOpen) && available(DriverCheck) && available(DriverCopy));
+        menuSelect(DriverGuide);
+        assert(virtualPanel.guide);
+        menuSelect(DriverOpen);
+        checkAction(7,0);
+        proc(window,DriverResult,12,1);
+        assert(!virtualPanel.driverNote);
+        proc(window,DriverResult,13,1);
+        assert(virtualPanel.driverNote == 1 && !virtualPanel.guide);
+        menuSelect(DriverCopy);
+        checkAction(9,0);
+        menuSelect(DriverCheck);
+        checkAction(8,0);
+        lifecycle(4 | 1024, 1);
+        assert(!available(DriverOpen));
+        assert(available(CreateVirtual) && !available(Mode1080));
+        menuSelect(CreateVirtual);
+        checkAction(1,0);
+        lifecycle(12 | (2<<5) | (7<<7) | (2<<11), 4);
+        assert(available(SlotOne) && available(SlotTwo) && available(SlotThree) && !available(CreateVirtual));
+        menuSelect(SlotThree);
+        checkAction(6,3);
+        proc(window, UpdateVirtual, MAKEWPARAM(1280, 720),
+             (LPARAM(14)<<32) | MAKELPARAM(30, 1 | 12 | (3<<5) | (7<<7) | (3<<11)));
+        assert(available(KeepMode) && available(RestoreMode) && virtualPanel.activePage());
+        action(KeepMode);
+        decision(14, true);
+        lifecycle(12 | (3<<5) | (5<<7) | (2<<11) | 1024, 3);
+        assert(!available(SlotTwo) && available(CreateVirtual));
+        menuSelect(CreateVirtual);
+        checkAction(1,0);
+        lifecycle(12 | 32 | 128 | 1024, 2);
+        menuSelect(KeepVirtual);
+        checkAction(2);
+        lifecycle(12 | 16 | 32 | 128 | 1024, 2);
+        menuSelect(AutoDestroyVirtual);
+        checkAction(3);
+        menuSelect(DestroyVirtual);
+        checkPanelBounds();
+        menuSelect(CancelDestroy);
+        checkAction(0);
+        menuSelect(DestroyVirtual);
+        menuSelect(ConfirmDestroy);
+        checkAction(4);
+        lifecycle(8 | 32 | 128 | 1024, 1);
+        menuSelect(DestroyVirtual);
+        key(VK_ESCAPE, 1, true);
+        key(VK_ESCAPE, 1, false);
+        checkAction(0);
+        menuSelect(DestroyVirtual);
+        menuSelect(ConfirmDestroy);
+        checkAction(5);
+        menuSelect(DestroyVirtual);
+        assert(virtualPanel.confirming);
         proc(window, UpdateVirtual, 0, 0);
+        assert(!virtualPanel.confirming);
+        action(Preset);
         chrome::count = oldCount;
         inputMode = oldMode;
         inputVersion = oldVersion;

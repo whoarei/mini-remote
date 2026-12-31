@@ -392,6 +392,7 @@ fn tray_detach_does_not_upgrade_or_revoke_machine_sessions() -> Result<()> {
 
 fn clipboard_control(ui: Option<Arc<Ui>>) -> Control {
     Control {
+        display_lease: Default::default(),
         login: None,
         handoff: Mutex::new(Handoff::Streaming),
         ui,

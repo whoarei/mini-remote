@@ -3,6 +3,8 @@
 use super::Desktop;
 use anyhow::{ensure, Context, Result};
 use mini_core::{rtc::Peer, telemetry, DisplayMode, Msg};
+mod lifecycle;
+pub(crate) use lifecycle::Lease;
 use serde_json::json;
 use std::{
     fs,
@@ -122,6 +124,10 @@ fn dimensions(m: &ModeInfo) -> DisplayMode {
     }
 }
 
+fn millimeters(pixels: u16) -> u32 {
+    (u32::from(pixels) * 254 + 480) / 960
+}
+
 // The wire carries only dimensions and refresh rate. Build all timings locally.
 // Fixed HDMI timings for presets, reduced horizontal blanking for custom sizes.
 fn timing(request: DisplayMode) -> Result<ModeInfo> {
@@ -214,6 +220,18 @@ fn connector(drm: &Path) -> Result<Connector> {
 }
 
 impl Desktop {
+    pub(crate) fn rk_trial(&self) -> bool {
+        self.output.trial.is_some()
+    }
+
+    pub(crate) fn hardware_output(&self) -> bool {
+        #[cfg(test)]
+        if self.output.xvfb_drm.is_some() {
+            return true;
+        }
+        Self::headless_supported()
+    }
+
     fn hdmi(&self) -> Result<(Connector, &'static [u8])> {
         #[cfg(test)]
         if let Some(drm) = &self.output.xvfb_drm {
@@ -277,6 +295,12 @@ impl Desktop {
         self.probe_output()?.context("not a virtual display")
     }
 
+    fn resize_root(&self, w: u16, h: u16) -> Result<()> {
+        randr::set_screen_size(&self.x, self.root, w, h, millimeters(w), millimeters(h))?
+            .check()?;
+        Ok(())
+    }
+
     fn set_scanout(&self, out: &Output, mode: &ModeInfo) -> Result<()> {
         let check = || -> Result<u32> {
             let current = self.virtual_output()?;
@@ -288,18 +312,13 @@ impl Desktop {
         };
         let mut stamp = check()?;
         let geometry = self.x.get_geometry(self.root)?.reply()?;
-        let resize = |w: u16, h: u16| -> Result<()> {
-            let mm = |p: u16| (u32::from(p) * 254 + 480) / 960;
-            randr::set_screen_size(&self.x, self.root, w, h, mm(w), mm(h))?.check()?;
-            Ok(())
-        };
         // Keep a valid CRTC throughout mixed growth/shrink transitions.
         let max = (
             mode.width.max(geometry.width),
             mode.height.max(geometry.height),
         );
         if max != (geometry.width, geometry.height) {
-            resize(max.0, max.1)?;
+            self.resize_root(max.0, max.1)?;
             stamp = check()?;
         }
         if mode.id != out.mode.id {
@@ -323,7 +342,7 @@ impl Desktop {
         let current = self.virtual_output()?;
         ensure!(out.same_connector(&current) && current.mode.id == mode.id);
         if max != (mode.width, mode.height) {
-            resize(mode.width, mode.height)?;
+            self.resize_root(mode.width, mode.height)?;
         }
         Ok(())
     }
@@ -493,6 +512,7 @@ impl Desktop {
                 mode,
                 trial,
                 failed,
+                lifecycle: None,
             })?;
             self.output.sent = Some(next);
         }
@@ -581,6 +601,9 @@ impl Desktop {
             return self.rollback_output();
         }
         let t = self.output.trial.take().unwrap();
+        if let Err(error) = self.commit_headless_mode(&t.before, t.after) {
+            telemetry::failure("virtual_record_failed", &error);
+        }
         if t.before.ours {
             self.remove_mode(t.before.id, t.before.mode.id);
         }

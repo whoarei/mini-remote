@@ -60,6 +60,7 @@ constexpr UINT UpdateControl = WM_APP + 8;
 constexpr UINT UpdateVirtual = WM_APP + 9;
 constexpr UINT ClipboardNotice = WM_APP + 10;
 constexpr UINT ClipboardMode = WM_APP + 11;
+constexpr UINT DriverResult = WM_APP + 13;
 std::mutex clipboardNoticeLock;
 std::wstring pendingClipboardNotice;
 struct SoundMenu {
@@ -402,29 +403,51 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         positionDock();
         return 0;
     }
+    if (m == DriverResult) {
+        if (virtualPanel.needsDriver() && virtualPanel.epoch == uint32_t(wp) && inputMode == Owner) {
+            virtualPanel.driverNote = int(lp);
+            virtualPanel.guide = false;
+            InvalidateRect(dock,nullptr,FALSE);
+        }
+        return 0;
+    }
     if (m == UpdateVirtual) {
-        const auto deadline = virtualPanel.deadline;
-        const bool page = virtualPanel.page;
+        const auto previous = virtualPanel;
         virtualPanel = {};
-        if (LOWORD(wp) && inputMode == Owner) {
+        if ((LOWORD(wp) || (HIWORD(lp) & 12)) && inputMode == Owner) {
             virtualPanel.epoch = uint32_t(uint64_t(lp) >> 32);
+            virtualPanel.kind = (HIWORD(lp) >> 2) & 3;
+            virtualPanel.keep = (HIWORD(lp) & 16) != 0;
+            virtualPanel.slot = (HIWORD(lp) >> 5) & 3;
+            virtualPanel.present = (HIWORD(lp) >> 7) & 7;
+            virtualPanel.canCreate = (HIWORD(lp) & 1024) != 0;
+            virtualPanel.display = 1 + ((HIWORD(lp) >> 11) & 15);
+            virtualPanel.paced = (HIWORD(lp) & 32768) != 0;
             virtualPanel.width = LOWORD(wp);
             virtualPanel.height = HIWORD(wp);
             virtualPanel.hz = LOWORD(lp);
             virtualPanel.failed = (HIWORD(lp) & 2) != 0;
-            virtualPanel.set(virtualPanel.width, virtualPanel.height, virtualPanel.hz);
-            virtualPanel.page = page;
+            if (previous.epoch == virtualPanel.epoch && previous.width == virtualPanel.width &&
+                previous.height == virtualPanel.height && previous.hz == virtualPanel.hz &&
+                previous.slot && previous.slot == virtualPanel.slot && virtualPanel.kind == previous.kind) {
+                // Changing the exit policy leaves pending resolution edits intact.
+                virtualPanel.ratio = previous.ratio;
+                virtualPanel.set(previous.x, previous.y, previous.rate);
+            } else {
+                virtualPanel.set(virtualPanel.width, virtualPanel.height, virtualPanel.hz);
+            }
+            virtualPanel.page = previous.page;
             if (HIWORD(lp) & 1) {
                 resetInput();
                 emit({4});
                 // A fresh video format can repeat the same trial under a new epoch.
-                virtualPanel.deadline = deadline ? deadline : GetTickCount64() + 15000;
+                virtualPanel.deadline = previous.deadline ? previous.deadline : GetTickCount64() + 15000;
                 virtualPanel.page = true;
                 displayPage = collapsed = false;
                 menu = Preset;
             }
         }
-        if (deadline && !virtualPanel.deadline)
+        if (previous.deadline && !virtualPanel.deadline)
             menu = 0;
         positionDock();
         return 0;
@@ -435,6 +458,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         const bool granted = mode == Owner && mouseGate.claiming;
         const bool lost = inputMode == Owner && mode != Owner;
         if (version != inputVersion || mode != inputMode) {
+            virtualPanel.confirming = false;
             const auto before = mouseGate;
             resetInput();
             if (granted) {
@@ -998,9 +1022,12 @@ extern "C" void viewer_desktop(int count, bool dual) {
     PostMessageW(window, UpdateDesktop, count, dual);
 }
 extern "C" void viewer_virtual(uint32_t epoch, uint16_t width, uint16_t height, uint16_t hz,
-                               bool trial, bool failed) {
-    uint64_t data = (uint64_t(epoch) << 32) | (uint64_t(failed) << 17) | (uint64_t(trial) << 16) | hz;
+                               uint16_t flags) {
+    uint64_t data = (uint64_t(epoch) << 32) | (uint64_t(flags) << 16) | hz;
     PostMessageW(window, UpdateVirtual, MAKEWPARAM(width, height), LPARAM(data));
+}
+extern "C" void viewer_driver_result(uint32_t epoch,int result) {
+    PostMessageW(window,DriverResult,epoch,result);
 }
 extern "C" void viewer_audio(int generation, int selected, const wchar_t *current,
                              const wchar_t *const *names, size_t n) {

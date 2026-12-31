@@ -180,7 +180,18 @@ int handleRequest(const Request &r, BYTE *out, bool &encoding) {
         return sizeof(consoleId);
     case Monitors: {
         int count = win_monitors(reinterpret_cast<int(*)[5]>(out), 16);
-        return count > 0 && count <= 16 ? count * 20 : -1;
+        return count >= 0 && count <= 16 ? count * 20 : -1;
+    }
+    case VirtualOutput: {
+        if (_wcsicmp(selected.c_str(), L"Default") || sessionLock(consoleId) != SessionLock::Unlocked ||
+            consoleUser() != ConsoleUser::Owner)
+            return 0;
+        int fields[10]{};
+        int length = win_virtual_output(r.data(), fields);
+        if (length != int(sizeof(fields)))
+            return 0;
+        memcpy(out, fields, sizeof(fields));
+        return length;
     }
     case Cursor: {
         if (r[1] == 2) {
@@ -399,7 +410,7 @@ class ConsoleVideo {
 
 int serveConsole(HANDLE pipe, unsigned offered, const std::wstring &listener) {
     ConsoleVideo video;
-    unsigned features = offered & TimingFeature;
+    unsigned features = offered & (TimingFeature | VirtualOutputFeature);
     if ((offered & AsyncFrameFeature) && video.start(listener))
         features |= AsyncFrameFeature;
     int length = features ? int(sizeof(features)) : 0;

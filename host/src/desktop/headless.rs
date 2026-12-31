@@ -12,15 +12,23 @@ use std::{
 use x11rb::protocol::randr;
 
 pub(super) fn request_output() -> Result<()> {
+    request(4)
+}
+
+pub(super) fn retain_output() -> Result<()> {
+    request(8)
+}
+
+fn request(operation: u8) -> Result<()> {
     let state = crate::access::desktop_state();
     ensure!(!state.transitioning, "desktop transition");
     let mut socket = UnixStream::connect("/run/mini-remote/capture.sock")?;
     socket.set_write_timeout(Some(Duration::from_millis(150)))?;
     socket.set_read_timeout(Some(Duration::from_secs(1)))?;
     // Same nine LE fields as a capture request, with no geometry or codec.
-    // Bit 2 requests preparation only. Bit 1 retains the lock-screen check.
+    // Preparation and retention never carry connector or mode parameters.
     let mut header = [0u8; 36];
-    header[32] = 4;
+    header[32] = operation;
     let session = crate::capture::login_session().filter(|_| state.locked);
     if session.is_some() {
         header[32] |= 2;
@@ -37,11 +45,16 @@ pub(super) fn request_output() -> Result<()> {
 }
 
 impl Desktop {
+    pub(crate) fn virtual_supported() -> bool {
+        Self::headless_supported() || crate::capture::Backend.software()
+    }
+
     pub(crate) fn headless_supported() -> bool {
         static RK3588: OnceLock<bool> = OnceLock::new();
         *RK3588.get_or_init(|| {
             cfg!(target_arch = "aarch64")
                 && std::env::var_os("MINI_CAPTURE_SOCKET").is_none()
+                && !crate::capture::Backend.software()
                 && std::fs::read("/sys/firmware/devicetree/base/compatible")
                     .is_ok_and(|data| data.split(|b| *b == 0).any(|s| s == b"rockchip,rk3588"))
         })
@@ -49,6 +62,11 @@ impl Desktop {
 
     pub(crate) fn prepare_headless(&self) {
         if !Self::headless_supported() {
+            if crate::capture::Backend.software() {
+                if let Err(e) = self.prepare_logical() {
+                    telemetry::failure("headless_unavailable", &e);
+                }
+            }
             return;
         }
         if let Err(e) = self.enable_output() {
@@ -58,6 +76,7 @@ impl Desktop {
 
     fn enable_output(&self) -> Result<()> {
         let state = crate::access::desktop_state();
+        self.remove_orphan_extension()?;
         request_output()?;
         // Normally the greeter or desktop handles the hotplug. Some leave a
         // previously disabled output off, even with a preferred mode available.
@@ -67,6 +86,7 @@ impl Desktop {
             ensure!(crate::active() && state == crate::access::desktop_state());
             let displays = self.monitors()?;
             if !displays.is_empty() {
+                self.mark_headless()?;
                 telemetry::log(
                     "headless_ready",
                     serde_json::json!({"elapsed_ms":start.elapsed().as_millis(),"configured":configured}),

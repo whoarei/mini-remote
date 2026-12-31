@@ -49,6 +49,20 @@ int main() {
     output(first, "connected", "enabled");
     assert(!disconnected(drm));
     assert(disconnected(drm, true)); // This is the expected status under our override.
+    int probe = open((first / "status").c_str(), O_RDONLY);
+    int owner = open((first / "status").c_str(), O_RDONLY);
+    assert(!retainable(drm, probe));
+    assert(flock(owner, LOCK_EX | LOCK_NB) == 0);
+    assert(retainable(drm, probe));
+    output(first, "connected", "disabled");
+    assert(!retainable(drm, probe));
+    output(first, "connected", "enabled");
+    std::ofstream(first / "edid", std::ios::binary).put('x');
+    assert(!retainable(drm, probe));
+    output(first, "connected", "enabled");
+    close(owner);
+    assert(!retainable(drm, probe));
+    close(probe);
     output(first, "unknown", "enabled");
     assert(!disconnected(drm, true));
     output(first, "connected", "unknown");

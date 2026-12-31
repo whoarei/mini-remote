@@ -1106,6 +1106,7 @@ mod tests {
             device: Some(client.public.clone()),
         };
         let control = Arc::new(Control {
+            display_lease: Default::default(),
             login: Some(2),
             handoff: Mutex::new(Handoff::Waiting),
             ui: None,

@@ -104,13 +104,14 @@ inline DWORD agentPid() {
                : 0;
 }
 using Request = std::array<int, 10>;
-enum Op : int { Begin, Monitors, Cursor, Input, StartVideo, Frame, EndVideo, Connected, AddPeer, RemovePeer, PollDisconnect, InteractiveSession, FrameTimes, PollFrame };
+enum Op : int { Begin, Monitors, Cursor, Input, StartVideo, Frame, EndVideo, Connected, AddPeer, RemovePeer, PollDisconnect, InteractiveSession, FrameTimes, PollFrame, VirtualOutput };
 inline bool videoCommand(int op) {
     return op == StartVideo || op == Frame || op == FrameTimes || op == EndVideo;
 }
 constexpr unsigned TimingFeature = 1;
 constexpr unsigned AsyncFrameFeature = 2;
-constexpr unsigned ConsoleFeatures = TimingFeature | AsyncFrameFeature;
+constexpr unsigned VirtualOutputFeature = 4;
+constexpr unsigned ConsoleFeatures = TimingFeature | AsyncFrameFeature | VirtualOutputFeature;
 // A wake hint only. The frame always travels over the verified pipe.
 inline std::wstring frameEvent(DWORD pid) {
     return L"Global\\MiniRemote.FrameReady." + std::to_wstring(pid);

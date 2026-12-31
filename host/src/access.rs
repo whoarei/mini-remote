@@ -79,6 +79,7 @@ impl DesktopState {
 }
 
 pub(super) struct Control {
+    pub(super) display_lease: std::sync::Weak<super::desktop::Lease>,
     #[cfg(unix)]
     pub(super) origin: Option<handoff::Origin>,
     #[cfg(unix)]
@@ -221,7 +222,7 @@ impl Session {
         controller: Controller,
         ip: Ipv4Addr,
         link: impl Into<Connection>,
-        list: Vec<mini_core::Display>,
+        layout: AdmissionLayout,
         admission: DesktopState,
         lock_allowed: bool,
     ) -> Result<Self> {
@@ -243,7 +244,9 @@ impl Session {
                 None
             },
         );
+        let lease = layout.lease.map(Arc::new);
         let control = Arc::new(Control {
+            display_lease: lease.as_ref().map(Arc::downgrade).unwrap_or_default(),
             #[cfg(unix)]
             // Only the original greeter can initiate a handoff. The receiving
             // desktop retains the origin on Controller for policy refreshes.
@@ -286,6 +289,10 @@ impl Session {
         println!("{}", controller.admitted(id));
         let live = control.clone();
         let worker = thread::spawn(move || {
+            // Keep the output across signaling, encoder replacements and
+            // recovery. Drop it only after the desktop has rolled back trials.
+            let _lease = lease;
+            let list = layout.list;
             if let Some(trace) = trace {
                 mini_core::telemetry::session(trace);
             }
@@ -455,7 +462,10 @@ fn publish_screen(ip: Ipv4Addr, displays: Vec<mini_core::Display>) -> Result<()>
                     Controller::new(remote, &link, "watch".into())?,
                     ip,
                     link,
-                    displays,
+                    AdmissionLayout {
+                        list: displays,
+                        lease: None,
+                    },
                     desktop_state(),
                     false,
                 )?;
@@ -507,14 +517,19 @@ fn receive_request(ip: Ipv4Addr, request: ApprovedRequest) -> Result<(Signal, Ip
 
 // A listener may outlive any number of hotplugs and login-screen changes.
 // Pin a layout for one handshake, never for the lifetime of the listener.
-fn admission_layout() -> Result<Vec<mini_core::Display>> {
-    #[cfg(unix)]
-    return Ok(super::Desktop::open_with_output(true)
-        .inspect_err(|e| mini_core::telemetry::failure("layout_unavailable", e))?
-        .list
-        .clone());
-    #[cfg(windows)]
-    Ok(super::open_desktop()?.list.clone())
+struct AdmissionLayout {
+    list: Vec<mini_core::Display>,
+    lease: Option<super::desktop::Lease>,
+}
+
+fn admission_layout() -> Result<AdmissionLayout> {
+    let lease = super::desktop::Lease::acquire()?;
+    let d = super::Desktop::open_with_output(true)
+        .inspect_err(|e| mini_core::telemetry::failure("layout_unavailable", e))?;
+    Ok(AdmissionLayout {
+        list: d.list.clone(),
+        lease,
+    })
 }
 
 pub fn serve(ip: Ipv4Addr) -> Result<()> {

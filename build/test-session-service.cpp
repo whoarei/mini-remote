@@ -224,6 +224,10 @@ static bool win_inject(int, unsigned short, bool, int, int) {
 }
 static bool win_available();
 #define win_monitors(out, n) 1
+static int win_virtual_output(const int *, int *out) {
+    out[0]=3;
+    return 40;
+}
 #define win_cursor(x, y) false
 #define win_shell_point(x, y) false
 namespace frameTest {
@@ -549,6 +553,11 @@ static void transitions() {
         assert(allowDuplication == expected && !encoding);
     };
     checkStation(1);
+    int screenState[10]{};
+    auto virtualScreen = [&] {
+        return handleRequest({VirtualOutput}, reinterpret_cast<BYTE *>(screenState), encoding);
+    };
+    assert(virtualScreen() == 0);
     checkCapture(false);
     bool streaming = true;
     handleRequest({Frame, 60, 1}, nullptr, streaming);
@@ -612,10 +621,12 @@ static void transitions() {
     memcpy(&actual, session, 4);
     assert(actual == consoleId);
     checkStation(2);
+    assert(virtualScreen() == 40 && screenState[0] == 3);
     checkCapture(true);
     checkCapture(false, 0);
     fixture::owner = false;
     checkStation(3);
+    assert(virtualScreen() == 0);
     checkCapture(false);
     assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     fixture::owner = true;
@@ -626,6 +637,7 @@ static void transitions() {
     fixture::unknown = false;
     fixture::locked = true;
     checkStation(4); // Default, locked owner, no interactive admission
+    assert(virtualScreen() == 0);
     checkCapture(false);
     assert(handleRequest({InteractiveSession}, session, encoding) == 0);
     fixture::desktop = L"Winlogon";

@@ -106,8 +106,10 @@ execFileSync(process.execPath,[path('build/help/scripts/render.mjs'),'--input',i
 const html=readFileSync(output,'utf8');
 const ids=Array.from(html.matchAll(/ id="([^"]+)"/g),m=>m[1]);
 if (new Set(ids).size!==ids.length || html.includes('{{VERSION}}')) throw Error('Duplicate id or unresolved version');
+const external = new Set(['https://github.com/whoarei/mini-remote/releases',
+  'https://github.com/MolotovCherry/virtual-display-rs/releases/latest']);
 for(const [,href] of html.matchAll(/ href="([^"]+)"/g)){
-  if(href.startsWith('#') ? !ids.includes(href.slice(1)) : href!=='https://github.com/whoarei/mini-remote/releases')
+  if(href.startsWith('#') ? !ids.includes(href.slice(1)) : !external.has(href))
     throw Error('Missing anchor or unexpected external URL: '+href);
 }
 console.log(`${used.size} screenshots, ${ids.length} anchors, ${Buffer.byteLength(html)} bytes`);

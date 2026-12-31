@@ -150,6 +150,10 @@ pub(super) enum Mode {
 #[derive(Deserialize, Serialize)]
 pub(super) enum Notice {
     Status(String),
+    DriverPage {
+        user: u64,
+        version: u32,
+    },
     Pin {
         serial: u64,
         key: String,
@@ -202,6 +206,7 @@ pub(super) struct Once {
 
 pub(crate) struct Ui {
     pub(crate) tcp_files: AtomicBool,
+    driver_page: AtomicBool,
     pub(super) session: u32,
     pub(super) clipboard: AtomicBool,
     pub(super) live: AtomicBool,
@@ -211,6 +216,16 @@ pub(crate) struct Ui {
     pub(super) media: Mutex<BTreeMap<u64, super::media::Mailbox>>,
 }
 impl Ui {
+    pub(crate) fn request_driver_page(&self, user: u64, version: u32) -> bool {
+        self.active()
+            && self.driver_page.load(Ordering::Acquire)
+            && !self.reviewing.load(Ordering::Acquire)
+            && crate::windows::interactive_session() == Some(self.session)
+            && self
+                .events
+                .try_send(Notice::DriverPage { user, version })
+                .is_ok()
+    }
     pub(crate) fn history(&self, id: u64, remote: Ipv4Addr, peer: Option<(String, bool)>) {
         let _ = self.send(Notice::History(id, remote, peer));
     }
@@ -313,6 +328,7 @@ impl DesktopLink {
         let (responses, rx) = mpsc::sync_channel(32);
         let ui = Arc::new(Ui {
             tcp_files: AtomicBool::new(false),
+            driver_page: AtomicBool::new(false),
             session,
             clipboard: AtomicBool::new(false),
             live: AtomicBool::new(true),
@@ -370,6 +386,7 @@ impl DesktopLink {
             Command::Action(line) => {
                 ensure!(line.len() <= 100);
                 match line.as_str() {
+                    "VIRTUAL_DRIVER 1" => self.ui.driver_page.store(true, Ordering::Release),
                     "FILE_TCP 1" => {
                         self.ui.status("FILE_TCP 1".into());
                         self.ui.tcp_files.store(true, Ordering::Release);
@@ -577,6 +594,16 @@ impl Bridge {
             let Ok(event) = link.events.try_recv() else {
                 break;
             };
+            if let Notice::DriverPage { user, version } = &event {
+                if link.members.get(user) != Some(&true)
+                    || !crate::control::pending_text_allowed(*user, *version)
+                    || !link.ui.active()
+                    || link.ui.reviewing.load(Ordering::Acquire)
+                    || crate::windows::interactive_session() != Some(link.ui.session)
+                {
+                    continue;
+                }
+            }
             if let Notice::Text {
                 user,
                 version,

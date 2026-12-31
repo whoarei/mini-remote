@@ -47,7 +47,7 @@ pub(super) fn check_recovery(
     #[cfg(unix)]
     let greeter = control.origin.is_some()
         && control.lock_allowed.load(Ordering::Acquire)
-        && Desktop::headless_supported();
+        && Desktop::virtual_supported();
     #[cfg(windows)]
     let greeter = false;
     ensure!(
@@ -130,7 +130,6 @@ impl Session<'_> {
         }
         let mut stable = StableLayout::default();
         let mut probe = start;
-        #[cfg(unix)]
         let mut tried_headless = false;
         if fault.is_none() {
             self.timeline.pause(peer)?;
@@ -145,8 +144,7 @@ impl Session<'_> {
             let now = Instant::now();
             if now >= probe {
                 probe = now + PROBE;
-                #[cfg(unix)]
-                if d.check_trial(|version| {
+                if d.check_virtual(|version| {
                     self.member
                         .as_ref()
                         .is_some_and(|m| m.permit(Some(version)).is_some())
@@ -161,7 +159,6 @@ impl Session<'_> {
                 let sample = d.monitors();
                 // Give ordinary modesets time to finish. Only an explicit empty
                 // RandR reply on this authorized desktop may request an output.
-                #[cfg(unix)]
                 if !tried_headless
                     && start.elapsed() >= CAPTURE_GRACE
                     && matches!(&sample, Ok(displays) if displays.is_empty())
@@ -185,6 +182,15 @@ impl Session<'_> {
                 {
                     self.check_owner()?;
                     check_recovery(control, self.scope, deadline)?;
+                    #[cfg(unix)]
+                    if !self.scope.locked {
+                        if let Err(e) = d.reconcile_virtual() {
+                            mini_core::telemetry::failure("virtual_relayout_failed", &e);
+                        } else if d.monitors()? != list {
+                            stable = StableLayout::default();
+                            continue;
+                        }
+                    }
                     log(
                         "layout_stable",
                         json!({"elapsed_ms":start.elapsed().as_millis(),"displays":list}),

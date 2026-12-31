@@ -1,6 +1,8 @@
 //! Windows desktop capture and input for a single host worker.
 mod input;
+mod virtual_output;
 use super::active;
+pub(super) use crate::virtual_screen::Managed;
 use anyhow::{ensure, Result};
 use input::{Event, Failure, Input};
 use mini_core::{Display, Quality, VideoOptions, MAX_VIDEO};
@@ -14,6 +16,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub(super) use virtual_output::Lease;
+pub use virtual_output::{open_driver_page, virtual_driver_ready};
 
 extern "C" {
     fn win_console_open(peer: u32) -> bool;
@@ -91,6 +95,20 @@ pub fn available() -> bool {
         return unsafe { win_console_live() };
     }
     unsafe { win_available() }
+}
+
+pub(crate) fn request_driver_page() -> bool {
+    if super::unattended() || !super::desktop_available() || crate::input::editing() {
+        return false;
+    }
+    thread::Builder::new()
+        .name("driver-page".into())
+        .spawn(|| {
+            if !open_driver_page() {
+                mini_core::telemetry::log("virtual_driver_page_unavailable", serde_json::json!({}));
+            }
+        })
+        .is_ok()
 }
 pub fn add_peer(id: u64, ip: Ipv4Addr, view_only: bool, relayed: bool) -> Result<()> {
     if super::unattended() {
@@ -210,6 +228,7 @@ pub fn remove_peer(id: u64) {
 }
 pub struct Desktop {
     pub list: Vec<Display>,
+    pub(crate) screen: crate::virtual_screen::Screen,
     input: Input,
     layout_generation: u32,
     cursor_token: u64,
@@ -217,14 +236,23 @@ pub struct Desktop {
 }
 impl Desktop {
     pub fn open() -> Result<Self> {
+        Self::open_with_output(false)
+    }
+    pub(super) fn open_with_output(allow_headless: bool) -> Result<Self> {
         let mut d = Self {
             list: vec![],
+            screen: Default::default(),
             input: Input::new(inject),
             layout_generation: layout_generation(),
             cursor_token: u64::MAX,
             cursor_buffer: Vec::new(),
         };
         d.list = d.monitors()?;
+        if d.list.is_empty() && allow_headless {
+            d.prepare_headless();
+            d.list = d.monitors()?;
+        }
+        ensure!(!d.list.is_empty(), "no display");
         Ok(d)
     }
     pub fn layout_event(&mut self) -> Result<bool> {
@@ -236,7 +264,7 @@ impl Desktop {
         let n = if super::unattended() {
             let mut bytes = [0u8; 320];
             let n = call(&[1], &mut bytes);
-            ensure!(n > 0 && n % 20 == 0, "invalid monitor list");
+            ensure!(n >= 0 && n % 20 == 0, "invalid monitor list");
             for (v, b) in raw.iter_mut().flatten().zip(bytes.chunks_exact(4)) {
                 *v = i32::from_le_bytes(b.try_into().unwrap());
             }
@@ -244,7 +272,7 @@ impl Desktop {
         } else {
             unsafe { win_monitors(raw.as_mut_ptr(), 16) }
         };
-        ensure!((1..=16).contains(&n), "display enumeration failed");
+        ensure!((0..=16).contains(&n), "display enumeration failed");
         let list = &mut raw[..n as usize];
         list.sort();
         Ok(list
@@ -347,6 +375,7 @@ impl Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.finish_virtual();
         self.release()
     }
 }

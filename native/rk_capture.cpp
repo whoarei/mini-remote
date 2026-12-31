@@ -316,6 +316,30 @@ int main() {
                     "session_mismatch");
         }
         require(!locked || lock_view, "session_locked");
+        // A single retention worker holds the same read lock as an encoder.
+        // It cannot send video, change a mode, or outlive the active login.
+        if (v.hevc == rk_headless::retain) {
+            require(!locked && !lock_view &&
+                        !(v.x | v.y | v.w | v.h | v.width | v.height | v.fps | v.mbps) &&
+                        rk_headless::supported(rk_headless::read("/sys/firmware/devicetree/base/compatible")),
+                    "invalid_retain_request");
+            FD holder{open(rk_headless::status, O_RDONLY | O_CLOEXEC)};
+            FD singleton{open(rk_headless::enabled, O_RDONLY | O_CLOEXEC)};
+            rk_headless::Stream stream;
+            require(singleton.fd >= 0 && stream.fd >= 0 && !flock(stream.fd, LOCK_SH | LOCK_NB) &&
+                        rk_headless::retainable("/sys/class/drm", holder.fd),
+                    "headless_unavailable");
+            bool first = flock(singleton.fd, LOCK_EX | LOCK_NB) == 0;
+            require(first || errno == EWOULDBLOCK, "retain_lock");
+            if (send(sock, "\1", 1, MSG_NOSIGNAL) == 1 && first) {
+                shutdown(sock, SHUT_RDWR);
+                while (rk_headless::retainable("/sys/class/drm", holder.fd)) {
+                    std::this_thread::sleep_for(seconds(1));
+                    authorize(sock, owner);
+                }
+            }
+            return 0;
+        }
         // A separate, local-only request. It can prepare an output but cannot
         // deliver pixels. A subsequent video socket must authorize independently.
         if (v.hevc == rk_headless::request) {

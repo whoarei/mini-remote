@@ -36,6 +36,7 @@ fn check(n: i32) -> Result<i32> {
 }
 const CURSOR_ATTRIBUTE: &str = "a=x-mini-cursor-shape:1";
 const VIRTUAL_ATTRIBUTE: &str = "a=x-mini-virtual:1";
+const VIRTUAL_LIFECYCLE: &str = "a=x-mini-virtual-lifecycle:2";
 const CLIPBOARD_KEYS: &str = "a=x-mini-clipboard-keys:1";
 const FILE_TCP: &str = "a=x-mini-file-tcp:1";
 const DESKTOP_PLATFORM: bool = cfg!(any(target_os = "linux", target_os = "windows"));
@@ -46,6 +47,10 @@ fn supports_virtual(sdp: &str, modern: bool, handoff: bool, input_control: bool)
         && handoff
         && input_control
         && sdp.lines().any(|line| line == VIRTUAL_ATTRIBUTE)
+}
+
+fn supports_lifecycle(sdp: &str, virtual_display: bool) -> bool {
+    virtual_display && sdp.lines().any(|line| line == VIRTUAL_LIFECYCLE)
 }
 
 fn supports_cursor(sdp: &str, view_only: bool) -> bool {
@@ -167,6 +172,7 @@ pub struct Peer {
     pub video_modes: bool,
     pub picture_controls: bool,
     pub virtual_display: bool,
+    pub virtual_lifecycle: bool,
     #[cfg(unix)]
     relay: Option<relay::Channel>,
     // The native adapter keeps one peer on its owning thread.
@@ -227,6 +233,7 @@ impl Peer {
             video_modes: false,
             picture_controls: false,
             virtual_display: false,
+            virtual_lifecycle: false,
             #[cfg(unix)]
             relay: None,
             _private: std::marker::PhantomData,
@@ -268,7 +275,10 @@ impl Peer {
                 sdp.insert_str(at + 2, "a=x-mini-handoff:1\r\n");
                 sdp.insert_str(at + 2, "a=x-mini-input-control:1\r\n");
                 if s.modern && DESKTOP_PLATFORM {
-                    sdp.insert_str(at + 2, &format!("{VIRTUAL_ATTRIBUTE}\r\n"));
+                    sdp.insert_str(
+                        at + 2,
+                        &format!("{VIRTUAL_ATTRIBUTE}\r\n{VIRTUAL_LIFECYCLE}\r\n"),
+                    );
                     if available {
                         sdp.insert_str(at + 2, &format!("{FILE_TCP}\r\n"));
                     }
@@ -303,6 +313,7 @@ impl Peer {
             p.clipboard_keys = supports_clipboard_keys(&sdp, p.text, p.input_control);
             selected = supports_files(&sdp, available, p.clipboard_keys);
             p.virtual_display = supports_virtual(&sdp, s.modern, p.handoff, p.input_control);
+            p.virtual_lifecycle = supports_lifecycle(&sdp, p.virtual_display);
             p.audio = !s.view_only && host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
             let text = CString::new(sdp)?;
             check(unsafe { mini_remote(host as i32, text.as_ptr()) })?;
@@ -645,6 +656,10 @@ mod tests {
         assert!(!supports_virtual(offer, true, true, false));
         assert!(!supports_virtual("a=x-mini-virtual:11", true, true, true));
         assert!(!supports_virtual("a=x-mini-picture:1", true, true, true));
+        assert!(!supports_lifecycle(offer, true));
+        assert!(!supports_lifecycle(VIRTUAL_LIFECYCLE, false));
+        assert!(!supports_lifecycle("a=x-mini-virtual-lifecycle:11", true));
+        assert!(supports_lifecycle(VIRTUAL_LIFECYCLE, true));
     }
 
     #[test]

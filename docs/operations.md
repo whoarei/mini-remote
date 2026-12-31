@@ -40,7 +40,13 @@
 ```sh
 MINI_XVFB_DISPLAY_TEST=1 xvfb-run -a -s "-screen 0 3840x2160x24 -noreset" \
   cargo test --locked -p mini-host --lib -- --ignored --exact desktop::virtual_output::tests::xvfb_mode_transactions
+MINI_XVFB_DISPLAY_TEST=1 xvfb-run -a -s "-screen 0 3840x2160x24 -noreset" \
+  cargo test --locked -p mini-host --lib -- --ignored --exact desktop::virtual_output::lifecycle::tests::xvfb_virtual_lifecycle
 ```
+
+第二条命令在独立的 X 服务器上验证三屏上限、删除后补建、单独保留、超时回退和末连接清理。另设 `MINI_XVFB_CAPTURE_TEST=1` 可运行[三屏采集测试](../build/test-virtual-capture.py)，需要 GStreamer 的 ximagesrc、x264enc、h264parse 和 openh264dec。测试在有一块模拟实体屏和没有实体屏的两种布局下，分别捕获红、绿、蓝三块虚拟屏并检查解码后的颜色。
+
+Windows 的 `build/test-display.ps1 -SessionOnly` 包含[模拟驱动测试](../build/test-virtual-windows.cpp)和控制台权限测试。生产驱动下还需核对创建后实际扩展桌面、重设自定义模式、非本程序屏幕不受影响和最后一个连接退出后的屏幕数量。下方历史实测未覆盖 RK3588 新增的保留进程和多屏硬件采集。
 
 ### Windows 与 RK3588 实机联测
 

@@ -49,6 +49,11 @@ impl Worker {
     }
     fn receive(&mut self, event: Notice) -> Result<bool> {
         match event {
+            Notice::DriverPage { .. } => {
+                if active() && !crate::input::editing() {
+                    crate::windows::request_driver_page();
+                }
+            }
             Notice::Status(line) if line == "FILE_TCP 1" => {
                 self.tcp_files = true;
             }
@@ -290,6 +295,7 @@ pub fn desktop(ip: Ipv4Addr) -> Result<()> {
     // The registration schema is strict on old services. Negotiate the
     // binary pipe separately so text and input keep working across upgrades.
     pipe.write(&Command::Action("FILE_TCP 1".into()))?;
+    pipe.write(&Command::Action("VIRTUAL_DRIVER 1".into()))?;
     log("desktop_agent_ready", json!({}));
     Worker {
         pipe,

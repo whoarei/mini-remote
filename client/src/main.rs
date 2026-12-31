@@ -819,6 +819,10 @@ fn main() {
             diagnostics,
             help::open_help,
             #[cfg(windows)]
+            session_service::virtual_driver_status,
+            #[cfg(windows)]
+            session_service::open_virtual_driver,
+            #[cfg(windows)]
             session_service::remote_service_status,
             #[cfg(windows)]
             session_service::remote_service_manage,

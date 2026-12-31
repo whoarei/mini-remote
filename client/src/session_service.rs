@@ -73,6 +73,26 @@ fn status_for_hash(hash: &str) -> &'static str {
     }
 }
 #[tauri::command]
+pub async fn virtual_driver_status() -> Result<serde_json::Value, String> {
+    let ready = tauri::async_runtime::spawn_blocking(mini_host::virtual_driver_ready)
+        .await
+        .map_err(|_| "无法检测虚拟显示驱动")?;
+    Ok(serde_json::json!({"ready":ready,"page":mini_core::VIRTUAL_DRIVER_PAGE}))
+}
+
+#[tauri::command]
+pub async fn open_virtual_driver() -> Result<(), String> {
+    if tauri::async_runtime::spawn_blocking(mini_host::open_driver_page)
+        .await
+        .unwrap_or(false)
+    {
+        Ok(())
+    } else {
+        Err("无法打开浏览器，请复制链接后手动打开".into())
+    }
+}
+
+#[tauri::command]
 pub async fn remote_service_status() -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(status)
         .await

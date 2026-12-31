@@ -11,7 +11,7 @@ use mini_core::{
     control::{Action, Status},
     rtc::Peer,
     telemetry::{init_version, log},
-    Msg, Quality, MAX_VIDEO,
+    Msg, Quality, VirtualAction, VirtualKind, MAX_VIDEO,
 };
 use serde_json::json;
 use std::{
@@ -76,7 +76,8 @@ extern "C" {
     fn viewer_frame(b: *const u8, n: i32, display: bool) -> i32;
     fn mini_video_pending(hevc: bool) -> bool;
     fn viewer_video_modes(supported: bool, independent: bool);
-    fn viewer_virtual(epoch: u32, width: u16, height: u16, hz: u16, trial: bool, failed: bool);
+    fn viewer_virtual(epoch: u32, width: u16, height: u16, hz: u16, flags: u16);
+    fn viewer_driver_result(epoch: u32, result: i32);
     fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32);
     fn viewer_control(mode: i32, version: u32, owner: u64);
     fn viewer_desktop(count: i32, dual: bool);
@@ -277,6 +278,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let mut enabled = false;
     let mut pending = true;
     let mut switching = false;
+    let mut virtual_focus = None;
     let mut need_ack = false;
     let mut first = 0;
     let mut key_focus = true;
@@ -379,6 +381,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     automation.invalidate_input();
                     epoch = barrier;
                     switching = true;
+                    virtual_focus = None;
                     enabled = false;
                     recovering = false;
                     pending = true;
@@ -390,6 +393,11 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     automation.size = (0, 0);
                     unsafe { viewer_desktop(0, false) };
                     log("desktop_pending", json!({"epoch":epoch}));
+                }
+                Msg::VirtualFocus { epoch: e, display }
+                    if switching && peer.virtual_lifecycle && epoch == e =>
+                {
+                    virtual_focus = Some(u32::from(display));
                 }
                 Msg::Displays {
                     list: updated,
@@ -406,7 +414,10 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     );
                     list = updated;
                     dual = both;
-                    current = list.iter().find(|d| d.primary).unwrap_or(&list[0]).id;
+                    current = virtual_focus
+                        .take()
+                        .filter(|id| list.iter().any(|d| d.id == *id))
+                        .unwrap_or_else(|| list.iter().find(|d| d.primary).unwrap_or(&list[0]).id);
                     selected = current;
                     key_focus = true;
                     unsafe { viewer_desktop(list.len() as i32, dual) };
@@ -423,14 +434,45 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     last = last_switch;
                     log("desktop_resumed", json!({"epoch":epoch,"display":current}));
                 }
+                Msg::VirtualDriverResult { epoch: e, result }
+                    if peer.virtual_lifecycle
+                        && e == epoch
+                        && enabled
+                        && !switching
+                        && control.owns() =>
+                {
+                    use mini_core::DriverResult;
+                    let code = match result {
+                        DriverResult::Requested => 1,
+                        DriverResult::Unavailable => 2,
+                        DriverResult::Missing => 3,
+                        DriverResult::Ready => 4,
+                    };
+                    unsafe { viewer_driver_result(e, code) };
+                }
                 Msg::VirtualState {
                     epoch: e,
                     mode,
                     trial,
                     failed,
+                    lifecycle,
                 } if peer.virtual_display && e == epoch && enabled && !switching => {
                     let (w, h, hz) = mode.map_or((0, 0, 0), |m| (m.w, m.h, m.hz));
-                    unsafe { viewer_virtual(e, w, h, hz, trial, failed) };
+                    let mut flags = u16::from(trial) | (u16::from(failed) << 1);
+                    if let Some(state) = lifecycle.filter(|s| peer.virtual_lifecycle && s.valid()) {
+                        let kind = match state.kind {
+                            VirtualKind::Available => 1,
+                            VirtualKind::Headless => 2,
+                            VirtualKind::Extension => 3,
+                        };
+                        flags |= (kind << 2) | (u16::from(state.keep) << 4);
+                        flags |= (u16::from(state.slot) << 5)
+                            | (u16::from(state.present) << 7)
+                            | (u16::from(state.can_create) << 10)
+                            | (u16::from(state.display.saturating_sub(1)) << 11)
+                            | (u16::from(state.paced) << 15);
+                    }
+                    unsafe { viewer_virtual(e, w, h, hz, flags) };
                 }
                 Msg::InputState { status } if peer.input_control && status.version != 0 => {
                     if status.version != control.version {
@@ -879,7 +921,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     }
                 }
                 20 => peer.send(&Msg::Release)?,
-                15 | 16
+                15 | 16 | 21
                     if peer.virtual_display
                         && enabled
                         && !switching
@@ -892,7 +934,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         let mode = mini_core::DisplayMode {
                             w: a as u16,
                             h: b as u16,
-                            hz: c as u16,
+                            hz: (c & 255) as u16,
                         };
                         if !mode.valid() {
                             continue;
@@ -900,7 +942,35 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         Msg::VirtualSet {
                             epoch,
                             version: control.version,
+                            slot: peer.virtual_lifecycle.then_some((c >> 8) as u8),
                             mode,
+                        }
+                    } else if kind == 21 {
+                        if !peer.virtual_lifecycle {
+                            continue;
+                        }
+                        let action = match a {
+                            1 => VirtualAction::Create,
+                            2 => VirtualAction::Keep,
+                            3 => VirtualAction::AutoDestroy,
+                            4 => VirtualAction::Destroy,
+                            5 => VirtualAction::DestroyAndDisconnect,
+                            6 => VirtualAction::Select,
+                            7 => VirtualAction::OpenDriver,
+                            8 => VirtualAction::RecheckDriver,
+                            9 => {
+                                let copied =
+                                    mini_host::clipboard_write(mini_core::VIRTUAL_DRIVER_PAGE);
+                                unsafe { viewer_driver_result(epoch, if copied { 5 } else { 6 }) };
+                                continue;
+                            }
+                            _ => continue,
+                        };
+                        Msg::VirtualManage {
+                            epoch,
+                            version: control.version,
+                            slot: b as u8,
+                            action,
                         }
                     } else {
                         Msg::VirtualDecide {

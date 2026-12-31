@@ -114,6 +114,8 @@ async function run(){
        return 'closed';
      }
      if(cmd==='access_status')return {...config,service:window.broker||config.service,session_protocol:window.rdp?2:0};
+     if(cmd==='virtual_driver_status')return {ready:!!window.driverReady,page:'https://github.com/MolotovCherry/virtual-display-rs/releases/latest'};
+     if(cmd==='open_virtual_driver'){window.driverOpened=true;return}
      if(cmd==='remote_service_status'){
        window.serviceChecks=(window.serviceChecks||0)+1;
        return window.broker||'absent';
@@ -220,6 +222,18 @@ async function run(){
   await page.goto(url+'?relay');
   await click('#in');
   await get('#service-manage').waitFor();
+  await get('#driver-state').filter({hasText:'未检测到'}).waitFor();
+  await click('#driver-guide');
+  assert.match(await get('#driver-info').innerText(),/管理员/);
+  await click('#driver-copy');
+  assert.equal(await page.evaluate(()=>window.copied),'https://github.com/MolotovCherry/virtual-display-rs/releases/latest');
+  await click('#driver-open');
+  assert(await page.evaluate(()=>window.driverOpened));
+  await click('#driver-guide');
+  await page.evaluate(()=>{window.driverReady=true});
+  await click('#driver-check');
+  await get('#driver-state').filter({hasText:'已就绪'}).waitFor();
+  assert(await get('#driver-source').isHidden());
   assert(await get('#service-relay').isDisabled());
   await get('#service-restrict').uncheck();
   await get('#service-relay').check();
@@ -299,6 +313,7 @@ async function run(){
   await get('#service-manage').waitFor();
   assert.equal(await get('#login-secret').count(),0);
   await shot('deepin-idle');
+  assert.equal(await get('#virtual-driver').count(),0);
   await get('#policy-pass').check();
   await get('#new-password').fill('example-only');
   await click('#password-eye');

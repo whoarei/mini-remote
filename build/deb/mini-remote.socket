@@ -4,8 +4,9 @@ Description=mini-remote local capture socket
 [Socket]
 ListenStream=/run/mini-remote/capture.sock
 Accept=yes
-# Three views with overlapping replacements, plus one headless output holder.
-MaxConnections=7
+# Two physical outputs plus three virtual screens, overlapping replacements,
+# the HDMI holder and the optional retention worker.
+MaxConnections=12
 SocketMode=0660
 SocketGroup=video
 RemoveOnStop=yes

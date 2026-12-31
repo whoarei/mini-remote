@@ -60,9 +60,11 @@ template <typename Callback> void visitSettings(Callback visit) {
     }
     visitColumns([&](int x, bool video) {
         if (video && virtualPanel.activePage()) {
-            visit(Choice{VirtualReset, x + ColumnWidth - 109, PanelTop + 6, 95, rowHeight(), L"恢复默认",
-                         false, true});
-            visitVirtual(visit, x + 74, ColumnWidth - 90);
+            if (virtualPanel.editable())
+                visit(Choice{VirtualReset, x + ColumnWidth - 109, PanelTop + 6, 95, rowHeight(), L"恢复默认",
+                             false, true});
+            int left = virtualPanel.confirming || virtualPanel.kind == VirtualPanel::Available ? 16 : 74;
+            visitVirtual(visit, x + left, ColumnWidth - left - 16);
             return;
         }
         visit(Choice{video ? ResetVideo : ResetDisplay, x + ColumnWidth - 109, PanelTop + 6, 95,
@@ -118,20 +120,70 @@ void drawColumn(Graphics &g, int x, bool video) {
     if (sideBySide && !(video && virtualPanel.available()))
         label(g, video ? L"远端传输" : L"本地显示", x + 16, PanelTop + 6, 180, rowHeight(), Light, 16,
               true);
-    auto heading = [&](int row, const wchar_t *s) {
-        label(g, s, x + 16, rowY(row), 58, rowHeight(), Light, 13, true);
-    };
     bool mode = video && virtualPanel.activePage();
+    auto &v = virtualPanel;
+    auto heading = [&](int row, const wchar_t *s) {
+        label(g, s, x + 16, mode ? v.row(row) : rowY(row), 58,
+              mode ? v.heightDip() : rowHeight(), Light, 13, true);
+    };
+    if (mode && v.confirming) {
+        label(g, L"确定销毁虚拟屏 " + std::to_wstring(v.slot) + L"？", x + 16, v.row(0), 360, v.heightDip(), Light, 15, true);
+        label(g, v.kind == v.Headless ? L"唯一屏幕销毁后将断开远控。多人连接时无法销毁。"
+                                      : L"所有连接都会更新屏幕列表，窗口可能重新排列。",
+              x + 16, v.row(1), 360, v.heightDip(), Muted, 13);
+        return;
+    }
+    if (mode && v.slot)
+        heading(-1, L"管理");
+    if (mode && !v.editable()) {
+        const bool create = v.kind == v.Available;
+        if (create && !v.canCreate) {
+            const int top = rowY(0), step = shortPanel ? 20 : 24;
+            if (v.guide) {
+                const wchar_t *lines[] = {L"1. 在远端 GitHub 最新发布页下载 Windows x64 安装包。",
+                    L"2. 请被控电脑管理员核对驱动来源和证书后安装。",
+                    L"3. 回到此处点击「重新检测」，无需断开连接。"};
+                for (int i=0;i<3;++i)
+                    label(g,lines[i],x+16,top+i*step,360,step,Light,12);
+            } else {
+                Pen pen(Color(accent),1.7f);
+                g.DrawRectangle(&pen,x+18,top+6,21,14);
+                g.DrawLine(&pen,x+28,top+20,x+28,top+24);
+                g.DrawLine(&pen,x+22,top+24,x+34,top+24);
+                label(g,L"未检测到虚拟显示驱动",x+48,top,328,step+5,Light,15,true);
+                label(g,v.driverHint(),x+16,top+step+4,360,step,
+                      v.driverNote==2 || v.driverNote==3 || v.driverNote==6 ? Red : Muted,12);
+                label(g,L"virtual-display-rs   ·   GitHub 最新发布版   ·   Windows x64",
+                      x+16,top+2*step+3,360,step,Light,12);
+            }
+            Pen divider{Color(Line)};
+            g.DrawLine(&divider,x+16,rowY(3)+3,x+ColumnWidth-16,rowY(3)+3);
+            return;
+        }
+        label(g, create ? L"添加一块虚拟扩展屏" : L"无屏输出正在为扩展屏提供画面", x + 16, v.row(0), 360,
+              v.heightDip(), Light, 14, true);
+        if (create)
+            label(g, L"最多创建 3 块，可分别设置和销毁。", x + 16, rowY(1), 360, rowHeight(), Muted, 13);
+        else
+            heading(1, L"断开后");
+        label(g, v.failed ? v.hint() : create ? L"默认在最后一个远控连接结束后自动销毁。"
+                                              : L"先销毁其他扩展屏，再调整或销毁这块屏。",
+              x + 16, rowY(3), 360, rowHeight(), v.failed ? Red : Muted, 12);
+        return;
+    }
     heading(0, mode ? L"预设" : video ? L"分辨率" : L"比例");
     heading(1, mode ? L"自定义" : video ? L"帧率" : L"缩放");
-    heading(2, mode ? L"刷新率" : video ? L"画质" : L"锐化");
+    heading(2, mode ? (v.paced ? L"采集上限" : L"刷新率") : video ? L"画质" : L"锐化");
+    if (mode && (v.slot || v.kind == v.Headless))
+        heading(3, L"断开后");
     Pen divider{Color(Line)};
-    int line = rowY(3) + 3;
+    int line = mode ? v.footer() : rowY(3) + 3;
     g.DrawLine(&divider, x + 16, line, x + ColumnWidth - 16, line);
     std::wstring primary, detail;
     if (mode) {
-        label(g, L"当前  " + virtualPanel.size(), x + 16, line + 4, 277, 22, Light, 12, true);
-        label(g, virtualPanel.hint(), x + 16, line + 25, 277, 21,
+        const auto title = v.slot ? L"屏幕 " + std::to_wstring(v.display) + L"   " : std::wstring(L"当前  ");
+        label(g, title + virtualPanel.size(), x + 16, line + 3, 277, 21, Light, 12, true);
+        label(g, virtualPanel.hint(), x + 16, line + 23, 277, 19,
               virtualPanel.failed || !virtualPanel.valid() ? Red : Muted, 12);
         return;
     }
@@ -190,6 +242,12 @@ void drawSettings(Graphics &g) {
         visitColumns([&](int x, bool video) { drawColumn(g, x, video); });
     visitSettings([&](const Choice &item) {
         const bool hot = hover == item.id && item.enabled;
+        if (item.id == DriverGuide || item.id == DriverCheck) {
+            if (hot) roundRect(g, Hover, item.x, item.y, item.width, item.height, 7);
+            label(g, item.text, item.x, item.y, item.width, item.height,
+                  item.id==DriverCheck && item.enabled ? accent : Muted,13,false,true);
+            return;
+        }
         if (virtualPanel.available() &&
             (item.id == VirtualTab || item.id == VideoTab || item.id == DisplayTab)) {
             label(g, item.text, item.x, item.y, item.width, item.height,
@@ -213,7 +271,8 @@ void drawSettings(Graphics &g) {
             return;
         }
         const auto bg = item.active ? (item.enabled ? accent : Line) : (hot ? Hover : choiceBg);
-        const auto textColor = !item.enabled ? inactive : item.active ? Bar : Light;
+        const auto textColor = !item.enabled ? inactive : item.active ? Bar
+                             : item.id == DestroyVirtual || item.id == ConfirmDestroy ? Red : Light;
         roundRect(g, bg, item.x, item.y, item.width, item.height, 7);
         if (item.id == RatioLock) {
             int x = item.x + item.width / 2, y = item.y + item.height / 2;

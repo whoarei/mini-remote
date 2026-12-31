@@ -206,7 +206,11 @@ impl Channel {
                 | Msg::Restarting => (),
                 Msg::DesktopPending { .. } => self.sharing.set(false),
                 Msg::InputState { .. } if peer.input_control => (),
-                Msg::VirtualState { .. } if peer.virtual_display => (),
+                Msg::VirtualFocus { .. } | Msg::VirtualDriverResult { .. }
+                    if peer.virtual_lifecycle => {}
+                Msg::VirtualState { lifecycle, .. }
+                    if peer.virtual_display
+                        && lifecycle.is_none_or(|s| peer.virtual_lifecycle && s.valid()) => {}
                 Msg::ClipboardState { enabled }
                     if peer.clipboard_keys && self.clipboard.get() != Clipboard::Disabled =>
                 {
@@ -269,6 +273,7 @@ impl Peer {
             video_modes: false,
             picture_controls: false,
             virtual_display: false,
+            virtual_lifecycle: false,
             relay: Some(Channel::new(socket, true, clipboard)?),
             _private: std::marker::PhantomData,
         })

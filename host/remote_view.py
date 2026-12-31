@@ -182,6 +182,8 @@ class Viewer:
         self.received = False
         self.connected = False
         self.switching = False
+        self.virtual_focus = None
+        self.driver_page = ''
         self.text_supported = False
         self.text_pending = None
         self.local_clipboard = True
@@ -377,7 +379,7 @@ class Viewer:
         return False
 
     def send(self, kind, **data):
-        if kind in ('virtual_set', 'virtual_decide') and (self.watch or not self.owns_input()):
+        if kind in ('virtual_set', 'virtual_decide', 'virtual_manage') and (self.watch or not self.owns_input()):
             return
         if self.watch and kind in ('key','mouse','release','select','text','audio_select','input_request'):
             return
@@ -813,6 +815,7 @@ class Viewer:
         elif kind == 'file_unavailable':
             self.files.supported = self.files.positioned = False
         elif kind == 'text_capability':
+            self.driver_page = m.get('driver_page', '')
             self.text_supported = m['supported']
             self.files.supported = m.get('files', False)
             self.files.positioned = m.get('file_drops', False)
@@ -840,6 +843,9 @@ class Viewer:
                 self.apply_shape()
         elif kind == 'virtual_state' and not self.watch and self.enabled and m['epoch'] == self.epoch:
             self.picture_menu.virtual_state(m if self.owns_input() else None)
+        elif (kind == 'virtual_driver_result' and not self.watch and self.enabled
+              and m['epoch'] == self.epoch and self.owns_input()):
+            self.picture_menu.virtual.driver_result(m['result'])
         elif kind == 'clipboard_state' and not self.watch:
             self.set_clipboard(m['enabled'])
         elif kind == 'file_panel' and not self.watch:
@@ -861,6 +867,7 @@ class Viewer:
             self.epoch = m['epoch']
             self.enabled = self.received = self.hevc = False
             self.busy = self.switching = True
+            self.virtual_focus = None
             self.last = time.monotonic()
             self.generation = time.monotonic_ns()
             self.screens.set_sensitive(False)
@@ -872,6 +879,8 @@ class Viewer:
             if self.text_pending:
                 clipboard_text.finish(self, self.text_pending.nonce, 'failed')
             self.label.set_text('正在更新远端桌面…')
+        elif kind == 'virtual_focus' and not self.watch and self.switching and m['epoch'] == self.epoch:
+            self.virtual_focus = m['display']
         elif kind == 'displays':
             self.displays, self.dual = m['list'], m['dual']
             if self.screens.get_active_id() is not None:
@@ -883,7 +892,9 @@ class Viewer:
                 self.screens.append('0', '双屏并排')
             primary = next((d for d in m['list'] if d['primary']),m['list'][0])
             self.busy = self.switching = False
-            self.screens.set_active_id(str(primary['id']))
+            target = next((d for d in m['list'] if d['id'] == self.virtual_focus), primary)
+            self.virtual_focus = None
+            self.screens.set_active_id(str(target['id']))
         elif kind == 'ready':
             if self.view != m['id'] or m['epoch'] <= self.epoch:
                 return

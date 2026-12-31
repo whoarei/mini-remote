@@ -29,6 +29,7 @@
 #include "session_lock.hpp"
 #include "cursor_capture.hpp"
 #include "drop_files.hpp"
+#include "virtual_display.hpp"
 #ifndef MR_DESKTOP_AGENT
 #include "shell_drop.hpp"
 #include "session_client.inc"
@@ -83,6 +84,28 @@ extern "C" int win_monitors(int (*out)[5], int count) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     Screens s{out, 0, count};
     return EnumDisplayMonitors(nullptr, nullptr, addScreen, (LPARAM)&s) ? s.count : -1;
+}
+extern "C" int win_virtual_output(const int *r, int *out) {
+    static std::mutex mutex;
+    std::lock_guard guard(mutex);
+#ifndef MR_DESKTOP_AGENT
+    if (!win_desktop_unlocked() || win_session_protocol() != 0)
+        return 0;
+#endif
+    if (!virtual_display::validRequest(r))
+        return 0;
+    virtual_display::Driver driver;
+    if (!driver.open()) {
+        if (r[1] != virtual_display::Probe)
+            return 0;
+        // Distinguish a missing or inaccessible driver from a locked desktop
+        // or old service. Only the former can show installation guidance.
+        std::fill_n(out, 10, 0);
+        out[2] = -1;
+        return 10 * sizeof(int);
+    }
+    int monitors[16][5]{};
+    return virtual_display::execute(driver, r, out, win_monitors(monitors, 16));
 }
 extern "C" bool win_unicode(const wchar_t *text, size_t len) {
     if (!win_available() || !len || len > 1536 || session_bar::priority(GetTickCount64()))

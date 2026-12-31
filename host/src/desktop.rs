@@ -1,9 +1,11 @@
 use crate::input::Held;
 mod headless;
 mod virtual_output;
+pub(super) use crate::virtual_screen::Managed;
 use anyhow::{ensure, Result};
 use mini_core::Display;
 use std::time::{Duration, Instant};
+pub(super) use virtual_output::Lease;
 use x11rb::{
     connection::{Connection, RequestConnection},
     protocol::{
@@ -35,12 +37,28 @@ pub struct Desktop {
     timers_suspended: bool,
     next_power_check: Option<Instant>,
     output: virtual_output::State,
+    pub(crate) screen: crate::virtual_screen::Screen,
 }
 impl Desktop {
     pub fn open() -> Result<Self> {
         Self::open_with_output(false)
     }
     pub(super) fn open_with_output(allow_headless: bool) -> Result<Self> {
+        let mut d = Self::connect()?;
+        if allow_headless {
+            if let Err(e) = d.reconcile_virtual() {
+                mini_core::telemetry::failure("virtual_relayout_failed", &e);
+            }
+        }
+        d.list = d.monitors()?;
+        if allow_headless && d.list.is_empty() {
+            d.prepare_headless();
+            d.list = d.monitors()?;
+        }
+        ensure!(!d.list.is_empty(), "no display");
+        Ok(d)
+    }
+    fn connect() -> Result<Self> {
         let (x, n) = x11rb::connect(None)?;
         let root = x.setup().roots[n].root;
         // Subscribe before taking the snapshot. A denied subscription still
@@ -51,7 +69,7 @@ impl Desktop {
         if randr::select_input(&x, root, mask)?.check().is_err() {
             mini_core::telemetry::log("layout_events_unavailable", serde_json::json!({}));
         }
-        let mut d = Self {
+        Ok(Self {
             x,
             root,
             list: vec![],
@@ -62,14 +80,8 @@ impl Desktop {
             timers_suspended: false,
             next_power_check: None,
             output: virtual_output::State::default(),
-        };
-        d.list = d.monitors()?;
-        if allow_headless && d.list.is_empty() {
-            d.prepare_headless();
-            d.list = d.monitors()?;
-        }
-        ensure!(!d.list.is_empty(), "no display");
-        Ok(d)
+            screen: Default::default(),
+        })
     }
     // Each controller has its own X connection. X11 counts these requests
     // independently and drops them on client death, even across host processes.
@@ -164,6 +176,11 @@ impl Desktop {
         let mut r = randr::get_monitors(&self.x, self.root, true)?
             .reply()?
             .monitors;
+        // An output-less monitor cannot supply a DRM plane on its own.
+        // Let the usual no-display recovery create a real scanout.
+        if self.hardware_output() && r.iter().all(|m| m.outputs.is_empty()) {
+            return Ok(Vec::new());
+        }
         r.sort_by_key(|m| (m.x, m.y));
         let list: Vec<_> = r
             .into_iter()
@@ -382,6 +399,7 @@ impl Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.finish_output();
+        self.finish_virtual();
         self.release();
         if self.timers_suspended {
             // Release only our own hold. Never overwrite the user's timeouts.

@@ -35,6 +35,7 @@ struct X11Worker {
 }
 
 pub struct Video {
+    refresh_limit: u32,
     frames: Receiver<(Instant, Vec<u8>)>,
     delivery: Delivery,
     x11: Option<Arc<X11Worker>>,
@@ -120,6 +121,10 @@ fn read_frame(pipe: &mut UnixStream) -> io::Result<Vec<u8>> {
 
 pub struct Backend;
 impl Backend {
+    pub(crate) fn software(self) -> bool {
+        matches!(Source::local(), Source::X11)
+    }
+
     pub fn supports_hevc(self) -> bool {
         matches!(Source::local(), Source::Socket(_))
     }
@@ -137,6 +142,14 @@ impl VideoBackend for Backend {
     ) -> Result<Video> {
         let d = &list[id.saturating_sub(1) as usize];
         let sw = if id == 0 { d.w * 2 } else { d.w };
+        // Output-less RandR monitors have no hardware vblank. Pace their
+        // source frames, independently of the requested encoding profile.
+        let refresh_limit = if id != 0 {
+            crate::Desktop::logical_rate(d).unwrap_or(60)
+        } else {
+            60
+        };
+        let fps = fps.min(refresh_limit);
         let (w, h) = options.size(d.w, d.h, id == 0);
         ensure!(
             d.x >= 0 && d.y >= 0 && w >= 64 && h >= 64,
@@ -231,6 +244,7 @@ impl VideoBackend for Backend {
             serde_json::json!({"view":id,"backend":if software {"x11"} else {"socket"}}),
         );
         Ok(Video {
+            refresh_limit,
             delivery: Delivery::new(id),
             x11,
             ready,
@@ -315,7 +329,8 @@ impl Video {
         Ok(())
     }
     pub fn set_fps(&mut self, fps: u32) -> Result<()> {
-        self.socket.write_all(&[fps as u8])?;
+        self.socket
+            .write_all(&[fps.min(self.refresh_limit) as u8])?;
         Ok(())
     }
 }

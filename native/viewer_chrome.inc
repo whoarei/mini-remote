@@ -876,6 +876,7 @@ void action(int id) {
     if (id >= MouseDelay && id < MouseDelay + 4)
         preferences.mouseDelay = delays[id - MouseDelay];
     if (id == Preset || id == More || id == Sound || id == InputMenu) {
+        virtualPanel.confirming = false;
         menu = menu == id ? 0 : id;
         if (settingsPanel()) {
             ctrlScan = wheelCarry = 0;
@@ -895,6 +896,7 @@ void action(int id) {
     }
     if (settingsPanel() && id >= Profile) {
         if (id == VideoTab || id == DisplayTab || id == VirtualTab) {
+            virtualPanel.confirming = false;
             displayPage = id == DisplayTab;
             if (!displayPage) virtualPanel.page = id == VirtualTab && virtualPanel.available();
         } else if (id >= VirtualReset && id <= KeepMode && virtualPanel.activePage()) {

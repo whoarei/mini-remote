@@ -18,8 +18,10 @@ namespace rk_headless {
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 inline constexpr unsigned request = 4;
+inline constexpr unsigned retain = 8;
 inline constexpr char runtime[] = "/run/mini-remote";
 inline constexpr char status[] = "/sys/class/drm/card0-HDMI-A-1/status";
+inline constexpr char enabled[] = "/sys/class/drm/card0-HDMI-A-1/enabled";
 inline constexpr char force_path[] = "/sys/kernel/debug/dri/0/HDMI-A-1/force";
 
 inline std::string read(const fs::path &path) {
@@ -82,6 +84,19 @@ struct Stream {
             close(fd);
     }
 };
+
+// A keep request may prolong only an existing active virtual scanout. It
+// never forces a connector itself. Dropping the CRTC, plugging in a panel
+// or losing the original DRM holder invalidates the request.
+inline bool retainable(const fs::path &drm, int holder) {
+    if (holder < 0 || flock(holder, LOCK_SH | LOCK_NB) == 0) {
+        if (holder >= 0)
+            flock(holder, LOCK_UN);
+        return false;
+    }
+    return errno == EWOULDBLOCK && read(drm / "card0-HDMI-A-1/enabled") == "enabled" &&
+           disconnected(drm, true);
+}
 
 inline volatile std::sig_atomic_t stopping = 0;
 inline void stop(int) { stopping = 1; }

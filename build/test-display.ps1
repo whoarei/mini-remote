@@ -8,6 +8,9 @@ try {
     cl.exe /nologo /std:c++20 /O2 /utf-8 /EHsc /MT /DUNICODE /D_UNICODE /Fo.cache/test-session-service.obj /Fe.cache/test-session-service.exe build/test-session-service.cpp /link /subsystem:console advapi32.lib wtsapi32.lib user32.lib shell32.lib ole32.lib bcrypt.lib
     & .\.cache\test-session-service.exe
     if ($LASTEXITCODE -ne 0) { throw 'Windows session service tests failed' }
+    cl.exe /nologo /std:c++20 /O2 /utf-8 /EHsc /MT /W4 /WX /Fo.cache/test-virtual-windows.obj /Fe.cache/test-virtual-windows.exe build/test-virtual-windows.cpp ole32.lib user32.lib advapi32.lib
+    & .\.cache\test-virtual-windows.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Windows virtual monitor tests failed' }
     cl.exe /nologo /std:c++20 /O2 /utf-8 /EHsc /MT /W4 /WX /DUNICODE /D_UNICODE /Fo.cache/test-session-maintenance.obj /Fe.cache/test-session-maintenance.exe build/test-session-maintenance.cpp /link /subsystem:console advapi32.lib user32.lib shell32.lib ole32.lib
     & .\.cache\test-session-maintenance.exe
     if ($LASTEXITCODE -ne 0) { throw 'Windows service maintenance tests failed' }

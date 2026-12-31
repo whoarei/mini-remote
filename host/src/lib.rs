@@ -8,11 +8,14 @@ mod files;
 pub use files::{clipboard_files, write_files};
 #[cfg(unix)]
 mod desktop;
+#[cfg(windows)]
+use windows as desktop;
 mod input;
 mod layout;
 #[cfg(unix)]
 mod physical;
 mod text;
+mod virtual_screen;
 #[cfg(windows)]
 pub use text::{clipboard_read, clipboard_sequence, clipboard_write};
 mod shared;
@@ -50,6 +53,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
+pub use windows::{open_driver_page, virtual_driver_ready};
 #[cfg(windows)]
 use windows::{Backend, Desktop, Video, VideoBackend};
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -319,6 +324,8 @@ struct Timeline {
     picture_controls: bool,
     #[serde(default)]
     virtual_display: bool,
+    #[serde(default)]
+    virtual_lifecycle: bool,
     // Only a supervisor-authorized login handoff carries these negotiated
     // capabilities. An older worker cannot opt a new desktop into sharing.
     #[cfg(unix)]
@@ -334,6 +341,7 @@ impl Timeline {
         self.video_modes = peer.video_modes;
         self.picture_controls = peer.picture_controls;
         self.virtual_display = peer.virtual_display;
+        self.virtual_lifecycle = peer.virtual_lifecycle;
         self.epoch = self
             .epoch
             .checked_add(1)
@@ -422,8 +430,7 @@ fn stream(
         );
         // An unsupported encoder/plane must not strand an unattended desktop
         // in the trial mode. Give the original layout its own recovery budget.
-        #[cfg(unix)]
-        let end = if matches!(end, Ok(layout::End::Capture(_))) && d.rollback_output() {
+        let end = if matches!(end, Ok(layout::End::Capture(_))) && d.rollback_virtual() {
             live.deadline = None;
             Ok(layout::End::Changed)
         } else {
@@ -462,6 +469,14 @@ fn stream_layout(
         Some(m) => vec![mini_core::watch::project(&d.list, m)?],
         None => d.list.clone(),
     };
+    if screen.is_none() && peer.virtual_lifecycle && timeline.epoch != 0 {
+        if let Some(display) = d.take_virtual_focus() {
+            peer.send(&Msg::VirtualFocus {
+                epoch: timeline.epoch,
+                display,
+            })?;
+        }
+    }
     peer.send(&Msg::Displays {
         list: visible,
         dual,
@@ -522,12 +537,12 @@ fn stream_layout(
         }
         if let Some(m) = member.as_mut() {
             let status = m.poll(peer, d)?;
-            #[cfg(unix)]
             if peer.virtual_display {
                 // A managed connection may start on the lock screen. On an
                 // actual unlock of this same seat, retire its old frame epoch
                 // before offering controls. Never rebase a pending recovery,
                 // an unmanaged session, or the greeter's cross-user handoff.
+                #[cfg(unix)]
                 if enabled
                     && current != live.scope
                     && !current.locked
@@ -536,9 +551,9 @@ fn stream_layout(
                     && control.lock_allowed.load(Ordering::Acquire)
                     && control.origin.is_none()
                     && capture::login_session().is_some()
-                    && Desktop::headless_supported()
+                    && Desktop::virtual_supported()
                 {
-                    d.rollback_output();
+                    d.rollback_virtual();
                     live.scope = current;
                     return Ok(End::Changed);
                 }
@@ -547,12 +562,10 @@ fn stream_layout(
                     && !current.transitioning
                     && current == live.scope)
                     .then_some(status.version);
-                if d.poll_output(peer, epoch, owner, enabled)? {
+                if d.poll_virtual(peer, epoch, owner, enabled)? {
                     return Ok(End::Changed);
                 }
             }
-            #[cfg(windows)]
-            let _ = status;
         }
         ensure!(ping.elapsed() < Duration::from_secs(5), "heartbeat timeout");
         if let Some(deadline) = live.deadline {
@@ -719,19 +732,24 @@ fn stream_layout(
                 continue;
             }
             match m {
-                #[cfg(unix)]
                 Msg::VirtualSet {
                     epoch: e, version, ..
                 }
                 | Msg::VirtualDecide {
+                    epoch: e, version, ..
+                }
+                | Msg::VirtualManage {
                     epoch: e, version, ..
                 } if peer.virtual_display
                     && can_input
                     && enabled
                     && !format_pending
                     && e == epoch
-                    && view == 1
-                    && selected == 1
+                    && match m {
+                        Msg::VirtualManage { .. } => peer.virtual_lifecycle,
+                        _ if peer.virtual_lifecycle => true,
+                        _ => view == 1 && selected == 1 && d.list.len() == 1,
+                    }
                     && !desktop.locked
                     && !desktop.transitioning
                     && desktop == live.scope =>
@@ -747,11 +765,54 @@ fn stream_layout(
                         continue;
                     };
                     let changed = match m {
-                        Msg::VirtualSet { mode, .. } => {
+                        Msg::VirtualSet { mode, slot, .. } => {
+                            if peer.virtual_lifecycle != slot.is_some() {
+                                continue;
+                            }
                             drop(permit);
-                            d.change_output(version, mode, authorize)
+                            d.request_virtual(epoch, version, slot, mode, authorize)
                         }
-                        Msg::VirtualDecide { keep, .. } => d.decide_output(epoch, version, keep),
+                        Msg::VirtualDecide { keep, .. } => d.confirm_virtual(epoch, version, keep),
+                        Msg::VirtualManage { action, slot, .. } => {
+                            let Some(lease) = control.display_lease.upgrade() else {
+                                continue;
+                            };
+                            #[cfg(windows)]
+                            if matches!(
+                                action,
+                                mini_core::VirtualAction::OpenDriver
+                                    | mini_core::VirtualAction::RecheckDriver
+                            ) {
+                                if slot == 0 {
+                                    let result = d.screen.driver_request(epoch, action, || {
+                                        if unattended() {
+                                            control.ui.as_ref().is_some_and(|ui| {
+                                                ui.request_driver_page(user, version)
+                                            })
+                                        } else {
+                                            windows::request_driver_page()
+                                        }
+                                    });
+                                    drop(permit);
+                                    if let Some(result) = result {
+                                        peer.send(&Msg::VirtualDriverResult { epoch, result })?;
+                                    }
+                                }
+                                continue;
+                            }
+                            let result = d.manage_virtual(epoch, slot, action, &lease);
+                            drop(permit);
+                            match result {
+                                desktop::Managed::Disconnect => {
+                                    release(member, d);
+                                    drop(video);
+                                    send_stop(peer, Msg::Stop);
+                                    return Ok(End::Closed);
+                                }
+                                desktop::Managed::Changed => true,
+                                desktop::Managed::Unchanged => false,
+                            }
+                        }
                         _ => unreachable!(),
                     };
                     // A refresh-only change also needs a fresh frame and epoch.
@@ -1010,8 +1071,7 @@ fn stream_layout(
                     if e == epoch && !format_pending && first.is_none() && video.is_some() =>
                 {
                     if let Some(start) = ack_start.take() {
-                        #[cfg(unix)]
-                        d.acknowledge_output();
+                        d.acknowledge_virtual();
                         if live.deadline.take().is_some() {
                             log("layout_resumed", json!({"epoch":epoch,"display":view}));
                         }

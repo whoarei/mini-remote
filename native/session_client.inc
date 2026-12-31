@@ -153,6 +153,8 @@ extern "C" int win_console_call(const int *fields, BYTE *out, DWORD capacity) {
     if (videoCommand(command[0]))
         video.lock();
     std::unique_lock guard(channelLock);
+    if (command[0] == VirtualOutput && !(consoleFeatures & VirtualOutputFeature))
+        return 0;
     if (command[0] == FrameTimes && !(consoleFeatures & TimingFeature))
         return 0;
     if (command[0] == Frame)

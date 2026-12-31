@@ -2,7 +2,7 @@
 import re
 import time
 
-from gi.repository import GLib, GObject, Gtk
+from gi.repository import Gdk, GLib, GObject, Gtk
 
 import user_store
 
@@ -38,8 +38,12 @@ CSS = """
 #picture-menu .apply:disabled { background: #354359; color: #adbbcf; }
 #picture-menu .summary { font-size: 12px; font-weight: bold; }
 #picture-menu .detail { color: #adbbcf; font-size: 12px; }
+#picture-menu .driver-title { font-size: 15px; font-weight: bold; }
+#picture-menu .driver-package { background: #233246; padding: 8px; border-radius: 8px; }
+#picture-menu .driver-link { background: transparent; color: @picture_accent; }
+#picture-menu .driver-link:hover { background: #253143; }
 #picture-menu separator { background: #354359; }
-#viewer-tools #danger { color: #ff8f90; }
+#viewer-tools #danger, #picture-menu #danger { color: #ff8f90; }
 """
 
 
@@ -118,6 +122,10 @@ class VirtualOutput:
     def __init__(self, viewer):
         self.viewer = viewer
         self.current = None
+        self.kind = None
+        self.slot = 0
+        self.paced = False
+        self.keep = False
         self.dialog = self.timer = None
         self.deadline = None
         self.syncing = False
@@ -145,8 +153,151 @@ class VirtualOutput:
         self.submit = Gtk.Button(label='应用', width_request=65, valign=Gtk.Align.CENTER)
         self.submit.get_style_context().add_class('apply')
         self.submit.connect('clicked', self.apply)
-        self.panel = column([('预设', self.sizes), ('自定义', fields), ('刷新率', self.hz)],
-                            self.now, self.hint, action=self.submit)
+        self.panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, width_request=352)
+        self.selector = Gtk.Box(spacing=6)
+        self.selector.add(Gtk.Label(label='管理', xalign=0, width_chars=5))
+        self.slots = Choices('管理虚拟屏', {n:f'虚拟 {n}' for n in range(1,4)})
+        self.slots.connect('changed', self.select_slot)
+        self.selector.pack_start(self.slots, True, True, 0)
+        self.more = Gtk.Button(label='＋ 新建')
+        self.more.connect('clicked', lambda *_: self.manage('create'))
+        self.selector.add(self.more)
+        self.panel.add(self.selector)
+        self.editor = column([('预设', self.sizes), ('自定义', fields), ('刷新率', self.hz)],
+                             self.now, self.hint, action=self.submit)
+        self.rate_title = self.editor.get_child_at(0, 2)
+        self.panel.add(self.editor)
+        self.description = Gtk.Label(xalign=0, margin_top=6, margin_bottom=6)
+        self.panel.add(self.description)
+        self.create = Gtk.Button(label='创建虚拟屏')
+        self.create.get_style_context().add_class('apply')
+        self.create.connect('clicked', lambda *_: self.manage('create'))
+        self.panel.add(self.create)
+        self.actions = Gtk.Box(spacing=6)
+        self.actions.add(Gtk.Label(label='断开后', xalign=0, width_chars=5))
+        self.policy = Choices('最后一个远控连接结束后', {False:'自动销毁', True:'保留'})
+        self.policy.connect('changed', self.change_policy)
+        self.actions.pack_start(self.policy, True, True, 0)
+        self.remove = Gtk.Button(label='立即销毁', name='danger')
+        self.remove.connect('clicked', self.confirm_destroy)
+        self.actions.add(self.remove)
+        self.panel.add(self.actions)
+        self.note = Gtk.Label(xalign=0)
+        self.note.get_style_context().add_class('detail')
+        self.panel.add(self.note)
+        self.driver = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
+        self.panel.add(self.driver)
+        header = Gtk.Box(spacing=9)
+        header.add(Gtk.Image.new_from_icon_name('video-display-symbolic', Gtk.IconSize.DIALOG))
+        title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        heading = Gtk.Label(label='未检测到虚拟显示驱动', xalign=0)
+        heading.get_style_context().add_class('driver-title')
+        title.add(heading)
+        self.driver_caption = Gtk.Label(xalign=0)
+        self.driver_caption.get_style_context().add_class('detail')
+        title.add(self.driver_caption)
+        header.add(title)
+        self.driver.add(header)
+        package = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        package.get_style_context().add_class('driver-package')
+        package.add(Gtk.Label(label='virtual-display-rs  ·  GitHub 最新发布版  ·  Windows x64', xalign=0))
+        actions = Gtk.Box(spacing=6)
+        self.driver_open = Gtk.Button(label='在远端打开下载页 ↗')
+        self.driver_open.get_style_context().add_class('apply')
+        self.driver_open.connect('clicked', lambda *_: self.driver_request('open_driver'))
+        actions.pack_start(self.driver_open, True, True, 0)
+        self.driver_copy = Gtk.Button(label='复制链接')
+        self.driver_copy.connect('clicked', self.copy_link)
+        actions.add(self.driver_copy)
+        package.add(actions)
+        self.driver.add(package)
+        tools = Gtk.Box(spacing=6)
+        self.driver_help = Gtk.Button(label='安装说明')
+        self.driver_help.connect('clicked', self.toggle_guide)
+        self.driver_check = Gtk.Button(label='重新检测')
+        self.driver_check.connect('clicked', lambda *_: self.driver_request('recheck_driver'))
+        for button in (self.driver_help,self.driver_check):
+            button.get_style_context().add_class('driver-link')
+        tools.add(self.driver_help)
+        tools.pack_end(self.driver_check,False,False,0)
+        self.driver.add(tools)
+        self.guide = False
+
+    def driver_request(self, action):
+        if self.driver.get_visible():
+            self.driver_caption.set_text('正在请求远端打开…' if action=='open_driver' else '正在检测…')
+            self.manage(action)
+
+    def driver_result(self, result):
+        if self.driver.get_visible():
+            self.driver_caption.set_text({
+                'requested':'已发送打开请求。安装后点「重新检测」。',
+                'unavailable':'无法打开远端浏览器，请复制链接。',
+                'missing':'仍未检测到，请确认被控电脑已启用驱动。',
+                'ready':'已检测到驱动，正在刷新…',
+            }.get(result, '请重新检测。'))
+
+    def copy_link(self, *_):
+        if self.viewer.driver_page:
+            cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+            cb.set_text(self.viewer.driver_page, -1)
+            cb.store()
+            self.driver_caption.set_text('已将下载链接复制到本机剪贴板。')
+
+    def toggle_guide(self, *_):
+        self.guide = not self.guide
+        self.driver_help.set_label('返回' if self.guide else '安装说明')
+        self.driver_caption.set_text(
+            '1. 在被控电脑下载 Windows x64 安装包。\n'
+            '2. 请管理员核对来源和证书后安装。\n'
+            '3. 返回这里，点击「重新检测」。' if self.guide else
+            '请在被控电脑上安装。最多可创建 3 块虚拟屏。')
+
+    def select_slot(self, widget):
+        if not self.syncing and widget.active_id and widget.active_id != self.slot:
+            self.manage('select', widget.active_id)
+            self.syncing = True
+            widget.set_active_id(self.slot)
+            self.syncing = False
+
+    def manage(self, action, slot=None):
+        v = self.viewer
+        if self.kind and not v.closed and v.enabled and v.owns_input():
+            target = 0 if action == 'create' else slot or self.slot
+            v.send('virtual_manage', epoch=v.epoch, version=v.control['version'], slot=target, action=action)
+
+    def change_policy(self, widget):
+        if not self.syncing and self.kind in ('headless', 'extension'):
+            self.manage('keep' if widget.active_id else 'auto_destroy')
+            # Only a reply from the host commits the selection.
+            self.syncing = True
+            widget.set_active_id(self.keep)
+            self.syncing = False
+
+    def confirm_destroy(self, *_):
+        v = self.viewer
+        if self.dialog or self.kind not in ('headless', 'extension') or not v.enabled or not v.owns_input():
+            return
+        v.picture_menu.popdown()
+        v.release()
+        epoch, version, kind, slot = v.epoch, v.control['version'], self.kind, self.slot
+        last = kind == 'headless'
+        dlg = self.dialog = Gtk.MessageDialog(transient_for=v.window, modal=True,
+            destroy_with_parent=True, text=f'确定销毁虚拟屏 {slot}？')
+        dlg.format_secondary_text('这是唯一的屏幕，销毁后本次远控将结束。\n多人连接时无法销毁。' if last else
+                                  '所有连接都会更新屏幕列表，窗口可能重新排列。')
+        dlg.add_button('取消', Gtk.ResponseType.CANCEL)
+        dlg.add_button('销毁并断开' if last else '确认销毁', Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.CANCEL)
+
+        def decide(_, response):
+            self.clear_dialog()
+            if (response == Gtk.ResponseType.OK and epoch == v.epoch
+                    and version == v.control['version'] and kind == self.kind and slot == self.slot):
+                self.manage('destroy_and_disconnect' if last else 'destroy')
+
+        dlg.connect('response', decide)
+        dlg.show_all()
 
     def values(self):
         return tuple(int(s) if re.fullmatch('[0-9]{1,4}', s) else 0
@@ -191,7 +342,8 @@ class VirtualOutput:
         good = 800 <= w <= 3840 and 600 <= h <= 2160 and not ((w | h) & 1)
         self.lock.set_sensitive(good or self.ratio is not None)
         self.hint.set_text('请输入偶数宽高，800 × 600 至 3840 × 2160' if not good else
-                           '无屏 4K 使用 30 Hz' if uhd else '更改远端桌面的实际尺寸')
+                           '4K 使用 30 Hz' if uhd else '逻辑屏按所选上限采集画面' if self.paced else
+                           '更改远端桌面的实际尺寸')
         self.submit.set_sensitive(good and self.current is not None
                                   and (w,h,self.hz.active_id) != self.current)
         self.syncing = False
@@ -201,7 +353,7 @@ class VirtualOutput:
         if self.submit.get_sensitive() and v.enabled and v.owns_input() and self.current:
             w, h = self.values()
             v.send('virtual_set', epoch=v.epoch, version=v.control['version'],
-                   mode=dict(w=w, h=h, hz=self.hz.active_id))
+                   mode=dict(w=w, h=h, hz=self.hz.active_id), **({'slot':self.slot} if self.slot else {}))
 
     def clear_dialog(self):
         self.deadline = None
@@ -215,16 +367,58 @@ class VirtualOutput:
     def update(self, state):
         previous = self.deadline
         self.clear_dialog()
+        old_mode = self.current
         self.current = None
+        lifecycle = (state or {}).get('lifecycle') or {}
+        self.kind = lifecycle.get('kind')
+        self.keep = lifecycle.get('keep', False)
+        old_slot, self.slot = self.slot, lifecycle.get('slot', 0)
+        self.paced = lifecycle.get('paced', False)
+        self.rate_title.set_text('采集上限' if self.paced else '刷新率')
+        self.syncing = True
+        self.selector.set_visible(bool(self.slot))
+        mask = lifecycle.get('present', 0)
+        for n, button in self.slots.buttons.items():
+            button.set_sensitive(bool(mask & (1 << (n-1))))
+        self.slots.set_active_id(self.slot or None)
+        self.more.set_sensitive(lifecycle.get('can_create', False))
+        self.more.set_label('已满' if mask == 7 else '＋ 新建')
+        self.policy.set_active_id(self.keep)
+        self.syncing = False
+        self.editor.set_visible(bool(state and state.get('mode')))
+        intro = self.kind and not state.get('mode')
+        self.description.set_visible(bool(intro))
+        self.description.set_text('最多创建 3 块虚拟屏，可分别设置和销毁。' if self.kind == 'available' else
+                                  '无屏输出正在为扩展屏提供画面。')
+        self.create.set_visible(self.kind == 'available')
+        self.create.set_sensitive(lifecycle.get('can_create', False))
+        self.remove.set_sensitive(bool(state and state.get('mode')))
+        self.actions.set_visible(self.kind in ('headless', 'extension'))
+        self.note.set_visible(bool(intro))
+        self.note.set_text('操作未完成，请检查显示器和其他连接' if state and state['failed'] else
+                           '默认在最后一个远控连接结束后自动销毁。' if self.kind == 'available' else
+                           '先销毁其他扩展屏，再调整或销毁这块屏。')
+        missing = self.kind == 'available' and not self.create.get_sensitive()
+        self.driver.set_visible(missing)
+        if missing:
+            self.description.hide()
+            self.create.hide()
+            self.note.hide()
+            self.guide = True
+            self.toggle_guide()
+            self.driver_copy.set_sensitive(bool(getattr(self.viewer, 'driver_page', '')))
         if not state or not state.get('mode'):
             return
         m = state['mode']
         self.current = (m['w'], m['h'], m['hz'])
         label = '%d × %d · %d Hz' % self.current
-        self.now.set_text('当前　' + label)
-        self.fill(*self.current)
+        self.now.set_text((f"屏幕 {lifecycle['display']}　" if self.slot else '当前　') + label)
+        if old_slot != self.slot or old_mode != self.current or state['trial']:
+            self.fill(*self.current)
+        else:
+            self.changed()
         if state['failed']:
-            self.hint.set_text('设备未能应用，请尝试其他尺寸或 30 Hz')
+            self.hint.set_text('操作未完成，请检查显示器和其他连接')
         if not state['trial']:
             return
         v = self.viewer
@@ -319,7 +513,7 @@ class PictureMenu(Gtk.Popover):
         self.arrange()
 
     def arrange(self, *_):
-        available = self.virtual.current is not None
+        available = self.virtual.current is not None or self.virtual.kind is not None
         if ((not available and self.tabs.active_id == 'virtual') or
                 (self.wide and self.tabs.active_id == 'display')):
             self.tabs.set_active_id('video')
@@ -330,5 +524,6 @@ class PictureMenu(Gtk.Popover):
         page = {'video':0, 'display':1, 'virtual':2}[self.tabs.active_id]
         for i, (title, reset, body) in enumerate(self.sections):
             title.set_visible(self.wide and (i == 1 or (i == 0 and not available)))
-            reset.set_visible(i == page or (self.wide and i == 1))
+            reset.set_visible((i == page and (i != 2 or self.virtual.current is not None))
+                              or (self.wide and i == 1))
             body.set_visible(i == page or (self.wide and i == 1))

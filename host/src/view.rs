@@ -208,7 +208,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
     packet(
         b'J',
         &serde_json::to_vec(
-            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes,"picture_controls":peer.picture_controls,"input_control":peer.input_control,"files":file_ready,"file_drops":file_ready}),
+            &serde_json::json!({"t":"text_capability","supported":peer.text,"video_modes":peer.video_modes,"picture_controls":peer.picture_controls,"input_control":peer.input_control,"files":file_ready,"file_drops":file_ready,"driver_page":mini_core::VIRTUAL_DRIVER_PAGE}),
         )?,
     )?;
     let (tx, rx) = sync_channel(64);
@@ -355,7 +355,10 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     }
                 }
                 Msg::InputRequest { .. } if peer.input_control => (),
-                Msg::VirtualSet { .. } | Msg::VirtualDecide { .. } if peer.virtual_display => (),
+                Msg::VirtualSet { slot, .. }
+                    if peer.virtual_display && slot.is_some() == peer.virtual_lifecycle => {}
+                Msg::VirtualDecide { .. } if peer.virtual_display => (),
+                Msg::VirtualManage { .. } if peer.virtual_lifecycle => (),
                 Msg::Fallback { .. }
                 | Msg::Mouse { .. }
                 | Msg::Key { .. }
@@ -422,6 +425,10 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     waiting = true;
                     last = Instant::now();
                 }
+                Msg::VirtualFocus { epoch, display }
+                    if peer.virtual_lifecycle
+                        && switching == Some(*epoch)
+                        && (1..=16).contains(display) => {}
                 Msg::Displays { list, dual } => {
                     ensure!(
                         !list.is_empty()
@@ -482,7 +489,10 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                 Msg::InputState { status } if peer.input_control && status.version != 0 => {
                     owner = status.owns().then_some(status.version);
                 }
-                Msg::VirtualState { .. } if peer.virtual_display => (),
+                Msg::VirtualDriverResult { .. } if peer.virtual_lifecycle => (),
+                Msg::VirtualState { lifecycle, .. }
+                    if peer.virtual_display
+                        && lifecycle.is_none_or(|s| peer.virtual_lifecycle && s.valid()) => {}
                 Msg::ClipboardState { enabled } if peer.clipboard_keys => {
                     shared = *enabled;
                     if !shared {

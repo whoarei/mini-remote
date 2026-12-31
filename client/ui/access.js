@@ -212,6 +212,48 @@ window.hostAccess=(()=>{
       if(change.kind==='reset')hostPaused=false;
     },confirmation,restart);
   }
+  // This panel is independent of long-term access and the service's install
+  // state. Never send a URL to the launcher or change access policy here.
+  function driverPanel(){
+    const panel=$('#virtual-driver');
+    if(!panel)return;
+    const status=$('#driver-state'),source=$('#driver-source'),guide=$('#driver-guide');
+    const check=$('#driver-check'),open=$('#driver-open'),copy=$('#driver-copy'),info=$('#driver-info');
+    let url='';
+    async function detect(){
+      if(check.disabled)return;
+      status.textContent='检测中…';
+      check.disabled=true;
+      try{
+        const result=await invoke('virtual_driver_status');
+        if(!panel.isConnected)return;
+        url=result.page;
+        status.textContent=result.ready?'已就绪':'未检测到';
+        status.dataset.ready=String(result.ready);
+        source.hidden=result.ready&&info.hidden;
+        copy.disabled=!url;
+        $('#driver-caption').textContent=result.ready?'驱动已启用，远控时最多可创建 3 块虚拟屏。':'安装后，远控时最多可创建 3 块虚拟屏。';
+      }catch{
+        status.textContent='检测失败';
+        status.dataset.ready='false';
+        source.hidden=false;
+      }finally{check.disabled=false}
+    }
+    check.onclick=detect;
+    copy.onclick=()=>copyText(url,'驱动下载链接');
+    open.onclick=async()=>{
+      open.disabled=true;
+      try{await invoke('open_virtual_driver')}
+      catch(e){showToast(String(e))}
+      finally{open.disabled=false}
+    };
+    guide.onclick=()=>{
+      info.hidden=!info.hidden;
+      guide.setAttribute('aria-expanded',String(!info.hidden));
+      source.hidden=info.hidden&&status.dataset.ready==='true';
+    };
+    void detect();
+  }
   function render(local){
     const prelogin=!linuxDesktop||accessPolicy.greeter!==false;
     box.innerHTML=`<div class="desktop-access">
@@ -272,7 +314,27 @@ window.hostAccess=(()=>{
       </div>
       <small id="service-risk">${prelogin?'请仅为可信人员勾选登录前、锁屏及后台访问方式。每人都能操作同一桌面，登录或解锁仍需系统验证。':'本机只支持已登录的 X11 桌面。登录前和注销后无法连接，解锁仍需系统验证。'}</small>
       <div class="row service-actions"><button id="service-manage" disabled>安装服务</button><button id="service-remove" hidden>卸载服务</button></div>
+      ${linuxDesktop?'':`<section id="virtual-driver" aria-labelledby="driver-heading">
+        <div class="row"><h3 id="driver-heading">虚拟显示驱动</h3><span role="status" id="driver-state">检测中…</span></div>
+        <small id="driver-caption">安装后，远控时最多可创建 3 块虚拟屏。</small>
+        <div id="driver-source" class="row" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg>
+          <div><strong>virtual-display-rs</strong><small>GitHub 最新发布版 · Windows x64</small></div>
+          <button type="button" class="main-action" id="driver-open">打开下载页 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h7v7M20 4 9 15M9 4H4v16h16v-5"/></svg></button>
+          <button type="button" id="driver-copy" title="复制下载链接" aria-label="复制下载链接" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg></button>
+        </div>
+        <div class="row driver-tools">
+          <button type="button" id="driver-guide" aria-controls="driver-info" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2.3q-2 1-2 2.7m0 2.8h.01"/></svg>安装说明</button>
+          <button type="button" id="driver-check"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6M20 10a8 8 0 0 0-15-2m-1 6a8 8 0 0 0 15 2"/></svg>重新检测</button>
+        </div>
+        <ol id="driver-info" hidden>
+          <li>点「打开下载页」，在 GitHub 最新发布页选择 Windows x64 安装包。</li>
+          <li>请本机管理员核对驱动来源及证书要求，确认可信后再安装。</li>
+          <li>安装后点「重新检测」。若仍未检测到，请确认驱动已启用，且被控端和远控服务已更新。</li>
+        </ol>
+      </section>`}
     </div>`;
+    driverPanel();
     const saved=accessPolicy;
     const use=$('#policy-pass'),secret=$('#new-password');
     const trust=$('#policy-trust'), edits=new Map();
