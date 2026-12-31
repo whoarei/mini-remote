@@ -319,6 +319,11 @@ struct Timeline {
     picture_controls: bool,
     #[serde(default)]
     virtual_display: bool,
+    // Only a supervisor-authorized login handoff carries these negotiated
+    // capabilities. An older worker cannot opt a new desktop into sharing.
+    #[cfg(unix)]
+    #[serde(default)]
+    clipboard: mini_core::rtc::relay::Clipboard,
     epoch: u32,
     timestamp: u32,
 }
@@ -610,6 +615,8 @@ fn stream_layout(
         }
         if peer.clipboard_keys && !waiting {
             let shared = text::allowed();
+            #[cfg(unix)]
+            let shared = shared && control.clipboard_eligible;
             #[cfg(windows)]
             let shared = if unattended() {
                 interactive.as_ref().is_some_and(system::Media::clipboard)
@@ -867,6 +874,11 @@ fn stream_layout(
                     op,
                     value,
                 } if peer.text && (!op.shortcut() || peer.clipboard_keys) => {
+                    #[cfg(unix)]
+                    if !control.clipboard_eligible {
+                        text::result(peer, request, "disabled", String::new())?;
+                        continue;
+                    }
                     let Some(mut permit) = member.as_ref().and_then(|m| m.permit(lease)) else {
                         text::result(peer, request, "not_ready", String::new())?;
                         continue;

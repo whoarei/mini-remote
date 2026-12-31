@@ -278,6 +278,10 @@ def host(policy):
     bar = session_bar.SessionBar(app)
 
     def event(line):
+        if line.startswith('CLIPBOARD ') and '--background' in sys.argv:
+            # The resident worker tracks the logged-in user's saved choice.
+            app.clipboard_enabled.enabled = line == 'CLIPBOARD ON'
+            return False
         if line.startswith('CLIP '):
             clipboard_text.host_request(app, child, line)
             return False

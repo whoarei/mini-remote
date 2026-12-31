@@ -102,6 +102,75 @@ def login_host():
         win.destroy()
 
 
+def handoff_host(policy):
+    """Use the new user's GTK selection and file manager on the existing peer."""
+    import sqlite3
+    import subprocess
+    import clipboard_text
+    import desktop_bridge
+    from types import SimpleNamespace
+    worker = [os.environ['LAB_BIN'], os.environ['LAB_IP'], '--access', '--routed']
+    background = os.getenv('LAB_RESIDENT') == '1'
+    if background:
+        worker.append('--background')
+    with subprocess.Popen(worker, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as child:
+        agent = SimpleNamespace(child=child, members=set(), stopping=False, locked=False,
+                                prompt=False, clipboard_enabled=desktop_bridge.Flag(not background))
+
+        def share(on):
+            if background:
+                # Simulate a tray setting change in the isolated XDG profile.
+                path = Path(os.environ['XDG_DATA_HOME'])/'mini-remote/data/mini-remote.db'
+                assert path.is_relative_to(root) and path.is_file()
+                with sqlite3.connect(path) as db:
+                    db.execute("INSERT OR REPLACE INTO settings VALUES ('clipboard_sharing', ?, 1)",
+                               (json.dumps(on),))
+            else:
+                agent.clipboard_enabled.enabled = on
+                child.stdin.write(b'CLIPBOARD ON\n' if on else b'CLIPBOARD OFF\n')
+
+        def event(line):
+            if line.startswith('CONNECTED '):
+                agent.members.add(line.split()[1])
+            elif line.startswith('CLIPBOARD ') and background:
+                agent.clipboard_enabled.enabled = line == 'CLIPBOARD ON'
+            elif line.startswith('CLIP '):
+                clipboard_text.host_request(agent, child, line)
+        desktop_bridge.reader(desktop_bridge.lines(child.stdout), event, agent.members.clear)
+        child.stdin.write(json.dumps(policy).encode() + b'\n')
+        if not background:
+            share(True)
+        try:
+            wait(lambda: agent.members and agent.clipboard_enabled.get_active())
+            app.window.hide()
+            win, entry = gtk.Window(), gtk.Entry()
+            win.add(entry)
+            win.show_all()
+            win.present()
+            entry.grab_focus()
+            win.get_window().focus(0)
+            wait(entry.has_focus, 3)
+            (root/'focus-ready').touch()
+            wait(lambda: entry.get_text() == '登录后粘贴 ✓')
+            entry.set_text('接续后复制 🌟')
+            entry.select_region(0, -1)
+            (root/'selection-ready').touch()
+            file_host(entry, win)
+            share(False)
+            wait(lambda: (root/'off-checked').exists())
+            child.stdin.write(b'DESKTOP LOCKED\n')
+            share(True)
+            (root/'locked').touch()
+            wait(lambda: (root/'lock-checked').exists())
+            child.stdin.write(b'DESKTOP OPEN\n')
+            wait(lambda: (root/'done').exists())
+            win.destroy()
+        finally:
+            agent.stopping = True
+            child.stdin.close()
+            child.wait(timeout=5)
+
+
 def host():
     assert not app.clipboard_enabled.get_active()
     wait(lambda: app.chat.receiver == 'ready')
@@ -211,7 +280,7 @@ def file_host(entry, win):
     from unittest.mock import patch
     import desktop_files
     source = root/'远端 测试.dat'
-    source.write_bytes(bytes(range(256)) * 1511)
+    source.write_bytes(bytes(range(256)) * (12289 if os.getenv('LAB_HANDOFF') else 1511))
     pasted = []
 
     def copy(widget):
@@ -259,7 +328,7 @@ def file_viewer(viewer, shortcut):
     wait(lambda: (root/'files-ready').exists())
     assert viewer.files.supported and viewer.files.positioned
     source = root/'本机测试.bin'
-    source.write_bytes(os.urandom(384017))
+    source.write_bytes(os.urandom(3145759 if os.getenv('LAB_HANDOFF') else 384017))
     empty = root/'empty.txt'
     empty.touch()
     assert desktop_files.set_paths([str(source), str(empty)])
@@ -287,6 +356,9 @@ def file_viewer(viewer, shortcut):
     mouse(gdk.EventType.BUTTON_PRESS, left+w*.38, top+h*.4)
     mouse(gdk.EventType.MOTION_NOTIFY, left+w*.55, top+h*.53)
     wait(lambda: (root/'drag-begun').exists())
+    # The first motion starts GTK's drag icon at the press point. Move it
+    # away so the source check sees the file manager, as in a real drag.
+    mouse(gdk.EventType.MOTION_NOTIFY, left+w*.81, top+h*.6)
     mouse(gdk.EventType.BUTTON_RELEASE, left+w+180, top+h+80, x_root=1110, y_root=840)
     wait(lambda: dropped)
     x, y, paths = dropped[0]
@@ -327,9 +399,58 @@ def file_viewer(viewer, shortcut):
     print('RTC drop, multi-file paste, fresh file copy, newer clipboard and cancellation passed', flush=True)
 
 
+def shortcuts(v):
+    from types import SimpleNamespace
+    def shortcut(letter, hardware):
+        for key, code, down in [(m['Gdk'].KEY_Control_L, 37, True), (ord(letter), hardware, True),
+                                (ord(letter), hardware, False), (m['Gdk'].KEY_Control_L, 37, False)]:
+            v.key(None, SimpleNamespace(keyval=key, hardware_keycode=code, state=0), down)
+    return shortcut
+
+
+def handoff_client(cli):
+    password = next(line.split()[1] for line in sys.stdin if line.startswith('READY '))
+    assert len(password) == 32
+    # Request the identity-aware password exchange required for file TCP.
+    assert app.start_viewer(dict(mode='password', ip=os.environ['LAB_IP'], identity=True, secret=password))
+    wait(lambda: app.viewer and app.viewer.enabled)
+    v = app.viewer
+    assert not v.clipboard_shortcuts() and v.files.supported
+    assert cli('clipboard', 'pull', expected=1)['error'] == 'disabled'
+    (root/'signin').touch()
+    wait(lambda: (root/'focus-ready').exists())
+    wait(lambda: v.enabled and v.clipboard_shortcuts())
+    assert v is app.viewer
+    v.window.present()
+    v.window.get_window().focus(0)
+    wait(v.window.is_active)
+    shortcut = shortcuts(v)
+    clip.set_text('登录后粘贴 ✓', -1)
+    shortcut('v', 55)
+    wait(lambda: not v.text_pending and (root/'selection-ready').exists())
+    shortcut('c', 54)
+    wait(lambda: clip.wait_for_text() == '接续后复制 🌟')
+    file_viewer(v, shortcut)
+    wait(lambda: not v.clipboard_shortcuts())
+    assert cli('clipboard', 'pull', expected=1)['error'] == 'disabled'
+    (root/'off-checked').touch()
+    wait(lambda: (root/'locked').exists())
+    assert cli('clipboard', 'pull', expected=1)['error'] == 'disabled'
+    (root/'lock-checked').touch()
+    wait(v.clipboard_shortcuts)
+    assert cli('clipboard', 'pull')['accepted']
+    assert clip.wait_for_text() == '解锁后可取回的文字'
+    assert cli('client', 'disconnect')['accepted']
+    wait(lambda: not app.viewers)
+    (root/'done').touch()
+    print('Login handoff restored clipboard, lock and opt-out suspended it, unlock restored it')
+
+
 def client():
     from cli_test import attach
     cli = attach(m, app, wait)
+    if os.getenv('LAB_HANDOFF') == '1':
+        return handoff_client(cli)
     if os.getenv('LAB_LOGIN') == '1':
         password = next(line.split()[1] for line in sys.stdin if line.startswith('login-test '))
         assert cli('client', 'connect', os.environ['LAB_IP'], '--password-stdin', secret=password)['accepted']
@@ -347,7 +468,7 @@ def client():
     wait(lambda: not app.viewers)
     print('IP-only control from idle GTK to first frame and input permission passed')
     password = next(line.split()[1] for line in sys.stdin if line.startswith('desktop-test '))
-    assert cli('client','connect',os.environ['LAB_IP'],'--password-stdin',secret=password)['accepted']
+    assert app.start_viewer(dict(mode='password', ip=os.environ['LAB_IP'], identity=True, secret=password))
     wait(lambda: app.viewer and app.viewer.enabled and (root/'focus-ready').exists())
     assert cli('client','stats')['text_supported']
     log = root/'activity.jsonl'
@@ -378,11 +499,7 @@ def client():
     wait(lambda: (root/'menu-pasted').exists())
     v.clipboard_buttons[0].clicked()
     wait(lambda: clip.wait_for_text() == '从菜单取回 ✓')
-    from types import SimpleNamespace
-    def shortcut(letter, hardware):
-        for key, code, down in [(m['Gdk'].KEY_Control_L, 37, True), (ord(letter), hardware, True),
-                                (ord(letter), hardware, False), (m['Gdk'].KEY_Control_L, 37, False)]:
-            v.key(None, SimpleNamespace(keyval=key, hardware_keycode=code, state=0), down)
+    shortcut = shortcuts(v)
     wait(v.clipboard_shortcuts)
     clip.set_text('快捷键粘贴 ✓', -1)
     shortcut('v', 55)
@@ -421,7 +538,9 @@ def client():
 
 try:
     if __name__ == 'text_host':
-        if os.getenv('LAB_LOGIN') == '1':
+        if os.getenv('LAB_HANDOFF') == '1':
+            handoff_host(handoff_policy)
+        elif os.getenv('LAB_LOGIN') == '1':
             login_host()
         else:
             host()

@@ -134,6 +134,7 @@ pub(crate) fn resume(
         thread::sleep(Duration::from_millis(10));
     }
     time.pause(peer)?;
+    time.clipboard = peer.handoff_clipboard();
     let (mut socket, end) = UnixStream::pair()?;
     let trace = mini_core::telemetry::take_session();
     let hello = serde_json::to_vec(&(origin, time, &trace))?;
@@ -145,7 +146,7 @@ pub(crate) fn resume(
     socket.write_all(&hello)?;
     offer(&end)?;
     drop(end);
-    let route = Channel::service(socket)?;
+    let route = Channel::service(socket, time.clipboard)?;
     let mut attached = false;
     while !REVOKED.load(Ordering::Acquire) && !control.cancelled.load(Ordering::Acquire) {
         if !attached {
@@ -161,10 +162,11 @@ pub(crate) fn resume(
             for _ in 0..32 {
                 let Some(msg) = peer.receive()? else { break };
                 match msg {
-                    Msg::Text { request, .. } => {
+                    Msg::Text { request, .. } if !route.sharing() => {
                         crate::text::result(peer, request, "disabled", String::new())?
                     }
-                    Msg::AudioSelect { .. } | Msg::Files { .. } => (),
+                    Msg::Files { .. } if !route.sharing() || !peer.files() => (),
+                    Msg::AudioSelect { .. } => (),
                     Msg::Stop => {
                         route.control(&msg)?;
                         return Ok(());
@@ -198,7 +200,7 @@ impl Attached {
         if let Some(trace) = self.trace {
             mini_core::telemetry::session(trace);
         }
-        let mut peer = Peer::desktop(self.socket)?;
+        let mut peer = Peer::desktop(self.socket, self.time.clipboard)?;
         peer.cursor_shape = self.time.cursor_shape;
         peer.input_control = self.time.input_control;
         peer.video_modes = self.time.video_modes;
@@ -215,7 +217,7 @@ impl Attached {
 }
 
 impl Origin {
-    fn validate(&self, policy: &Policy) -> Result<()> {
+    pub(super) fn validate(&self, policy: &Policy) -> Result<()> {
         ensure!(policy.locked_methods.is_some() && policy.allows_locked_method(&self.method));
         ensure!(policy
             .keys
@@ -255,12 +257,14 @@ pub(super) fn admit(
     origin.validate(policy)?;
     ensure!(ips.contains(&origin.local));
     ensure!(time.input_control && time.epoch > 0 && time.epoch < u32::MAX);
-    let controller = Controller::from_peer(
+    let mut controller = Controller::from_peer(
         origin.remote,
         origin.relay.is_some(),
-        origin.device,
-        origin.method,
+        origin.device.clone(),
+        origin.method.clone(),
     )?;
+    let local = origin.local;
+    controller.origin = Some(origin);
     ensure!(!sessions.iter().any(|s| s.controller.matches(&controller)));
     let layout = admission_layout()?;
     ensure!(active() && desktop_state() == desktop);
@@ -268,7 +272,7 @@ pub(super) fn admit(
     sessions.push(Session::start(
         *next,
         controller,
-        origin.local,
+        local,
         Connection::Desktop(Attached {
             socket,
             time,
@@ -279,4 +283,50 @@ pub(super) fn admit(
         true,
     )?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mini_core::host_policy::Permissions;
+
+    #[test]
+    fn handoff_rechecks_the_original_method_and_current_desktop_grants() -> Result<()> {
+        let key = Keys::new()?.public;
+        let mut policy = Policy {
+            keys: Some(Keys::new()?),
+            password: Some(PasswordFile::register("login-test")?),
+            permissions: Some(Permissions::default()),
+            allowed: vec![key.clone()],
+            locked_methods: Some(vec!["password".into(), key.clone()]),
+            ..Default::default()
+        };
+        let mut origin = Origin {
+            relay: None,
+            local: Ipv4Addr::LOCALHOST,
+            remote: Ipv4Addr::new(192, 0, 2, 3),
+            host: policy.keys.as_ref().unwrap().public.clone(),
+            device: None,
+            method: "password".into(),
+            registration: registration(&policy, "password")?,
+        };
+        origin.validate(&policy)?;
+        policy.password = Some(PasswordFile::register("changed-login")?);
+        assert!(origin.validate(&policy).is_err());
+        origin.method = key.clone();
+        origin.registration = None;
+        origin.validate(&policy)?;
+        policy.locked_methods = None;
+        assert!(origin.validate(&policy).is_err());
+        policy.locked_methods = Some(vec![key.clone()]);
+        policy.allowed.clear();
+        assert!(origin.validate(&policy).is_err());
+        policy.allowed.push(key);
+        policy.scope = direct::ControlScope(Some(Default::default()));
+        assert!(origin.validate(&policy).is_err());
+        policy.scope = Default::default();
+        policy.keys = Some(Keys::new()?);
+        assert!(origin.validate(&policy).is_err());
+        Ok(())
+    }
 }

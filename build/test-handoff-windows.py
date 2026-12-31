@@ -38,5 +38,8 @@ with tempfile.TemporaryDirectory() as local:
         frames = [e for e in events if e['event']=='first_frame']
         assert len(frames)==2 and frames[0]['session']==frames[1]['session']
         assert frames[1]['fields']['epoch']>frames[0]['fields']['epoch']
-        assert host.wait(timeout=12)==0
+        # WSL may multiplex host diagnostics onto stdout. Drain the pipe
+        # during shutdown so a full buffer cannot strand a completed test.
+        host.communicate(timeout=12)
+        assert host.returncode==0
         print('Windows viewer kept one WebRTC session through the Linux login transition')

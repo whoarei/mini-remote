@@ -435,15 +435,24 @@ impl Peer {
     }
     #[cfg(any(windows, target_os = "linux"))]
     pub fn files(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(channel) = &self.relay {
+            return channel.files();
+        }
         self.file_tcp.as_ref().is_some_and(|t| t.active())
     }
     /// The RTC loop only hands off bounded batches. TCP writes run elsewhere.
     #[cfg(any(windows, target_os = "linux"))]
     pub fn file_budget(&self) -> usize {
-        let Some(link) = self.file_tcp.as_ref().filter(|c| c.active()) else {
+        if !self.files() {
             return 0;
-        };
-        let slots = link.room().min(16);
+        }
+        // The login worker checks actual TCP room again when draining the
+        // bounded desktop queue. Keep the input throttle on both paths.
+        let slots = self
+            .file_tcp
+            .as_ref()
+            .map_or(16, |link| link.room().min(16));
         if self
             .last_input
             .get()
@@ -458,15 +467,20 @@ impl Peer {
     }
     #[cfg(any(windows, target_os = "linux"))]
     fn prioritize_input(&self, m: &Msg) {
-        if self.file_tcp.is_some()
-            && matches!(m, Msg::Mouse { .. } | Msg::Key { .. } | Msg::Release)
-        {
+        if matches!(m, Msg::Mouse { .. } | Msg::Key { .. } | Msg::Release) && self.files() {
             self.last_input.set(Some(Instant::now()));
         }
     }
     pub fn send(&self, m: &Msg) -> Result<()> {
         #[cfg(any(windows, target_os = "linux"))]
         self.prioritize_input(m);
+        if !self.cursor_shape && matches!(m, Msg::CursorShape { .. } | Msg::CursorPixels { .. }) {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        if let Some(link) = &self.relay {
+            return link.control(m);
+        }
         #[cfg(any(windows, target_os = "linux"))]
         if let Msg::Files { packet } = m {
             let link = self.file_tcp.as_ref().context("file TCP not negotiated")?;
@@ -482,13 +496,6 @@ impl Peer {
                 return Ok(());
             }
         }
-        if !self.cursor_shape && matches!(m, Msg::CursorShape { .. } | Msg::CursorPixels { .. }) {
-            return Ok(());
-        }
-        #[cfg(unix)]
-        if let Some(link) = &self.relay {
-            return link.control(m);
-        }
         if self.view_only && !self.host && !crate::watch::allowed(m) {
             return Ok(());
         }
@@ -501,7 +508,12 @@ impl Peer {
     pub fn receive(&self) -> Result<Option<Msg>> {
         #[cfg(unix)]
         if let Some(link) = &self.relay {
-            return link.receive();
+            let message = link.receive()?;
+            #[cfg(target_os = "linux")]
+            if let Some(m) = &message {
+                self.prioritize_input(m);
+            }
+            return Ok(message);
         }
         if self.host {
             let refresh = unsafe { mini_refresh() };

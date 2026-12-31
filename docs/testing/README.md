@@ -132,6 +132,8 @@ LAB_TAURI=1 LAB_LOGIN_GROUP=1 unshare -Urn sh build/test-dual.sh
 
 Windows 运行 `./build/test-display.ps1` 检查模拟控制台的登录、账户不匹配、锁定、UAC、控制台变化和原窗口隐藏旧画面的行为。实机测试需同时更新两端和被控服务。在登录界面接入后登录管理账户，检查原窗口恢复、旧坐标失效、心跳连续和新首帧确认。另测登录其他账户、等待时取消、后台撤权与旧版本组合。
 
+另设 `LAB_CLI` 为调试版 mrctl 的绝对路径，运行 `LAB_TEXT=1 LAB_HANDOFF=1 unshare -Urn sh build/test-dual.sh`。两个 Xvfb 桌面验证登录前拒绝访问、接续后双向文字、文件粘贴和取回、按位置拖入和拖出、取消、关闭共享、锁屏和解锁。测试逐字节核对跨越传输窗口的文件，并确认原连接只协商一次。加上 `LAB_RESIDENT=1` 可检查后台代理先接手时的默认设置和用户关闭共享后的行为。
+
 在 Windows 上可用 `python build/test-handoff-windows.py` 验证原生查看器。先编译 Windows 调试版并准备配套的 `datachannel.dll`，将 `LAB_BIN` 和 `LAB_FRAME` 设为 WSL 内调试程序和测试帧的绝对路径。测试使用 WSL 的私网地址、临时配置和 Xvfb，不访问真实桌面。核对切换前后的会话标识一致且第二次首帧的视图版本更高。
 
 `build/test-access.sh` 还验证跨网段来源未保存时使用密码认证、开启限制后拒绝、加入例外后恢复，以及设备会话审批不受影响。Windows 在 Visual Studio 开发者 PowerShell 中运行 `./build/test-display.ps1`，通过本机消息管道和模拟控制台验证消息边界、桌面会话检查、16 名成员上限及按编号断开。上述测试未安装服务。正式部署前还需测试真实管理员授权、冷启动、锁屏、切换用户、退出托盘和卸载。

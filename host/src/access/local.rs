@@ -61,6 +61,29 @@ pub(super) fn watch_greeter() {
     });
 }
 
+/// If the resident user agent took over a login before the tray started,
+/// the tray's CLIPBOARD commands go to a different process. Follow the same
+/// user setting while a validated handoff is active, off the media thread.
+#[cfg(unix)]
+pub(super) fn watch_background_clipboard() {
+    thread::spawn(|| {
+        while active() {
+            let attached = CONTROLS.lock().unwrap().values().any(|c| {
+                c.clipboard_eligible
+                    && c.connected.load(Ordering::Acquire)
+                    && !c.cancelled.load(Ordering::Acquire)
+            });
+            let enabled =
+                attached && !desktop_state().locked && mini_core::storage::clipboard_sharing();
+            if enabled != crate::text::allowed() {
+                println!("CLIPBOARD {}", if enabled { "ON" } else { "OFF" });
+                crate::text::set_allowed(enabled);
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
 pub(super) struct Local {
     pub updates: Receiver<String>,
     commands: Receiver<(DesktopState, String)>,

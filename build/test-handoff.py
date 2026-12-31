@@ -10,6 +10,7 @@ import time
 import types
 
 windows = os.getenv('LAB_WINDOWS_VIEWER') == '1'
+clipboard = os.getenv('LAB_TEXT') == '1'
 assert os.environ['DISPLAY'] != ':0' and Path.home().parent == Path('/tmp')
 if windows:
     assert os.geteuid() != 0 and os.environ['XDG_CONFIG_HOME'] == str(Path.home())
@@ -42,6 +43,8 @@ def helper(op, value=None):
     return json.loads(subprocess.check_output([binary,op],input=json.dumps(value)+'\n',text=True))
 
 password = secrets.token_urlsafe(24)
+if clipboard:
+    assert helper('--storage', {'op': 'initialize'})
 trusted = helper('--keys')
 profile = dict(keys=helper('--keys'), password=helper('--password',password),
                permissions=dict(devices={trusted['public']:'Lab viewer'},trust=True),
@@ -66,15 +69,23 @@ router.active_user = lambda *_:'c2'
 threading.Thread(target=router.supervise,args=(api,None,types.SimpleNamespace(pw_uid=99,pw_dir=root),config),
                  daemon=True).start()
 wait(lambda:events('host_ready'))
-print(('READY ' if windows else '')+password,flush=True)
+print(('READY ' if windows or clipboard else '')+password,flush=True)
 if windows:
     wait(lambda:events('first_frame_ack'))
     (root/'signin').touch()
 else:
     wait(lambda:(root/'signin').exists())
-wait(lambda:len(events('desktop_pending'))==(1 if windows else 3))
-time.sleep(9)  # Longer than both normal video timeouts.
+wait(lambda:len(events('desktop_pending'))==(1 if windows or clipboard else 3))
 policy=dict(profile,login_session='c2',locked_methods=['password',trusted['public']])
+if clipboard:
+    import runpy
+    runpy.run_path('build/test-text.py', run_name='text_host', init_globals={'handoff_policy': policy})
+    first, second = events('first_frame_ack')
+    assert first['session'] == second['session'] and first['pid'] != second['pid']
+    assert len(events('rtc_connected')) == len(events('sdp_ok')) == 1
+    assert events('sdp_ok')[0]['fields']['file_tcp']
+    sys.exit(0)
+time.sleep(9)  # Longer than both normal video timeouts.
 with subprocess.Popen([binary,ip,'--access','--routed'],stdin=subprocess.PIPE,
                       stdout=subprocess.DEVNULL,text=True) as desktop:
     try:

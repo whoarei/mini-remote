@@ -81,6 +81,8 @@ impl DesktopState {
 pub(super) struct Control {
     #[cfg(unix)]
     pub(super) origin: Option<handoff::Origin>,
+    #[cfg(unix)]
+    pub(super) clipboard_eligible: bool,
     #[cfg(windows)]
     pub(super) login: Option<u32>,
     #[cfg(windows)]
@@ -243,7 +245,17 @@ impl Session {
         );
         let control = Arc::new(Control {
             #[cfg(unix)]
-            origin: controller.origin.clone(),
+            // Only the original greeter can initiate a handoff. The receiving
+            // desktop retains the origin on Controller for policy refreshes.
+            origin: match &link {
+                Connection::Network(_) => controller.origin.clone(),
+                Connection::Desktop(_) => None,
+            },
+            // The resident agent can win the race with the tray at login.
+            // Its preference watcher must not enable other background peers.
+            #[cfg(unix)]
+            clipboard_eligible: matches!(&link, Connection::Desktop(_))
+                || !std::env::args().any(|a| a == "--background"),
             #[cfg(windows)]
             login,
             #[cfg(windows)]
@@ -541,6 +553,8 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
     if greeter {
         handoff::init(&policy)?;
         local::watch_greeter();
+    } else if persistent && std::env::args().any(|a| a == "--background") {
+        local::watch_background_clipboard();
     }
     let mut local = Local::watch(!greeter, standby, policy.managed_grants());
     let mut sessions = Vec::<Session>::new();
@@ -615,6 +629,16 @@ pub fn serve(ip: Ipv4Addr) -> Result<()> {
                 }
                 for s in &mut sessions {
                     let method = &s.controller.method;
+                    #[cfg(unix)]
+                    if s.controller
+                        .origin
+                        .as_ref()
+                        .is_some_and(|origin| origin.validate(&policy).is_err())
+                    {
+                        s.revoked = true;
+                        s.control.interrupt(true);
+                        continue;
+                    }
                     if valid_key(method) && !policy.allowed.contains(method) {
                         s.revoked = true;
                         s.control.interrupt(true);
