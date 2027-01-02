@@ -1,8 +1,16 @@
-# mini-remote 0.44.0
+# mini-remote 0.45.0
 
 [文档中心](docs/README.md) · **[软件设计说明书](docs/design/README.md)** · [使用指南](docs/usage.md) · [源码导读](docs/development/README.md) · [待办清单](TODO.md)
 
 Windows、Linux 和 Android 可以直连或通过[自建中继](docs/relay.md)控制 Windows、Linux X11 电脑。每台被控电脑最多同时接入 16 名协助者，大家共享画面，一次由一人远程操作。现场用户优先，详见[鼠标激活与接管](docs/design/10-input.md)。
+
+## 0.45.0 远控快捷键、粘贴来源与文件按需读取
+
+- **粘贴前能看到来源**　远端剪切或成功复制后，在同一目标按 `Ctrl+V` 优先使用远端剪贴板。本机重新复制后切回本机。若复制结果未确认，输入按钮显示「待选」，可在菜单指定来源，避免误发旧文字或文件。
+- **远控文件按需读取**　在远端复制文件后，支持的本机应用读取内容时才传输。也可从输入菜单选择「取回远端文件」。在「设置 → 共享剪贴板 → 文件选项」可以单独关闭文件传输，或开启整批自动下载。
+- **按键和权限**　Windows、Linux X11 统一处理快捷键、焦点和修饰键。Android 新增文字共享开关和粘贴来源选择。命令行收发剪贴板文字也遵循双方的共享设置。
+
+请更新两端及已安装的 Windows 远控服务，重新直连后使用按需读取。[操作说明](docs/help/05-clipboard.md) · [升级说明](docs/updates.md#升级到-0450)
 
 ## 0.44.0 桌面端管理多块虚拟屏
 
@@ -324,10 +332,10 @@ Windows 和 Deepin 首次启动生成长期设备 ID。新版设备即使没有�
 
 | 平台 | 安装方式 |
 | --- | --- |
-| Windows x64 | 运行 `mini-remote_0.44.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
+| Windows x64 | 运行 `mini-remote_0.45.0_windows-x64-setup.exe`，或完整解压便携版 ZIP 后运行 `mini-remote.exe` |
 | Debian / Ubuntu X11 | 运行 `dpkg --print-architecture`，选择匹配的 `_amd64.deb` 或 `_arm64.deb`，按[使用指南](docs/usage.md#安装)安装 |
-| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.44.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
-| Android 10+ | 下载 `mini-remote-android-0.44.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
+| Deepin 25 ARM64（RK3588、X11） | 在下载目录执行 `sudo apt install ./mini-remote_0.45.0_arm64.deb`。被控时，登录用户需属于 `video` 组 |
+| Android 10+ | 下载 `mini-remote-android-0.45.0.apk`，支持 arm64-v8a 和 x86_64，手机只作为控制端 |
 
 **Windows 0.13.0 及更高版本支持在线升级。** 从 0.13.1 开始，安装版更新会静默运行新版安装程序，便携版按 ZIP 内的文件清单更新。0.11.2 及更早版本请手动升级一次。系统依赖和升级步骤见[安装与更新说明](docs/usage.md#安装)。
 
