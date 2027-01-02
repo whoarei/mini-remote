@@ -206,9 +206,11 @@ pub(super) struct Once {
 
 pub(crate) struct Ui {
     pub(crate) tcp_files: AtomicBool,
+    pub(crate) file_reads: AtomicBool,
     driver_page: AtomicBool,
     pub(super) session: u32,
     pub(super) clipboard: AtomicBool,
+    pub(super) clipboard_files: AtomicBool,
     pub(super) live: AtomicBool,
     pub(super) reviewing: AtomicBool,
     pub(super) events: SyncSender<Notice>,
@@ -328,9 +330,11 @@ impl DesktopLink {
         let (responses, rx) = mpsc::sync_channel(32);
         let ui = Arc::new(Ui {
             tcp_files: AtomicBool::new(false),
+            file_reads: AtomicBool::new(false),
             driver_page: AtomicBool::new(false),
             session,
             clipboard: AtomicBool::new(false),
+            clipboard_files: AtomicBool::new(false),
             live: AtomicBool::new(true),
             reviewing: AtomicBool::new(false),
             events: tx,
@@ -389,12 +393,20 @@ impl DesktopLink {
                     "VIRTUAL_DRIVER 1" => self.ui.driver_page.store(true, Ordering::Release),
                     "FILE_TCP 1" => {
                         self.ui.status("FILE_TCP 1".into());
+                        // Only a new agent will acknowledge the extra binary record type.
+                        self.ui.status("FILE_READ 1".into());
                         self.ui.tcp_files.store(true, Ordering::Release);
                     }
-                    "CLIPBOARD ON" | "CLIPBOARD OFF" => {
+                    "FILE_READ 1" if self.ui.tcp_files.load(Ordering::Acquire) => {
+                        self.ui.file_reads.store(true, Ordering::Release);
+                    }
+                    "CLIPBOARD ON" | "CLIPBOARD TEXT" | "CLIPBOARD OFF" => {
+                        self.ui
+                            .clipboard_files
+                            .store(line == "CLIPBOARD ON", Ordering::Release);
                         self.ui
                             .clipboard
-                            .store(line == "CLIPBOARD ON", Ordering::Release);
+                            .store(line != "CLIPBOARD OFF", Ordering::Release);
                     }
                     "DISCONNECT_ALL" => {
                         for id in self.members.keys() {
@@ -619,7 +631,7 @@ impl Bridge {
             if let Notice::Files(user, packet, _) = &event {
                 self.last_file = Some(Instant::now());
                 if !matches!(packet.event, mini_core::files::Wire::Cancel { .. })
-                    && (!link.ui.clipboard.load(Ordering::Acquire)
+                    && (!link.ui.clipboard_files.load(Ordering::Acquire)
                         || !crate::control::pending_text_allowed(*user, packet.scope.lease))
                 {
                     continue;

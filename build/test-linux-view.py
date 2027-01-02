@@ -35,6 +35,12 @@ def wait(predicate, seconds=15):
 
 
 
+def focus(viewer):
+    # Xvfb has no window manager to activate a newly shown viewer for us.
+    viewer.window.get_window().focus(0)
+    wait(viewer.window.is_active)
+
+
 def join(password, profile):
     # Separate device keys behind the same source IP.
     with patch.dict(os.environ, XDG_CONFIG_HOME=str(Path.home()/profile),
@@ -104,6 +110,7 @@ try:
     assert not v.full and v.expand.get_label() == '全屏'
     print('GTK displayed 640x480 and received input permission',flush=True)
     wait(lambda: v.frame_rate.get_sensitive())
+    focus(v)
     epoch = v.epoch
     with patch.object(v, 'send') as send:
         def key(symbol, code, down, state=0):
@@ -300,6 +307,7 @@ try:
                 start = time.monotonic()
                 wait(lambda: time.monotonic() - start > .15)
                 for viewer in (v, second):
+                    focus(viewer)
                     for down in (True, False):
                         viewer.key(None,SimpleNamespace(keyval=gdk.KEY_z,hardware_keycode=52,state=0),down)
                 wait(lambda: time.monotonic() - start > .65)
@@ -374,6 +382,7 @@ try:
             assert v.request_control('claim')
             wait(v.owns_input)
         print('Exclusive input, held keys, idle claim and explicit takeover passed', flush=True)
+        focus(v)
         left,top,w,h=v.layout
         for kind in (gdk.EventType.BUTTON_PRESS,gdk.EventType.BUTTON_RELEASE):
             v.mouse(None,SimpleNamespace(type=kind,button=1,x=left+w/2,y=top+h/2))
@@ -393,6 +402,20 @@ try:
     if test_input:
         wait(lambda: second.pointer and 30000 < second.pointer[1] < 36000)
         assert v.pointer is None
+        # Changing quality on the same monitor must not require another click.
+        # The plain F11 is local, Ctrl+F11 and the menu chord reach only Xvfb.
+        assert v.window.is_active() and not v.needs_target_click
+        for symbol, code, down in [(gdk.KEY_Control_L, 37, True), (gdk.KEY_F11, 95, True),
+                                   (gdk.KEY_F11, 95, False), (gdk.KEY_Control_L, 37, False)]:
+            v.key(None, SimpleNamespace(keyval=symbol, hardware_keycode=code, state=0), down)
+        assert not v.full
+        v.control_menu.popup()
+        wait(v.control_menu.get_visible)
+        assert v.remote_alt_f4.get_sensitive()
+        v.remote_alt_f4.clicked()
+        wait(lambda: all(recorded.read_text().count(f'keycode {code} ') >= 2 for code in (95, 64, 70)))
+        assert v.enabled and not v.closed
+        print('Ctrl+F11 and remote Alt+F4 reached Xvfb after a quality change', flush=True)
     assert second.hevc == v.hevc == bool(os.getenv('LAB_HEVC'))
     if second.hevc:
         second.send('fallback', epoch=second.epoch)
@@ -414,6 +437,7 @@ try:
         wait(lambda: second.control['mode'] == 'free')
         assert second.request_control('claim')
         wait(second.owns_input)
+        focus(second)
         left, top, w, h = second.layout
         for kind in (gdk.EventType.BUTTON_PRESS, gdk.EventType.BUTTON_RELEASE):
             second.mouse(None, SimpleNamespace(type=kind, button=3, x=left+w/3, y=top+h/3))

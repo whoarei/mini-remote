@@ -5,7 +5,7 @@ use super::{input, Desktop};
 use anyhow::Result;
 use mini_core::files::Scope;
 use mini_core::{rtc::Peer, valid_text, Msg, TextOp};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg_attr(unix, derive(serde::Deserialize), serde(untagged))]
@@ -14,12 +14,22 @@ pub(crate) enum Copied {
     Files(Vec<std::path::PathBuf>),
 }
 
-static ALLOWED: AtomicBool = AtomicBool::new(false);
-pub fn set_allowed(on: bool) {
-    ALLOWED.store(on, Ordering::Release);
+static ACCESS: AtomicU8 = AtomicU8::new(0);
+pub fn set_allowed(mode: &str) {
+    ACCESS.store(
+        match mode {
+            "ON" => 2,
+            "TEXT" => 1,
+            _ => 0,
+        },
+        Ordering::Release,
+    );
 }
 pub fn allowed() -> bool {
-    ALLOWED.load(Ordering::Acquire)
+    ACCESS.load(Ordering::Acquire) != 0
+}
+pub fn files_allowed() -> bool {
+    ACCESS.load(Ordering::Acquire) == 2
 }
 
 pub fn result(peer: &Peer, request: u64, status: &str, value: String) -> Result<()> {
@@ -34,8 +44,10 @@ pub fn result(peer: &Peer, request: u64, status: &str, value: String) -> Result<
 extern "C" {
     fn win_unicode(text: *const u16, len: usize) -> bool;
     fn win_clip_read(text: *mut u16, cap: usize) -> usize;
-    fn win_clip_write(text: *const u16, len: usize) -> bool;
+    fn win_clip_write(text: *const u16, len: usize, before: *const u32) -> bool;
     fn win_clip_sequence() -> u32;
+    fn win_file_target() -> usize;
+    fn win_clip_source(target: usize) -> bool;
     fn win_clip_shortcut(paste: bool) -> bool;
 }
 #[cfg(windows)]
@@ -56,11 +68,22 @@ pub fn clipboard_read() -> Option<String> {
 }
 #[cfg(windows)]
 pub fn clipboard_write(value: &str) -> bool {
+    clipboard_write_checked(value, None)
+}
+
+#[cfg(windows)]
+pub fn clipboard_write_checked(value: &str, before: Option<u32>) -> bool {
     if !valid_text(value) {
         return false;
     }
     let wide: Vec<_> = value.encode_utf16().collect();
-    unsafe { win_clip_write(wide.as_ptr(), wide.len()) }
+    unsafe {
+        win_clip_write(
+            wide.as_ptr(),
+            wide.len(),
+            before.as_ref().map_or(std::ptr::null(), |s| s),
+        )
+    }
 }
 
 #[cfg(windows)]
@@ -77,14 +100,17 @@ pub(crate) fn paste(value: &str) -> bool {
 // return the preceding contents on Ctrl+C, including terminal interrupts.
 #[cfg(windows)]
 pub(crate) struct FreshCopy {
+    target: usize,
     before: u32,
     deadline: Instant,
 }
 #[cfg(windows)]
 impl FreshCopy {
     pub fn start() -> Option<Self> {
+        let target = unsafe { win_file_target() };
         let before = clipboard_sequence();
         unsafe { win_clip_shortcut(false) }.then(|| Self {
+            target,
             before,
             deadline: Instant::now() + Duration::from_millis(900),
         })
@@ -96,13 +122,16 @@ impl FreshCopy {
         }
         let now = clipboard_sequence();
         if now != 0 && now != self.before {
-            if files {
-                if let Some(paths) = crate::clipboard_files() {
-                    return Poll::Ready(Some(Copied::Files(paths)));
-                }
+            let same_source =
+                || unsafe { win_clip_source(self.target) } && clipboard_sequence() == now;
+            if !same_source() {
+                return Poll::Ready(None);
+            }
+            if let Some(paths) = crate::clipboard_files() {
+                return Poll::Ready((files && same_source()).then_some(Copied::Files(paths)));
             }
             if let Some(value) = clipboard_read() {
-                return Poll::Ready(Some(Copied::Text(value)));
+                return Poll::Ready(same_source().then_some(Copied::Text(value)));
             }
         }
         Poll::Pending
@@ -143,6 +172,7 @@ pub fn reply(line: &str) {
 }
 struct Pending {
     lease: Option<u32>,
+    files: bool,
     #[cfg(unix)]
     token: u64,
     request: u64,
@@ -195,6 +225,7 @@ impl Transfer {
         op: TextOp,
         value: String,
         _lease: Option<u32>,
+        allow_files: bool,
     ) -> Result<()> {
         if !op.valid_request(&value) {
             return result(peer, request, "invalid_text", String::new());
@@ -233,6 +264,7 @@ impl Transfer {
                         epoch: _epoch,
                         display: _display,
                         copy,
+                        files: allow_files,
                     });
                     return Ok(());
                 }
@@ -242,7 +274,7 @@ impl Transfer {
                 _ => None,
             };
             match data {
-                Some(v) if ALLOWED.load(Ordering::Acquire) && !*input::PAUSED.lock().unwrap() => {
+                Some(v) if allowed() && !*input::PAUSED.lock().unwrap() => {
                     result(peer, request, "ok", v)
                 }
                 _ => result(peer, request, "failed", String::new()),
@@ -254,6 +286,7 @@ impl Transfer {
             self.pending = Some(Pending {
                 lease: _lease,
                 token,
+                files: allow_files,
                 request,
                 op,
                 epoch: _epoch,
@@ -264,7 +297,7 @@ impl Transfer {
             });
             println!(
                 "CLIP {token} {_user} {}",
-                if op == TextOp::Copy && peer.files() {
+                if op == TextOp::Copy && allow_files && files_allowed() {
                     r#"["copy_files",""]"#.to_string()
                 } else {
                     serde_json::to_string(&(op, value))?
@@ -288,7 +321,7 @@ impl Transfer {
             return Ok(());
         };
         let value = if ready && allowed() && p.epoch == epoch && p.display == id {
-            match p.copy.poll(peer.files()) {
+            match p.copy.poll(p.files && files_allowed() && peer.files()) {
                 std::task::Poll::Pending => return Ok(()),
                 std::task::Poll::Ready(v) => v,
             }
@@ -299,7 +332,7 @@ impl Transfer {
         let request = p.request;
         match value {
             Some(Copied::Text(v)) if allowed() => result(peer, request, "ok", v),
-            Some(Copied::Files(paths)) if allowed() && peer.files() => {
+            Some(Copied::Files(paths)) if p.files && files_allowed() && peer.files() => {
                 if p.scope().is_some_and(|s| files.copy(s, paths)) {
                     Ok(())
                 } else {
@@ -325,7 +358,7 @@ impl Transfer {
         let paused = input::PAUSED.lock().unwrap();
         let valid = ready
             && !*paused
-            && ALLOWED.load(Ordering::Acquire)
+            && allowed()
             && p.epoch == epoch
             && p.display == id
             && p.started.elapsed() < Duration::from_secs(2);
@@ -359,6 +392,8 @@ impl Transfer {
         let data = match data {
             Copied::Files(paths) => {
                 if ok
+                    && p.files
+                    && files_allowed()
                     && peer.files()
                     && p.op == TextOp::Copy
                     && p.armed

@@ -19,21 +19,12 @@ from window_state import WindowState
 import video_output
 from display_menu import DisplayMenu
 from picture_menu import Choices, PictureMenu, column
+from viewer_keyboard import Keyboard
 
 CURSORS = dict(arrow='default', text='text', hand='pointer', wait='wait', busy='progress',
                cross='crosshair', up='center_ptr', help='help', horizontal='ew-resize',
                vertical='ns-resize', nwse='nwse-resize', nesw='nesw-resize',
                move='move', forbidden='not-allowed')
-
-EXTENDED = dict(zip((96,97,98,99,100,102,103,104,105,106,107,108,109,110,111,125,126,127),
-                    (0x11c,0x11d,0x135,0x137,0x138,0x147,0x148,0x149,0x14b,0x14d,
-                     0x14f,0x150,0x151,0x152,0x153,0x15b,0x15c,0x15d)))
-
-
-def scan_code(hardware):
-    code = hardware - 8
-    return code if 1 <= code <= 83 or 86 <= code <= 88 else EXTENDED.get(code)
-
 
 def decoder():
     gi.require_version('Gst', '1.0')
@@ -51,6 +42,7 @@ class MouseGate:
         self.active = self.claiming = False
         self.buttons = set()
         self.drag_origin = None
+        self.drag_moved = False
         self.last = None
         self.parked = None
 
@@ -187,8 +179,11 @@ class Viewer:
         self.text_supported = False
         self.text_pending = None
         self.local_clipboard = True
+        self.local_files = self.remote_files = True
+        self.auto_download = False
         self.remote_clipboard = None
         self.paste_after_copy = False
+        self.remote_selection = clipboard_text.RemoteSelection()
         self.generation = time.monotonic_ns()
         self.displays = []
         self.dual = False
@@ -197,9 +192,8 @@ class Viewer:
         self.convert_total = self.convert_ms = 0.
         self.skipped_output = 0
         self.keys_down = set()
-        self.pending_ctrl = set()
-        self.clipboard_keys = set()
-        self.ctrl_local = False
+        self.keyboard = Keyboard(self)
+        self.needs_target_click = False
         self.control = dict(mode='paused', version=0, owner=0)
         self.mouse_gate = MouseGate()
         self.menus = []
@@ -209,6 +203,7 @@ class Viewer:
         self.window_state = WindowState(self.window, 'viewer', (960, 620))
         self.window.connect('delete-event', lambda *_: self.close())
         self.window.connect('focus-out-event', self.release)
+        self.window.connect('focus-in-event', self.keyboard.focus_in)
         self.window.connect('key-press-event', self.key, True)
         self.window.connect('key-release-event', self.key, False)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -256,18 +251,38 @@ class Viewer:
         self.control_button = Gtk.MenuButton(label='输入', can_focus=False, width_request=106)
         self.control_menu = Gtk.Popover()
         self.control_button.set_popover(self.control_menu)
+        self.control_menu.connect('show', lambda *_: self.refresh_paste_hint())
         self.local_menu(self.control_menu)
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, border_width=14)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=10)
         self.control_menu.add(panel)
+        self.paste_hint = Gtk.Label(xalign=0)
+        panel.add(self.paste_hint)
         self.control_action = Gtk.Button()
         self.control_action.connect('clicked', self.toggle_control)
         panel.add(self.control_action)
         self.clipboard_buttons = []
+        paste_row = Gtk.Box(spacing=6)
         for op, title in [('pull', '取回远端剪贴板'), ('push', '粘贴本机文字')]:
             button = Gtk.Button(label=title)
             button.connect('clicked', lambda _, action=op: self.transfer_clipboard(action))
             self.clipboard_buttons.append(button)
-            panel.add(button)
+            if op == 'pull':
+                panel.add(button)
+            else:
+                paste_row.pack_start(button, True, True, 0)
+        self.remote_paste = Gtk.Button(label='粘贴远端剪贴板')
+        self.remote_paste.set_tooltip_text('只向远端发送 Ctrl+V，不读取本机剪贴板')
+        self.remote_paste.connect('clicked', lambda *_: self.transfer_clipboard('remote'))
+        paste_row.pack_start(self.remote_paste, True, True, 0)
+        panel.add(paste_row)
+        self.retrieve_files = Gtk.Button(label='取回远端文件')
+        self.retrieve_files.set_tooltip_text('将刚复制的远端文件保存到本机接收目录')
+        self.retrieve_files.set_sensitive(False)
+        self.retrieve_files.connect('clicked', lambda *_: self.files.save())
+        panel.add(self.retrieve_files)
+        self.remote_alt_f4 = Gtk.Button(label='发送 Alt+F4 到远端')
+        self.remote_alt_f4.connect('clicked', self.send_alt_f4)
+        panel.add(self.remote_alt_f4)
         panel.add(Gtk.Label(label='鼠标移入画面', xalign=0))
         delays = Gtk.ComboBoxText()
         for code, title in [(0,'立即转发'), (300,'持续移动 300 ms（推荐）'),
@@ -402,6 +417,16 @@ class Viewer:
     def owns_input(self):
         return not self.watch and self.control['mode'] == 'owner'
 
+    def keyboard_ready(self):
+        return (self.enabled and not self.closed and not self.input_stalled and
+                not self.needs_target_click and self.owns_input() and self.window.is_active())
+
+    def send_alt_f4(self, *_):
+        if self.keyboard_ready():
+            self.control_menu.popdown()
+            for scan, down in ((56, True), (62, True), (62, False), (56, False)):
+                self.send_key(scan, down)
+
     def request_control(self, action):
         modes = {'claim': ('free','idle'), 'take': ('free','idle','busy'), 'yield': ('owner',)}
         if (not self.enabled or self.input_stalled or self.watch or not self.control['version'] or
@@ -426,55 +451,115 @@ class Viewer:
         action = actions.get(mode, '接管控制 · 也可单击画面')
         if not self.control['version']:
             title, action = ('旧版共享', '旧版被控端 · 共享输入') if mode == 'owner' else ('输入', '正在连接')
-        self.control_button.set_label(title)
-        self.control_button.set_tooltip_text(action)
+        click_first = self.needs_target_click and self.owns_input()
+        if click_first:
+            title = '点击画面输入'
+        self.control_title = title
+        self.control_action_hint = '请在目标屏幕点击要输入的位置' if click_first else action
         self.control_action.set_label(action)
         self.control_action.set_sensitive(bool(self.control['version']) and
                                           mode in ('owner', 'free', 'busy', 'idle'))
-        for button in self.clipboard_buttons:
-            button.set_sensitive(self.text_supported and self.owns_input() and self.local_clipboard
-                                 and self.remote_clipboard is not False)
+        self.remote_alt_f4.set_sensitive(self.keyboard_ready())
+        self.remote_paste.set_sensitive(self.keyboard_ready())
+        sharing = (self.enabled and not self.input_stalled and self.text_supported and self.owns_input()
+                   and self.local_clipboard and self.remote_clipboard is not False)
+        self.clipboard_buttons[0].set_sensitive(sharing)
+        self.clipboard_buttons[1].set_sensitive(sharing and self.keyboard_ready())
+        self.retrieve_files.set_sensitive(bool(sharing and self.local_files and self.remote_files and
+                                               self.files.copy_scope and not self.files.running))
+
+        self.refresh_paste_hint()
+
+    def refresh_paste_hint(self):
+        if not self.owns_input() or not self.enabled or self.input_stalled:
+            source = '暂不可用'
+        elif not self.clipboard_shortcuts():
+            source = '远端（仅按键）'
+        elif self.text_pending:
+            source = '等待复制' if self.text_pending.op == 'copy' else '处理中'
+        elif self.remote_selection.current(self):
+            source = '请选择来源' if self.remote_selection.uncertain else '远端'
+        else:
+            source = '本机'
+        title = 'Ctrl+V · ' + source
+        if self.paste_hint.get_text() != title:
+            self.paste_hint.set_text(title)
+        label = self.control_title
+        if self.owns_input() and not self.needs_target_click and self.enabled and not self.input_stalled:
+            label += '\n粘贴 · ' + {'远端（仅按键）': '远端', '请选择来源': '待选', '等待复制': '等待'}.get(source, source)
+        if self.control_button.get_label() != label:
+            self.control_button.set_label(label)
+        hint = self.control_action_hint + '\n' + title
+        if self.control_button.get_tooltip_text() != hint:
+            self.control_button.set_tooltip_text(hint)
 
     def clipboard_shortcuts(self):
         return self.local_clipboard and self.remote_clipboard and self.text_supported and self.owns_input()
 
-    def set_clipboard(self, enabled, *, local=False):
+    def set_clipboard(self, enabled, *, local=False, files=True, auto=False):
         if local:
             self.local_clipboard = enabled
+            self.local_files, self.auto_download = files, auto and files
         else:
             self.remote_clipboard = enabled
-        if not enabled and self.text_pending and self.text_pending.interactive:
+            self.remote_files = files
+        if not enabled and self.text_pending and self.text_pending.op != 'input':
             clipboard_text.finish(self, self.text_pending.nonce, 'disabled')
         if not enabled:
+            self.remote_selection.clear()
+        if not enabled or not self.local_files or not self.remote_files:
             self.files.cancel()
         self.refresh_control()
 
-    def transfer_clipboard(self, op):
-        self.control_menu.popdown()
-        if (self.closed or not self.enabled or self.input_stalled or not self.owns_input()
-                or not self.local_clipboard or self.remote_clipboard is False or self.files.running):
-            return
-        if op == 'paste' and self.text_pending and self.text_pending.op == 'copy':
-            self.paste_after_copy = True
-            return
-
+    def clipboard_notice(self, message):
         def hide():
             self.clipboard_timer = None
             self.clipboard_note.hide()
             return False
 
+        if self.clipboard_timer:
+            GLib.source_remove(self.clipboard_timer)
+        self.clipboard_note.set_text(message)
+        self.clipboard_note.show()
+        self.clipboard_timer = GLib.timeout_add(2600, hide)
+
+    def transfer_clipboard(self, op):
+        self.control_menu.popdown()
+        if self.closed or not self.enabled or self.input_stalled or not self.owns_input():
+            return
+        if op in ('push', 'paste', 'remote') and not self.keyboard_ready():
+            return
+        # A remote-only paste is a key chord, not a clipboard transfer.
+        # Decide before asking GTK for file URIs or text on this machine.
+        copying = self.text_pending and self.text_pending.op == 'copy'
+        if op == 'remote' or (op == 'paste' and (copying or self.remote_selection.current(self))):
+            if not copying and self.remote_selection.uncertain:
+                if op != 'remote':
+                    self.clipboard_notice('未确认远端复制，请在输入菜单选择粘贴来源')
+                    return
+                self.remote_selection.uncertain = False
+            clipboard_text.paste_remote(self)
+            return
+        if not self.local_clipboard or self.remote_clipboard is False:
+            return
+        if op == 'copy':
+            # Mark the intent before dispatch. A rejection or a timeout cannot
+            # turn the next paste into an upload of an older local selection.
+            self.remote_selection.remember(self, uncertain=True)
+        if self.files.running:
+            self.clipboard_notice('请等待当前文件传输完成或取消')
+            return
+        if op == 'copy':
+            self.files.clear_copy()
+
         def notify(reply):
             if (self.closed or op == 'copy' or
                     (op == 'paste' and (reply.get('accepted') or reply.get('error') == 'stale_frame'))):
                 return
-            if self.clipboard_timer:
-                GLib.source_remove(self.clipboard_timer)
             success = '已取回远端剪贴板文字' if op == 'pull' else '已向远端发送粘贴快捷键'
             message = {'invalid_text': '剪贴板没有可传输的短文本',
                        'stale_frame': '焦点或画面已变化，操作已取消'}.get(reply.get('error'))
-            self.clipboard_note.set_text(message or reply.get('message', success))
-            self.clipboard_note.show()
-            self.clipboard_timer = GLib.timeout_add(2600, hide)
+            self.clipboard_notice(message or reply.get('message', success))
 
         reply = clipboard_text.send(self, {'op': op}, interactive=True)
         if isinstance(reply, Future):
@@ -493,22 +578,27 @@ class Viewer:
     def local_menu(self, panel):
         self.menus.append(panel)
         panel.connect('show', self.release)
+        # Popovers handle Esc before it reaches GtkWindow. Keep its repeats
+        # local even when the first press has already dismissed the popover.
+        panel.connect('key-press-event', self.key, True)
+        panel.connect('key-release-event', self.key, False)
         panel.connect('closed', lambda *_: self.area.grab_focus() if not self.closed else None)
 
     def screen_popup(self, *_):
         if self.screens.props.popup_shown:
             self.release()
+        else:
+            self.keyboard.local_key(self.screens, Gtk.get_current_event())
 
     def editing_local(self):
-        return self.screens.props.popup_shown or any(p.get_visible() for p in self.menus)
+        return (self.screens.props.popup_shown or self.picture_menu.virtual.dialog is not None or
+                any(p.get_visible() for p in self.menus))
 
-    def reset_input(self):
+    def reset_input(self, keep_ctrl=False):
         self.mouse_gate = MouseGate()
         self.keys_down.clear()
-        self.pending_ctrl.clear()
-        self.clipboard_keys.clear()
+        self.keyboard.reset(keep_ctrl)
         clipboard_text.cancel_interactive(self)
-        self.ctrl_local = False
         self.refresh_control()
 
     def release(self, *_):
@@ -520,6 +610,7 @@ class Viewer:
         if self.closed:
             return True
         self.closed = True
+        self.remote_selection.clear()
         self.files.close()
         self.dispatcher.destroy()
         if self.clipboard_timer:
@@ -557,88 +648,23 @@ class Viewer:
             self.keys_down.discard(scan)
         self.send('key', epoch=self.epoch, id=self.target, scan=scan, down=down)
 
-    def flush_ctrl(self):
-        for code in self.pending_ctrl:
-            self.send_key(code, True)
-        self.pending_ctrl.clear()
-        self.ctrl_local = False
-
     def key(self, widget, event, down):
-        scan = scan_code(event.hardware_keycode)
-        if down and event.keyval == Gdk.KEY_Escape:
-            self.mouse_gate.drag_origin = None
-        if scan in self.clipboard_keys:
-            if not down:
-                self.clipboard_keys.discard(scan)
-            return True
-        local = self.editing_local()
-        if local and not self.picture_menu.get_visible():
-            return False
-        state = getattr(event, 'state', 0)
-        if (down and (self.pending_ctrl or state & Gdk.ModifierType.CONTROL_MASK)
-                and not state & Gdk.ModifierType.MOD1_MASK
-                and event.keyval in (Gdk.KEY_0, Gdk.KEY_KP_0, Gdk.KEY_1, Gdk.KEY_KP_1)):
-            self.ctrl_local = not local
-            zoom = 0 if event.keyval in (Gdk.KEY_0, Gdk.KEY_KP_0) else 1000
-            self.display.change(zoom, self.display.sharpness)
-            return True
-        if local:
-            return False
-        if (down and scan in (46, 47) and self.clipboard_shortcuts()
-                and (self.pending_ctrl or self.keys_down) and self.keys_down <= {0x1d, 0x11d}
-                and not state & (Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SHIFT_MASK
-                                 | Gdk.ModifierType.MOD4_MASK)):
-            # Finish a previous chord (for example Ctrl+A) before copying.
-            for code in tuple(self.keys_down):
-                self.send_key(code, False)
-                self.pending_ctrl.add(code)
-            self.clipboard_keys.add(scan)
-            self.ctrl_local = True
-            self.transfer_clipboard('copy' if scan == 46 else 'paste')
-            return True
-        if event.keyval == Gdk.KEY_F11:
-            if down:
-                self.fullscreen()
-            return True
-        if event.keyval == Gdk.KEY_F4 and event.state & Gdk.ModifierType.MOD1_MASK:
-            self.close()
-            return True
-        if self.enabled and not self.input_stalled and self.owns_input() and scan:
-            # Wait for the next action to distinguish a local zoom gesture
-            # from a remote Ctrl shortcut. Do not leak an unmatched key-up.
-            if scan in (0x1d, 0x11d):
-                if down:
-                    if scan not in self.keys_down:
-                        self.pending_ctrl.add(scan)
-                    return True
-                if scan in self.pending_ctrl:
-                    self.pending_ctrl.remove(scan)
-                    if not self.ctrl_local:
-                        self.send_key(scan, True)
-                    if not self.pending_ctrl:
-                        self.ctrl_local = False
-            elif down:
-                clipboard_text.cancel_interactive(self)
-                self.flush_ctrl()
-            if down or scan in self.keys_down:
-                self.send_key(scan, down)
-        return True
+        return self.keyboard.handle(event, down)
 
     def mouse(self, widget, event):
         if self.editing_local() or not self.enabled or self.input_stalled or not self.layout:
             return False
-        if event.type == Gdk.EventType.SCROLL and (
-                self.pending_ctrl or getattr(event, 'state', 0) & Gdk.ModifierType.CONTROL_MASK):
-            self.ctrl_local = True
-            if event.direction in (Gdk.ScrollDirection.UP, Gdk.ScrollDirection.DOWN):
-                self.display.step(1 if event.direction == Gdk.ScrollDirection.UP else -1,
-                                  (event.x, event.y))
+        if event.type == Gdk.EventType.SCROLL and self.keyboard.zoom_wheel(event):
             return True
         if event.type == Gdk.EventType.MOTION_NOTIFY:
             if not self.window.is_active() and not self.mouse_gate.buttons:
                 self.leave_image()
                 return True
             self.display.motion()
+            gate = self.mouse_gate
+            if gate.drag_origin and (abs(event.x - gate.drag_origin[0]) >= 5 or
+                                     abs(event.y - gate.drag_origin[1]) >= 5):
+                gate.drag_moved = True
         left, top, w, h = self.layout
         x, y = int(event.x)-left, int(event.y)-top
         self.apply_shape(x,y)
@@ -691,21 +717,29 @@ class Viewer:
                 return True
         elif button <= 3:
             if down:
+                if self.needs_target_click:
+                    self.needs_target_click = False
+                    self.refresh_control()
+                self.area.grab_focus()
                 gate.buttons.add(button)
+                gate.drag_moved = False
                 gate.drag_origin = (event.x, event.y) if gate.buttons == {1} else None
                 gate.active = True
                 gate.parked = None
             elif button in gate.buttons:
                 gate.buttons.remove(button)
+                gate.drag_moved = False
                 gate.drag_origin = None
             else:
                 return True
         elif not gate.active or not self.window.is_active():
+            # Ignore the entire wheel gesture, including an unused Ctrl.
+            self.keyboard.skip_wheel()
             return True
         if gate.active != active:
             self.refresh_control()
         if button and down:
-            self.flush_ctrl()
+            self.keyboard.flush()
         self.sequence += 1
         self.hide_cursor()
         self.cursor_after = time.monotonic() + 0.3
@@ -718,6 +752,8 @@ class Viewer:
                         native=self.prefer_native)
         if self.mouse_delay != 300:
             settings['mouse_delay'] = self.mouse_delay
+        if not self.display.shortcuts.get_active():
+            settings['zoom_shortcuts'] = False
         if self.display.zoom:
             settings['zoom_permille'] = self.display.zoom
         if self.display.sharpness != 2:
@@ -814,6 +850,7 @@ class Viewer:
             self.app.remote_hint.set_text('对方仅允许本次控制，未绑定')
         elif kind == 'file_unavailable':
             self.files.supported = self.files.positioned = False
+            self.files.clear_copy()
         elif kind == 'text_capability':
             self.driver_page = m.get('driver_page', '')
             self.text_supported = m['supported']
@@ -830,8 +867,8 @@ class Viewer:
             claimed = self.mouse_gate.claiming and updated['mode'] == 'owner'
             parked = self.mouse_gate.parked
             if updated != self.control:
-                if self.text_pending:
-                    clipboard_text.finish(self, self.text_pending.nonce, 'stale_frame')
+                self.remote_selection.clear()
+                clipboard_text.invalidate_pending(self)
                 self.control = updated
                 if not self.owns_input():
                     self.picture_menu.virtual_state(None)
@@ -847,15 +884,31 @@ class Viewer:
               and m['epoch'] == self.epoch and self.owns_input()):
             self.picture_menu.virtual.driver_result(m['result'])
         elif kind == 'clipboard_state' and not self.watch:
-            self.set_clipboard(m['enabled'])
+            self.set_clipboard(m['enabled'], files=m.get('files', True))
         elif kind == 'file_panel' and not self.watch:
             panel = m['panel']
-            if panel['mode'] == 'copy' and self.text_pending:
-                token = panel['scope']['token']
-                clipboard_text.finish(self, token, 'ok' if panel['running'] else 'failed', files=True)
+            if panel.get('offered'):
+                scope = panel['scope']
+                if (not self.text_pending or self.text_pending.op != 'copy'
+                        or self.text_pending.nonce != scope['token'] or not self.text_pending.current(self)
+                        or not self.files.valid()):
+                    self.send('file_release', scope=scope)
+                    return
+                clipboard_text.finish(self, scope['token'], 'ok', files=panel)
+                if self.files.copy_token != scope['token']:
+                    return
+            elif panel['mode'] == 'copy' and self.text_pending and not panel['running']:
+                clipboard_text.finish(self, panel['scope']['token'], 'failed')
             self.files.show(panel)
+            if panel.get('offered') and self.auto_download:
+                self.files.save()
         elif kind == 'text_result':
-            clipboard_text.finish(self, m['request'], m['status'], m['value'])
+            if (self.text_pending and not self.text_pending.interactive and
+                    self.text_pending.op == 'pull' and m['status'] == 'ok'):
+                # Handle queued X11 owner changes before committing a CLI pull.
+                GLib.idle_add(clipboard_text.finish, self, m['request'], m['status'], m['value'])
+            else:
+                clipboard_text.finish(self, m['request'], m['status'], m['value'])
         elif kind == 'audio_state':
             self.audio.update(m)
         elif kind == 'desktop_pending':
@@ -898,6 +951,7 @@ class Viewer:
         elif kind == 'ready':
             if self.view != m['id'] or m['epoch'] <= self.epoch:
                 return
+            clipboard_text.invalidate_pending(self)
             self.hide_cursor()
             self.cursor_after = 0
             self.set_shape()
@@ -936,12 +990,20 @@ class Viewer:
             self.sink.connect('new-sample', self.renderer.submit)
             self.pipeline.set_state(self.gst.State.PLAYING)
         elif kind == 'selected' and self.received and m['epoch'] >= self.epoch:
-            if self.epoch != m['epoch']:
+            if self.epoch != m['epoch'] or self.target != m['id']:
+                # The host released the old target. Never send its remaining
+                # key-ups or repeats tagged with the newly confirmed epoch.
+                clipboard_text.invalidate_pending(self)
+                self.reset_input()
                 self.hide_cursor()
                 self.set_shape()
+            if self.target and self.target != m['id']:
+                self.remote_selection.clear()
+                self.needs_target_click = True
             self.target, self.epoch = m['id'], m['epoch']
             self.busy = False
             self.enabled = True
+            self.refresh_control()
             codec = 'H.265' if self.hevc else 'H.264'
             target = f'  ·  控制屏幕 {self.target}' if self.view == 0 else ''
             self.label.set_text(f'{self.w} × {self.h}  ·  {codec}{self.target_info}{target}')
@@ -1103,7 +1165,9 @@ class Viewer:
             self.convert_total += elapsed
             self.frames += 1
             self.last = time.monotonic()
-            self.input_stalled = False
+            if self.input_stalled:
+                self.input_stalled = False
+                self.refresh_control()
             if not self.received:
                 self.received = True
                 self.send('ack',epoch=self.epoch)
@@ -1157,6 +1221,9 @@ class Viewer:
             elif time.monotonic()-self.last > (45 if self.switching else 8 if self.busy else 90):
                 raise TimeoutError()
             now = time.monotonic()
+            if now >= getattr(self, 'next_paste_hint', 0):
+                self.next_paste_hint = now + .2
+                self.refresh_paste_hint()
             elapsed = now - self.sample_start
             if elapsed >= 1:
                 self.fps = round(self.frames / elapsed)

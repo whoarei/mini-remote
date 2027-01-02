@@ -11,6 +11,7 @@ dbus-run-session -- xvfb-run -a /usr/bin/python3 -B build/test-virtual-display.p
 dbus-run-session -- xvfb-run -a /usr/bin/python3 -B build/test-cursor.py
 dbus-run-session -- xvfb-run -a /usr/bin/python3 -B build/test-audio-ui.py
 dbus-run-session -- xvfb-run -a /usr/bin/python3 -B build/test-clipboard.py
+dbus-run-session -- xvfb-run -a /usr/bin/python3 -B build/test-viewer-keyboard.py
 if [ "${1:-}" != --ui-only ]; then
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/mini-remote/acceptance}"
     timeout 300 sh build/test-access.sh

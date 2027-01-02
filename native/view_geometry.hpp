@@ -10,8 +10,9 @@ struct Preferences {
     int32_t x = INT32_MIN, y = INT32_MIN;
     int32_t nativeVideo = 1, frameRate = 60;
     int32_t mouseDelay = 300;
+    int32_t zoomShortcuts = 1;
 };
-static_assert(sizeof(Preferences) == 52);
+static_assert(sizeof(Preferences) == 56);
 
 // All samples use local DIPs. No timer can activate the cursor while it is
 // parked. A genuine move at/after the threshold is the first packet sent.

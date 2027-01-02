@@ -25,6 +25,42 @@ class InteractionTest {
         assertFalse(validClipboardText("a\u0000b"))
     }
 
+    @Test fun failedCopyCannotFallBackToUnchangedPhoneText() {
+        val route = ClipboardRoute()
+        route.copy(41)
+        assertEquals(PasteSource.WAIT, route.source)
+        route.cancel()
+        route.localChanged(41)
+        assertEquals(PasteSource.CHOOSE, route.source)
+        route.localChanged(42)
+        assertEquals(PasteSource.LOCAL, route.source)
+        route.remote(42)
+        route.cancel()
+        assertEquals(PasteSource.REMOTE, route.source)
+        route.localChanged(43)
+        assertEquals(PasteSource.LOCAL, route.source)
+        route.copy(44)
+        route.remote(45)
+        route.localChanged(45)
+        assertEquals(PasteSource.REMOTE, route.source)
+        route.clear()
+        assertEquals(PasteSource.LOCAL, route.source)
+    }
+
+    @Test fun cutRemainsPhysicalAndRemembersTheComputerEvenWithOverlap() {
+        val events = mutableListOf<String>()
+        val keys = ControllerKeys({ scan, down -> events.add((if (down) scan else -scan).toString()) }, events::add)
+        for (code in listOf(29,30,45,-30,-45,-29,29,47,-47,-29)) {
+            keys.key(kotlin.math.abs(code), code > 0, true, true)
+        }
+        assertEquals(listOf("29","30","cut","45","-30","-45","-29","paste"), events)
+        for (enabled in listOf(true, false)) {
+            events.clear()
+            for (code in listOf(29,45,-45,-29)) keys.key(kotlin.math.abs(code),code>0,enabled,!enabled)
+            assertEquals(listOf("29","45","-45","-29"), events)
+        }
+    }
+
     @Test fun continuousHoverRequiresTimeAndDistance() {
         val gate = MouseGate()
         assertFalse(gate.move(0, 0, 0, 300))

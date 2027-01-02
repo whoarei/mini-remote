@@ -28,6 +28,7 @@
 #include "taskbar.hpp"
 #include "viewer_cursor.hpp"
 #include "drop_files.hpp"
+#include "clipboard_files.hpp"
 using Microsoft::WRL::ComPtr;
 namespace {
 void check(HRESULT hr) {
@@ -36,9 +37,10 @@ void check(HRESULT hr) {
 }
 struct Event {
     int type, a, b, c, d;
-    uint32_t version;
+    uint32_t version, epoch;
 };
-uint32_t inputVersion = 0;
+static_assert(sizeof(Event) == 7 * sizeof(int));
+uint32_t inputVersion = 0, inputEpoch = 0;
 std::deque<Event> events;
 std::mutex eventLock;
 // The UI and command readers can outlive an individual decoder.
@@ -61,6 +63,7 @@ constexpr UINT UpdateVirtual = WM_APP + 9;
 constexpr UINT ClipboardNotice = WM_APP + 10;
 constexpr UINT ClipboardMode = WM_APP + 11;
 constexpr UINT DriverResult = WM_APP + 13;
+constexpr UINT PasteSource = WM_APP + 14;
 std::mutex clipboardNoticeLock;
 std::wstring pendingClipboardNotice;
 struct SoundMenu {
@@ -75,6 +78,7 @@ std::wstring pendingIcon;
 DWORD pendingAccent = 0x92baff;
 void emit(Event e) {
     e.version = inputVersion;
+    e.epoch = inputEpoch;
     std::lock_guard<std::mutex> guard(eventLock);
     if (e.type == 1 && e.c == 0 && !events.empty() && events.back().type == 1 && events.back().c == 0)
         events.pop_back();
@@ -386,6 +390,12 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         placeFiles();
         return 0;
     }
+    if (m == PasteSource) {
+        pasteSource = int(wp);
+        fileOffered = lp != 0;
+        InvalidateRect(dock, nullptr, FALSE);
+        return 0;
+    }
     if (m == ClipboardMode) {
         clipboardAvailable = wp != 0;
         clipboardKeys = wp >= 2;
@@ -684,61 +694,20 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     }
     if (m == WM_KILLFOCUS || m == WM_CANCELMODE) {
         resetInput();
-        std::fill_n(localKeys, 256, false);
+        // Releases outside this window may never arrive. Win32 marks the
+        // remaining repeat messages with the previous-state bit.
+        if (m == WM_KILLFOCUS)
+            keyboard.clear();
         if (!virtualPanel.deadline) menu = 0;
         positionDock();
         emit({4});
     }
     if (m == WM_CAPTURECHANGED && mouseGate.buttons) {
-        dragCandidate = false;
-        mouseGate = {};
+        resetInput();
         emit({4});
     }
-    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)) {
-        bool down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
-        if (wp == VK_ESCAPE && down && dragCandidate) {
-            dragCandidate = false;
-            emit({2, 1, 1});
-            emit({2, 1, 0});
-            resetInput();
-            emit({4});
-            return 0;
-        }
-        if (virtualPanel.key(wp, down)) {
-            if (wp == VK_ESCAPE && down)
-                positionDock();
-            return 0;
-        }
-        if (zoomKey(wp, lp, down))
-            return 0;
-        if (wp == VK_ESCAPE && menu) {
-            localKeys[VK_ESCAPE] = down;
-            menu = 0;
-            positionDock();
-            return 0;
-        }
-        if (wp == VK_F11) {
-            if (down && !(lp & (1 << 30)))
-                fullscreen();
-            return 0;
-        }
-        if (wp == VK_ESCAPE && full) {
-            if (down)
-                fullscreen();
-            return 0;
-        }
-        if (wp == VK_F4 && (lp & (1 << 29))) {
-            running = false;
-            return 0;
-        }
-        if (menu || !ownsInput() || !allow) {
-            // Consume the matching release even if the user closes the panel first.
-            if (wp < 256)
-                localKeys[wp] = down;
-            return 0;
-        }
-        if (allow && ownsInput())
-            emit({2, int((lp >> 16) & 511), down});
+    if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) {
+        keyEvent(wp, lp, m == WM_KEYDOWN || m == WM_SYSKEYDOWN);
         return 0;
     }
     if (m == WM_MOUSEWHEEL && zoomWheel(wp, lp))
@@ -783,6 +752,9 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         OffsetRect(&bounds, 0, top());
         if (m == WM_MOUSEMOVE)
             leave(hwnd);
+        if (m == WM_MOUSEMOVE && mouseGate.buttons == 2 &&
+            (abs(p.x - leftPress.x) >= px(5) || abs(p.y - leftPress.y) >= px(5)))
+            dragMoved = true;
         if ((m == WM_MOUSEMOVE || m == WM_LBUTTONUP) && draggingOutside(p)) {
             if (m == WM_MOUSEMOVE) {
                 SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));
@@ -836,9 +808,14 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
             const unsigned bit = 1u << btn;
             if (down) {
                 leave(hwnd);
+                if (needsTargetClick) {
+                    needsTargetClick = false;
+                    InvalidateRect(dock, nullptr, FALSE);
+                }
                 mouseGate.active = true;
                 mouseGate.waitMotion = false;
                 mouseGate.buttons |= bit;
+                dragMoved = false;
                 dragCandidate = fileDrags && clipboardKeys && btn == 1 && mouseGate.buttons == 2;
                 leftPress = p;
                 SetFocus(hwnd);
@@ -849,17 +826,21 @@ LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
                 if (!(mouseGate.buttons & bit))
                     return 0;
                 mouseGate.buttons &= ~bit;
-                dragCandidate = false;
+                dragCandidate = dragMoved = false;
                 if (!mouseGate.buttons)
                     ReleaseCapture();
             }
         } else if (!mouseGate.active) {
+            // An ignored Ctrl+wheel must not turn into a standalone Ctrl tap.
+            for (auto &press : keyboard)
+                if (press.route == Route::Pending)
+                    press.route = Route::Used;
             return 0;
         }
         if (wasActive != mouseGate.active)
             InvalidateRect(dock, nullptr, FALSE);
         if (btn && down)
-            flushCtrl();
+            flushModifiers();
         emit({1, x, y, btn, down});
         return 0;
     }
@@ -1152,14 +1133,17 @@ extern "C" void viewer_theme(uint32_t rgb, const wchar_t *file) {
     if (window)
         PostMessageW(window, UpdateTheme, 0, 0);
 }
-extern "C" void viewer_status(int id, int fps, int rtt, int active, uint32_t kbps) {
-    PostMessageW(window, UpdateStatus, MAKEWPARAM(active ? id : 0, fps),
+extern "C" void viewer_status(int id, int fps, int rtt, int active, uint32_t kbps, uint32_t epoch) {
+    PostMessageW(window, UpdateStatus, MAKEWPARAM(active ? id : 0, fps) | (WPARAM(epoch) << 32),
                  LPARAM((uint64_t(kbps) << 16) | uint16_t(rtt)));
 }
 extern "C" void viewer_control(int mode, uint32_t version, uint64_t owner) {
     PostMessageW(window, UpdateControl, WPARAM((uint64_t(version) << 32) | uint32_t(mode)), LPARAM(owner));
 }
 extern "C" bool viewer_foreground() { return window && GetForegroundWindow() == window; }
+extern "C" void viewer_paste_source(unsigned source, bool offered) {
+    PostMessageW(window, PasteSource, source, offered);
+}
 extern "C" void viewer_clipboard_mode(unsigned mode) {
     PostMessageW(window, ClipboardMode, mode, 0);
 }

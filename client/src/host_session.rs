@@ -21,8 +21,23 @@ use tauri::Manager;
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 // Take this lock before SESSION. A new pipe sees the latest choice even if
 // the user flips the switch while its worker is still starting.
-pub(crate) static CLIPBOARD: LazyLock<Mutex<bool>> =
-    LazyLock::new(|| Mutex::new(mini_core::storage::clipboard_sharing()));
+use mini_core::storage::ClipboardOptions;
+
+pub(crate) struct Sharing {
+    enabled: bool,
+    options: ClipboardOptions,
+}
+impl Sharing {
+    pub fn wire(&self, viewer: bool) -> &'static str {
+        self.options.wire(self.enabled, viewer)
+    }
+}
+pub(crate) static CLIPBOARD: LazyLock<Mutex<Sharing>> = LazyLock::new(|| {
+    Mutex::new(Sharing {
+        enabled: mini_core::storage::clipboard_sharing(),
+        options: mini_core::storage::clipboard_options(),
+    })
+});
 
 // Only a worker that reached CONNECTED can issue a bounded restart ticket.
 // Neither the key nor the ticket crosses the WebView boundary.
@@ -70,10 +85,9 @@ impl Session {
         }
     }
 
-    fn apply_clipboard(&mut self, enabled: bool) -> std::io::Result<()> {
+    fn apply_clipboard(&mut self, state: &str) -> std::io::Result<()> {
         if !self.watch {
             if let Input::Running(pipe) = &mut self.input {
-                let state = if enabled { "ON" } else { "OFF" };
                 writeln!(pipe, "CLIPBOARD {state}")?;
             }
         }
@@ -409,8 +423,8 @@ fn share_worker(
             writeln!(pipe, "DESKTOP {}", state.state)?;
         }
         host.input = Input::Running(pipe);
-        if *clipboard {
-            host.apply_clipboard(true)?;
+        if clipboard.enabled {
+            host.apply_clipboard(clipboard.wire(false))?;
         }
         Ok(true)
     };
@@ -569,16 +583,16 @@ fn share_worker(
     Ok(())
 }
 
-fn notify_clipboard(enabled: bool) -> Result<(), String> {
+fn notify_clipboard(settings: &Sharing) -> Result<(), String> {
     let mut sessions = SESSION.lock().map_err(|_| "无法读取会话")?;
-    let state = if enabled { "ON" } else { "OFF" };
+    let state = settings.wire(true);
     for viewer in sessions.viewers.values_mut().filter(|v| !v.watch) {
         if let Some(pipe) = &mut viewer.pipe {
             let _ = writeln!(pipe, "CLIPBOARD {state}");
         }
     }
     if let Some(active) = sessions.host.as_mut() {
-        if active.apply_clipboard(enabled).is_err() {
+        if active.apply_clipboard(settings.wire(false)).is_err() {
             // Drop a broken pipe so the worker cannot keep a stale grant.
             active.input = Input::Stopped;
             return Err("无法通知被控进程，正在结束本次被控".into());
@@ -588,21 +602,51 @@ fn notify_clipboard(enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn clipboard_options(
+    options: Option<ClipboardOptions>,
+) -> Result<ClipboardOptions, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut current = CLIPBOARD.lock().map_err(|_| "无法读取剪贴板设置")?;
+        if let Some(next) = options {
+            // Apply revocations before disk I/O. Never enable a new permission
+            // until it has been saved successfully.
+            let restricted = ClipboardOptions {
+                files: current.options.files && next.files,
+                auto_download: current.options.auto_download && next.auto_download,
+            };
+            if restricted != current.options {
+                current.options = restricted;
+                notify_clipboard(&current)?;
+            }
+            mini_core::storage::save_clipboard_options(next)
+                .map_err(|_| "无法保存文件共享设置，重启后请检查")?;
+            if next != current.options {
+                current.options = next;
+                notify_clipboard(&current)?;
+            }
+        }
+        Ok(current.options)
+    })
+    .await
+    .map_err(|_| "剪贴板设置服务异常")?
+}
+
+#[tauri::command]
 pub async fn clipboard_setting(enabled: Option<bool>) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut current = CLIPBOARD.lock().map_err(|_| "无法读取剪贴板设置")?;
         let Some(enabled) = enabled else {
-            return Ok(*current);
+            return Ok(current.enabled);
         };
         if enabled {
             mini_core::storage::save_clipboard_sharing(true)
                 .map_err(|_| "无法保存设置，未开启剪贴板共享")?;
-            *current = true;
-            notify_clipboard(true)?;
+            current.enabled = true;
+            notify_clipboard(&current)?;
         } else {
             // Revoke before disk I/O, including when the database is busy.
-            *current = false;
-            let notified = notify_clipboard(false);
+            current.enabled = false;
+            let notified = notify_clipboard(&current);
             mini_core::storage::save_clipboard_sharing(false)
                 .map_err(|_| "本次运行已关闭共享，重启后请检查剪贴板设置")?;
             notified?;
@@ -660,15 +704,15 @@ mod tests {
             .unwrap();
         let mut host = Session::new(Activity::Listening);
         host.input = Input::Running(child.stdin.take().unwrap());
-        host.apply_clipboard(true).unwrap();
+        host.apply_clipboard("ON").unwrap();
         host.activity = Activity::Hosting;
-        host.apply_clipboard(false).unwrap();
-        host.apply_clipboard(true).unwrap();
+        host.apply_clipboard("OFF").unwrap();
+        host.apply_clipboard("ON").unwrap();
         host.watch = true;
         host.activity = Activity::Starting;
-        host.apply_clipboard(true).unwrap();
+        host.apply_clipboard("ON").unwrap();
         host.activity = Activity::Sharing;
-        host.apply_clipboard(true).unwrap();
+        host.apply_clipboard("ON").unwrap();
         drop(host);
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success());

@@ -100,6 +100,10 @@ fn file_tcp_requires_desktop_capability_after_registration() -> Result<()> {
     assert!(link.command(Command::Action("FILE_TCP 1".into()))?);
     assert!(link.ui.tcp_files.load(Ordering::Acquire));
     assert!(matches!(link.events.try_recv()?,Notice::Status(s) if s=="FILE_TCP 1"));
+    assert!(!link.ui.file_reads.load(Ordering::Acquire));
+    assert!(matches!(link.events.try_recv()?,Notice::Status(s) if s=="FILE_READ 1"));
+    assert!(link.command(Command::Action("FILE_READ 1".into()))?);
+    assert!(link.ui.file_reads.load(Ordering::Acquire));
     Ok(())
 }
 

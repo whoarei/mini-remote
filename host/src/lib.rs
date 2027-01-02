@@ -17,7 +17,7 @@ mod physical;
 mod text;
 mod virtual_screen;
 #[cfg(windows)]
-pub use text::{clipboard_read, clipboard_sequence, clipboard_write};
+pub use text::{clipboard_read, clipboard_sequence, clipboard_write, clipboard_write_checked};
 mod shared;
 use shared::{Subscription, Update};
 #[cfg(unix)]
@@ -198,7 +198,15 @@ fn session(
             .is_some_and(|ui| ui.tcp_files.load(Ordering::Acquire));
     #[cfg(unix)]
     let tcp_files = true;
-    let peer = Peer::connect_with_files(link, true, ip, remote, tcp_files, running)?;
+    #[cfg(windows)]
+    let file_reads = !unattended()
+        || control
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.file_reads.load(Ordering::Acquire));
+    #[cfg(unix)]
+    let file_reads = true;
+    let peer = Peer::connect_with_files(link, true, ip, remote, tcp_files, file_reads, running)?;
     control.signaling.lock().unwrap().take();
     if screen.is_none() && !peer.input_control {
         return upgrade_notice(&peer, running);
@@ -516,6 +524,7 @@ fn stream_layout(
     let mut files = files::Host::default();
     let mut drag_origin = None;
     let mut clipboard_state = None;
+    let mut file_state = false;
     let mut desktop = access::desktop_state();
     while active() && !cancelled.load(Ordering::Acquire) {
         peer.pump()?;
@@ -621,7 +630,11 @@ fn stream_layout(
             if media.sync_clipboard(control, peer)? {
                 drag_origin = None;
                 if clipboard_state == Some(true) {
-                    peer.send(&Msg::ClipboardState { enabled: false })?;
+                    peer.send(&Msg::ClipboardState {
+                        enabled: false,
+                        files: peer.file_policy.then_some(false),
+                    })?;
+                    file_state = false;
                     clipboard_state = Some(false);
                 }
             }
@@ -637,9 +650,23 @@ fn stream_layout(
                 shared
             };
             let enabled = shared && !desktop.locked && !desktop.transitioning;
-            if clipboard_state != Some(enabled) {
-                peer.send(&Msg::ClipboardState { enabled })?;
+            let files = text::files_allowed();
+            #[cfg(windows)]
+            let files = if unattended() {
+                interactive
+                    .as_ref()
+                    .is_some_and(system::Media::files_allowed)
+            } else {
+                files
+            };
+            let files = enabled && files && peer.files();
+            if clipboard_state != Some(enabled) || file_state != files {
+                peer.send(&Msg::ClipboardState {
+                    enabled,
+                    files: peer.file_policy.then_some(files),
+                })?;
                 clipboard_state = Some(enabled);
+                file_state = files;
             }
         }
         if let Some(lease) = text.pending_lease() {
@@ -658,7 +685,7 @@ fn stream_layout(
         let file_ready = peer.files()
             && !waiting
             && can_input
-            && clipboard_state == Some(true)
+            && file_state
             && !desktop.locked
             && !desktop.transitioning;
         if !d.left_held() || !file_ready {
@@ -668,7 +695,7 @@ fn stream_layout(
             let mut permit = member.as_ref().and_then(|m| m.permit(Some(scope.lease)));
             let held = d.left_held();
             if !file_ready
-                || !text::allowed()
+                || !text::files_allowed()
                 || !scope.matches(epoch, selected, Some(scope.lease))
                 || permit.is_none()
             {
@@ -906,7 +933,7 @@ fn stream_layout(
                         }
                         continue;
                     }
-                    if text::allowed() {
+                    if text::files_allowed() {
                         if files.grabbing()
                             && files.scope() == Some(scope)
                             && matches!(packet.event, Wire::Cancel { .. })
@@ -933,6 +960,7 @@ fn stream_layout(
                     id,
                     request,
                     op,
+                    files: requested_files,
                     value,
                 } if peer.text && (!op.shortcut() || peer.clipboard_keys) => {
                     #[cfg(unix)]
@@ -955,16 +983,28 @@ fn stream_layout(
                         text::result(peer, request, "not_ready", String::new())?;
                     } else {
                         permit.record(d);
+                        let allow_files = file_ready && requested_files != Some(false);
                         #[cfg(windows)]
                         if unattended() {
                             if let Some(media) = interactive.as_mut() {
-                                media.text(peer, (e, id), permit.version(), request, op, value)?;
+                                media.text(
+                                    peer,
+                                    mini_core::files::Scope {
+                                        epoch: e,
+                                        id,
+                                        lease: permit.version(),
+                                        token: request,
+                                    },
+                                    op,
+                                    value,
+                                    allow_files,
+                                )?;
                             } else {
                                 text::result(peer, request, "disabled", String::new())?;
                             }
                             continue;
                         }
-                        text.start(peer, user, e, id, request, op, value, lease)?;
+                        text.start(peer, user, e, id, request, op, value, lease, allow_files)?;
                     }
                 }
                 Msg::AudioSelect { mode, volume } => {

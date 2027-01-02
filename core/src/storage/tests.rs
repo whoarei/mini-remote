@@ -75,6 +75,23 @@ fn clipboard_follows_control_unless_switched_off() -> Result<()> {
     let (_temp, p) = fixture()?;
     let db = p.open()?;
     assert!(clipboard_setting(&db)?);
+    let mut options = file_settings(&db)?;
+    assert_eq!(
+        options,
+        ClipboardOptions {
+            files: true,
+            auto_download: false
+        }
+    );
+    assert_eq!(options.wire(true, true), "ON");
+    options.auto_download = true;
+    assert_eq!(options.wire(true, true), "AUTO");
+    assert_eq!(options.wire(true, false), "ON");
+    options.files = false;
+    assert_eq!(options.wire(true, true), "TEXT");
+    assert_eq!(options.wire(false, true), "OFF");
+    set(&db, "clipboard_options", &json!(options))?;
+    assert_eq!(file_settings(&p.open()?)?, options);
     for enabled in [false, true, false] {
         set(&db, "clipboard_sharing", &json!(enabled))?;
         assert_eq!(clipboard_setting(&p.open()?)?, enabled);
@@ -97,6 +114,11 @@ fn encrypted_backup_merges_preferences_only() -> Result<()> {
     )?;
     set(&db, "audio.json", &json!({"enabled":true}))?;
     set(&db, "clipboard_sharing", &json!(true))?;
+    set(
+        &db,
+        "clipboard_options",
+        &json!({"files":true,"auto_download":true}),
+    )?;
     assert_eq!(get(&p.open()?, "clipboard_sharing")?, Some(json!(true)));
     set(&db, "receive_directory", &json!("/unsafe"))?;
     let id = "f".repeat(64);
@@ -119,6 +141,7 @@ fn encrypted_backup_merges_preferences_only() -> Result<()> {
     assert_eq!(websync(&p, &mut db, &json!({}), false)?["mainZoom"], "120");
     assert_eq!(get(&db, "adaptiveBitrate")?, Some(json!("false")));
     assert!(get(&db, "clipboard_sharing")?.is_none());
+    assert!(get(&db, "clipboard_options")?.is_none());
     assert_eq!(get(&db, &format!("alias:{id}"))?, Some(json!("书房")));
     assert!(get(&db, "audio.json")?.is_none() && get(&db, "receive_directory")?.is_none());
     assert!(fs::read_dir(p.config.join("trusted"))?.next().is_none());

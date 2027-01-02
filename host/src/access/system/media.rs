@@ -161,12 +161,19 @@ impl Media {
     pub fn clipboard(&self) -> bool {
         self.ui.active() && self.ui.clipboard.load(std::sync::atomic::Ordering::Acquire)
     }
+    pub fn files_allowed(&self) -> bool {
+        self.clipboard()
+            && self
+                .ui
+                .clipboard_files
+                .load(std::sync::atomic::Ordering::Acquire)
+    }
     pub fn file(&mut self, peer: &Peer, packet: Packet, point: Option<(i32, i32)>) -> Result<()> {
         let scope = packet.scope;
         if matches!(packet.event, Wire::Offer { .. } | Wire::RequestDrag {}) {
             if matches!(packet.event, Wire::Offer { mode, .. } if mode.download())
                 || self.file.is_some()
-                || !self.clipboard()
+                || !self.files_allowed()
             {
                 return peer.send(&Msg::Files {
                     packet: scope.cancel(true),
@@ -210,7 +217,7 @@ impl Media {
                 && crate::control::pending_text_allowed(self.user, s.lease)
         };
         if let Some(scope) = self.file {
-            if !self.clipboard() || !allowed(scope) {
+            if !self.files_allowed() || !allowed(scope) {
                 self.file = None;
                 let _ =
                     self.ui
@@ -246,7 +253,7 @@ impl Media {
         };
         for packet in queued {
             let scope = packet.scope;
-            if !allowed(scope) || !self.clipboard() {
+            if !allowed(scope) || !self.files_allowed() {
                 let _ =
                     self.ui
                         .events
@@ -290,16 +297,21 @@ impl Media {
     pub fn text(
         &mut self,
         peer: &Peer,
-        (epoch, screen): (u32, u32),
-        version: u32,
-        request: u64,
+        scope: Scope,
         op: TextOp,
         value: String,
+        allow_files: bool,
     ) -> Result<()> {
+        let Scope {
+            epoch,
+            id: screen,
+            lease: version,
+            token: request,
+        } = scope;
         let reject = |status| crate::text::result(peer, request, status, String::new());
         if !self.ui.active()
-            || (self.clipboard_only && (op == TextOp::Input || !self.clipboard()))
-            || (op.shortcut() && !self.clipboard())
+            || (self.clipboard_only && op == TextOp::Input)
+            || (op != TextOp::Input && !self.clipboard())
         {
             return reject("disabled");
         }
@@ -325,14 +337,12 @@ impl Media {
                 serial,
                 op,
                 value,
-                files: (peer.files() && op == TextOp::Copy && self.file.is_none()).then_some(
-                    Scope {
-                        epoch,
-                        id: screen,
-                        lease: version,
-                        token: request,
-                    },
-                ),
+                files: (allow_files
+                    && self.files_allowed()
+                    && peer.files()
+                    && op == TextOp::Copy
+                    && self.file.is_none())
+                .then_some(scope),
             })
             .is_err()
         {
@@ -354,7 +364,7 @@ impl Media {
         if let Some(p) = &self.next {
             let valid = active
                 && ready
-                && (!p.op.shortcut() || self.clipboard())
+                && (p.op == TextOp::Input || self.clipboard())
                 && p.epoch == epoch
                 && p.screen == display
                 && crate::control::pending_text_allowed(self.user, p.version)

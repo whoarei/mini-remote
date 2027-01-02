@@ -16,7 +16,7 @@ def run():
     viewer = SimpleNamespace(window=window, picture_button=Gtk.MenuButton(),
                              reset_video=Gtk.Button(label='恢复推荐'),
                              display=SimpleNamespace(reset=Gtk.Button(label='恢复默认')),
-                             local_menu=Mock(), send=Mock(), release=Mock(), owns_input=lambda: True,
+                             local_menu=Mock(), keyboard=Mock(), send=Mock(), release=Mock(), owns_input=lambda: True,
                              enabled=True, closed=False, epoch=7, control=dict(version=23))
     window.add(viewer.picture_button)
     with patch.object(picture_menu, 'viewer_accent', return_value='#ff9ec0'):

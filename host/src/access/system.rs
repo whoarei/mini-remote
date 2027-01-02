@@ -77,6 +77,8 @@ impl Control {
                 && d.ui.clipboard.load(Ordering::Acquire)
                 && (!original.tcp_files.load(Ordering::Acquire)
                     || d.ui.tcp_files.load(Ordering::Acquire))
+                && (!original.file_reads.load(Ordering::Acquire)
+                    || d.ui.file_reads.load(Ordering::Acquire))
                 && d.policy
                     .as_ref()
                     .is_some_and(|p| machine_method(machine, p, key))

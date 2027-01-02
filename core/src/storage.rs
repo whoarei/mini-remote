@@ -336,6 +336,49 @@ pub fn clipboard_sharing() -> bool {
 fn clipboard_setting(db: &Connection) -> Result<bool> {
     Ok(get(db, "clipboard_sharing")?.is_none_or(|v| v == true))
 }
+// The master switch remains backwards compatible. File permissions are
+// local to this user and are deliberately excluded from settings export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ClipboardOptions {
+    pub files: bool,
+    pub auto_download: bool,
+}
+impl ClipboardOptions {
+    pub fn wire(self, enabled: bool, viewer: bool) -> &'static str {
+        match (enabled, self.files, viewer && self.auto_download) {
+            (false, _, _) => "OFF",
+            (_, false, _) => "TEXT",
+            (_, _, true) => "AUTO",
+            _ => "ON",
+        }
+    }
+}
+fn file_settings(db: &Connection) -> Result<ClipboardOptions> {
+    match get(db, "clipboard_options")? {
+        None => Ok(ClipboardOptions {
+            files: true,
+            auto_download: false,
+        }),
+        Some(value) => Ok(serde_json::from_value(value)?),
+    }
+}
+pub fn clipboard_options() -> ClipboardOptions {
+    Paths::local()
+        .and_then(|p| p.open())
+        .and_then(|db| file_settings(&db))
+        .unwrap_or(ClipboardOptions {
+            files: false,
+            auto_download: false,
+        })
+}
+pub fn save_clipboard_options(options: ClipboardOptions) -> Result<()> {
+    set(
+        &Paths::local()?.open()?,
+        "clipboard_options",
+        &json!(options),
+    )
+}
+
 pub fn save_clipboard_sharing(enabled: bool) -> Result<()> {
     set(
         &Paths::local()?.open()?,

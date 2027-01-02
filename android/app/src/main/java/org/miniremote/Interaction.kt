@@ -7,6 +7,37 @@ import kotlin.math.hypot
 internal fun validClipboardText(value: String) = value.toByteArray().size in 1..1536 &&
     value.all { !it.isISOControl() || it in "\n\r\t" }
 
+internal enum class PasteSource(val label: String) {
+    LOCAL("手机"), REMOTE("电脑"), WAIT("等待复制"), CHOOSE("待选")
+}
+
+/** Tracks metadata only. A failed or cancelled copy keeps an unresolved
+ * intent until a new local copy, an explicit choice, or a target change. */
+internal class ClipboardRoute {
+    private var stamp: Long? = null
+    var source by mutableStateOf(PasteSource.LOCAL)
+        private set
+
+    fun clear() {
+        stamp = null
+        source = PasteSource.LOCAL
+    }
+    fun localChanged(current: Long) {
+        if (stamp != null && stamp != current) clear()
+    }
+    fun copy(current: Long) {
+        stamp = current
+        source = PasteSource.WAIT
+    }
+    fun remote(current: Long) {
+        stamp = current
+        source = PasteSource.REMOTE
+    }
+    fun cancel() {
+        if (source == PasteSource.WAIT) source = PasteSource.CHOOSE
+    }
+}
+
 /** Keep Ctrl local until the next key distinguishes a shortcut from ordinary input. */
 internal class ControllerKeys(
     private val send: (Int, Boolean) -> Unit,
@@ -44,6 +75,9 @@ internal class ControllerKeys(
                 consumed = false
             }
             return
+        }
+        if (down && shared && plainCtrl && ctrl != 0 && scan == 45) {
+            clipboard("cut") // Still forward the original press and release.
         }
         if (down && shared && plainCtrl && ctrl != 0 && scan in 46..47) {
             if (sent) send(ctrl, false)

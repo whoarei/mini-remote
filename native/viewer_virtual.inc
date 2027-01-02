@@ -173,15 +173,9 @@ struct VirtualPanel {
             break;
         }
     }
-    bool key(WPARAM key, bool down) {
+    bool key(WPARAM key) {
         if (!settingsPanel() || !activePage() || (!edit && !deadline && !confirming && !guide))
             return false;
-        if (key == VK_F4 && (GetKeyState(VK_MENU) & 0x8000))
-            return false;
-        if (key < 256)
-            localKeys[key] = down;
-        if (!down)
-            return true;
         if (guide) {
             if (key == VK_ESCAPE)
                 guide = false;

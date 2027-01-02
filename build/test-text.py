@@ -228,6 +228,23 @@ def host():
     entry.select_region(0, 0)
     clip.set_text('不能回传的旧内容', -1)
     (root/'empty-selection').touch()
+    wait(lambda: (root/'cut-start').exists())
+    entry.set_text('甲乙丙')
+    entry.select_region(1, 2)
+    (root/'cut-ready').touch()
+    wait(lambda: entry.get_text() == '甲丙')
+    assert clip.wait_for_text() == '乙'
+    entry.set_position(-1)
+    (root/'cut-done').touch()
+    wait(lambda: entry.get_text() == '甲丙乙乙')
+    assert clip.wait_for_text() == '乙'
+    (root/'remote-pasted').touch()
+    wait(lambda: entry.get_text() == '甲丙乙乙新内容')
+    clip.set_text('远端菜单', -1)
+    (root/'local-pasted').touch()
+    wait(lambda: entry.get_text() == '甲丙乙乙新内容远端菜单')
+    (root/'explicit-pasted').touch()
+    clipboard_host_checks(entry)
     file_host(entry, win)
     wait(lambda: (root/'revoke').exists())
     app.clipboard_enabled.set_active(False)
@@ -257,6 +274,133 @@ def host():
     (root/'password-unlocked').touch()
     wait(lambda: not app.members)
     win.destroy()
+
+
+def clipboard_host_checks(entry):
+    import subprocess
+    entry.set_text('overlap')
+    entry.set_position(-1)
+    (root/'overlap-ready').touch()
+    wait(lambda: (root/'overlap-sent').exists() and not entry.get_text())
+    assert clip.wait_for_text() == 'overlap'
+    (root/'overlap-cut').touch()
+    wait(lambda: entry.get_text() == 'overlap')
+    # An independently connected GTK process takes selection ownership
+    # while the focused entry declines Ctrl+C. No user clipboard is involved.
+    entry.set_text('')
+    def ignore(widget):
+        widget.stop_emission_by_name('copy-clipboard')
+        (root/'ignored-copy').touch()
+    hook = entry.connect('copy-clipboard', ignore)
+    writer = """
+import sys, os, time, gi
+from pathlib import Path
+assert os.environ['LAB_INPUT'] == 'xvfb' and os.environ['DISPLAY'] != ':0'
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gdk, Gtk, GLib
+root = Path.home()
+(root/'writer-ready').touch()
+deadline = time.monotonic()+8
+while not (root/'ignored-copy').exists():
+    assert time.monotonic() < deadline
+    time.sleep(.01)
+time.sleep(.1)
+Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text('unrelated', -1)
+(root/'writer-done').touch()
+def stop():
+    if (root/'writer-checked').exists() or time.monotonic() > deadline:
+        Gtk.main_quit()
+        return False
+    return True
+GLib.timeout_add(20, stop)
+Gtk.main()
+"""
+    with subprocess.Popen([sys.executable, '-c', writer]) as process:
+        wait(lambda: process.poll() is not None)
+        assert process.returncode == 0
+    entry.disconnect(hook)
+    assert entry.get_text() == ''
+    for n in (512, 513):
+        entry.set_text('测'*n)
+        entry.select_region(0, -1)
+        (root/f'size-{n}').touch()
+        wait(lambda: (root/f'copied-{n}').exists())
+        assert clip.wait_for_text() == '测'*n
+    entry.set_text('')
+    (root/'too-long-ready').touch()
+    wait(lambda: (root/'too-long-done').exists())
+    assert entry.get_text() == '' and clip.wait_for_text() == '测'*513
+    # Disable files at the host while keeping text operations live.
+    app.child.stdin.write(b'CLIPBOARD TEXT\n')
+    wait(lambda: (root/'text-only-checked').exists())
+    assert clip.wait_for_text() == 'text-only'
+    app.child.stdin.write(b'CLIPBOARD ON\n')
+
+
+def clipboard_viewer_checks(v, shortcut, cli):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import desktop_files
+    wait(lambda: (root/'overlap-ready').exists())
+    clip.set_text('old-local', -1)
+    wait(lambda: not v.remote_selection.current(v))
+    for symbol, code, down in [(m['Gdk'].KEY_Control_L,37,True),(ord('a'),38,True),
+                               (ord('x'),53,True),(ord('a'),38,False),(ord('x'),53,False),
+                               (m['Gdk'].KEY_Control_L,37,False)]:
+        v.key(None, SimpleNamespace(keyval=symbol, hardware_keycode=code, state=0), down)
+    (root/'overlap-sent').touch()
+    wait(lambda: (root/'overlap-cut').exists())
+    assert v.remote_selection.current(v)
+    shortcut('v', 55)
+    wait(lambda: (root/'writer-ready').exists())
+    shortcut('c', 54)
+    wait(lambda: (root/'writer-done').exists() and not v.text_pending)
+    assert clip.wait_for_text() == 'old-local' and v.remote_selection.uncertain
+    shortcut('v', 55)
+    assert not v.text_pending and '选择' in v.clipboard_note.get_text()
+    (root/'writer-checked').touch()
+    wait(lambda: (root/'size-512').exists())
+    shortcut('c', 54)
+    wait(lambda: not v.text_pending)
+    assert clip.wait_for_text() == '测'*512 and not v.remote_selection.uncertain
+    (root/'copied-512').touch()
+    wait(lambda: (root/'size-513').exists())
+    old = root/'never-upload.bin'
+    old.write_bytes(b'isolated-fixture')
+    assert desktop_files.set_paths([str(old)])
+    wait(lambda: not v.remote_selection.current(v))
+    shortcut('c', 54)
+    wait(lambda: not v.text_pending)
+    assert v.remote_selection.uncertain
+    (root/'copied-513').touch()
+    wait(lambda: (root/'too-long-ready').exists())
+    with patch.object(v, 'send', wraps=v.send) as send:
+        shortcut('v', 55)
+        assert not v.text_pending and not v.files.running
+        assert not any(args[0] in ('file_send','text','key') for args, _ in send.call_args_list)
+    assert desktop_files.paths_for(clip.wait_for_uris()) == [str(old)]
+    (root/'too-long-done').touch()
+    wait(lambda: not v.remote_files)
+    assert v.clipboard_shortcuts() and not v.files.valid()
+    app.cli_enabled.set_active(True)
+    v.set_clipboard(False, local=True)
+    for op in ('push','pull'):
+        assert cli('clipboard',op,expected=1)['error']=='disabled'
+    v.set_clipboard(True, local=True)
+    clip.set_text('text-only', -1)
+    assert cli('clipboard','push')['accepted']
+    submit = v.send
+    def replace(kind, **args):
+        submit(kind, **args)
+        if kind == 'text' and args.get('op') == 'pull':
+            clip.set_text('new-local', -1)
+    with patch.object(v, 'send', side_effect=replace):
+        assert cli('clipboard','pull',expected=1)['error'] == 'clipboard_changed'
+    assert clip.wait_for_text() == 'new-local'
+    app.cli_enabled.set_active(False)
+    (root/'text-only-checked').touch()
+    wait(lambda: v.files.valid())
+    print('Shortcut overlap, unrelated writer, 1536-byte boundary, stale file and CLI permissions passed', flush=True)
 
 
 def folder_window(x, y, width, height, received):
@@ -315,6 +459,9 @@ def file_host(entry, win):
         wait(lambda: (root/'drag-done').exists())
         assert len(dropped) == 1 and source.is_file()
         folder.destroy()
+        wait(lambda: len(pasted) == 3)
+        assert Path(pasted[-1]) == source
+        (root/'original-file-pasted').touch()
         wait(lambda: (root/'files-done').exists())
         clip.set_text('解锁后可取回的文字', -1)
         entry.disconnect(c)
@@ -368,16 +515,51 @@ def file_viewer(viewer, shortcut):
     (root/'drag-done').touch()
     print('Positioned Xdnd and reverse file drag passed without changing the clipboard', flush=True)
     shortcut('c', 54)
-    wait(lambda: viewer.files.running)
-    wait(lambda: not viewer.files.running)
-    paths = desktop_files.paths_for(clip.wait_for_uris())
-    assert len(paths) == 1 and Path(paths[0]).name == '远端 测试 (1).dat'
-    assert Path(paths[0]).read_bytes() == (root/'远端 测试.dat').read_bytes()
+    wait(lambda: viewer.files.copy_scope is not None and not viewer.text_pending)
+    assert not viewer.files.running and viewer.retrieve_files.get_sensitive()
+    # Neither preparing the clipboard nor pasting back on the remote desktop
+    # is permission to write a second local copy.
+    saved = received/'远端 测试 (1).dat'
+    assert not saved.exists()
+    shortcut('v', 55)
+    wait(lambda: (root/'original-file-pasted').exists())
+    assert not viewer.files.running and not viewer.text_pending and not saved.exists()
+    if viewer.files.virtual_owner:
+        paths = desktop_files.paths_for(clip.wait_for_uris())
+        assert len(paths) == 1
+        virtual = Path(paths[0])
+        original = root/'远端 测试.dat'
+        assert virtual.name == original.name and virtual.stat().st_size == original.stat().st_size
+        assert not saved.exists()
+        with virtual.open('rb', buffering=0) as handle:
+            handle.seek(-17, 2)
+            assert handle.read(17) == original.read_bytes()[-17:]
+        assert virtual.read_bytes() == virtual.read_bytes() == original.read_bytes()
+        assert not saved.exists()
+        print('Deferred FUSE reads, seek and repeated paste passed', flush=True)
+    else:
+        assert not os.getenv('LAB_REQUIRE_FUSE'), 'No FUSE provider'
+        print('Manual file retrieval fallback without FUSE', flush=True)
+    viewer.retrieve_files.clicked()
+    wait(lambda: saved.exists() and not viewer.files.running and not viewer.files.copy_scope)
+    assert desktop_files.paths_for(clip.wait_for_uris()) == [str(saved)]
+    assert saved.read_bytes() == (root/'远端 测试.dat').read_bytes()
     shortcut('c', 54)
+    wait(lambda: viewer.files.copy_scope is not None)
+    viewer.files.button.clicked()
     wait(lambda: viewer.files.running)
     clip.set_text('保留较新的本机剪贴板', -1)
     wait(lambda: not viewer.files.running)
     assert clip.wait_for_text() == '保留较新的本机剪贴板'
+    # Automatic download is a separate, explicit controller preference.
+    viewer.set_clipboard(True, local=True, files=True, auto=True)
+    shortcut('c', 54)
+    wait(lambda: viewer.files.running)
+    wait(lambda: not viewer.files.running and not viewer.text_pending)
+    downloaded = desktop_files.paths_for(clip.wait_for_uris())
+    assert len(downloaded) == 1 and Path(downloaded[0]).parent == received
+    assert Path(downloaded[0]).read_bytes() == (root/'远端 测试.dat').read_bytes()
+    viewer.set_clipboard(True, local=True)
     cancelled = root/'cancel.bin'
     with cancelled.open('wb') as f:
         f.truncate(16 << 20)
@@ -512,6 +694,25 @@ def client():
     wait(lambda: not v.text_pending)
     assert clip.wait_for_text() == '远端选区 🌟'
     print('Ctrl+V pasted once, Ctrl+C copied the selection and ignored stale clipboard data', flush=True)
+    clip.set_text('不可覆盖剪切的本机旧内容', -1)
+    (root/'cut-start').touch()
+    wait(lambda: (root/'cut-ready').exists())
+    shortcut('x', 53)
+    wait(lambda: (root/'cut-done').exists())
+    assert clip.wait_for_text() == '不可覆盖剪切的本机旧内容'
+    shortcut('v', 55)
+    shortcut('v', 55)
+    wait(lambda: (root/'remote-pasted').exists())
+    assert clip.wait_for_text() == '不可覆盖剪切的本机旧内容'
+    clip.set_text('新内容', -1)
+    wait(lambda: not v.remote_selection.current(v))
+    shortcut('v', 55)
+    wait(lambda: (root/'local-pasted').exists() and not v.text_pending)
+    v.remote_paste.clicked()
+    wait(lambda: (root/'explicit-pasted').exists())
+    assert clip.wait_for_text() == '新内容'
+    print('Remote cut, repeated paste, newer local selection and explicit remote paste passed', flush=True)
+    clipboard_viewer_checks(v, shortcut, cli)
     file_viewer(v, shortcut)
     app.cli_enabled.set_active(True)
     print('Viewer menu pasted and retrieved Unicode text with CLI disabled', flush=True)

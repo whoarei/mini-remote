@@ -202,13 +202,16 @@ def viewer(request):
     sid = request.pop('clientId')
     request['utf8_name'] = request.pop('utf8Name', False)
     v = app.viewer = Viewer(app, request)
+    # The launcher sends the actual user policy on this pipe after startup.
+    v.set_clipboard(False, local=True)
     app.viewers = {sid: v}
 
     def handle(line):
         if line == 'FOCUS':
             v.window.present()
         elif line.startswith('CLIPBOARD '):
-            v.set_clipboard(line == 'CLIPBOARD ON', local=True)
+            v.set_clipboard(line in ('CLIPBOARD ON', 'CLIPBOARD TEXT', 'CLIPBOARD AUTO'), local=True,
+                            files=line in ('CLIPBOARD ON', 'CLIPBOARD AUTO'), auto=line == 'CLIPBOARD AUTO')
         elif line == 'STOP':
             v.close()
         elif line.startswith('CLI '):
@@ -257,7 +260,8 @@ def host(policy):
         if line.startswith('DESKTOP '):
             app.locked = line != 'DESKTOP OPEN'
         elif line.startswith('CLIPBOARD '):
-            app.clipboard_enabled.enabled = line == 'CLIPBOARD ON'
+            app.clipboard_enabled.enabled = line in ('CLIPBOARD ON', 'CLIPBOARD TEXT')
+            app.files_enabled = line == 'CLIPBOARD ON'
         if line in ('STOP', 'DISCONNECT_ALL', 'UPDATE_STOP'):
             app.stopping = True
             GLib.timeout_add(2000, terminate)
@@ -280,7 +284,8 @@ def host(policy):
     def event(line):
         if line.startswith('CLIPBOARD ') and '--background' in sys.argv:
             # The resident worker tracks the logged-in user's saved choice.
-            app.clipboard_enabled.enabled = line == 'CLIPBOARD ON'
+            app.clipboard_enabled.enabled = line in ('CLIPBOARD ON', 'CLIPBOARD TEXT')
+            app.files_enabled = line == 'CLIPBOARD ON'
             return False
         if line.startswith('CLIP '):
             clipboard_text.host_request(app, child, line)

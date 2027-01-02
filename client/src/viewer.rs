@@ -16,12 +16,14 @@ use mini_core::{
 use serde_json::json;
 use std::{
     io::Write,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, Ordering},
     time::{Duration, Instant},
 };
 
 static STOP_VIEWER: AtomicBool = AtomicBool::new(false);
-static LOCAL_CLIPBOARD: AtomicBool = AtomicBool::new(false);
+// A single atomic snapshot prevents torn permissions during settings changes.
+// 0 off, 1 text, 2 text + on-demand files, 3 text + automatic download.
+static LOCAL_CLIPBOARD: AtomicU8 = AtomicU8::new(0);
 
 pub fn run(smoke: bool) {
     init_version("client", env!("CARGO_PKG_VERSION"));
@@ -78,7 +80,8 @@ extern "C" {
     fn viewer_video_modes(supported: bool, independent: bool);
     fn viewer_virtual(epoch: u32, width: u16, height: u16, hz: u16, flags: u16);
     fn viewer_driver_result(epoch: u32, result: i32);
-    fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32);
+    fn viewer_status(id: i32, fps: i32, rtt: i32, active: i32, kbps: u32, epoch: u32);
+    fn viewer_foreground() -> bool;
     fn viewer_control(mode: i32, version: u32, owner: u64);
     fn viewer_desktop(count: i32, dual: bool);
     fn viewer_cursor(x: i32, y: i32);
@@ -230,6 +233,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let (commands, inbox) = std::sync::mpsc::sync_channel(8);
     let mut automation = viewer_cli::ViewerState::new();
     let mut remote_clipboard = peer.clipboard_keys.then_some(false);
+    let mut remote_files = !peer.file_policy;
     if !smoke {
         // Only an explicit request from the launcher closes a running viewer.
         // Closing the launcher alone still leaves the viewer usable.
@@ -241,7 +245,15 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     break;
                 }
                 if let Some(state) = line.strip_prefix("CLIPBOARD ") {
-                    LOCAL_CLIPBOARD.store(state == "ON", Ordering::Release);
+                    LOCAL_CLIPBOARD.store(
+                        match state {
+                            "TEXT" => 1,
+                            "ON" => 2,
+                            "AUTO" => 3,
+                            _ => 0,
+                        },
+                        Ordering::Release,
+                    );
                     unsafe { viewer_notify() }
                 } else if let Some(payload) = line.strip_prefix("CLI ") {
                     if commands.try_send(payload.to_owned()).is_ok() {
@@ -281,7 +293,6 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
     let mut virtual_focus = None;
     let mut need_ack = false;
     let mut first = 0;
-    let mut key_focus = true;
     let mut seq = 0;
     let mut ping = t;
     let mut pong = t;
@@ -368,7 +379,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
         automation.set_clipboard(
             LOCAL_CLIPBOARD.load(Ordering::Acquire),
             remote_clipboard,
-            peer.files(),
+            peer.files() && remote_files,
         );
         automation.expire();
         // A continuous file download must yield to presentation and local input.
@@ -419,7 +430,6 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         .filter(|id| list.iter().any(|d| d.id == *id))
                         .unwrap_or_else(|| list.iter().find(|d| d.primary).unwrap_or(&list[0]).id);
                     selected = current;
-                    key_focus = true;
                     unsafe { viewer_desktop(list.len() as i32, dual) };
                     quality = preferred.profile(&list, current, options.native);
                     peer.send(&Msg::DesktopAck { epoch })?;
@@ -475,21 +485,19 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     unsafe { viewer_virtual(e, w, h, hz, flags) };
                 }
                 Msg::InputState { status } if peer.input_control && status.version != 0 => {
-                    if status.version != control.version {
+                    if status.version != control.version || status.owns() != control.owns() {
                         automation.invalidate_input();
-                    }
-                    if status.owns() && !control.owns() {
-                        key_focus = true;
                     }
                     control = status;
                     unsafe { viewer_control(status.mode as i32, status.version, status.owner) };
                 }
-                Msg::ClipboardState { enabled } if peer.clipboard_keys => {
+                Msg::ClipboardState { enabled, files } if peer.clipboard_keys => {
                     remote_clipboard = Some(enabled);
+                    remote_files = files.unwrap_or(!peer.file_policy);
                     automation.set_clipboard(
                         LOCAL_CLIPBOARD.load(Ordering::Acquire),
                         remote_clipboard,
-                        peer.files(),
+                        peer.files() && remote_files,
                     );
                 }
                 Msg::Files { packet } if peer.files() => {
@@ -538,6 +546,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     if switching || id != current || e <= epoch {
                         continue;
                     }
+                    automation.invalidate_pending();
                     ensure!(!codec || supported, "unsupported codec");
                     quality = actual;
                     hevc = codec;
@@ -600,6 +609,9 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     );
                 }
                 Msg::Selected { epoch: e, id } if e >= epoch && !pending => {
+                    if selected != id {
+                        automation.invalidate_input();
+                    }
                     if e != epoch {
                         reset_pointer();
                         shapes = Default::default();
@@ -607,7 +619,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     epoch = e;
                     selected = id;
                     enabled = true;
-                    unsafe { viewer_status(id as i32, fps, rtt, 1, kbps) };
+                    unsafe { viewer_status(id as i32, fps, rtt, 1, kbps, epoch) };
                 }
                 Msg::Pong { ms } => {
                     pong = Instant::now();
@@ -748,6 +760,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     rtt,
                     (enabled && !stalled) as i32,
                     kbps,
+                    epoch,
                 )
             };
         }
@@ -762,6 +775,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     rtt,
                     (enabled && !stalled) as i32,
                     kbps,
+                    epoch,
                 )
             };
             if !smoke {
@@ -853,9 +867,10 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             stall = 0;
         }
         loop {
-            let mut event = [0; 6];
+            let mut event = [0; 7];
             match unsafe { viewer_poll(event.as_mut_ptr()) } {
                 -1 => {
+                    let _ = peer.send(&Msg::Release);
                     let _ = peer.send(&Msg::Stop);
                     return Ok(());
                 }
@@ -885,8 +900,12 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             if smoke {
                 continue;
             }
-            let [kind, a, b, c, d, version] = event;
-            if matches!(kind, 1 | 2 | 13 | 17 | 18 | 20) && version as u32 != control.version {
+            // The UI owns keyboard focus. Do not retarget queued input to a
+            // different monitor or desktop when its Selected arrives first.
+            let [kind, a, b, c, d, version, input_epoch] = event;
+            if matches!(kind, 1 | 2 | 13 | 17 | 18 | 20 | 22)
+                && (version as u32 != control.version || input_epoch as u32 != epoch)
+            {
                 continue;
             }
             if matches!(kind, 3 | 4 | 14) || (kind == 1 && c > 0 && d != 0) || (kind == 2 && b != 0)
@@ -895,10 +914,9 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             }
             match kind {
                 19 => automation.poll_files(&peer, None)?,
-                17 | 18 | 20
+                17 | 18 | 20 | 22
                     if enabled
                         && control.owns()
-                        && (kind == 18 || a < 2 || key_focus)
                         && !switching
                         && !pending
                         && !recovering
@@ -912,12 +930,18 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         id: selected,
                         lease: control.lease(),
                     };
-                    if kind == 18 {
+                    if kind == 22 {
+                        // One explicit toolbar action, independent of clipboard
+                        // sharing. Send the entire chord in this pump iteration.
+                        if unsafe { viewer_foreground() } {
+                            target.send_chord(&peer, 56, 62)?;
+                        }
+                    } else if kind == 18 {
                         automation.file_drop(&peer, target, a, current, c as u16, d as u16);
                     } else if kind == 20 {
                         automation.drag_out(&peer, target, (c, d))?;
                     } else {
-                        automation.clipboard(&peer, target, a);
+                        automation.clipboard(&peer, target, a, d as u32);
                     }
                 }
                 20 => peer.send(&Msg::Release)?,
@@ -1014,8 +1038,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         id: a as u32,
                     })?;
                     enabled = false;
-                    key_focus = false;
-                    unsafe { viewer_status(0, 0, rtt, 0, 0) };
+                    unsafe { viewer_status(0, 0, rtt, 0, 0, epoch) };
                 }
                 1 if enabled
                     && control.owns()
@@ -1032,9 +1055,6 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                     };
                     if id != selected {
                         continue;
-                    }
-                    if c > 0 && d != 0 {
-                        key_focus = true
                     }
                     seq += 1;
                     peer.send(&Msg::Mouse {
@@ -1054,7 +1074,6 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                 2 if enabled
                     && control.owns()
                     && !recovering
-                    && key_focus
                     && last.elapsed() < Duration::from_secs(1) =>
                 {
                     peer.send(&Msg::Key {
@@ -1063,7 +1082,17 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
                         id: selected,
                         scan: a as u16,
                         down: b != 0,
-                    })?
+                    })?;
+                    if b != 0 && c == 1 {
+                        automation.cut(
+                            TextTarget {
+                                epoch,
+                                id: selected,
+                                lease: control.lease(),
+                            },
+                            d as u32,
+                        );
+                    }
                 }
                 _ => (),
             }
@@ -1120,9 +1149,8 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             current = id;
             pending = true;
             enabled = false;
-            key_focus = false;
             last_switch = Instant::now();
-            unsafe { viewer_status(0, 0, rtt, 0, 0) }
+            unsafe { viewer_status(0, 0, rtt, 0, 0, epoch) }
         }
         let file_target = (enabled
             && !switching
@@ -1131,7 +1159,8 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             && !need_ack
             && !stalled
             && control.owns()
-            && LOCAL_CLIPBOARD.load(Ordering::Acquire)
+            && LOCAL_CLIPBOARD.load(Ordering::Acquire) >= 2
+            && remote_files
             && remote_clipboard == Some(true))
         .then_some(TextTarget {
             epoch,
@@ -1139,6 +1168,7 @@ fn session(request: &Request, smoke: bool) -> Result<()> {
             lease: control.lease(),
         });
         automation.poll_files(&peer, file_target)?;
+        automation.refresh_paste_hint();
         if !unsafe { mini_video_pending(hevc) } {
             peer.wait(2, wake);
         }

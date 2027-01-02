@@ -136,6 +136,16 @@ extern "C" bool win_shell_point(int x, int y) {
     return false;
 }
 extern "C" uintptr_t win_file_target() { return uintptr_t(GetForegroundWindow()); }
+// OLE may own the clipboard through a hidden window of the focused app.
+// A sequence change alone could belong to an unrelated background process.
+extern "C" bool win_clip_source(uintptr_t target) {
+    HWND focus = reinterpret_cast<HWND>(target);
+    HWND owner = GetClipboardOwner();
+    DWORD expected = 0, actual = 0;
+    return focus && owner && focus == GetForegroundWindow() &&
+           GetWindowThreadProcessId(focus, &expected) && GetWindowThreadProcessId(owner, &actual) &&
+           expected && expected == actual;
+}
 #ifndef MR_DESKTOP_AGENT
 extern "C" size_t win_shell_files(int x, int y, bool source, wchar_t *names, size_t cap) {
     try {
@@ -205,7 +215,7 @@ extern "C" size_t win_clip_read(wchar_t *text, size_t cap) {
     CloseClipboard();
     return n;
 }
-static bool writeClipboard(UINT format, const wchar_t *text, size_t len, uint32_t before) {
+static bool writeClipboard(UINT format, const wchar_t *text, size_t len, const uint32_t *before) {
     const size_t header = format == CF_HDROP ? sizeof(DROPFILES) : 0;
     HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, header + (len + 1) * sizeof(wchar_t));
     if (!data)
@@ -223,7 +233,8 @@ static bool writeClipboard(UINT format, const wchar_t *text, size_t len, uint32_
         HWND owner = CreateWindowW(L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
         if (owner) {
             if (OpenClipboard(owner)) {
-                ok = (format != CF_HDROP || before == win_clip_sequence()) &&
+                // Recheck under the clipboard lock, before clearing newer local data.
+                ok = (!before || *before == win_clip_sequence()) &&
                      EmptyClipboard() && SetClipboardData(format, data);
                 CloseClipboard();
             }
@@ -234,14 +245,14 @@ static bool writeClipboard(UINT format, const wchar_t *text, size_t len, uint32_
         GlobalFree(data);
     return ok;
 }
-extern "C" bool win_clip_write(const wchar_t *text, size_t len) {
-    return win_available() && len && len <= 1536 && writeClipboard(CF_UNICODETEXT, text, len, 0);
+extern "C" bool win_clip_write(const wchar_t *text, size_t len, const uint32_t *before = nullptr) {
+    return win_available() && len && len <= 1536 && writeClipboard(CF_UNICODETEXT, text, len, before);
 }
 extern "C" bool win_file_write(const wchar_t *files, size_t len, uint32_t before, uintptr_t target) {
     if (!win_available() || !len || len > 65535 || files[len - 1] ||
         (target && (target != win_file_target() || session_bar::priority(GetTickCount64()))))
         return false;
-    if (!writeClipboard(CF_HDROP, files, len, before))
+    if (!writeClipboard(CF_HDROP, files, len, &before))
         return false;
     return !target || (target == win_file_target() && win_clip_shortcut(true));
 }

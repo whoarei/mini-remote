@@ -77,6 +77,7 @@ async function run(){
      onDragDropEvent:async cb=>{window.nativeDrop=cb}
     })},
     core:{Channel:class{},invoke:async(cmd,args,options)=>{
+     if(cmd==='clipboard_options')return {files:true,auto_download:false};
      if(cmd==='clipboard_setting'){
       if(args?.enabled!==undefined)window.sharingText=args.enabled;
       return window.sharingText!==false;

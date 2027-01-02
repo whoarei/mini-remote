@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, net::Ipv4Addr, path::Path};
 pub const AUTO: i32 = 4;
 const MAX_PROFILES: usize = 128;
 
-// Same 13 words as desktop::Preferences. Quality 4 is a local choice, never a wire profile.
+// Same 14 words as desktop::Preferences. Quality 4 is a local choice, never a wire profile.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
 #[repr(C)]
@@ -26,6 +26,7 @@ pub struct Preferences {
     pub native_video: i32,
     pub frame_rate: i32,
     pub mouse_delay: i32,
+    pub zoom_shortcuts: i32,
 }
 
 impl Default for Preferences {
@@ -44,6 +45,7 @@ impl Default for Preferences {
             native_video: 1,
             frame_rate: 60,
             mouse_delay: 300,
+            zoom_shortcuts: 1,
         }
     }
 }
@@ -52,6 +54,8 @@ impl Default for Preferences {
 struct DeviceProfile {
     #[serde(default = "default_delay")]
     mouse_delay: i32,
+    #[serde(default = "default_zoom_shortcuts")]
+    zoom_shortcuts: i32,
     zoom_permille: i32,
     sharpness: i32,
     quality: i32,
@@ -61,6 +65,9 @@ struct DeviceProfile {
 }
 fn default_delay() -> i32 {
     300
+}
+fn default_zoom_shortcuts() -> i32 {
+    1
 }
 #[derive(Serialize, Deserialize, Default)]
 struct Saved {
@@ -101,6 +108,7 @@ impl Saved {
         };
         if let Some(d) = self.devices.get(key) {
             p.mouse_delay = d.mouse_delay;
+            p.zoom_shortcuts = d.zoom_shortcuts;
             p.zoom_permille = d.zoom_permille;
             p.sharpness = d.sharpness;
             p.quality = d.quality;
@@ -144,6 +152,7 @@ impl Preferences {
         if !matches!(self.mouse_delay, -1 | 0 | 300 | 500) {
             self.mouse_delay = initial.mouse_delay;
         }
+        self.zoom_shortcuts = i32::from(self.zoom_shortcuts != 0);
         if !(552..=16384).contains(&self.width) {
             self.width = initial.width
         }
@@ -205,6 +214,7 @@ impl Preferences {
             key.to_owned(),
             DeviceProfile {
                 mouse_delay: p.mouse_delay,
+                zoom_shortcuts: p.zoom_shortcuts,
                 zoom_permille: p.zoom_permille,
                 sharpness: p.sharpness,
                 quality: p.quality,
@@ -300,7 +310,13 @@ mod tests {
             }
         );
         assert_eq!(p.options(), VideoOptions::picture(true, 60, true));
-        assert_eq!(std::mem::size_of::<Preferences>(), 52);
+        assert_eq!(std::mem::size_of::<Preferences>(), 56);
+        let previous: Saved = serde_json::from_value(json!({"devices":{"A":{
+            "zoom_permille":1500,"sharpness":2,"quality":4,"native_video":1,"frame_rate":60,"used":1
+        }}}))
+        .unwrap();
+        assert_eq!(previous.for_device("A").zoom_shortcuts, 1);
+        assert_eq!(previous.for_device("A").zoom_permille, 1500);
         let d = [Display {
             id: 1,
             x: 0,
@@ -339,6 +355,7 @@ mod tests {
         assert_eq!(a, device_key(Some("alpha"), "", [10, 2, 3, 4].into()));
         let one = Preferences {
             mouse_delay: -1,
+            zoom_shortcuts: 0,
             native_video: 0,
             zoom_permille: 1000,
             quality: 1,

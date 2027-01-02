@@ -39,12 +39,16 @@ def request_paths(clip, callback):
 _owner = None
 
 
-def watch(clip, changed):
+def watch(clip, changed, *, after=None):
     # X11 may deliver the notification for our previous set_paths after the
     # next shortcut. That widget is immutable and only owns one selection.
     previous = _owner.get_window() if _owner else None
 
     def notify(_, event):
+        # After writing a remote selection, our own owner-change may still
+        # be queued. Compare X server timestamps, including 32-bit wrap.
+        if after is not None and event and not 0 < (event.time - after) % (1 << 32) < (1 << 31):
+            return
         if previous and event and event.reason == Gdk.OwnerChange.NEW_OWNER and event.owner == previous:
             return
         changed()
@@ -218,6 +222,7 @@ class FileCard:
         self.supported = self.running = self.positioned = False
         self.destination = None
         self.timer = self.copy_handler = self.copy_token = None
+        self.copy_scope = self.virtual_owner = None
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7,
                            halign=Gtk.Align.END, valign=Gtk.Align.END, margin=16, no_show_all=True)
         self.box.set_name('file-progress')
@@ -247,7 +252,7 @@ class FileCard:
         self.detail = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=36)
         self.percent = Gtk.Label(name='file-percent', xalign=1)
         self.button = Gtk.Button(label='取消', can_focus=False)
-        self.button.connect('clicked', self.cancel)
+        self.button.connect('clicked', lambda *_: self.save() if self.copy_scope and not self.running else self.cancel())
         row.pack_start(self.title, True, True, 0)
         row.pack_end(self.button, False, False, 0)
         self.box.add(row)
@@ -267,7 +272,7 @@ class FileCard:
 
     def valid(self):
         v = self.v
-        return (self.supported and v.clipboard_shortcuts() and v.enabled and not v.closed
+        return (self.supported and v.local_files and v.remote_files and v.clipboard_shortcuts() and v.enabled and not v.closed
                 and not v.app.locked and not v.input_stalled and time.monotonic() - v.last < 1)
 
     def dropped(self, widget, context, x, y, data, info, timestamp):
@@ -295,6 +300,11 @@ class FileCard:
             self.show(dict(title='无法发送文件', detail='请检查控制权和剪贴板共享，一次最多 16 个文件',
                            percent=0, running=False, failed=True))
             return False
+        # Never turn our own read-only provider into an upload source.
+        if any(any(part.startswith('.mini-remote-files-') for part in Path(p).parts) for p in paths):
+            self.v.clipboard_notice('请先在本机文件夹粘贴，再发送已保存的文件')
+            return False
+        self.clear_copy()
         v = self.v
         scope = dict(id=v.target, epoch=v.epoch, lease=v.control['version'], token=time.monotonic_ns())
         v.send('file_send', scope=scope, drop=drop, paths=paths, position=point)
@@ -314,6 +324,7 @@ class FileCard:
         if abs(event.x-ox) < 5 and abs(event.y-oy) < 5:
             return False
         v.reset_input()
+        self.clear_copy()
         self.clear_target()
         self.destination = DropTarget(x, y)
         v.send('file_drag', scope=dict(id=v.target, epoch=v.epoch, lease=v.control['version'],
@@ -325,7 +336,7 @@ class FileCard:
             self.destination.close()
             self.destination = None
 
-    def cancel(self, *_):
+    def cancel(self):
         if self.running:
             self.v.send('file_cancel')
         else:
@@ -334,16 +345,40 @@ class FileCard:
             self.hide()
         self.clear_copy()
 
+    def save(self):
+        self.v.control_menu.popdown()
+        if self.copy_scope and self.valid() and not self.running:
+            self.v.send('file_save', scope=self.copy_scope)
+            self.v.retrieve_files.set_sensitive(False)
+
     def clear_copy(self):
+        global _owner
         if self.copy_handler:
             Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).disconnect(self.copy_handler)
+        if self.copy_scope and not self.running and not self.v.closed:
+            self.v.send('file_release', scope=self.copy_scope)
         self.copy_handler = self.copy_token = None
+        self.copy_scope = None
+        if self.virtual_owner is not None and _owner is self.virtual_owner:
+            _owner.destroy()
+            _owner = None
+        self.virtual_owner = None
+        self.v.retrieve_files.set_sensitive(False)
+        if not self.running and self.button.get_label() == '立即取回':
+            self.hide()
 
-    def arm(self, token):
+    def arm(self, panel):
         self.clear_copy()
-        self.copy_token = token
+        self.copy_scope = panel['scope']
+        self.copy_token = self.copy_scope['token']
+        if panel.get('virtual_paths'):
+            if set_paths(panel['virtual_paths']):
+                self.virtual_owner = _owner
+            else:
+                panel['detail'] = '请点输入菜单「取回远端文件」'
         clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
         self.copy_handler = watch(clip, self.clear_copy)
+        self.v.retrieve_files.set_sensitive(True)
 
     def close(self):
         self.clear_target()
@@ -381,12 +416,15 @@ class FileCard:
                 self.clear_copy()
                 if not valid or not set_paths(panel['paths']):
                     panel['detail'] = '文件已保存到本机接收目录，剪贴板未更改'
-            self.clear_copy()
+                else:
+                    self.v.remote_selection.remember(self.v)
+            if not panel.get('offered'):
+                self.clear_copy()
             self.clear_target()
             self.timer = GLib.timeout_add(4400, self.hide)
         self.title.set_text(panel['title'])
         self.detail.set_text(panel['detail'])
-        self.button.set_label('取消' if self.running else '关闭')
+        self.button.set_label('立即取回' if panel.get('offered') else '取消' if self.running else '关闭')
         self.percent.set_text(f"{panel['percent']}%" if self.running or panel['percent'] else '')
         self.bar.set_fraction(panel['percent'] / 100)
         self.box.show()

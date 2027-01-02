@@ -2,7 +2,8 @@
 // Keep both pages usable even in the 552 x 310 minimum viewer.
 constexpr int ColumnWidth = 392, PanelTop = 56;
 constexpr int AutoProfile = Profile + 4, FullHD = 330, Original = 331, Fps15 = 332, Fps30 = 333,
-              Fps60 = 334, ResetVideo = 335, ResetDisplay = 336, VideoTab = 337, DisplayTab = 338;
+              Fps60 = 334, ResetVideo = 335, ResetDisplay = 336, VideoTab = 337, DisplayTab = 338,
+              ZoomShortcuts = 339;
 constexpr int rates[] = {15, 30, 60};
 bool independentRates = false;
 int targetFps = 30, targetMbps = 16;
@@ -98,6 +99,9 @@ template <typename Callback> void visitSettings(Callback visit) {
             for (int i = 0; i < 4; ++i)
                 row(2, 4, i, SharpLevel + i, sharpNames[i], (pixelPerfect() ? 0 : sharpness) == i,
                     !pixelPerfect());
+            visit(Choice{ZoomShortcuts, x + 12, rowY(3) + 27, ColumnWidth - 24, 24,
+                         L"本地缩放快捷键（Ctrl+0、Ctrl+1、Ctrl+滚轮）", preferences.zoomShortcuts != 0,
+                         true});
         }
     });
 }
@@ -219,10 +223,10 @@ void drawColumn(Graphics &g, int x, bool video) {
     } else {
         label(g, scaleText(), x + 174, rowY(1), 102, rowHeight(), Light, 14, true, true);
         primary = pixelPerfect() ? L"当前为 1:1，锐化已暂停" : L"仅影响本机显示，不改变传输画质";
-        detail = L"Ctrl + 0  适应窗口     Ctrl + 1  原始比例";
     }
     label(g, primary, x + 16, line + 4, ColumnWidth - 32, 22, Light, 12, true);
-    label(g, detail, x + 16, line + 26, ColumnWidth - 32, 22, Muted, 12);
+    if (video)
+        label(g, detail, x + 16, line + 26, ColumnWidth - 32, 22, Muted, 12);
 }
 void drawSettings(Graphics &g) {
     constexpr DWORD choiceBg = 0xff253143, inactive = 0xff8795a8;
@@ -242,6 +246,19 @@ void drawSettings(Graphics &g) {
         visitColumns([&](int x, bool video) { drawColumn(g, x, video); });
     visitSettings([&](const Choice &item) {
         const bool hot = hover == item.id && item.enabled;
+        if (item.id == ZoomShortcuts) {
+            if (hot)
+                roundRect(g, Hover, item.x, item.y, item.width, item.height, 5);
+            const int x = item.x + 4, y = item.y + 5;
+            roundRect(g, item.active ? accent : Line, x, y, 14, 14, 3);
+            if (item.active) {
+                Pen tick(Color(Bar), 1.8f);
+                g.DrawLine(&tick, x + 3, y + 7, x + 6, y + 10);
+                g.DrawLine(&tick, x + 6, y + 10, x + 11, y + 4);
+            }
+            label(g, item.text, x + 20, item.y, item.width - 24, item.height, hot ? Light : Muted, 12);
+            return;
+        }
         if (item.id == DriverGuide || item.id == DriverCheck) {
             if (hot) roundRect(g, Hover, item.x, item.y, item.width, item.height, 7);
             label(g, item.text, item.x, item.y, item.width, item.height,

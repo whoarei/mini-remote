@@ -8,6 +8,7 @@ use mini_core::{
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+mod clipboard;
 
 #[derive(serde::Serialize)]
 pub struct Panel {
@@ -19,6 +20,10 @@ pub struct Panel {
     pub scope: Scope,
     pub mode: Mode,
     pub paths: Vec<PathBuf>,
+    // A virtual selection has no saved files. Never feed its virtual paths
+    // to the normal "download completed" handler.
+    pub offered: bool,
+    pub virtual_paths: Vec<PathBuf>,
 }
 impl Panel {
     fn new(scope: Scope, mode: Mode, title: &str) -> Self {
@@ -31,6 +36,8 @@ impl Panel {
             scope,
             mode,
             paths: vec![],
+            offered: false,
+            virtual_paths: vec![],
         }
     }
     fn stopped(scope: Scope, mode: Mode, failed: bool) -> Self {
@@ -63,6 +70,7 @@ impl Panel {
 pub struct Viewer {
     job: Option<Transfer>,
     drag: Option<Drag>,
+    offer: Option<clipboard::Offer>,
 }
 
 struct Drag {
@@ -81,6 +89,39 @@ impl Drop for Viewer {
 }
 
 impl Viewer {
+    pub fn offered(&self) -> bool {
+        self.offer.as_ref().is_some_and(|offer| offer.pending())
+    }
+
+    pub fn offer_ready(&self) -> bool {
+        self.offer.as_ref().is_some_and(|offer| offer.ready())
+    }
+
+    pub fn revoke_offer(&self) {
+        if let Some(offer) = &self.offer {
+            if offer.pending() {
+                offer.revoke();
+            }
+        }
+    }
+
+    // Superseding an idle selection is quiet. A real upload or explicit
+    // download keeps its own task and cannot be displaced by an old reply.
+    pub fn discard_offer(&mut self, peer: &Peer) -> Result<()> {
+        if self.offer.as_ref().is_some_and(|offer| offer.discardable()) {
+            self.stop(peer, false)?;
+        }
+        Ok(())
+    }
+
+    pub fn save_offer(&mut self, scope: Scope) -> Option<Panel> {
+        let offer = self.offer.as_ref()?;
+        if self.scope() != Some(scope) || !offer.save() {
+            return None;
+        }
+        Some(Panel::new(scope, Mode::Copy, "正在取回远端文件"))
+    }
+
     pub fn scope(&self) -> Option<Scope> {
         self.job
             .as_ref()
@@ -140,6 +181,7 @@ impl Viewer {
         let panel = Panel::stopped(job.scope, job.mode, failed);
         let packet = job.scope.cancel(failed);
         drop(job);
+        self.offer = None;
         peer.send(&Msg::Files { packet })?;
         Ok(Some(panel))
     }
@@ -148,7 +190,7 @@ impl Viewer {
         &mut self,
         peer: &Peer,
         packet: Packet,
-        allow_copy: bool,
+        copy_sequence: Option<u32>,
     ) -> Result<Option<Panel>> {
         let scope = packet.scope;
         if self.drag.as_ref().is_some_and(|d| d.scope == scope) {
@@ -183,11 +225,14 @@ impl Viewer {
             return Ok(None);
         }
         if let Wire::Offer { mode, .. } = packet.event {
-            if mode == Mode::Copy && allow_copy && self.scope().is_none() {
-                match Transfer::accept(packet) {
-                    Ok(job) => {
+            if let Some(sequence) =
+                copy_sequence.filter(|_| mode == Mode::Copy && self.scope().is_none())
+            {
+                match Transfer::defer(packet) {
+                    Ok((job, files)) => {
                         self.job = Some(job);
-                        return Ok(Some(Panel::new(scope, mode, "正在接收文件")));
+                        self.offer = Some(clipboard::Offer::new(files, peer.file_reads, sequence));
+                        return Ok(None);
                     }
                     Err(_) => {
                         peer.send(&Msg::Files {
@@ -204,12 +249,13 @@ impl Viewer {
             if let Wire::Cancel { failed } = packet.event {
                 let panel = Panel::stopped(scope, job.mode, failed);
                 self.job = None;
+                self.offer = None;
                 return Ok(Some(panel));
             }
             if !job.push(packet) {
                 return self.stop(peer, true);
             }
-        } else if allow_copy && matches!(packet.event, Wire::Cancel { .. }) {
+        } else if copy_sequence.is_some() && matches!(packet.event, Wire::Cancel { .. }) {
             return Ok(Some(Panel::stopped(scope, Mode::Copy, true)));
         }
         Ok(None)
@@ -230,6 +276,16 @@ impl Viewer {
             return Ok(None);
         };
         let (scope, mode) = (job.scope, job.mode);
+        if let Some(offer) = &mut self.offer {
+            match offer.poll(scope) {
+                Ok(Some(panel)) => return Ok(Some(panel)),
+                Ok(None) => (),
+                Err(_) => {
+                    self.stop(peer, false)?;
+                    return Ok(None);
+                }
+            }
+        }
         let mut panel = Panel::new(scope, mode, "");
         let budget = if mode.download() {
             8
@@ -283,6 +339,7 @@ impl Viewer {
         if !panel.running {
             panel.percent = 100;
             self.job = None;
+            self.offer = None;
         }
         Ok((!panel.title.is_empty()).then_some(panel))
     }

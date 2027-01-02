@@ -1,6 +1,10 @@
 // Exercise the native viewer in an isolated, invisible window. All events
 // stay inside this process; there is no desktop connection or network traffic.
+#define NOMINMAX
+#include <windows.h>
+#define GetClipboardSequenceNumber() 0xf0000042u
 #include "../native/viewer.cpp"
+#undef GetClipboardSequenceNumber
 #include "../native/cursor_capture.hpp"
 #include <cassert>
 
@@ -139,12 +143,14 @@ static void checkTakeover(POINT mouse, POINT screen) {
     for (int paste : {0, 1}) {
         shortcut(paste ? 'V' : 'C', 46 + paste);
         assert(viewer_poll(&e) == 1 && e.type == 17 && e.a == paste + 2 && e.b == selected && e.version == 10);
+        assert(uint32_t(e.d) == 0xf0000042u);
         assert(!viewer_poll(&e));
         action(InputMenu);
         action(paste ? ClipboardPaste : ClipboardPull);
         assert(viewer_poll(&e) == 1 && e.type == 4);
         assert(viewer_poll(&e) == 1 && e.type == 4);
         assert(viewer_poll(&e) == 1 && e.type == 17 && e.a == paste);
+        assert(uint32_t(e.d) == 0xf0000042u);
         assert(!viewer_poll(&e) && !menu);
     }
     sendState(Busy, 11);
@@ -195,6 +201,259 @@ static void menuSelect(int option) {
     assert(x >= 0 && y >= 0 && hitDock(x, y) == option);
     dockProc(dock, WM_LBUTTONDOWN, 0, MAKELPARAM(px(x), px(y)));
     assert(settingsPanel());
+}
+// All physical inputs use proc(), including the Win32 repeat bit. Ignore
+// layout notifications, but never discard a key, mouse or clipboard action.
+static void checkKeyboard() {
+    BYTE state[256]{};
+    assert(SetKeyboardState(state));
+    auto tap = [](int vk, int scan) {
+        key(vk, scan, true);
+        key(vk, scan, false);
+    };
+    auto repeat = [](int vk, int scan) {
+        proc(window, WM_KEYDOWN, vk, (LPARAM(scan) << 16) | (1 << 30));
+    };
+    auto status = [](int id, unsigned epoch) {
+        proc(window, UpdateStatus, MAKEWPARAM(id, 30) | (WPARAM(epoch) << 32), 0);
+    };
+    auto owner = [](int mode, unsigned version) {
+        proc(window, UpdateControl, (WPARAM(version) << 32) | mode, 2);
+    };
+    auto expect = [](std::initializer_list<int> keys) {
+        std::vector<int> actual;
+        Event e{};
+        while (viewer_poll(&e) > 0) {
+            if (e.type == 2) {
+                assert(e.epoch == inputEpoch && e.version == inputVersion);
+                actual.push_back(e.b ? e.a : -e.a);
+            } else {
+                assert(e.type == 4 || e.type == 8 || e.type == 9);
+            }
+        }
+        assert(actual == std::vector<int>(keys));
+    };
+    owner(Owner, 40);
+    status(1, 81);
+    proc(window, ClipboardMode, 0, 0);
+    zoomTo(0);
+    expect({});
+    assert(allow && !mouseGate.active && !needsTargetClick);
+    tap('A', 30);
+    expect({30, -30});
+    key(VK_SHIFT, 42, true);
+    key(VK_CONTROL, 29, true);
+    key(VK_SHIFT, 42, false);
+    key(VK_CONTROL, 29, false);
+    expect({42, 29, -42, -29});
+    key(VK_F11, 87, true);
+    repeat(VK_F11, 87);
+    key(VK_F11, 87, false);
+    assert(full && !IsWindowVisible(window));
+    tap(VK_ESCAPE, 1);
+    shortcut(VK_F11, 87);
+    assert(full);
+    expect({1, -1, 29, 87, -87, -29});
+    tap(VK_F11, 87);
+    assert(!full && !IsWindowVisible(window));
+    for (int id : {Sound, InputMenu, Preset}) {
+        action(id);
+        key(VK_CONTROL, 29, true);
+        key(VK_ESCAPE, 1, true);
+        repeat(VK_ESCAPE, 1);
+        key(VK_ESCAPE, 1, false);
+        assert(!menu);
+        tap('S', 31);
+        key(VK_CONTROL, 29, false);
+        expect({});
+    }
+
+    key(VK_CONTROL, 29, true);
+    key(VK_CONTROL, 0x11d, true);
+    key(VK_CONTROL, 29, false);
+    tap('S', 31);
+    key(VK_CONTROL, 0x11d, false);
+    expect({29, 0x11d, -29, 31, -31, -0x11d});
+    key(VK_CONTROL, 29, true);
+    tap('1', 2);
+    tap('S', 31);
+    key(VK_CONTROL, 29, false);
+    assert(zoomPermille == 1000);
+    expect({29, 31, -31, -29});
+    key(VK_CONTROL, 29, true);
+    key(VK_SHIFT, 42, true);
+    tap('0', 11);
+    key(VK_SHIFT, 42, false);
+    key(VK_CONTROL, 29, false);
+    assert(zoomPermille == 1000);
+    expect({29, 42, 11, -11, -42, -29});
+
+    assert(preferences.zoomShortcuts);
+    menuSelect(ZoomShortcuts);
+    action(Preset);
+    assert(!preferences.zoomShortcuts);
+    shortcut('0', 11);
+    shortcut('1', 2);
+    expect({29, 11, -11, -29, 29, 2, -2, -29});
+    POINT point{px(142), top() + px(106)};
+    auto at = MAKELPARAM(point.x, point.y);
+    ClientToScreen(window, &point);
+    auto wheel = [&](int delta) {
+        proc(window, WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, delta), MAKELPARAM(point.x, point.y));
+    };
+    assert(!mouseGate.active);
+    key(VK_CONTROL, 29, true);
+    wheel(120);
+    key(VK_CONTROL, 29, false);
+    expect({});
+    mouseGate.active = true;
+    key(VK_CONTROL, 29, true);
+    wheel(120);
+    key(VK_CONTROL, 29, false);
+    Event e{};
+    assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == 29 && e.b);
+    assert(viewer_poll(&e) == 1 && e.type == 1 && e.c == 4 && e.d);
+    expect({-29});
+    menuSelect(ResetDisplay);
+    action(Preset);
+    assert(preferences.zoomShortcuts && zoomPermille == 0);
+    key(VK_CONTROL, 29, true);
+    wheel(120);
+    tap('S', 31);
+    key(VK_CONTROL, 29, false);
+    assert(zoomPermille);
+    expect({29, 31, -31, -29});
+
+    proc(window, ClipboardMode, 3, 0);
+    key(VK_CONTROL, 29, true);
+    key('X', 45, true);
+    repeat('X', 45);
+    key('X', 45, false);
+    key(VK_CONTROL, 29, false);
+    assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == 29 && e.b && !e.c);
+    assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == 45 && e.b && e.c == 1);
+    assert(uint32_t(e.d) == 0xf0000042u && e.epoch == 81 && e.version == 40);
+    assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == 45 && e.b && !e.c);
+    expect({-45, -29});
+    // The physical key order is preserved while the X press carries
+    // the clipboard sequence even when A has not yet been released.
+    key(VK_CONTROL, 29, true);
+    key('A', 30, true);
+    key('X', 45, true);
+    key('A', 30, false);
+    key('X', 45, false);
+    key(VK_CONTROL, 29, false);
+    for (int scan : {29, 30, 45, -30, -45, -29}) {
+        assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == abs(scan) && e.b == (scan > 0));
+        assert(e.c == (scan == 45));
+    }
+    proc(window, PasteSource, 3, 1);
+    assert(std::wstring(pasteLabel()).find(L"待选") != std::wstring::npos);
+    action(InputMenu);
+    assert(optionId(5) == RetrieveFiles);
+    action(RetrieveFiles);
+    assert(viewer_poll(&e) == 1 && e.type == 4);
+    assert(viewer_poll(&e) == 1 && e.type == 4);
+    assert(viewer_poll(&e) == 1 && e.type == 17 && e.a == 5);
+    proc(window, PasteSource, 1, 0);
+    key(VK_CONTROL, 29, true);
+    key(VK_SHIFT, 42, true);
+    tap('X', 45);
+    key(VK_SHIFT, 42, false);
+    key(VK_CONTROL, 29, false);
+    for (int scan : {29, 42, 45, -45, -42, -29})
+        assert(viewer_poll(&e) == 1 && e.type == 2 && !e.c && e.a == abs(scan) && e.b == (scan > 0));
+    key(VK_CONTROL, 29, true);
+    tap('C', 46);
+    assert(viewer_poll(&e) == 1 && e.type == 17 && e.a == 2);
+    proc(window, WM_LBUTTONDOWN, 0, at);
+    proc(window, WM_LBUTTONUP, 0, at);
+    key(VK_CONTROL, 29, false);
+    assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == 29 && e.b);
+    assert(viewer_poll(&e) == 1 && e.type == 1 && e.c == 1 && e.d);
+    assert(viewer_poll(&e) == 1 && e.type == 1 && e.c == 1 && !e.d);
+    expect({-29});
+    proc(window, WM_LBUTTONDOWN, 0, at);
+    proc(window, WM_MOUSEMOVE, 0, MAKELPARAM(px(180), top() + px(140)));
+    tap(VK_ESCAPE, 1);
+    proc(window, WM_LBUTTONUP, 0, at);
+    assert(!mouseGate.buttons && !dragCandidate);
+    assert(viewer_poll(&e) == 1 && e.type == 1 && e.d);
+    assert(viewer_poll(&e) == 1 && e.type == 1 && !e.c);
+    assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == 1 && e.b);
+    assert(viewer_poll(&e) == 1 && e.type == 2 && e.a == 1 && !e.b);
+    assert(viewer_poll(&e) == 1 && e.type == 4);
+    expect({});
+
+    // Changing quality is not a target change. Movement and wheel events
+    // alone must never authorize a newly selected target.
+    proc(window, ChangeView, MAKEWPARAM(1280, 720), MAKELPARAM(1, 1));
+    status(1, 82);
+    tap('A', 30);
+    expect({30, -30});
+    proc(window, ChangeView, MAKEWPARAM(1280, 720), MAKELPARAM(2, 1));
+    status(2, 83);
+    assert(needsTargetClick);
+    tap('A', 30);
+    shortcut('V', 47);
+    expect({});
+    mouseGate.active = true;
+    proc(window, WM_MOUSEWHEEL, MAKEWPARAM(0, 120), MAKELPARAM(point.x, point.y));
+    assert(viewer_poll(&e) == 1 && e.type == 1 && e.c == 4 && needsTargetClick);
+    proc(window, WM_LBUTTONDOWN, 0, at);
+    proc(window, WM_LBUTTONUP, 0, at);
+    assert(viewer_poll(&e) == 1 && e.type == 1 && e.d);
+    assert(viewer_poll(&e) == 1 && e.type == 1 && !e.d);
+    assert(!needsTargetClick);
+    tap('A', 30);
+    expect({30, -30});
+
+    owner(Busy, 41);
+    key('A', 30, true);
+    owner(Owner, 42);
+    repeat('A', 30);
+    key('A', 30, false);
+    expect({});
+    key(VK_SHIFT, 42, true);
+    proc(window, WM_KILLFOCUS, 0, 0);
+    repeat(VK_SHIFT, 42);
+    key(VK_SHIFT, 42, false);
+    assert(viewer_poll(&e) == 1 && e.type == 2 && e.b && e.a == 42);
+    assert(viewer_poll(&e) == 1 && e.type == 4);
+    expect({});
+
+    proc(window, ClipboardMode, 0, 0);
+    action(InputMenu);
+    assert(!optionId(1) && !optionId(2));
+    int id = hitDock(popupX + 32, 62 + 3 * optionHeight() + 8);
+    assert(id == RemotePaste);
+    action(id);
+    assert(viewer_poll(&e) == 1 && e.type == 4);
+    assert(viewer_poll(&e) == 1 && e.type == 4);
+    assert(viewer_poll(&e) == 1 && e.type == 17 && e.a == 4 && e.b == 2 && e.version == 42 && e.epoch == 83);
+    assert(running && !menu);
+    action(InputMenu);
+    id = hitDock(popupX + 32, 62 + 4 * optionHeight() + 8);
+    assert(id == RemoteAltF4);
+    action(id);
+    assert(viewer_poll(&e) == 1 && e.type == 4);
+    assert(viewer_poll(&e) == 1 && e.type == 4);
+    assert(viewer_poll(&e) == 1 && e.type == 22 && e.b == 2 && e.version == 42 && e.epoch == 83);
+    assert(running && !menu);
+    for (int mode : {Busy, Paused, Watch}) {
+        owner(mode, 43);
+        action(RemotePaste);
+        action(RemoteAltF4);
+        shortcut('S', 31);
+        shortcut(VK_F11, 87);
+        assert(!full);
+        expect({});
+    }
+    owner(Owner, 44);
+    key(VK_MENU, 56, true);
+    expect({});
+    proc(window, WM_SYSKEYDOWN, VK_F4, (62 << 16) | (1 << 29));
+    assert(!running && events.empty());
 }
 static void checkPanelBounds() {
     RECT client{}, bounds{};
@@ -786,6 +1045,7 @@ int main() {
     assert(!allow && switchingDesktop);
     proc(window, UpdateStatus, MAKEWPARAM(1, 30), MAKELPARAM(9, 0));
     assert(allow && !switchingDesktop && GetWindowLongW(canvas, GWL_STYLE) & WS_VISIBLE);
+    checkKeyboard();
     DestroyWindow(window);
     assert(!themeIcon);
     Gdiplus::GdiplusShutdown(token);

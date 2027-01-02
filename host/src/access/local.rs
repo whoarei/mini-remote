@@ -75,9 +75,14 @@ pub(super) fn watch_background_clipboard() {
             });
             let enabled =
                 attached && !desktop_state().locked && mini_core::storage::clipboard_sharing();
-            if enabled != crate::text::allowed() {
-                println!("CLIPBOARD {}", if enabled { "ON" } else { "OFF" });
-                crate::text::set_allowed(enabled);
+            let mode = if enabled {
+                mini_core::storage::clipboard_options().wire(true, false)
+            } else {
+                "OFF"
+            };
+            if enabled != crate::text::allowed() || (mode == "ON") != crate::text::files_allowed() {
+                println!("CLIPBOARD {mode}");
+                crate::text::set_allowed(mode);
             }
             thread::sleep(Duration::from_millis(500));
         }
@@ -137,7 +142,7 @@ impl Local {
                         continue;
                     }
                     if let Some(state) = cmd.strip_prefix("CLIPBOARD ") {
-                        crate::text::set_allowed(state == "ON");
+                        crate::text::set_allowed(state);
                         continue;
                     }
                     #[cfg(unix)]

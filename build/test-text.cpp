@@ -108,6 +108,10 @@ int main() {
     wchar_t out[1537]{};
     assert(win_clip_read(out, 2) == 0);
     assert(win_clip_read(out, 1537) == text.size() && text == out);
+    // A newer local copy between the initial check and OpenClipboard wins.
+    const uint32_t stale = 23;
+    assert(!win_clip_write(L"late", 4, &stale) && win_clip_sequence() == 24);
+    assert(win_clip_read(out, 1537) == text.size() && text == out);
     assert(!win_unicode(text.c_str(), 1537));
     assert(!win_clip_write(text.c_str(), 1537));
     const wchar_t files[] = L"C:\\test\\中文 ✓.txt\0C:\\test\\second.bin\0";
@@ -120,6 +124,9 @@ int main() {
     assert(memcmp(paths, files, sizeof(files)) == 0);
     assert(!win_clip_read(out, 1537));
     assert(win_file_read(paths, 1) == SIZE_MAX);
+    const uint32_t fresh = 25;
+    assert(win_clip_write(L"fresh", 5, &fresh) && win_clip_sequence() == 26);
+    assert(win_clip_read(out, 1537) == 5 && std::wstring(out, 5) == L"fresh");
     testUnlocked = false;
     assert(!win_file_read(paths, 256));
     assert(!win_file_write(files, std::size(files) - 1, 25, 0));

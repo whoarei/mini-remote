@@ -464,17 +464,34 @@ function hostSnapshot() {
     last_error:lastHostError || null};
 }
 const clipboardEnabled = $('#clipboard-enabled');
-async function clipboardSetting(enabled) {
-  clipboardEnabled.disabled = true;
+const clipboardFiles = $('#clipboard-files');
+$('#clipboard-settings').onclick = () => $('#clipboard-dialog').showModal();
+const clipboardAuto = $('#clipboard-auto');
+async function clipboardSetting(enabled, options) {
+  clipboardEnabled.disabled = clipboardFiles.disabled = clipboardAuto.disabled = true;
   try {
     clipboardEnabled.checked = await invoke('clipboard_setting', {enabled});
+    const current = await invoke('clipboard_options', {options});
+    clipboardFiles.checked = !!current?.files;
+    clipboardAuto.checked = !!current?.auto_download;
   } catch (error) {
     // A failed save can still revoke access for the current run.
     clipboardEnabled.checked = await invoke('clipboard_setting').catch(() => false);
+    const current = await invoke('clipboard_options').catch(() => null);
+    clipboardFiles.checked = !!current?.files;
+    clipboardAuto.checked = !!current?.auto_download;
     showToast(String(error));
   } finally {
     clipboardEnabled.disabled = false;
+    clipboardFiles.disabled = !clipboardEnabled.checked;
+    clipboardAuto.disabled = clipboardFiles.disabled || !clipboardFiles.checked;
+    $('#clipboard-summary').textContent = !clipboardEnabled.checked ? '远控文字和文件共享已关闭'
+      : !clipboardFiles.checked ? '仅共享文字，远控文件传输已关闭'
+      : clipboardAuto.checked ? '共享文字，复制远端文件时自动下载' : '共享文字，远端文件按需读取';
   }
 }
 clipboardEnabled.onchange = () => clipboardSetting(clipboardEnabled.checked);
+clipboardFiles.onchange = clipboardAuto.onchange = () => clipboardSetting(undefined, {
+  files:clipboardFiles.checked, auto_download:clipboardAuto.checked
+});
 void clipboardSetting();

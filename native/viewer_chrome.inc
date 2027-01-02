@@ -24,6 +24,9 @@ enum {
     ControlAction,
     ClipboardPull,
     ClipboardPaste,
+    RemotePaste,
+    RemoteAltF4,
+    RetrieveFiles,
     MouseDelay,
     Profile = 300,
     SharpLevel = 310,
@@ -56,13 +59,21 @@ bool dual = false, pinned = false, collapsed = false, busy = false;
 int sharpness = 2, zoomPermille = 0, wheelCarry = 0;
 ULONGLONG lastPan = 0, lastZoom = 0;
 bool viewReady = false, switchingDesktop = false;
-bool localKeys[256]{};
-int ctrlScan = 0;
-bool ctrlSent = false, ctrlLocal = false;
+bool needsTargetClick = false;
 bool clipboardAvailable = true, clipboardKeys = false;
-bool fileDrags = false;
+bool fileDrags = false, fileOffered = false;
+int pasteSource = 1;
+const wchar_t *pasteLabel() {
+    if (!clipboardKeys || pasteSource == 1)
+        return L"粘贴 · 远端";
+    if (pasteSource == 2)
+        return L"粘贴 · 等待";
+    if (pasteSource == 3)
+        return L"粘贴 · 待选";
+    return pasteSource == 4 ? L"粘贴 · 忙" : L"粘贴 · 本机";
+}
 POINT leftPress{};
-bool dragCandidate = false;
+bool dragCandidate = false, dragMoved = false;
 std::wstring clipboardNotice;
 ULONGLONG clipboardUntil = 0;
 // Values 1..7 match mini_core::control::Mode. 0 and 8 are local-only.
@@ -74,15 +85,14 @@ constexpr int delays[] = {0, 300, 500, -1};
 bool ownsInput() { return inputMode == Owner || inputMode == Legacy; }
 bool canClaim() { return inputMode == Free || inputMode == Idle; }
 bool canChangeOwner() { return canClaim() || inputMode == Busy || inputMode == Owner; }
-void resetInput() {
-    dragCandidate = false;
-    mouseGate = {};
-    ctrlScan = wheelCarry = 0;
-    ctrlSent = ctrlLocal = false;
-    if (GetCapture() == window)
-        ReleaseCapture();
+void resetInput(bool keepCtrl = false);
+bool keyboardReady() {
+    return allow && ownsInput() && !needsTargetClick && !dragStart &&
+           (hidden || (GetForegroundWindow() == window && GetFocus() == window));
 }
 std::wstring controlLabel(bool compact) {
+    if (needsTargetClick && ownsInput())
+        return compact ? L"点击画面" : L"点击画面输入";
     switch (inputMode) {
     case Legacy: return L"旧版共享";
     case Owner: return mouseGate.active ? L"已控制" : L"待激活";
@@ -346,15 +356,22 @@ template <class F> void paint(HWND hwnd, int height, F draw) {
     EndPaint(hwnd, &ps);
 }
 #include "viewer_picture.inc"
-int options() { return menu == InputMenu ? 7 : menu == Sound ? 5 : count + (dual ? 1 : 0); }
-int optionHeight() { return menu == InputMenu && shortPanel ? 26 : 36; }
+int options() { return menu == InputMenu ? 10 : menu == Sound ? 5 : count + (dual ? 1 : 0); }
+int inputRowHeight = 36;
+int optionHeight() { return menu == InputMenu ? inputRowHeight : 36; }
 int optionId(int i) {
     if (menu == InputMenu) {
         if (!i)
             return canChangeOwner() && allow ? ControlAction : 0;
-        if (i <= 2)
-            return allow && ownsInput() && clipboardAvailable ? ClipboardPull + i - 1 : 0;
-        return MouseDelay + i - 3;
+        if (i == 1)
+            return allow && ownsInput() && clipboardAvailable ? ClipboardPull : 0;
+        if (i == 2)
+            return keyboardReady() && clipboardAvailable ? ClipboardPaste : 0;
+        if (i <= 4)
+            return keyboardReady() ? (i == 3 ? RemotePaste : RemoteAltF4) : 0;
+        if (i == 5)
+            return allow && ownsInput() && fileDrags && fileOffered ? RetrieveFiles : 0;
+        return MouseDelay + i - 6;
     }
     if (menu == Sound)
         return i == 0 ? 0 : Gain + i - 1;
@@ -425,7 +442,11 @@ void drawDock(Graphics &g, int width) {
         DWORD color = t.id == Disconnect ? Red : current ? Bar : (enabled ? accent : Light);
         if (t.id == InputMenu) {
             auto text = controlLabel(t.width < 100);
-            label(g, text, t.x + 1, 7, t.width - 2, 36,
+            const bool hint = ownsInput() && allow && !needsTargetClick;
+            if (hint)
+                label(g, pasteLabel(), t.x + 1, 25, t.width - 2, 17,
+                      current ? Bar : pasteSource == 3 ? accent : Light, 11, false, true);
+            label(g, text, t.x + 1, 7, t.width - 2, hint ? 19 : 36,
                   current ? Bar : ownsInput() && mouseGate.active ? Green : canClaim() ? accent : Light,
                   13, true, true);
             prev = t.x + t.width;
@@ -445,17 +466,16 @@ void drawDock(Graphics &g, int width) {
     if (!menu && clipboardUntil) {
         label(g, clipboardNotice, 8, PanelTop, width - 16, 34, Light, 13, false, true);
     } else if (menu == InputMenu) {
-        const std::wstring names[] = {controlActionLabel(), L"取回远端剪贴板", L"粘贴本机文字", L"鼠标移入立即转发",
+        const std::wstring names[] = {controlActionLabel(), L"取回远端剪贴板", L"粘贴本机文字",
+                                     L"粘贴远端剪贴板", L"发送 Alt+F4 到远端", L"取回远端文件", L"鼠标移入立即转发",
                                      L"持续移动 300 ms（推荐）", L"持续移动 500 ms", L"点击后激活"};
         for (int i = 0; i < options(); i++) {
             const int id = optionId(i), y = 62 + i * optionHeight(), h = optionHeight() - 2;
-            const bool active = i >= 3 && delays[i - 3] == preferences.mouseDelay;
+            const bool active = i >= 6 && delays[i - 6] == preferences.mouseDelay;
             if (active || (id && hover == id))
                 roundRect(g, active ? (accent & 0x30ffffff) : Hover, popupX + 6, y, 210, h, 6);
             label(g, names[i], popupX + 16, y, 194, h,
                   !id ? Muted : active || !i ? accent : Light, 13, !i || active);
-            if (i == 2 && clipboardKeys)
-                label(g, L"Ctrl+V", popupX + 155, y, 58, h, Muted, 12);
         }
     } else if (menu == Sound) {
         drawSound(g);
@@ -481,7 +501,7 @@ void positionDock() {
     sideBySide = dip(r.right) >= ColumnWidth * 2 + 16;
     shortPanel = dip(r.bottom - top()) < 12 + PanelTop + 224 + 6;
     if (menu == InputMenu)
-        shortPanel = dip(r.bottom - top()) < 12 + 68 + 36 * options();
+        inputRowHeight = std::clamp((dip(r.bottom - top()) - 80) / options(), 20, 36);
     tools.clear();
     int x = 8;
     auto add = [&](int id, int width, std::wstring text = L"") {
@@ -591,16 +611,23 @@ void timer() {
     }
 }
 void updateStatus(WPARAM a, LPARAM b) {
-    if (!LOWORD(a) || selected != LOWORD(a))
+    const auto epoch = uint32_t(uint64_t(a) >> 32);
+    if (!LOWORD(a) || selected != LOWORD(a) || inputEpoch != epoch)
         resetInput();
+    inputEpoch = epoch;
     allow = LOWORD(a) != 0;
-    if (allow)
+    if (allow) {
+        // A new encoder epoch on the same monitor keeps keyboard focus.
+        if (selected && selected != LOWORD(a)) {
+            needsTargetClick = true;
+            reveal();
+        }
         selected = LOWORD(a);
+    }
     fps = HIWORD(a);
     rtt = LOWORD(b);
     bitrate = uint32_t(uint64_t(b) >> 16);
-    if (settingsPanel())
-        InvalidateRect(dock, nullptr, FALSE);
+    InvalidateRect(dock, nullptr, FALSE);
     redrawTitle();
 }
 void placeCanvas(int vw, int vh) {
@@ -674,7 +701,7 @@ void layout(const POINT *anchor = nullptr) {
 }
 void noteSettings() { emit({9, zoomPermille, sharpness, pinned}); }
 void zoomTo(int value, const POINT *cursor = nullptr) {
-    resetInput();
+    resetInput(true);
     RECT v;
     GetClientRect(viewport, &v);
     POINT anchor{v.right / 2, top() + v.bottom / 2};
@@ -682,8 +709,6 @@ void zoomTo(int value, const POINT *cursor = nullptr) {
         anchor = *cursor;
     if (!cursor && view == 0 && !zoomPermille && value && selected > 0)
         anchor.x = area.left + shownWidth * (selected == 2 ? 3 : 1) / 4;
-    if (GetCapture() == window)
-        ReleaseCapture();
     emit({4});
     if (!settingsPanel())
         menu = 0;
@@ -729,97 +754,26 @@ void followEdge() {
         emit({1, MulDiv(p.x - area.left, 65535, std::max(1, shownWidth - 1)),
               MulDiv(p.y - area.top, 65535, std::max(1, shownHeight - 1)), 0, 0});
 }
-// Delay the Ctrl press until the next action distinguishes a local zoom
-// gesture from a remote shortcut. Never forward the local key-up either.
-void flushCtrl() {
-    if (ctrlScan && !ctrlSent && !ctrlLocal && allow && !menu && ownsInput()) {
-        emit({2, ctrlScan, 1});
-        ctrlSent = true;
-    }
-}
-bool zoomKey(WPARAM key, LPARAM flags, bool down) {
-    if (key == VK_CONTROL) {
-        if (down) {
-            if (!ctrlScan)
-                ctrlScan = int((flags >> 16) & 511);
-            if (menu || !allow || !ownsInput())
-                ctrlLocal = true;
-        } else {
-            if (!ctrlLocal)
-                flushCtrl();
-            if (ctrlSent)
-                emit({2, ctrlScan, 0});
-            ctrlSent = ctrlLocal = false;
-            ctrlScan = wheelCarry = 0;
-        }
-        return true;
-    }
-    if (key < 256 && localKeys[key]) {
-        if (!down)
-            localKeys[key] = false;
-        return true;
-    }
-    if (down && clipboardKeys && ctrlScan && !menu && allow && ownsInput() &&
-        (key == 'C' || key == 'V') && GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) >= 0 &&
-        GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0) {
-        // Ctrl may still be held after selecting all in the remote application.
-        if (ctrlSent)
-            emit({2, ctrlScan, 0});
-        ctrlSent = false;
-        ctrlLocal = localKeys[key] = true;
-        emit({17, key == 'C' ? 2 : 3, selected});
-        return true;
-    }
-    if (down && (ctrlScan || GetKeyState(VK_CONTROL) < 0) && GetKeyState(VK_MENU) >= 0 &&
-        (key == '0' || key == '1' || key == VK_NUMPAD0 || key == VK_NUMPAD1)) {
-        localKeys[key] = true;
-        ctrlLocal = true;
-        ctrlSent = false;
-        zoomTo((key == '0' || key == VK_NUMPAD0) ? 0 : 1000);
-        return true;
-    }
-    if (down) {
-        if (!menu && allow && ownsInput())
-            ctrlLocal = false;
-        flushCtrl();
-    }
-    return false;
-}
-bool zoomWheel(WPARAM state, LPARAM loc) {
-    if (!(GET_KEYSTATE_WPARAM(state) & MK_CONTROL))
-        return false;
-    POINT p{GET_X_LPARAM(loc), GET_Y_LPARAM(loc)};
-    ScreenToClient(window, &p);
-    ctrlLocal = true;
-    if (ctrlSent)
-        emit({2, ctrlScan, 0});
-    ctrlSent = false;
-    wheelCarry += GET_WHEEL_DELTA_WPARAM(state);
-    int steps = wheelCarry / WHEEL_DELTA;
-    wheelCarry %= WHEEL_DELTA;
-    if (steps) {
-        const int carry = wheelCarry;
-        stepZoom(steps, &p);
-        wheelCarry = carry;
-    }
-    return true;
-}
+#include "viewer_keyboard.inc"
 void fullscreen() {
+    const auto style = WS_CLIPCHILDREN | (hidden ? 0 : WS_VISIBLE);
     if (!full) {
         GetWindowPlacement(window, &normal);
+        if (hidden)
+            normal.showCmd = SW_HIDE;
         MONITORINFO mi{sizeof(mi)};
         GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi);
         auto r = mi.rcMonitor;
         full = true;
-        SetWindowLongPtrW(window, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
+        SetWindowLongPtrW(window, GWL_STYLE, WS_POPUP | style);
         SetWindowPos(window, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                     SWP_FRAMECHANGED | SWP_NOZORDER);
+                     SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
     } else {
         full = false;
-        SetWindowLongPtrW(window, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN);
+        SetWindowLongPtrW(window, GWL_STYLE, WS_OVERLAPPEDWINDOW | style);
         SetWindowPlacement(window, &normal);
         SetWindowPos(window, nullptr, 0, 0, 0, 0,
-                     SWP_NOSIZE | SWP_NOMOVE | SWP_FRAMECHANGED | SWP_NOZORDER);
+                     SWP_NOSIZE | SWP_NOMOVE | SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     layout();
 }
@@ -871,17 +825,20 @@ void action(int id) {
     SetFocus(window);
     if (id == ControlAction && allow && canChangeOwner())
         emit({13, inputMode == Owner ? 3 : 2});
-    if ((id == ClipboardPull || id == ClipboardPaste) && allow && ownsInput() && clipboardAvailable)
-        emit({17, id == ClipboardPaste, selected});
+    if (clipboardAvailable && ((id == ClipboardPull && allow && ownsInput()) ||
+                               (id == ClipboardPaste && keyboardReady())))
+        emit({17, id == ClipboardPaste, selected, 0, int(GetClipboardSequenceNumber())});
+    if (id == RetrieveFiles && allow && ownsInput() && fileDrags && fileOffered)
+        emit({17, 5, selected});
+    if (id == RemotePaste && keyboardReady())
+        emit({17, 4, selected});
+    if (id == RemoteAltF4 && keyboardReady())
+        emit({22, 0, selected});
     if (id >= MouseDelay && id < MouseDelay + 4)
         preferences.mouseDelay = delays[id - MouseDelay];
     if (id == Preset || id == More || id == Sound || id == InputMenu) {
         virtualPanel.confirming = false;
         menu = menu == id ? 0 : id;
-        if (settingsPanel()) {
-            ctrlScan = wheelCarry = 0;
-            ctrlSent = ctrlLocal = false;
-        }
         positionDock();
         return;
     }
@@ -925,9 +882,13 @@ void action(int id) {
                 p.nativeVideo != previousNative)
                 emit({12, p.nativeVideo, p.frameRate, p.quality});
         } else {
-            if (id == FitView || id == NativeView || id == ResetDisplay) {
-                if (id == ResetDisplay)
+            if (id == ZoomShortcuts) {
+                preferences.zoomShortcuts = !preferences.zoomShortcuts;
+            } else if (id == FitView || id == NativeView || id == ResetDisplay) {
+                if (id == ResetDisplay) {
                     sharpness = 2;
+                    preferences.zoomShortcuts = 1;
+                }
                 zoomTo(id == NativeView ? 1000 : 0);
             } else if (id == Smaller || id == Larger) {
                 stepZoom(id == Larger ? 1 : -1);
@@ -1004,6 +965,7 @@ LRESULT CALLBACK dockProc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         int x = dip(GET_X_LPARAM(lp));
         int id = hitDock(x, dip(GET_Y_LPARAM(lp)));
         if (id == Gain) {
+            resetInput();
             emit({4});
             SetFocus(window);
             SetCapture(hwnd);

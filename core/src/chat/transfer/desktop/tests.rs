@@ -75,6 +75,74 @@ fn tcp_grants_are_bounded_and_never_sent_as_json() -> Result<()> {
 }
 
 #[test]
+fn clipboard_reads_are_deferred_cached_and_revocable() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("sample.bin");
+    let bytes = (0..CHUNK + 9).map(|i| i as u8).collect::<Vec<_>>();
+    fs::write(&path, &bytes)?;
+    let sender = Transfer::send(SCOPE, Mode::Copy, vec![path])?;
+    let (receiver, selection) = Transfer::defer(packet(&sender))?;
+    assert_eq!(
+        selection.items(),
+        &[("sample.bin".into(), bytes.len() as u64)]
+    );
+    assert_eq!(selection.read(0, bytes.len() as u64, &mut [0; 1])?, 0);
+    assert!(selection.read(1, 0, &mut [0; 1]).is_err());
+    assert!(receiver.output.try_recv().is_err());
+
+    // Seek across a chunk boundary. Only the two touched blocks are needed.
+    let files = selection.clone();
+    let read = std::thread::spawn(move || {
+        let mut buf = [0; 12];
+        let n = files.read(0, CHUNK as u64 - 3, &mut buf).unwrap();
+        assert_eq!(n, buf.len());
+        buf
+    });
+    for offset in [0, CHUNK as u64] {
+        let request = packet(&receiver);
+        assert!(matches!(request.event, Wire::Read { index: 0, offset: at } if at == offset));
+        assert!(serde_json::to_vec(&request).is_err());
+        assert!(sender.push(request));
+        assert!(receiver.push(packet(&sender)));
+    }
+    assert_eq!(read.join().unwrap(), bytes[CHUNK - 3..]);
+    let mut repeated = [0; 6];
+    assert_eq!(selection.read(0, CHUNK as u64, &mut repeated)?, 6);
+    assert_eq!(repeated, bytes[CHUNK..CHUNK + 6]);
+    assert!(receiver.output.try_recv().is_err());
+    selection.revoke();
+    assert!(selection.read(0, 0, &mut repeated).is_err());
+    assert!(!selection.save());
+    Ok(())
+}
+
+#[test]
+fn clipboard_rejects_corrupted_block_before_returning_any_bytes() -> Result<()> {
+    let offer = SCOPE.packet(Wire::Offer {
+        mode: Mode::Copy,
+        items: vec![("sample.bin".into(), 1)],
+    });
+    let (receiver, selection) = Transfer::defer(offer)?;
+    let read = std::thread::spawn(move || {
+        let mut buf = [42];
+        assert!(selection.read(0, 0, &mut buf).is_err());
+        assert_eq!(buf, [42]);
+    });
+    assert!(matches!(
+        packet(&receiver).event,
+        Wire::Read {
+            index: 0,
+            offset: 0
+        }
+    ));
+    assert!(receiver.push(SCOPE.packet(Wire::Binary {
+        frame: vec![0; HEADER + 1 + 32]
+    })));
+    read.join().unwrap();
+    Ok(())
+}
+
+#[test]
 fn cancel_binary_copy_does_not_commit_a_partial_file() -> Result<()> {
     let dest = tempfile::tempdir()?;
     let dir = dest.path().to_owned();

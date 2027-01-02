@@ -53,7 +53,7 @@ class DisplayMenu:
         self.bars = []
         self.mode = Choices('比例', {0: '适应窗口', 1000: '原始比例  1:1'})
         self.mode.connect('changed', self.choose)
-        self.level = Gtk.MenuButton(name='scale', tooltip_text='选择缩放比例，或用 Ctrl + 滚轮缩放')
+        self.level = Gtk.MenuButton(name='scale', tooltip_text='选择缩放比例')
         self.level.get_accessible().set_name('本地缩放')
         presets = Gtk.Menu()
         for z in (100, 250, 500, 750, 1000, 1250, 1500, 2000, 3000, 4000):
@@ -72,12 +72,20 @@ class DisplayMenu:
         self.filter = Choices('锐化', {0: '关', 1: '低', 2: '中', 3: '高'})
         self.filter.connect('changed', self.sharpen)
         self.info = Gtk.Label(xalign=0)
+        self.shortcuts = Gtk.CheckButton(label='本地缩放快捷键（Ctrl+0、Ctrl+1、Ctrl+滚轮）')
+        self.shortcuts.set_active(saved.get('zoom_shortcuts') is not False)
+        self.shortcuts.set_tooltip_text('关闭后，以上操作交给远端应用。仍可使用此面板缩放。')
+        self.shortcuts.connect('toggled', lambda *_: viewer.remember_settings())
         self.panel = column([('比例', self.mode), ('缩放', zoom), ('锐化', self.filter)], self.info,
-                            Gtk.Label(label='Ctrl + 0  适应窗口     Ctrl + 1  原始比例', xalign=0))
-        self.mode.set_tooltip_text('Ctrl + 滚轮缩放，靠近边缘平移')
+                            self.shortcuts)
+        self.mode.set_tooltip_text('选择显示比例，放大后靠近边缘平移')
         self.reset = Gtk.Button(label='恢复默认')
-        self.reset.connect('clicked', lambda *_: self.change(0, 2))
+        self.reset.connect('clicked', self.restore)
         self.update()
+
+    def restore(self, *_):
+        self.shortcuts.set_active(True)
+        self.change(0, 2)
 
     def mount(self, area):
         grid = Gtk.Grid()

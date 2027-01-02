@@ -17,9 +17,16 @@ use std::{
 
 const SCOPE_BYTES: usize = 3 * 4 + 8;
 const GRANT: u8 = 1;
+const READ: u8 = 2;
 pub const MAX_FRAME: usize = SCOPE_BYTES + HEADER + CHUNK + 32;
 pub const MAX_IN_FLIGHT: usize = WINDOW as usize / CHUNK;
 const TIMEOUT: Duration = Duration::from_secs(30);
+// An offered desktop selection is allowed to sit idle between user actions.
+// Once bytes are requested the normal transfer timeout still applies.
+const CLIPBOARD_IDLE: Duration = Duration::from_secs(10 * 60);
+
+mod clipboard;
+pub use clipboard::Selection;
 
 /// The same destination is used by the chat UI and the two desktop workers.
 pub fn receive_folder(create: bool) -> Result<PathBuf> {
@@ -101,7 +108,7 @@ impl Packet {
                 );
                 Vec::with_capacity(SCOPE_BYTES + frame.len())
             }
-            Wire::Grant { .. } => Vec::with_capacity(SCOPE_BYTES + HEADER),
+            Wire::Grant { .. } | Wire::Read { .. } => Vec::with_capacity(SCOPE_BYTES + HEADER),
             _ => return Ok(None),
         };
         bytes.extend_from_slice(&self.scope.epoch.to_be_bytes());
@@ -110,8 +117,12 @@ impl Packet {
         bytes.extend_from_slice(&self.scope.token.to_be_bytes());
         match &self.event {
             Wire::Binary { frame } => bytes.extend_from_slice(frame),
-            Wire::Grant { index, offset } => {
-                bytes.push(GRANT);
+            Wire::Grant { index, offset } | Wire::Read { index, offset } => {
+                bytes.push(if matches!(self.event, Wire::Read { .. }) {
+                    READ
+                } else {
+                    GRANT
+                });
                 bytes.extend_from_slice(&(*index as u64).to_be_bytes());
                 bytes.extend_from_slice(&offset.to_be_bytes());
             }
@@ -140,6 +151,10 @@ impl Packet {
                 index,
                 offset: u64::from_be_bytes(body[9..HEADER].try_into()?),
             },
+            READ if body.len() == HEADER => Wire::Read {
+                index,
+                offset: u64::from_be_bytes(body[9..HEADER].try_into()?),
+            },
             _ => anyhow::bail!("invalid file record"),
         }))
     }
@@ -157,6 +172,13 @@ pub enum Wire {
     },
     #[serde(skip)]
     Grant {
+        index: usize,
+        offset: u64,
+    },
+    // One aligned block of one already offered file. Never a path or an
+    // unrestricted length. Only sent on negotiated desktop file TCP.
+    #[serde(skip)]
+    Read {
         index: usize,
         offset: u64,
     },
@@ -272,7 +294,12 @@ struct Worker {
 
 impl Transfer {
     pub fn timed_out(&self) -> bool {
-        self.last.elapsed() >= TIMEOUT
+        self.last.elapsed()
+            >= if self.mode == Mode::Copy {
+                CLIPBOARD_IDLE
+            } else {
+                TIMEOUT
+            }
     }
     /// A viewer process exits immediately after its RTC loop. Give the disk
     /// worker a bounded chance to unlink its temporary file before that exit.
@@ -400,6 +427,7 @@ impl Worker {
 
     fn send(&self, mode: Mode, paths: Vec<PathBuf>) -> Result<Update> {
         let mut jobs = Vec::new();
+        let mut modified = Vec::new();
         for path in paths {
             ensure!(!self.cancelled.load(Ordering::Acquire));
             ensure!(path.is_absolute() && path.symlink_metadata()?.is_file());
@@ -411,6 +439,7 @@ impl Worker {
             let source = File::open(&path)?;
             let info = source.metadata()?;
             ensure!(info.is_file());
+            modified.push(info.modified().ok());
             let mut job = Job::new(name.to_owned(), info.len(), true)?;
             job.source = Some(source);
             jobs.push(job);
@@ -423,14 +452,34 @@ impl Worker {
         let mut completed = 0;
         let mut index = 0;
         reporter.report(self, index, completed, &jobs[index])?;
+        let mut offered = mode == Mode::Copy;
         loop {
-            let (next, offset) = match self.read()? {
+            let event = if offered {
+                let event = self.input.recv_timeout(CLIPBOARD_IDLE)?;
+                ensure!(!self.cancelled.load(Ordering::Acquire));
+                event
+            } else {
+                self.read()?
+            };
+            let (next, offset) = match event {
+                Wire::Read { index, offset } if offered => {
+                    let job = jobs.get_mut(index).context("invalid clipboard index")?;
+                    self.serve_block(job, modified[index], index, offset)?;
+                    continue;
+                }
                 Wire::Grant { index, offset } => (index, offset),
                 Wire::Done { pasted } if jobs[index].sent_final && index + 1 == jobs.len() => {
                     return Ok(Update::Finished { pasted });
                 }
                 _ => anyhow::bail!("invalid file acknowledgement"),
             };
+            if offered {
+                ensure!(next == 0 && offset == 0);
+                for (job, stamp) in jobs.iter().zip(&modified) {
+                    clipboard::check_source(job, *stamp)?;
+                }
+                offered = false;
+            }
             if next != index {
                 ensure!(next == index + 1 && next < jobs.len() && jobs[index].sent_final);
                 completed += jobs[index].size;

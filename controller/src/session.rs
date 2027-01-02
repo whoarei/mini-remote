@@ -242,7 +242,7 @@ impl Session {
         view.options = request
             .video
             .for_peer(peer.video_modes, peer.picture_controls);
-        let result = json!({"peer":identity,"inputControl":peer.input_control,"videoModes":peer.video_modes,"pictureControls":peer.picture_controls,"text":peer.text,"enrolled":enrolled,"once":request.mode=="enroll" && enrolled.is_none()});
+        let result = json!({"peer":identity,"inputControl":peer.input_control,"videoModes":peer.video_modes,"pictureControls":peer.picture_controls,"text":peer.text,"clipboardKeys":peer.clipboard_keys,"enrolled":enrolled,"once":request.mode=="enroll" && enrolled.is_none()});
         Ok((
             Self {
                 control: mini_core::control::Status::initial(peer.input_control, peer.view_only()),
@@ -382,6 +382,7 @@ impl Session {
                     id,
                     request,
                     op: action,
+                    files: None,
                     value,
                 })
             }

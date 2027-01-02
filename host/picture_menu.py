@@ -284,6 +284,7 @@ class VirtualOutput:
         last = kind == 'headless'
         dlg = self.dialog = Gtk.MessageDialog(transient_for=v.window, modal=True,
             destroy_with_parent=True, text=f'确定销毁虚拟屏 {slot}？')
+        v.keyboard.watch_dialog(dlg)
         dlg.format_secondary_text('这是唯一的屏幕，销毁后本次远控将结束。\n多人连接时无法销毁。' if last else
                                   '所有连接都会更新屏幕列表，窗口可能重新排列。')
         dlg.add_button('取消', Gtk.ResponseType.CANCEL)
@@ -427,6 +428,7 @@ class VirtualOutput:
         epoch, version = v.epoch, v.control['version']
         dlg = self.dialog = Gtk.MessageDialog(transient_for=v.window, modal=True,
             destroy_with_parent=True, text='保留新的显示设置？')
+        v.keyboard.watch_dialog(dlg)
         dlg.add_button('恢复原设置', Gtk.ResponseType.CANCEL)
         dlg.add_button('保留更改', Gtk.ResponseType.OK)
         # A new video epoch can reannounce an existing trial.

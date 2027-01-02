@@ -212,6 +212,10 @@ internal class Remote(
             "landscapeFull" -> landscapeFull = value
             "lens" -> lens = value
             "adaptive" -> { adaptive = value; governor.reset() }
+            "shareClipboard" -> {
+                localClipboard = value
+                resetClipboard(clear = true)
+            }
             else -> error("unknown option")
         }
         prefs.edit { putBoolean(key,value) }
@@ -246,17 +250,53 @@ internal class Remote(
     private var ended = false
     private var serial = 0L
     private var pull = -1L
-    private var sharedClipboard = false
-    private var copyTime: Long? = null
+    var localClipboard by mutableStateOf(prefs.getBoolean("shareClipboard", true))
+        private set
+    private var remoteClipboard by mutableStateOf<Boolean?>(false)
+    val canShare get() = enabled && ownsInput && textAvailable && localClipboard && remoteClipboard != false
+    val sharedClipboard get() = canShare && remoteClipboard == true
+    private val route = ClipboardRoute()
+    val pasteLabel get() = if (sharedClipboard) route.source.label else "电脑"
+    private val stamp get() = clipboard.primaryClipDescription?.timestamp ?: 0L
+    private var readStamp = 0L
+    private var copying = false
     private var pasteAfterCopy = false
     private val clipboard get() = context.getSystemService(ClipboardManager::class.java)
     val video = Video(report = ::handle)
-    private val keyboard = ControllerKeys(::sendKey) { text(it) }
+    private val keyboard = ControllerKeys(::sendKey) {
+        if (it == "cut") rememberCut() else text(it)
+    }
 
-    private fun resetClipboard() {
+    private fun rememberCut() {
+        resetClipboard()
+        route.remote(stamp)
+    }
+    private fun resetClipboard(clear: Boolean = false) {
         pull = -1L
-        copyTime = null
+        copying = false
         pasteAfterCopy = false
+        if (clear) route.clear() else route.cancel()
+    }
+    fun observeClipboard(): () -> Unit {
+        if (!canShare) return {}
+        val listener = ClipboardManager.OnPrimaryClipChangedListener {
+            if (canShare) localChanged()
+        }
+        clipboard.addPrimaryClipChangedListener(listener)
+        localChanged()
+        return { clipboard.removePrimaryClipChangedListener(listener) }
+    }
+    private fun localChanged() {
+        val now = stamp
+        if (pull >= 0 && readStamp != now) resetClipboard()
+        route.localChanged(now)
+    }
+    fun pasteFromComputer() {
+        if (enabled && ownsInput) {
+            resetClipboard()
+            if (sharedClipboard) route.remote(stamp)
+            chord(29, 47)
+        }
     }
 
     private fun sendKey(scan: Int, down: Boolean) {
@@ -339,9 +379,9 @@ internal class Remote(
                 switching = false
                 governor.reset()
                 draft.cancel(clear = m.getString("t") == "desktop_pending")
-                resetClipboard()
+                resetClipboard(clear = m.getString("t") != "fallback")
                 keyboard.clear()
-                if (m.getString("t") != "fallback") sharedClipboard = false
+                if (m.getString("t") != "fallback") remoteClipboard = false
                 display?.cancelInput()
                 if (m.optString("t") != "fallback") {
                     source = ""
@@ -371,7 +411,10 @@ internal class Remote(
                 }
             }
             "connected" -> {
-                sharedClipboard = false
+                resetClipboard(clear = true)
+                // Legacy text peers have no dynamic notice. Modern peers
+                // start disabled until the first ClipboardState.
+                remoteClipboard = if (m.optBoolean("clipboardKeys", true)) false else null
                 controlVersion = 0
                 controlMode = if (m.optBoolean("inputControl")) "pending" else "owner"
                 val id = if (m.isNull("peer")) "" else m.getString("peer")
@@ -397,7 +440,7 @@ internal class Remote(
             }
             "ready" -> {
                 enabled = false
-                resetClipboard()
+                resetClipboard(clear = screen != m.getInt("id"))
                 keyboard.clear()
                 display?.cancelInput()
                 epoch = m.getLong("epoch")
@@ -419,15 +462,15 @@ internal class Remote(
                 display?.cancelInput()
             }
             "clipboard_state" -> {
-                sharedClipboard = textAvailable && m.getBoolean("enabled")
-                if (!sharedClipboard) resetClipboard()
+                remoteClipboard = textAvailable && m.getBoolean("enabled")
+                if (remoteClipboard != true) resetClipboard(clear = true)
             }
             "input_state" -> {
                 val info = m.getJSONObject("status")
                 val mode = info.getString("mode")
                 val version = info.getLong("version")
                 if (version != controlVersion || mode != controlMode) {
-                    resetClipboard()
+                    resetClipboard(clear = true)
                     keyboard.clear()
                     draft.cancel(clear = false)
                     display?.ownershipChanged(mode == "owner")
@@ -444,16 +487,22 @@ internal class Remote(
                 val ok = m.optString("status") == "ok"
                 draft.resolve(m.getLong("request"),ok)
                 if (pull >= 0 && m.getLong("request") == pull) {
-                    val stamp = copyTime
+                    val wasCopy = copying
                     val paste = pasteAfterCopy
+                    val current = canShare && readStamp == stamp
                     resetClipboard()
-                    if (stamp != null && (!ok || stamp != (clipboard.primaryClipDescription?.timestamp ?: 0L))) return
                     val value = m.optString("value")
-                    if (ok && enabled && ownsInput && validClipboardText(value)) {
+                    if (ok && current && validClipboardText(value)) {
                         clipboard.setPrimaryClip(ClipData.newPlainText("mini-remote", value))
-                        if (stamp == null) notice("已复制电脑剪贴板文字")
+                        if (wasCopy) route.remote(stamp) else {
+                            route.clear()
+                            notice("已复制电脑剪贴板文字")
+                        }
                         if (paste) chord(29, 47)
+                    } else if (paste) {
+                        notice("未确认复制，已取消粘贴")
                     }
+                    if (wasCopy || !current) return
                 }
                 if (!ok) notice(if (m.optString("status") == "disabled") "电脑未允许文本操作，请检查剪贴板权限和锁屏状态" else "对方未能完成文本操作")
             }
@@ -479,7 +528,10 @@ internal class Remote(
         if (!enabled || !ownsInput) return
         if (sharedClipboard && scans.size == 2 && scans[0] == 29 && scans[1] in 46..47) {
             text(if (scans[1] == 46) "copy" else "paste")
-        } else chord(*scans)
+        } else {
+            if (sharedClipboard && scans.contentEquals(intArrayOf(29,45))) rememberCut()
+            chord(*scans)
+        }
     }
     private fun chord(vararg scans: Int) {
         scans.forEach { sendKey(it, true) }
@@ -496,12 +548,26 @@ internal class Remote(
     }
     fun text(action: String, input: String = "") {
         if (!enabled || !textAvailable || !ownsInput) return
-        if (action == "paste" && copyTime != null) {
-            pasteAfterCopy = true
+        if (action != "input" && !canShare) {
+            notice("请在手机和电脑上开启共享剪贴板")
+            return
+        }
+        if (action == "paste") {
+            localChanged()
+            when (route.source) {
+                PasteSource.WAIT -> { pasteAfterCopy = true; return }
+                PasteSource.REMOTE -> { chord(29,47); return }
+                PasteSource.CHOOSE -> { notice("未确认电脑复制，请在远控设置选择粘贴来源"); return }
+                PasteSource.LOCAL -> Unit
+            }
+        }
+        if (action != "input" && pull >= 0) {
+            notice("请等待本次复制完成")
             return
         }
         val read = action == "pull" || action == "copy"
-        val value = if (action == "push" || action == "paste")
+        val op = if (action == "phonePaste") "paste" else action
+        val value = if (op == "push" || op == "paste")
             clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty() else input
         if (!read && !validClipboardText(value)) {
             notice("请提供 1 至 1536 字节的文字")
@@ -518,11 +584,19 @@ internal class Remote(
         if (read) {
             resetClipboard()
             pull = serial
-            if (action == "copy") copyTime = clipboard.primaryClipDescription?.timestamp ?: 0L
+            readStamp = stamp
+            copying = action == "copy"
+            if (copying) route.copy(readStamp)
             val id = serial
-            handler.postDelayed({ if (pull == id) resetClipboard() }, 4000)
+            handler.postDelayed({
+                if (pull == id) {
+                    if (pasteAfterCopy) notice("复制超时，已取消粘贴")
+                    resetClipboard()
+                }
+            }, 4000)
         }
-        video.post(command("text", "epoch" to epoch, "action" to action, "value" to value, "request" to serial))
+        if (action == "phonePaste") route.clear()
+        video.post(command("text", "epoch" to epoch, "action" to op, "value" to value, "request" to serial))
     }
 }
 
@@ -541,6 +615,10 @@ internal class Remote(
             bars.show(WindowInsetsCompat.Type.systemBars())
             bars.systemBarsBehavior = old
         }
+    }
+    DisposableEffect(r, r.canShare) {
+        val stop = r.observeClipboard()
+        onDispose { stop() }
     }
     BackHandler(onBack = r::back)
     val remoteFocus = remember { FocusRequester() }
@@ -660,7 +738,11 @@ internal class Remote(
 
 @Composable private fun Shortcuts(r: Remote) {
     Row(Modifier.horizontalScroll(rememberScrollState())) {
-        for (label in r.shortcuts) Tool(label) { r.key(*keyActions.getValue(label)) }
+        for (label in r.shortcuts) {
+            Tool(if (label == "Ctrl+V") "$label · ${r.pasteLabel}" else label) {
+                r.key(*keyActions.getValue(label))
+            }
+        }
     }
 }
 
@@ -813,9 +895,17 @@ internal class Remote(
                         Tool((if (r.audio) "静音" else "播放声音") + " · " + r.source) { r.sound() }
                         if (r.audio) Slider(r.volume, r::gain, valueRange = 1f..100f, colors = sliderColors())
                     } else Text("电脑未共享声音", color = Color(0xffb6cbe2), fontSize = 13.sp)
-                    if (r.textAvailable) Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        Tool("发送剪贴板到电脑") { r.text("push") }
-                        Tool("读取电脑剪贴板") { r.text("pull") }
+                    Option("共享文字剪贴板", r.localClipboard) { r.setFlag("shareClipboard", it) }
+                    if (r.ownsInput) {
+                        Text("Ctrl+V · ${r.pasteLabel}", fontSize = 14.sp)
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            Tool("粘贴电脑剪贴板") { r.pasteFromComputer() }
+                            if (r.sharedClipboard) Tool("粘贴手机文字") { r.text("phonePaste") }
+                        }
+                        if (r.canShare) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            Tool("发送剪贴板到电脑") { r.text("push") }
+                            Tool("读取电脑剪贴板") { r.text("pull") }
+                        }
                     }
                     Customize(r)
                     Text("工具栏可以拖动。轻点左键，长按右键，双击按住拖动。双指滚动或缩放，三指打开键盘。",

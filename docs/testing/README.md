@@ -78,6 +78,14 @@ unshare -Urn sh -ec 'ip link set lo up
 
 `sh build/verify-gtk.sh --ui-only` 包含[显示管线回归](../../build/test-linux-display.py)。需要 Xvfb、GTK 3、Python GI、GStreamer GI、基础和 good 插件。测试使用合成像素，检查首帧预滚、红蓝逐帧配对、原始比例、四档锐化、缩放锚点、裁剪、HiDPI、截图与探测网格。下方的双控制端测试另覆盖本地菜单按键隔离、Ctrl 快捷键及协商目标。
 
+### 远控窗口快捷键
+
+在 Windows 运行 `build/test-display.ps1`，在 Linux 运行 `sh build/verify-gtk.sh --ui-only`。[原生窗口测试](../../build/test-viewer.cpp)和 [GTK 按键测试](../../build/test-viewer-keyboard.py)覆盖菜单和全屏下的 Esc、F11 长按、左右 Ctrl、连续组合键、缩放开关、接管前持键及切屏后的点击。双控制端用例还在隔离的 Xvfb 中检查同屏改画质后 Ctrl+F11 和输入菜单的 Alt+F4 均到达被控端。
+
+[GTK 剪贴板测试](../../build/test-clipboard.py)、[Windows 粘贴来源测试](../../client/src/viewer_cli.rs)和 [OLE 虚拟文件测试](../../build/test-clipboard-files.cpp)检查按键重叠、取回失败后再次粘贴、旧回执、控制权交接、按需读取与撤销。Android 在 [InteractionTest](../../android/app/src/test/java/org/miniremote/InteractionTest.kt) 验证相同的按键和来源选择。
+
+准备下方双端环境和 `LAB_CLI`，运行 `LAB_TEXT=1 unshare -Urn sh build/test-dual.sh`。两个 Xvfb 桌面检查独立 GTK 进程改写、1536 与 1539 字节边界、关闭共享后的命令行、取回时本机变化、文件手动和自动下载。支持 FUSE 时运行 `LAB_TEXT=1 LAB_REQUIRE_FUSE=1 unshare -Urnm sh build/test-dual.sh`，另建挂载命名空间，验证读取文件尾、重复粘贴和未保存副本。
+
 ### 被控期间控制其他设备
 
 将 `LAB_BIN` 和 `LAB_FRAME` 分别设为本机架构的 mini-host 和一帧 640 × 480 H.264 测试图的绝对路径。运行 `LAB_DEVICES=1 unshare -Urn sh build/test-dual.sh`。[三台设备的测试](../../build/test-device-flow.py)使用独立的身份目录和 Xvfb 桌面，检查 A → B 与 B → C 都能确认首帧和取得控制权，B → A 会被拒绝，关掉 C 后 A 仍保持连接，结束 A → B 后可以换向。

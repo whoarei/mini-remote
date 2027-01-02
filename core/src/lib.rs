@@ -241,6 +241,8 @@ pub enum Msg {
     },
     ClipboardState {
         enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<bool>,
     },
     #[cfg(any(windows, target_os = "linux"))]
     Files {
@@ -258,6 +260,9 @@ pub enum Msg {
         id: u32,
         request: u64,
         op: TextOp,
+        // A Copy can narrow the permission, never grant the host access.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<bool>,
         value: String,
     },
     TextResult {
@@ -507,6 +512,7 @@ mod tests {
             id: 16,
             request: u64::MAX,
             op: TextOp::Input,
+            files: None,
             value,
         })
         .unwrap();

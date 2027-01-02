@@ -15,6 +15,7 @@ struct Worker {
     host: Option<String>,
     owner: String,
     clipboard: bool,
+    clipboard_files: bool,
     tcp_files: bool,
     copy: Option<(u64, u64, FreshCopy, Option<Scope>)>,
     files: BTreeMap<u64, crate::files::Host>,
@@ -57,6 +58,9 @@ impl Worker {
             Notice::Status(line) if line == "FILE_TCP 1" => {
                 self.tcp_files = true;
             }
+            Notice::Status(line) if line == "FILE_READ 1" && self.tcp_files => {
+                self.pipe.write(&Command::Action(line))?;
+            }
             Notice::Status(line) => {
                 ensure!(!line.contains(['\r', '\n']));
                 if let Some(id) = line.strip_prefix("LEFT ") {
@@ -88,7 +92,7 @@ impl Worker {
                 if !self.tcp_files {
                     self.pipe
                         .write(&Command::Files(user, packet.scope.cancel(true)))?;
-                } else if self.clipboard && active() && !crate::input::editing() {
+                } else if self.clipboard_files && active() && !crate::input::editing() {
                     ensure!(self.files.contains_key(&user) || self.files.len() < MAX_PEERS);
                     let host = self.files.entry(user).or_default();
                     if let Some(reply) = host.receive(packet, user, point) {
@@ -114,7 +118,12 @@ impl Worker {
                     && self.copy.is_none()
                 {
                     if let Some(copy) = crate::text::FreshCopy::start() {
-                        self.copy = Some((user, serial, copy, files.filter(|_| self.tcp_files)));
+                        self.copy = Some((
+                            user,
+                            serial,
+                            copy,
+                            files.filter(|_| self.tcp_files && self.clipboard_files),
+                        ));
                         return Ok(true);
                     }
                 }
@@ -166,10 +175,16 @@ impl Worker {
                 };
                 let cmd = line.trim();
                 if let Some(arg) = cmd.strip_prefix("CLIPBOARD ") {
-                    self.clipboard = arg == "ON";
+                    self.clipboard = matches!(arg, "ON" | "TEXT");
+                    self.clipboard_files = arg == "ON";
                     if !self.clipboard {
                         self.copy = None;
+                    }
+                    if !self.clipboard_files {
                         self.files.clear();
+                        if let Some((_, _, _, scope)) = &mut self.copy {
+                            *scope = None;
+                        }
                     }
                     self.pipe.write(&Command::Action(cmd.to_owned()))?;
                     continue;
@@ -225,7 +240,7 @@ impl Worker {
                     self.copy = None;
                 }
             }
-            if !self.clipboard || !active() || crate::input::editing() {
+            if !self.clipboard_files || !active() || crate::input::editing() {
                 self.files.clear();
             }
             for (&user, host) in &mut self.files {
@@ -302,6 +317,7 @@ pub fn desktop(ip: Ipv4Addr) -> Result<()> {
         host,
         owner,
         clipboard: false,
+        clipboard_files: false,
         tcp_files: false,
         copy: None,
         files: BTreeMap::new(),

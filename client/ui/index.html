@@ -158,11 +158,12 @@
         <span>动态码率<small>远控时按网络状况调整码率，不超过所选画质。下次连接生效</small></span>
         <input id="adaptive-bitrate" type="checkbox" checked disabled>
       </label>
-      <label class="preference" for="clipboard-enabled">
+      <div class="preference">
         <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 11h6M9 15h5"/></svg>
-        <span>共享剪贴板<small>允许当前控制者复制粘贴文字和文件，也可拖入文件直接发送</small></span>
-        <input id="clipboard-enabled" type="checkbox" checked disabled>
-      </label>
+        <span id="clipboard-label">共享剪贴板<small id="clipboard-summary">允许当前控制者收发文字和文件</small></span>
+        <button id="clipboard-settings" aria-haspopup="dialog">文件选项</button>
+        <input id="clipboard-enabled" aria-label="共享剪贴板" aria-describedby="clipboard-summary" type="checkbox" checked disabled>
+      </div>
       <div class="preference">
         <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
         <span>远程访问设置<small>在「本机」页管理长期密码、可信设备和登录前访问。</small></span>
@@ -308,6 +309,21 @@
   <path id="windows-icon" fill="currentColor" stroke="none" d="M2 4.8 10.5 3.6V11H2Zm10-1.5L22 2v9h-10ZM2 13h8.5v7.4L2 19.2Zm10 0h10v9l-10-1.3Z"/>
   <g id="linux-icon" stroke-width="1.5"><path d="M6 16c-1-3 2-5 2-9 0-6 8-7 8 0 0 4 3 6 2 9M8 20q4 2 8 0M8 14q-4 0-5 5l5 2q3-2 0-7Zm8 0q4 0 5 5l-5 2q-3-2 0-7Z"/><path d="M10.5 7v.3m3-.3v.3M10 10l2-1 2 1-2 1Z"/></g>
 </defs></svg>
+<dialog id="clipboard-dialog" class="box" aria-labelledby="clipboard-title">
+  <h2 id="clipboard-title">远控文件选项</h2>
+  <p id="clipboard-info">关闭共享剪贴板后，远控文件传输和命令行剪贴板也会停用。设备聊天不受影响。</p>
+  <label class="preference" for="clipboard-files">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h7l2 3h9v11H3zM4 6V4h6l2 2h7v3"/></svg>
+    <span>允许远控文件传输<small>双方开启后可复制、粘贴或拖放文件。关闭后仍可共享文字</small></span>
+    <input id="clipboard-files" type="checkbox" disabled>
+  </label>
+  <label class="preference" for="clipboard-auto">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+    <span>自动下载远端复制的文件<small>复制时直接保存到本机接收目录。默认按需读取，也可手动取回</small></span>
+    <input id="clipboard-auto" type="checkbox" disabled>
+  </label>
+  <form method="dialog" class="options"><button autofocus>完成</button></form>
+</dialog>
 <dialog id="audio" class="box" aria-labelledby="audio-title">
   <h2 id="audio-title">远程声音设置</h2>
   <form>

@@ -189,7 +189,7 @@ impl Channel {
             return Ok(false);
         };
         if packet.kind <= 1 {
-            let msg = packet.message()?;
+            let mut msg = packet.message()?;
             if !*attached {
                 ensure!(matches!(msg, Msg::Displays { .. }));
                 *attached = true;
@@ -211,9 +211,13 @@ impl Channel {
                 Msg::VirtualState { lifecycle, .. }
                     if peer.virtual_display
                         && lifecycle.is_none_or(|s| peer.virtual_lifecycle && s.valid()) => {}
-                Msg::ClipboardState { enabled }
-                    if peer.clipboard_keys && self.clipboard.get() != Clipboard::Disabled =>
-                {
+                Msg::ClipboardState {
+                    enabled,
+                    ref mut files,
+                } if peer.clipboard_keys && self.clipboard.get() != Clipboard::Disabled => {
+                    if !peer.file_policy {
+                        *files = None;
+                    }
                     self.sharing.set(enabled);
                 }
                 Msg::TextResult { .. } if peer.text => (),
@@ -252,6 +256,10 @@ impl Peer {
     /// The service already authenticated this connection. Desktop authorization
     /// is checked by the host before consuming the broker-provided descriptor.
     pub fn desktop(socket: UnixStream, clipboard: Clipboard) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        let files = clipboard == Clipboard::Files;
+        #[cfg(not(target_os = "linux"))]
+        let files = false;
         Ok(Self {
             tunnel: None,
             view_only: false,
@@ -260,6 +268,9 @@ impl Peer {
             adaptive: false,
             text: clipboard != Clipboard::Disabled,
             clipboard_keys: clipboard != Clipboard::Disabled,
+            // The authenticated network worker filters unnegotiated reads.
+            file_reads: files,
+            file_policy: files,
             #[cfg(target_os = "linux")]
             file_tcp: None,
             #[cfg(target_os = "linux")]

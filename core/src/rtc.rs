@@ -39,6 +39,8 @@ const VIRTUAL_ATTRIBUTE: &str = "a=x-mini-virtual:1";
 const VIRTUAL_LIFECYCLE: &str = "a=x-mini-virtual-lifecycle:2";
 const CLIPBOARD_KEYS: &str = "a=x-mini-clipboard-keys:1";
 const FILE_TCP: &str = "a=x-mini-file-tcp:1";
+const FILE_POLICY: &str = "a=x-mini-file-policy:1";
+const FILE_READ: &str = "a=x-mini-file-read:1";
 const DESKTOP_PLATFORM: bool = cfg!(any(target_os = "linux", target_os = "windows"));
 
 fn supports_virtual(sdp: &str, modern: bool, handoff: bool, input_control: bool) -> bool {
@@ -161,6 +163,8 @@ pub struct Peer {
     adaptive: bool,
     pub text: bool,
     pub clipboard_keys: bool,
+    pub file_reads: bool,
+    pub file_policy: bool,
     #[cfg(any(windows, target_os = "linux"))]
     file_tcp: Option<crate::signaling::files::FileTcp>,
     #[cfg(any(windows, target_os = "linux"))]
@@ -193,7 +197,7 @@ impl Peer {
         other: Ipv4Addr,
         running: impl Fn() -> bool,
     ) -> Result<Self> {
-        Self::connect_with_files(signal, host, ip, other, true, running)
+        Self::connect_with_files(signal, host, ip, other, true, true, running)
     }
     pub fn connect_with_files(
         mut signal: Signal,
@@ -201,6 +205,7 @@ impl Peer {
         ip: Ipv4Addr,
         other: Ipv4Addr,
         tcp_files: bool,
+        file_reads: bool,
         running: impl Fn() -> bool,
     ) -> Result<Self> {
         ensure!(running(), "connection cancelled");
@@ -222,6 +227,8 @@ impl Peer {
             view_only: signal.view_only,
             text: false,
             clipboard_keys: false,
+            file_reads: false,
+            file_policy: false,
             #[cfg(any(windows, target_os = "linux"))]
             file_tcp: None,
             #[cfg(any(windows, target_os = "linux"))]
@@ -280,7 +287,10 @@ impl Peer {
                         &format!("{VIRTUAL_ATTRIBUTE}\r\n{VIRTUAL_LIFECYCLE}\r\n"),
                     );
                     if available {
-                        sdp.insert_str(at + 2, &format!("{FILE_TCP}\r\n"));
+                        sdp.insert_str(at + 2, &format!("{FILE_TCP}\r\n{FILE_POLICY}\r\n"));
+                        if file_reads {
+                            sdp.insert_str(at + 2, &format!("{FILE_READ}\r\n"));
+                        }
                     }
                 }
                 sdp.insert_str(at + 2, "a=x-mini-text:1\r\n");
@@ -312,6 +322,8 @@ impl Peer {
                 !s.view_only && sdp.lines().any(|line| line == "a=x-mini-input-control:1");
             p.clipboard_keys = supports_clipboard_keys(&sdp, p.text, p.input_control);
             selected = supports_files(&sdp, available, p.clipboard_keys);
+            p.file_policy = selected && sdp.lines().any(|line| line == FILE_POLICY);
+            p.file_reads = selected && file_reads && sdp.lines().any(|line| line == FILE_READ);
             p.virtual_display = supports_virtual(&sdp, s.modern, p.handoff, p.input_control);
             p.virtual_lifecycle = supports_lifecycle(&sdp, p.virtual_display);
             p.audio = !s.view_only && host && sdp.lines().any(|line| line == "a=x-mini-opus:1");
@@ -344,7 +356,7 @@ impl Peer {
         }
         log(
             "sdp_ok",
-            json!({"elapsed_ms":begin.elapsed().as_millis(),"relay":p.tunnel.is_some(),"file_tcp":selected}),
+            json!({"elapsed_ms":begin.elapsed().as_millis(),"relay":p.tunnel.is_some(),"file_tcp":selected,"file_reads":selected && p.file_reads}),
         );
         // The viewer may wait up to 45 seconds for approval before receiving
         // the offer. Give ICE/DTLS its own budget after the SDP exchange.
@@ -561,7 +573,13 @@ impl Peer {
         }
         #[cfg(any(windows, target_os = "linux"))]
         if let Some(link) = self.file_tcp.as_ref().filter(|c| c.active()) {
-            return Ok(link.receive().map(|packet| Msg::Files { packet }));
+            return Ok(link
+                .receive()
+                .filter(|packet| {
+                    !matches!(packet.event, crate::files::Wire::Read { .. })
+                        || (self.host && self.file_reads)
+                })
+                .map(|packet| Msg::Files { packet }));
         }
         Ok(None)
     }

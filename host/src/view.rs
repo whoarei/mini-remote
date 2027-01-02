@@ -187,6 +187,10 @@ enum FileInput {
     Drag { scope: Scope },
     #[serde(rename = "file_cancel")]
     Cancel,
+    #[serde(rename = "file_save")]
+    Save { scope: Scope },
+    #[serde(rename = "file_release")]
+    Release { scope: Scope },
 }
 enum ViewerInput {
     Remote(Msg),
@@ -274,7 +278,20 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     show_file(files.stop(&peer, false)?)?;
                     continue;
                 }
+                Ok(ViewerInput::Local(FileInput::Save { scope })) => {
+                    if shared && peer.files() && scope.matches(selection.0, selection.1, owner) {
+                        show_file(files.save_offer(scope))?;
+                    }
+                    continue;
+                }
+                Ok(ViewerInput::Local(FileInput::Release { scope })) => {
+                    if files.scope() == Some(scope) {
+                        files.discard_offer(&peer)?;
+                    }
+                    continue;
+                }
                 Ok(ViewerInput::Local(FileInput::Drag { scope })) => {
+                    files.discard_offer(&peer)?;
                     if shared
                         && peer.files()
                         && files.scope().is_none()
@@ -293,6 +310,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     paths,
                 })) => {
                     use mini_core::files::Mode;
+                    files.discard_offer(&peer)?;
                     if shared
                         && peer.files()
                         && files.scope().is_none()
@@ -340,9 +358,20 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     epoch,
                     id,
                     lease,
+                    files: ref mut requested_files,
                     ..
                 } if peer.text && (!op.shortcut() || peer.clipboard_keys) => {
-                    if op == mini_core::TextOp::Copy && peer.files() && shared && lease == owner {
+                    let allow_files = *requested_files != Some(false);
+                    if !peer.file_policy {
+                        *requested_files = None;
+                    }
+                    if op == mini_core::TextOp::Copy
+                        && allow_files
+                        && peer.files()
+                        && shared
+                        && lease == owner
+                    {
+                        files.discard_offer(&peer)?;
                         copy = Some((
                             Scope {
                                 epoch,
@@ -381,7 +410,7 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                     if allow {
                         copy = None;
                     }
-                    show_file(files.receive(&peer, packet, allow)?)?;
+                    show_file(files.receive(&peer, packet, allow.then_some(0))?)?;
                 }
                 continue;
             }
@@ -493,8 +522,8 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
                 Msg::VirtualState { lifecycle, .. }
                     if peer.virtual_display
                         && lifecycle.is_none_or(|s| peer.virtual_lifecycle && s.valid()) => {}
-                Msg::ClipboardState { enabled } if peer.clipboard_keys => {
-                    shared = *enabled;
+                Msg::ClipboardState { enabled, files } if peer.clipboard_keys => {
+                    shared = *enabled && *files != Some(false);
                     if !shared {
                         copy = None;
                     }
@@ -510,7 +539,12 @@ fn view(peer: Peer, allow_hevc: bool) -> Result<()> {
             packet(b'J', &serde_json::to_vec(&m)?)?;
         }
         if let Some(scope) = files.scope() {
-            if !shared || !scope.matches(selection.0, selection.1, owner) {
+            if !shared
+                || !scope.matches(selection.0, selection.1, owner)
+                || waiting
+                || switching.is_some()
+                || last.elapsed() >= Duration::from_secs(1)
+            {
                 show_file(files.stop(&peer, false)?)?;
             } else {
                 show_file(files.poll(&peer)?)?;

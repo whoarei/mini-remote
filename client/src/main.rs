@@ -602,10 +602,10 @@ fn run_worker(
         }
         let color = WINDOW_THEME.load(Ordering::Relaxed);
         writeln!(pipe, "{}\nTHEME {color}", serde_json::to_string(request)?)?;
-        let sharing = if *clipboard && !slot.watch {
-            "ON"
-        } else {
+        let sharing = if slot.watch {
             "OFF"
+        } else {
+            clipboard.wire(true)
         };
         writeln!(pipe, "CLIPBOARD {sharing}")?;
         slot.pipe = Some(pipe);
@@ -862,6 +862,7 @@ fn main() {
             conversation::files::chat_save_as,
             conversation::files::reveal_chat_file,
             host_session::clipboard_setting,
+            host_session::clipboard_options,
             host_session::disconnect_peer,
             host_session::show_control_request,
             disconnect,

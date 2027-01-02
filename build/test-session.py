@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 contract = json.loads(Path(__file__).with_name('ui-contract.json').read_text(encoding='utf-8'))
 # This test launches the frozen GTK fixture, not the shipped Tauri settings
 # page. Keep its complete list and help order independent of new UI features.
+GTK_ACTIONS = ['修改名称', '前往本机', '管理音源', '检查更新']
 GTK_SETTINGS = [
     ('主界面外观', 'tray'), ('设备名称', 'host'), ('开机自启动', 'tray'),
     ('命令行管理', 'cli-setup'), ('共享文本剪贴板', 'share'),
@@ -408,7 +409,7 @@ with TemporaryDirectory() as config:
         assert [r.get_children()[-1].get_accessible().get_name() for r in settings] == [name for name,_ in GTK_SETTINGS]
         assert [r.get_children()[-1].get_label() for r in settings
                 if isinstance(r.get_children()[-1], module['Gtk'].Button)
-                and r.get_children()[-1] is not app.theme] == contract['actions']
+                and r.get_children()[-1] is not app.theme] == GTK_ACTIONS
         assert app.access_button.get_label() == '前往本机'
         screenshot('settings')
         saved = ['10.22.33.44']

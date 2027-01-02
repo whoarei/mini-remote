@@ -86,6 +86,10 @@ async function run() {
             if (cmd === 'cli_show') return;
             if (cmd === 'set_access_paused') {window.savedPause=args.paused;return}
             if (cmd === 'remote_input_active') return !!window.remoteActive;
+            if (cmd === 'clipboard_options') {
+              if (args?.options) sessionStorage.setItem('clipboard_options', JSON.stringify(args.options));
+              return JSON.parse(sessionStorage.getItem('clipboard_options')) || {files:true, auto_download:false};
+            }
             if (cmd === 'clipboard_setting') {
               if (args?.enabled !== undefined) {
                 if (window.clipboardSaveFailed) throw '无法保存设置';
@@ -264,8 +268,19 @@ async function run() {
     const frequency = get('#update-frequency');
     const adaptive = get('#adaptive-bitrate');
     const clipboard = get('#clipboard-enabled');
-    assert(await clipboard.isChecked());
+    const clipFiles = get('#clipboard-files'), clipAuto = get('#clipboard-auto');
+    assert(await clipboard.isChecked() && await clipFiles.isChecked() && !await clipAuto.isChecked());
+    await click('#clipboard-settings');
+    assert(await get('#clipboard-dialog').isVisible());
+    await clipAuto.check();
+    await clipFiles.uncheck();
+    assert(await clipboard.isChecked() && !await clipAuto.isEnabled());
+    await clipFiles.check();
+    assert(await clipAuto.isChecked() && await clipAuto.isEnabled());
+    await clipAuto.uncheck();
+    await click('#clipboard-dialog form button');
     await clipboard.uncheck();
+    assert(!await clipFiles.isEnabled() && !await clipAuto.isEnabled());
     assert(await adaptive.isChecked());
     await adaptive.uncheck();
     assert.equal(await page.evaluate(() => localStorage.adaptiveBitrate), 'false');

@@ -164,6 +164,7 @@ mod tests {
                 id: 1,
                 request: 1,
                 op,
+                files: None,
                 value: "secret".into()
             }));
         }
